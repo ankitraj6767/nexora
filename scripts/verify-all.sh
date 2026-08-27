@@ -57,9 +57,12 @@ echo "  app log : $APP_LOG"
 echo
 
 run schema  bash "$REPO_ROOT/scripts/verify-schema.sh"
+run routes  bash "$REPO_ROOT/scripts/verify-routes.sh"
 run auth    bash "$REPO_ROOT/scripts/smoke-auth.sh"    "$BASE" "$APP_LOG"
 run privacy bash "$REPO_ROOT/scripts/smoke-privacy.sh" "$BASE" "$APP_LOG"
 run posts   bash "$REPO_ROOT/scripts/smoke-posts.sh"   "$BASE" "$APP_LOG"
+run social  bash "$REPO_ROOT/scripts/smoke-social.sh"  "$BASE" "$APP_LOG"
+run friends bash "$REPO_ROOT/scripts/smoke-friends.sh" "$BASE" "$APP_LOG"
 
 echo
 total_pass=0

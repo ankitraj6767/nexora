@@ -71,7 +71,9 @@ public class PostService {
     private final PostEntityExtractor extractor;
     private final PrivacyDecisionService privacy;
     private final VisibilityEvaluator evaluator;
+    private final PostVisibility visibility;
     private final AccountDirectory accounts;
+    private final com.nexora.reactions.domain.ReactionService reactions;
     private final RateLimiter rateLimiter;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
@@ -82,7 +84,9 @@ public class PostService {
                        PostEntityExtractor extractor,
                        PrivacyDecisionService privacy,
                        VisibilityEvaluator evaluator,
+                       PostVisibility visibility,
                        AccountDirectory accounts,
+                       com.nexora.reactions.domain.ReactionService reactions,
                        RateLimiter rateLimiter,
                        Clock clock,
                        NexoraProperties properties) {
@@ -92,7 +96,9 @@ public class PostService {
         this.extractor = extractor;
         this.privacy = privacy;
         this.evaluator = evaluator;
+        this.visibility = visibility;
         this.accounts = accounts;
+        this.reactions = reactions;
         this.rateLimiter = rateLimiter;
         this.clock = clock;
         this.limits = properties.limits();
@@ -352,35 +358,18 @@ public class PostService {
     // ------------------------------------------------------------------ internals
 
     /**
-     * Applies the gate to a single post, including custom-audience membership.
+     * Applies the gate to a single post.
      *
-     * <p>This is where the {@code CUSTOM} audience is finally wired: the privacy module cannot resolve
-     * membership because the table belongs to {@code posts}, so the check is performed here and the result
-     * handed to the evaluator.
+     * <p>Delegates to {@link PostVisibility}, which is the one place a post's visibility is decided — including
+     * the {@code CUSTOM} membership lookup that the privacy module cannot perform because the table belongs to
+     * this module.
      */
     private void gateOrThrow(NexoraPrincipal viewer, PostEntity post) {
-        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
-
-        boolean customMember = post.getAudience() == Audience.CUSTOM
-                && viewerId != null
-                && customAudience.isMember(post.getId(), viewerId);
-
-        Optional<AccountDirectory.Account> author = accounts.findById(post.getAuthorId());
-        Relationship relationship = privacy.relationshipFor(viewer, post.getAuthorId());
-
-        PrivacyDecision decision = evaluator.evaluateContent(
-                viewer,
-                author.orElse(null),
-                relationship,
-                privacy.settingsOf(post.getAuthorId()),
-                post.getAudience(),
-                customMember,
-                post.isDeleted(),
-                ErrorCode.POST_NOT_FOUND);
-
+        PrivacyDecision decision = visibility.decide(viewer, post);
         if (decision.isDenied()) {
             log.debug("Post {} withheld from {} by rule {} ({})",
-                    post.getId(), viewerId, decision.rule(), decision.reason());
+                    post.getId(), viewer == null ? null : viewer.userId(),
+                    decision.rule(), decision.reason());
             decision.enforce();
         }
     }
@@ -430,7 +419,7 @@ public class PostService {
                         .collect(java.util.stream.Collectors.groupingBy(
                                 com.nexora.posts.domain.PostEntityRef::getPostId));
 
-        List<PostView> visible = new ArrayList<>(page.size());
+        List<PostEntity> allowed = new ArrayList<>(page.size());
         for (PostEntity post : page) {
             PrivacyDecision decision = evaluator.evaluateContent(
                     viewer,
@@ -442,18 +431,43 @@ public class PostService {
                     customMemberships.contains(post.getId()),
                     post.isDeleted(),
                     ErrorCode.POST_NOT_FOUND);
-
             if (decision.isAllowed()) {
-                visible.add(viewOf(viewer, post,
-                        spansByPost.getOrDefault(post.getId(), List.of()),
-                        authors.get(post.getAuthorId())));
+                allowed.add(post);
             }
+        }
+
+        // The viewer's own reactions for the whole page in one query. Asking per post is the N+1 that makes
+        // rendering "you reacted" unaffordable, and every post needs it.
+        Map<UUID, String> ownReactions = reactions.ownReactionsAmong(
+                viewerId,
+                com.nexora.reactions.api.ReactionTarget.POST,
+                allowed.stream().map(PostEntity::getId)
+                        .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)));
+
+        List<PostView> visible = new ArrayList<>(allowed.size());
+        for (PostEntity post : allowed) {
+            visible.add(viewOf(viewer, post,
+                    spansByPost.getOrDefault(post.getId(), List.of()),
+                    authors.get(post.getAuthorId()),
+                    ownReactions.get(post.getId())));
         }
         return List.copyOf(visible);
     }
 
     private PostView viewOf(NexoraPrincipal viewer, PostEntity post,
                             List<PostEntityRef> spans, AccountDirectory.Account cachedAuthor) {
+        // Single-post path: one extra query for the viewer's own reaction. Acceptable here because it is one
+        // post; the list path batches it.
+        String ownReaction = viewer == null || viewer.isAnonymous()
+                ? null
+                : reactions.ownReactionsAmong(viewer.userId(),
+                        com.nexora.reactions.api.ReactionTarget.POST,
+                        java.util.Set.of(post.getId())).get(post.getId());
+        return viewOf(viewer, post, spans, cachedAuthor, ownReaction);
+    }
+
+    private PostView viewOf(NexoraPrincipal viewer, PostEntity post, List<PostEntityRef> spans,
+                            AccountDirectory.Account cachedAuthor, String ownReaction) {
         AccountDirectory.Account author = cachedAuthor != null
                 ? cachedAuthor
                 : accounts.findById(post.getAuthorId()).orElse(null);
@@ -487,9 +501,7 @@ public class PostService {
                 post.getReactionCount(),
                 post.getCommentCount(),
                 post.getShareCount(),
-                // Populated by the reactions module when a viewer's own reaction is loaded; null here
-                // rather than a guess.
-                null,
+                ownReaction,
                 canReply(viewer, post, own),
                 own,
                 post.getEditedAt(),

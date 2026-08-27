@@ -21,7 +21,7 @@ been **executed and observed to work**, because those are different claims.
 - The API boots against real PostgreSQL 16 and Redis 7. Flyway applies all 12 migrations at startup;
   Hibernate then validates every entity against the resulting schema, so an entity that disagrees with
   a migration prevents boot.
-- `EndpointAuthorizationCoverage` verifies 50 endpoints (17 anonymous) at startup and throws if any
+- `EndpointAuthorizationCoverage` verifies 72 endpoints (19 anonymous) at startup and throws if any
   handler lacks a declaration. This is enforced by the process refusing to boot, not by a test.
 - `scripts/verify-schema.sh` passes: 12/12 migrations applied, 0 foreign keys crossing a module
   prefix, 186 tables all carrying a known module prefix, `security_audit_event` provably refusing
@@ -34,7 +34,15 @@ been **executed and observed to work**, because those are different claims.
 - `scripts/smoke-posts.sh` passes 61 assertions covering every audience value, the account-level
   ceiling narrowing a post at write time, timeline projection omitting invisible posts, mention
   resolution and consent, reply settings, and blocking retroactively hiding a public post.
-- `scripts/verify-all.sh` runs all four suites: **158 assertions, 0 failures**, and is re-runnable.
+- `scripts/smoke-social.sh` passes 78 assertions covering reactions (idempotent PUT, type changes moving
+  rather than adding to the count, sharded counters agreeing with the post's own) and comments (the three
+  independent gates, held-for-review being created-and-labelled rather than dropped, hide, delete, and
+  comments inheriting the post's visibility).
+- `scripts/smoke-friends.sh` passes 128 assertions covering friend requests (send, duplicate, cancel,
+  decline, reciprocal-send auto-accept, and the decline cooldown returning the same code as a settings
+  refusal) plus the round trip that matters: a `FRIENDS` post and a `CLOSE_FRIENDS` post going from
+  invisible, through a friendship, back to invisible after an unfriend.
+- `scripts/verify-all.sh` runs all seven suites: **364 assertions, 0 failures**, and is re-runnable.
 
 **Not started at all:** shared TypeScript packages, web app, admin app, Flutter app, Terraform,
 Kubernetes manifests, CI workflows, the JUnit suite, and seed data.
@@ -44,6 +52,40 @@ Kubernetes manifests, CI workflows, the JUnit suite, and seed data.
 Work that did not exist in the original plan, discovered by building and running the system. Each of
 these is a correctness or honesty problem, not a nice-to-have.
 
+- [x] **`RelationshipResponse.blocked` could never be true.** Fixed by deleting the field. The
+      `canViewProfile` gate rejects a blocked pair in *either* direction and returns `404`, so the
+      relationship endpoint could not be reached while a block existed. The field was permanently
+      `false`, and a client rendering "Blocked" from it would have shown "not blocked" for every account
+      the caller had blocked.
+- [x] **No way to list your own blocks.** Fixed by adding `GET /api/v1/graph/blocks`.
+      `USERS_BLOCK_READ_OWN` was already granted to the `USER` role and `BlockRepository.findByBlocker`
+      already existed, but nothing used either. Together with the `404` above this made blocking a
+      one-way door: the blocker could not open the profile, could not read the relationship, and had no
+      list, so unblocking meant remembering a raw UUID. Found by `scripts/smoke-friends.sh`.
+- [ ] **Friend requests emit no notification.** `FriendRequestService.send` logs and returns. There is
+      deliberately no outbox row: `platform_outbox_event` has an append path but no drain worker, so a
+      row written today is a queue that grows and delivers nothing. Wire this when the `notifications`
+      module and `OutboxDrainWorker` exist — the same gap that leaves
+      `PostEntityExtractor.Extraction.notifiable` unused.
+- [x] **`FOLLOW_APPROVAL_REQUIRED` stopped everyone from following, rather than restricting who could.**
+      Fixed by adding `GET /graph/follow-requests`, `/count`, approve and reject. The setting put every
+      new follow edge in `PENDING`, a pending edge grants no visibility, and no endpoint could list or
+      approve one — so turning the setting on made the account permanently unfollowable and the pending
+      rows accumulated invisibly. The same shape as the friend-request gap, found while closing it.
+- [x] **`API_SPEC.md` endpoint paths had drifted from the implementation.** The document specified
+      `/auth/signup`, `/auth/token/refresh`, `/auth/login/mfa` and an `/api/v1/social` prefix; the code
+      serves `/auth/register`, `/auth/refresh`, `/auth/mfa` and `/api/v1/graph`. A client written from
+      the spec would have 404'd on most of the auth flow. Fixed by generating the inventory:
+      `scripts/list-routes.sh` parses the controllers, `scripts/verify-routes.sh` fails when the block
+      committed in the spec disagrees with the source, and `verify-all.sh` runs it. Correcting 76 rows by
+      hand would only have reset the clock. The generated count is cross-checked against the
+      `Authorization coverage verified: N endpoint(s)` line the application logs at startup.
+- [ ] **No follower or following list endpoints.** `USERS_FOLLOWERSLIST_READ` and
+      `USERS_FOLLOWINGLIST_READ` are granted, the settings that gate them are enforced by
+      `GET /graph/counts/{id}`, and `FollowRepository` has the queries — but only the friends list has an
+      endpoint. The counts are readable; the lists behind them are not.
+- [ ] **Comment pinning has no endpoint.** `comments_comment.pinned_at` exists and orders the thread;
+      nothing sets it.
 - [ ] **Dedicated non-owner database role.** `security_audit_event` revokes `UPDATE` and `DELETE`, but
       the application connects as the table owner and an owner cannot be revoked from — so the grant
       layer of the four-layer append-only design is **not in force**. The `BEFORE UPDATE OR DELETE`
@@ -90,10 +132,19 @@ these is a correctness or honesty problem, not a nice-to-have.
       `GALLERY`, `VIDEO` and `GIF` are valid in the schema and unreachable through the API.
 - [ ] **Polls, reposts and quotes.** `posts_poll*` and the `original_post_id` self-reference exist;
       no endpoint creates them.
-- [ ] **Reactions and comments.** `reactions_*` and `comments_*` are fully migrated, including the
-      16-way sharded counter table, and no code touches them. `PostView.viewerReaction` is always null
-      and `reactionCount`/`commentCount` are always zero, which is honest but means a post has no
-      interactions yet.
+- [ ] **Reaction counter reconciliation.** The sharded counters and the content row's own counter are both
+      written in one transaction, so they agree in practice — but nothing detects or repairs drift after a
+      crashed transaction or a manual fix. The repair must bucket by the **Java** shard function
+      (`UUID.hashCode()`), not by a SQL expression: a draft that used `hashtext()` would have summed to the
+      right total while putting counts on shards the write path never touches, so a later decrement would
+      silently clamp at zero and drift down. Belongs in `workers`.
+- [ ] **Reactions on stories, messages and short videos.** `ReactionTarget` carries all five types and only
+      `POST` and `COMMENT` have a resolver, so the other three correctly return `501`. Each becomes a new
+      `ReactableTarget` implementation when its module lands, with no change to `reactions`.
+- [ ] **Comment editing.** `comments_comment.edited_at` exists and nothing sets it; there is no edit
+      endpoint. Deliberate for now — an edit window on comments needs the same "readers must see it was
+      edited" treatment as posts, and it is not the highest-value next thing.
+- [ ] **Comment pinning.** `pinned_at` exists and is read by the thread ordering; no endpoint sets it.
 - [ ] **Counters are computed live, not denormalised.** `socialgraph_counter` exists and is the
       designed path, but the event consumers that maintain it are not built, so `SocialGraphService.counts`
       runs three `COUNT(*)` queries per profile read. Correct-but-slower rather than fast-but-wrong; the

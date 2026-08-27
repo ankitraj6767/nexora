@@ -1,6 +1,7 @@
 package com.nexora.socialgraph.domain;
 
 import com.nexora.identity.api.AccountDirectory;
+import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
@@ -19,6 +20,7 @@ import com.nexora.socialgraph.infrastructure.RestrictRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,7 +31,14 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Mutations to the social graph.
+ * Mutations to the social graph, plus the one read that has to sit beside them: the caller's own block
+ * list.
+ *
+ * <p>That read lives here rather than on {@code SocialGraph} because it is not a cross-module question.
+ * Nothing outside this module needs to enumerate somebody's blocks; the settings screen that manages them
+ * does, and it is the counterpart to {@link #block} and {@link #unblock} on this class. Without it, blocking
+ * is a one-way door — a blocked account's profile returns 404 to the blocker too, so there is no surface
+ * left that could offer an unblock button.
  *
  * <h2>Blocking is a cascade, not a row</h2>
  * Creating a block deletes the follow edges in both directions, the friendship, and the close-friend
@@ -65,6 +74,7 @@ public class RelationshipWriteService {
     private final AccountDirectory accounts;
     private final PrivacyDecisionService privacy;
     private final RateLimiter rateLimiter;
+    private final NexoraProperties.Limits limits;
     private final Clock clock;
 
     public RelationshipWriteService(FollowRepository follows,
@@ -76,6 +86,7 @@ public class RelationshipWriteService {
                                     AccountDirectory accounts,
                                     PrivacyDecisionService privacy,
                                     RateLimiter rateLimiter,
+                                    NexoraProperties properties,
                                     Clock clock) {
         this.follows = follows;
         this.friendships = friendships;
@@ -86,6 +97,7 @@ public class RelationshipWriteService {
         this.accounts = accounts;
         this.privacy = privacy;
         this.rateLimiter = rateLimiter;
+        this.limits = properties.limits();
         this.clock = clock;
     }
 
@@ -224,6 +236,107 @@ public class RelationshipWriteService {
         if (blocks.delete(actor.userId(), targetId) > 0) {
             log.info("{} unblocked {}", actor.userId(), targetId);
         }
+    }
+
+    // ------------------------------------------------------------------ follow approval
+
+    /**
+     * Follow requests awaiting the caller's approval.
+     *
+     * <p>Without this and {@link #approveFollowRequest}, switching
+     * {@code FOLLOW_APPROVAL_REQUIRED} on was a trap: every new follow landed in {@code PENDING}, a pending
+     * edge grants nothing, and no surface could list or approve one. The setting did not restrict who could
+     * follow the account — it stopped anybody from following it at all, permanently and invisibly.
+     */
+    @Transactional(readOnly = true)
+    public List<PendingFollow> pendingFollowRequests(NexoraPrincipal actor, Instant after, int limit) {
+        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        return follows.findPendingFollowers(actor.userId(), after, Limit.of(capped)).stream()
+                .map(f -> new PendingFollow(f.getId(), f.getFollowerId(), f.getCreatedAt()))
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public long pendingFollowRequestCount(NexoraPrincipal actor) {
+        return follows.countPendingFollowers(actor.userId());
+    }
+
+    /**
+     * Approves a follow request, making the edge {@code ACTIVE}.
+     *
+     * <p>Re-checks that the requester is still reachable. A request can sit pending for weeks, and a block
+     * applied in the meantime has to win — otherwise blocking somebody leaves them one stale approval away
+     * from following the account that blocked them.
+     */
+    @Transactional
+    public void approveFollowRequest(NexoraPrincipal actor, UUID followId) {
+        FollowEntity edge = follows.findPendingFor(followId, actor.userId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+
+        PrivacyDecision reachable = privacy.canViewProfile(actor, edge.getFollowerId());
+        if (reachable.isDenied()) {
+            reachable.enforce();
+        }
+
+        edge.approve();
+        log.info("Follow request {} approved: {} now follows {}", followId, edge.getFollowerId(),
+                actor.userId());
+    }
+
+    /**
+     * Rejects a follow request by deleting the pending edge.
+     *
+     * <p>Deleted rather than kept in a {@code REJECTED} state, unlike a declined friend request. There is no
+     * cooldown to support here — the account requires approval for everyone, so a re-request costs the
+     * owner one more tap rather than being a way to pester them — and {@code FollowEntity.State} has no
+     * rejected value to move to. The requester is not told; their client continues to show "Requested"
+     * until it refetches, which is the same thing it shows while a request is genuinely pending.
+     */
+    @Transactional
+    public void rejectFollowRequest(NexoraPrincipal actor, UUID followId) {
+        follows.findPendingFor(followId, actor.userId())
+                .ifPresentOrElse(edge -> {
+                    follows.delete(edge);
+                    log.info("Follow request {} rejected by {}", followId, actor.userId());
+                }, () -> {
+                    throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+                });
+    }
+
+    /**
+     * One follow request awaiting approval.
+     *
+     * @param followId    the id to approve or reject
+     * @param userId      who asked; hydrate through the profiles API
+     * @param requestedAt also the {@code before} cursor for the next page
+     */
+    public record PendingFollow(UUID followId, UUID userId, Instant requestedAt) {
+    }
+
+    /**
+     * The accounts this caller has blocked, newest first.
+     *
+     * <p>Returns ids and dates; the client hydrates names through the profiles API. That hydration is the
+     * reason this endpoint has to exist at all — a blocked account's profile is a 404 on the normal path, so
+     * the block list is the only place a blocker can recover the identity of somebody they blocked. It is
+     * scoped to {@code actor} with no override: a block list is a list of people someone is avoiding, which
+     * is among the most sensitive things this product stores.
+     */
+    @Transactional(readOnly = true)
+    public List<Blocked> blockedByCaller(NexoraPrincipal actor, int limit) {
+        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        return blocks.findByBlocker(actor.userId(), Limit.of(capped)).stream()
+                .map(b -> new Blocked(b.getBlockedId(), b.getCreatedAt()))
+                .toList();
+    }
+
+    /**
+     * One entry in the caller's block list.
+     *
+     * @param userId the blocked account; hydrate through the profiles API
+     * @param since  when the block was applied
+     */
+    public record Blocked(UUID userId, Instant since) {
     }
 
     // ------------------------------------------------------------------ mute / restrict

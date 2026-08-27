@@ -1,0 +1,131 @@
+package com.nexora.reactions.infrastructure;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * The 16-way sharded reaction counters.
+ *
+ * <h2>Why sharded at all</h2>
+ * A single counter row per post serialises every writer on that row. On a viral post taking thousands of
+ * reactions per second, every transaction queues behind the same row lock and throughput collapses to
+ * whatever one row can sustain while the rest of the database sits idle. Sixteen shards keyed by
+ * {@code actor_id % 16} spread that contention sixteen ways for the cost of a {@code SUM} on read.
+ *
+ * <h2>Why {@code actor_id % 16} and not random</h2>
+ * A random shard would spread writes equally well and would make one thing impossible: an actor's own
+ * increment and decrement must land on the same shard, or removing a reaction could drive one shard negative
+ * while another stays high. Keying on the actor makes each actor's arithmetic self-consistent, so the
+ * {@code count >= 0} check constraint holds per shard rather than only in aggregate.
+ *
+ * <h2>Why JDBC and not a JPA entity</h2>
+ * A shard row is a counter: never loaded, only upserted and summed. Mapping it to an entity would invite
+ * exactly the read-modify-write that the sharding exists to avoid, and the {@code ON CONFLICT} upsert has no
+ * JPA equivalent — a "find then insert or update" would reintroduce the race the upsert removes.
+ *
+ * <p>An earlier version tried to express this as {@code Repository<Object, Long>} to reuse Spring Data's
+ * {@code @Query} plumbing. Spring Data cannot build a repository for a non-entity domain type, so the
+ * application refused to start — which was the right answer to a wrong idea.
+ *
+ * <p>{@code JdbcTemplate} shares the {@code DataSource} with JPA and therefore joins the surrounding
+ * {@code @Transactional} boundary. There is no interleaving hazard because nothing else writes this table.
+ */
+@Repository
+public class ReactionCounterRepository {
+
+    /** How many shards. Changing this needs a migration to redistribute existing counts. */
+    public static final int SHARD_COUNT = 16;
+
+    private final JdbcTemplate jdbc;
+
+    public ReactionCounterRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /**
+     * The shard an actor's writes land on.
+     *
+     * <p>{@code Math.floorMod} rather than {@code %}: {@code UUID.hashCode()} is frequently negative and
+     * {@code -3 % 16} is {@code -3} in Java, which would violate the {@code shard >= 0} check constraint for
+     * roughly half of all actors.
+     */
+    public static short shardFor(UUID actorId) {
+        return (short) Math.floorMod(actorId.hashCode(), SHARD_COUNT);
+    }
+
+    /**
+     * Applies a delta to one shard.
+     *
+     * <p>An upsert, so the first reaction of a given type on a given target needs no separate insert and
+     * cannot race a concurrent one. {@code GREATEST(0, …)} keeps the check constraint satisfied even if a
+     * decrement arrives without its matching increment — which can happen after a manual data repair, and
+     * should degrade a count rather than take the write path down.
+     */
+    public void applyDelta(String targetType, UUID targetId, String reactionType, short shard, int delta) {
+        jdbc.update("""
+                INSERT INTO reactions_counter_shard (target_type, target_id, reaction_type, shard, count)
+                VALUES (?, ?, ?, ?, GREATEST(0, ?))
+                ON CONFLICT (target_type, target_id, reaction_type, shard) DO UPDATE
+                   SET count = GREATEST(0, reactions_counter_shard.count + ?)
+                """, targetType, targetId, reactionType, shard, delta, delta);
+    }
+
+    /**
+     * Totals per reaction type for one target, highest first.
+     *
+     * <p>Only types with a non-zero total. A type that has been fully un-reacted should disappear from the
+     * breakdown rather than appear as zero, because a client renders the keys it is given.
+     */
+    public Map<String, Long> breakdown(String targetType, UUID targetId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT reaction_type, SUM(count) AS total
+                  FROM reactions_counter_shard
+                 WHERE target_type = ? AND target_id = ?
+                 GROUP BY reaction_type
+                HAVING SUM(count) > 0
+                 ORDER BY total DESC, reaction_type
+                """, targetType, targetId);
+
+        Map<String, Long> totals = new LinkedHashMap<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            totals.put((String) row.get("reaction_type"),
+                    ((Number) row.get("total")).longValue());
+        }
+        return totals;
+    }
+
+    /** The single total across every reaction type. */
+    public long total(String targetType, UUID targetId) {
+        Long total = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(count), 0)
+                  FROM reactions_counter_shard
+                 WHERE target_type = ? AND target_id = ?
+                """, Long.class, targetType, targetId);
+        return total == null ? 0L : total;
+    }
+
+    /** Clears every shard for a target. Used when the target itself is hard-deleted. */
+    public void clearTarget(String targetType, UUID targetId) {
+        jdbc.update("DELETE FROM reactions_counter_shard WHERE target_type = ? AND target_id = ?",
+                targetType, targetId);
+    }
+
+    // Reconciliation is deliberately absent.
+    //
+    // A draft of it rebuilt the shards with a SQL expression,
+    // `abs(hashtext(actor_id::text)) % 16`. That is not the same function as `shardFor` above, so it would
+    // have redistributed every count onto different shards than the write path uses. The totals would still
+    // have summed correctly, which is exactly what makes it dangerous: nothing would look wrong until a later
+    // decrement from Java hit a shard that had never been incremented, silently clamped at zero by
+    // GREATEST(0, …), and the count drifted down.
+    //
+    // Reconciliation must therefore group by the *Java* shard function, which means reading the reaction rows
+    // and bucketing them in application code rather than in SQL. That belongs in the workers deployable
+    // alongside the other counter reconciliation, and it is tracked in TODO.md. An absent repair path is
+    // better than one that quietly corrupts what it repairs.
+}

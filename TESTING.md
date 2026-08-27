@@ -13,15 +13,18 @@ PostgreSQL and Redis in containers — no stubs, no mocks.
 | `platform` and `api` compile clean | `scripts/mvnq.sh -pl api -am compile` | passing, zero warnings |
 | All 12 Flyway migrations apply | boot the API; Flyway runs at startup | passing, 186 tables |
 | Hibernate validates every entity against the migrated schema | `spring.jpa.hibernate.ddl-auto=validate` at boot | passing |
-| Deny-by-default endpoint coverage | enforced at startup by `EndpointAuthorizationCoverage` | passing, 50 endpoints declared / 17 anonymous |
+| Deny-by-default endpoint coverage | enforced at startup by `EndpointAuthorizationCoverage` | passing, 72 endpoints declared / 19 anonymous |
 | Schema invariants | `scripts/verify-schema.sh` | passing |
 | Auth flow end to end | `scripts/smoke-auth.sh` | passing, 48 assertions |
 | Privacy and visibility end to end | `scripts/smoke-privacy.sh` | passing, 49 assertions |
 | Post audiences end to end | `scripts/smoke-posts.sh` | passing, 61 assertions |
-| **All of the above** | `scripts/verify-all.sh` | passing, **158 assertions** |
+| Reactions and comments end to end | `scripts/smoke-social.sh` | passing, 78 assertions |
+| Friend requests, follow approval, block list | `scripts/smoke-friends.sh` | passing, 128 assertions |
+| Route inventory in `API_SPEC.md` matches the source | `scripts/verify-routes.sh` | passing, 76 routes |
+| **All of the above** | `scripts/verify-all.sh` | passing, **364 assertions** |
 
-The JUnit suites in [The hard floor](#the-hard-floor) are **not yet written**. The two shell
-scripts exist because a running system that can be exercised end to end catches a different class
+The JUnit suites in [The hard floor](#the-hard-floor) are **not yet written**. The shell
+suites exist because a running system that can be exercised end to end catches a different class
 of defect than a unit test, and it catches it earlier — both of the bugs described below were found
 this way and would have passed any reasonable unit test.
 
@@ -122,6 +125,100 @@ third consecutive run started failing. A suite that randomised its input to be "
 would have passed forever and shipped the bug. Determinism caught it; isolation would have hidden it.
 `scripts/smoke-posts.sh` now asserts explicitly that two accounts can post identical text.
 
+### `scripts/smoke-social.sh`
+
+Reactions and comments, 78 assertions. Proves that `PUT` on a reaction is genuinely idempotent (reacting
+twice with the same type is `200`, not `409`), that changing type *moves* the count rather than adding to
+it, that the sharded counters and the post's own counter agree, and that the three comment gates — the
+post's visibility, its reply scope, and the author's standing controls — are enforced independently.
+
+The comment-moderation assertions are the ones worth having: a held comment is returned as **created**
+with `pendingReview: true`, is visible to its own author, is invisible to everyone else, and does **not**
+count toward the post's comment total until approved. Getting any one of those wrong produces shadow
+banning, an inflated count, or a comment its author thinks was published.
+
+**One design error caught before it shipped:** the sharded counter repository was first written as
+`Repository<Object, Long>` to reuse Spring Data's `@Query` plumbing for a table with no entity. Spring
+Data cannot build a repository for a non-entity domain type, so the application refused to start — the
+right answer to a wrong idea. It is now a plain `JdbcTemplate` component, which is what "this is a
+counter, never loaded" actually implies.
+
+A second error was caught by reading the code rather than running it: a `reconcile` method computed
+shards with `abs(hashtext(actor_id::text)) % 16` in SQL, which is **not** the same function as
+`UUID.hashCode()` in Java. Totals would have summed correctly, which is exactly what made it dangerous —
+nothing would look wrong until a later decrement hit a shard that had never been incremented and the
+count silently drifted down. The method was removed rather than shipped; reconciliation has to bucket in
+Java, and that is recorded in `TODO.md`.
+
+### `scripts/smoke-friends.sh`
+
+Friend requests, 128 assertions. This suite is not only about requests. Until the friend-request write
+path existed, `socialgraph_friendship` had no producer, so the `FRIENDS` audience and every
+`FRIENDS`-level privacy setting were **unreachable in practice** — evaluated correctly against a graph
+that could never contain a friendship. The suite therefore walks a `FRIENDS` post and a `CLOSE_FRIENDS`
+post from invisible, through a friendship, and back to invisible after an unfriend. That round trip is
+the actual claim being tested.
+
+The assertions that carry weight:
+
+- **A decline and a settings refusal return the same code.** `FRIEND_REQUEST_NOT_PERMITTED` covers both
+  "you were declined within 30 days" and "this account accepts no requests". The suite sends from an
+  account that was declined and from one that never was, and asserts the two codes are byte-identical.
+  If they differed, a requester could re-send to learn that a specific person looked at their request and
+  said no, which is the whole harm declining is meant to avoid.
+- **A cancel does not start a cooldown; a decline does.** The requester withdrawing is not a refusal by
+  anybody, so the suite asserts a cancelled request can be re-sent immediately, while a declined one
+  cannot.
+- **A reciprocal send completes the friendship** rather than creating a mirrored second request. Both
+  trays are asserted empty afterwards, and the response carries the *original* request's id.
+- **Accepting a request addressed to somebody else is `404`, not `403`** — a `403` would confirm the id
+  exists, which is enough to learn that two other people are talking to each other.
+- **Unfriending drops close-friend grants.** `addCloseFriend` refuses to add a non-friend, so a grant
+  outliving its friendship would reach a state the write path forbids. The suite asserts the
+  `CLOSE_FRIENDS` post stops resolving, not merely that the friendship is gone.
+
+**Two real defects found by running it**, both of the "control you can enter but not exit" kind:
+
+`RelationshipResponse.blocked` could never be `true`. The `canViewProfile` gate runs before the
+relationship is loaded and denies a blocked pair *in either direction*, so the endpoint returned `404`
+long before it could report a block. The field was permanently `false`, and a client written against it
+would have shown "not blocked" for every account the caller had blocked. The field is gone.
+
+Worse, and only visible once the first defect was understood: **there was no way to list your own
+blocks.** `USERS_BLOCK_READ_OWN` was granted to the `USER` role and `BlockRepository.findByBlocker`
+existed, but no endpoint used either. Combined with the `404`, blocking someone was a one-way door — the
+blocker could not open that profile, could not read the relationship, and had no list to consult, so
+unblocking required remembering a raw UUID. `GET /api/v1/graph/blocks` now exists and the suite asserts
+the full round trip: block, find the account in the list, unblock, list is empty, relationship reads
+again.
+
+A third defect of the same family was found by extending this suite to follow approval:
+**`FOLLOW_APPROVAL_REQUIRED` did not restrict who could follow an account, it stopped everyone.**
+Every new follow edge landed in `PENDING`, a pending edge correctly grants no visibility, and no
+endpoint could list or approve one — so switching the setting on made the account permanently
+unfollowable and the pending rows piled up where nobody could see them. The suite now asserts the
+whole path: a pending follower cannot read a `FOLLOWERS` post, the owner sees the request in a queue,
+approving makes the edge active and the post readable, and rejecting leaves the requester unable to
+see it.
+
+### `scripts/verify-routes.sh`
+
+Asserts that the route table in `docs/api/API_SPEC.md` matches the controllers. It exists because the
+spec's paths drifted from the implementation almost immediately — the document specified
+`/auth/signup`, `/auth/token/refresh` and an `/api/v1/social` prefix while the code served
+`/auth/register`, `/auth/refresh` and `/api/v1/graph`, so a client written from the spec would have
+404'd on most of the auth flow.
+
+Correcting 76 rows by hand only resets the clock, so the block is generated by
+`scripts/list-routes.sh` and this script fails when the committed copy is stale, printing a diff.
+Verified to actually detect drift by tampering with one path and observing the failure, rather than
+by trusting that it passes.
+
+The generator also fails when any handler carries neither `@RequiresPermission` nor
+`@PermitAnonymous`, which makes it a second, static check of the same invariant
+`EndpointAuthorizationCoverage` enforces at boot. The two are independent and agree: 76 routes from
+source, 76 declared at startup.
+
 ## Commands
 
 ```bash
@@ -131,7 +228,10 @@ scripts/verify-schema.sh                             # schema invariants against
 scripts/smoke-auth.sh                                # the auth flow end to end, 48 assertions
 scripts/smoke-privacy.sh                             # visibility evaluator end to end, 49 assertions
 scripts/smoke-posts.sh                               # post audiences end to end, 61 assertions
-scripts/verify-all.sh                                # all four suites, one summary
+scripts/smoke-social.sh                              # reactions and comments, 78 assertions
+scripts/smoke-friends.sh                             # friend requests, follow approval, block list, 128 assertions
+scripts/verify-routes.sh                             # API_SPEC.md route block matches the source
+scripts/verify-all.sh                                # all five suites, one summary
 scripts/mvnq.sh -pl api -am compile                  # quiet Maven: prints only warnings and the verdict
 
 # Backend
@@ -212,10 +312,11 @@ and that is the property we care about.
 
 ## Critical journeys
 
-> **Status: 4 of 25 implemented.** Journey 1 (register → verify → sign in → manage sessions) by
+> **Status: 6 of 25 implemented.** Journey 1 (register → verify → sign in → manage sessions) by
 > `scripts/smoke-auth.sh`; the block-semantics and privacy-settings journeys by
-> `scripts/smoke-privacy.sh`; the compose-and-audience journey by `scripts/smoke-posts.sh`. The
-> remaining 21 depend on modules that do not exist yet.
+> `scripts/smoke-privacy.sh`; the compose-and-audience journey by `scripts/smoke-posts.sh`; the
+> react-and-comment and comment-moderation journeys by `scripts/smoke-social.sh`. The remaining 19
+> depend on modules that do not exist yet.
 
 25 end-to-end journeys ([§10](docs/testing/TEST_STRATEGY.md)) cover register through moderation appeal,
 block semantics, offline posting, and the version floor. Journeys 1–20 run on **every pull request**;

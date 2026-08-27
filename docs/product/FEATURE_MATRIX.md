@@ -98,10 +98,13 @@ Status values: `API done` means the endpoint exists, is reachable, and is covere
 | Feature | W | M | A | CS | Module | Pri | Phase | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Follow / unfollow | ● | ● | ● | ● | `socialgraph` | P0 | 2 | `API done` — incl. approval-required and churn refusal |
-| Follow approval mode | ● | ● | ○ | ○ | `socialgraph` | P1 | 2 | `API done` — a PENDING edge grants no visibility |
-| Friend request lifecycle | ● | ● | ● | ○ | `socialgraph` | P0 | 2 | `Planned` |
-| Close friends | ● | ● | ○ | ○ | `socialgraph` | P1 | 2 | `API done` — requires an existing friendship, so unreachable until friend requests land |
+| Follow approval mode | ● | ● | ○ | ○ | `socialgraph` | P1 | 2 | `API done` — a PENDING edge grants no visibility, and the request queue, approve and reject exist so the setting restricts followers rather than blocking all of them |
+| Friend request lifecycle | ● | ● | ● | ○ | `socialgraph` | P0 | 2 | `API done` — send, accept, decline, cancel, unfriend; a reciprocal send completes the friendship; a decline starts a 30-day cooldown reported with the same code as a settings refusal |
+| Friends list (own and others') | ● | ● | ○ | ○ | `socialgraph` | P1 | 2 | `API done` — gated by `FRIENDS_LIST_VISIBILITY`; hidden is 403, never an empty array |
+| Followers / following lists | ● | ● | ○ | ○ | `socialgraph` | P1 | 2 | `Planned` — the settings that gate them are enforced on the counts; the list endpoints do not exist |
+| Close friends | ● | ● | ○ | ○ | `socialgraph` | P1 | 2 | `API done` — requires an existing friendship; an unfriend drops the grant, so a CLOSE_FRIENDS post cannot outlive the friendship it depended on |
 | **Block (bidirectional, edge cascade)** | ● | ● | ● | ○ | `socialgraph` | P0 | 2 | `API done` — destroys follow, friendship and close-friend edges; verified |
+| Block list (see and undo your own blocks) | ● | ● | ○ | ○ | `socialgraph` | P0 | 2 | `API done` — required, not a convenience: a blocked profile 404s for the blocker too, so this is the only surface that can name someone you blocked |
 | Block fan-out across content surfaces | ● | ● | ● | ○ | `socialgraph` | P0 | 2 | `Planned` — needs posts, comments, messaging, search |
 | Mute (user) | ● | ● | ○ | ○ | `socialgraph` | P1 | 2 | `API done` — incl. timed expiry honoured in the query, no cleanup job needed |
 | Mute (keyword) | ● | ● | ○ | ○ | `socialgraph` | P1 | 2 | `Partial` — stored and queryable; no content filter consumes it yet |
@@ -141,13 +144,14 @@ Status values: `API done` means the endpoint exists, is reachable, and is covere
 
 | Feature | W | M | A | CS | Module | Pri | Phase | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Reactions (6 configurable types) | ● | ● | ● | ○ | `reactions` | P0 | 2 | `Planned` |
-| Sharded reaction counters | ○ | ○ | ○ | ○ | `reactions` | P0 | 2 | `Planned` |
-| Comments + replies (depth 3) | ● | ● | ● | ● | `comments` | P0 | 2 | `Planned` |
-| Comment sorting (4 modes) | ● | ● | ○ | ○ | `comments` | P1 | 2 | `Planned` |
-| Comment controls + approval queue | ● | ● | ○ | ● | `comments` | P1 | 2 | `Planned` |
-| Hide / pin / delete others' comments on own post | ● | ● | ○ | ● | `comments` | P1 | 2 | `Planned` |
-| Comment reactions | ● | ● | ○ | ○ | `reactions` | P1 | 2 | `Planned` |
+| Reactions (6 configurable types) | ● | ● | ● | ○ | `reactions` | P0 | 2 | `API done` — idempotent PUT; types are rows, not an enum, so adding one is not a deploy |
+| Sharded reaction counters | ○ | ○ | ○ | ○ | `reactions` | P0 | 2 | `API done` — 16 shards keyed by `actor_id % 16`; reconciliation job not built |
+| Comments + replies (depth 3) | ● | ● | ● | ● | `comments` | P0 | 2 | `API done` — denormalised thread root, so a thread is one indexed scan |
+| Comment sorting (4 modes) | ● | ● | ○ | ○ | `comments` | P1 | 2 | `Partial` — oldest-first only (a thread read newest-first is incoherent); the indexes for the other three exist |
+| Comment controls + approval queue | ● | ● | ○ | ● | `comments` | P1 | 2 | `API done` — who-can-comment, hold-for-review, keyword list; a held comment is created and labelled, never dropped |
+| Hide / delete others' comments on own post | ● | ● | ○ | ● | `comments` | P1 | 2 | `API done` — hiding is silent to the commenter by design |
+| Pin a comment on own post | ● | ● | ○ | ● | `comments` | P1 | 2 | `Planned` — column exists and orders the thread; no endpoint sets it |
+| Comment reactions | ● | ● | ○ | ○ | `reactions` | P1 | 2 | `API done` — gated on both the comment and its post being visible |
 | Optimistic UI + rollback | ● | ● | ○ | ○ | — | P0 | 2 | `Planned` |
 | Share dialog + copy link | ● | ● | ○ | ○ | `posts` | P1 | 2 | `Planned` |
 | Not interested / hide (negative feedback) | ● | ● | ○ | ○ | `feed` | P0 | 2 | `Planned` |

@@ -75,6 +75,7 @@ public enum ErrorCode {
     REPORT_NOT_FOUND(HttpStatus.NOT_FOUND, "This report isn't available."),
     APPEAL_NOT_FOUND(HttpStatus.NOT_FOUND, "This appeal isn't available."),
     NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "This notification is no longer available."),
+    FRIEND_REQUEST_NOT_FOUND(HttpStatus.NOT_FOUND, "This friend request is no longer available."),
 
     // ---------------------------------------------------------------- 409 conflict
     CONFLICT(HttpStatus.CONFLICT, "That conflicts with something that already exists."),
@@ -82,6 +83,7 @@ public enum ErrorCode {
     HANDLE_RESERVED(HttpStatus.CONFLICT, "That username isn't available."),
     SLUG_TAKEN(HttpStatus.CONFLICT, "That address is already in use."),
     ALREADY_FOLLOWING(HttpStatus.CONFLICT, "You already follow this account."),
+    ALREADY_FRIENDS(HttpStatus.CONFLICT, "You're already friends with this account."),
     ALREADY_MEMBER(HttpStatus.CONFLICT, "You're already a member."),
     REQUEST_ALREADY_PENDING(HttpStatus.CONFLICT, "You've already sent a request."),
     ALREADY_REPORTED(HttpStatus.CONFLICT, "You've already reported this."),

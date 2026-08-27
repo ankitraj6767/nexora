@@ -1,0 +1,129 @@
+package com.nexora.comments.infrastructure;
+
+import com.nexora.comments.domain.CommentEntity;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface CommentRepository extends JpaRepository<CommentEntity, UUID> {
+
+    @Query("SELECT c FROM CommentEntity c WHERE c.id = :id AND c.deletedAt IS NULL")
+    Optional<CommentEntity> findLive(@Param("id") UUID id);
+
+    /**
+     * Top-level comments on a post, oldest first.
+     *
+     * <p>Oldest first, unlike almost every other list in the product. A comment thread read newest-first is
+     * incoherent — replies appear before what they reply to — and conversation is the thing this surface is
+     * for.
+     *
+     * <p>Includes {@code HELD} and {@code HIDDEN} rows, filtered per viewer in the service. Filtering here
+     * would need the viewer id in every query and would still be wrong: a held comment is visible to its own
+     * author, so the row has to be fetched to know whether to show it.
+     */
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId
+               AND c.depth = 0
+               AND c.deletedAt IS NULL
+             ORDER BY c.pinnedAt DESC NULLS LAST, c.createdAt ASC
+            """)
+    List<CommentEntity> findTopLevelFirstPage(@Param("postId") UUID postId, Limit limit);
+
+    /**
+     * The next page of top-level comments.
+     *
+     * <p>Separate from the first page rather than {@code (:after IS NULL OR ...)}, which PostgreSQL rejects
+     * with "could not determine data type of parameter" and which cost a 500 on every first page elsewhere in
+     * this codebase before it was caught.
+     */
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId
+               AND c.depth = 0
+               AND c.deletedAt IS NULL
+               AND c.createdAt > :after
+             ORDER BY c.createdAt ASC
+            """)
+    List<CommentEntity> findTopLevelAfter(@Param("postId") UUID postId,
+                                          @Param("after") Instant after,
+                                          Limit limit);
+
+    default List<CommentEntity> findTopLevel(UUID postId, Instant after, Limit limit) {
+        return after == null
+                ? findTopLevelFirstPage(postId, limit)
+                : findTopLevelAfter(postId, after, limit);
+    }
+
+    /**
+     * Every reply in one thread, in one indexed scan.
+     *
+     * <p>This is what the denormalised {@code rootCommentId} buys: a thread of any depth is a single range
+     * scan rather than a recursive query issued once per level.
+     */
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.rootCommentId = :rootCommentId
+               AND c.deletedAt IS NULL
+             ORDER BY c.createdAt ASC
+            """)
+    List<CommentEntity> findThread(@Param("rootCommentId") UUID rootCommentId, Limit limit);
+
+    /** Replies to several roots at once, so a page of threads costs one query. */
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.rootCommentId IN :rootIds
+               AND c.deletedAt IS NULL
+             ORDER BY c.createdAt ASC
+            """)
+    List<CommentEntity> findRepliesForRoots(@Param("rootIds") java.util.Collection<UUID> rootIds);
+
+    /** The post author's approval queue. */
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId
+               AND c.state = 'HELD'
+               AND c.deletedAt IS NULL
+             ORDER BY c.createdAt ASC
+            """)
+    List<CommentEntity> findHeld(@Param("postId") UUID postId, Limit limit);
+
+    @Query("""
+            SELECT COUNT(c) FROM CommentEntity c
+             WHERE c.postId = :postId AND c.state = 'PUBLISHED' AND c.deletedAt IS NULL
+            """)
+    long countPublished(@Param("postId") UUID postId);
+
+    /**
+     * How many comments this actor has written on this post recently.
+     *
+     * <p>A per-thread brake distinct from the global comment limiter: forty comments spread over the platform
+     * is a busy day, and forty on one person's post is a pile-on.
+     */
+    @Query("""
+            SELECT COUNT(c) FROM CommentEntity c
+             WHERE c.postId = :postId
+               AND c.authorId = :authorId
+               AND c.createdAt > :since
+            """)
+    long countByActorOnPostSince(@Param("postId") UUID postId,
+                                 @Param("authorId") UUID authorId,
+                                 @Param("since") Instant since);
+
+    /** Targeted counter adjustment, so two concurrent reactions cannot both write the same value. */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query(value = """
+            UPDATE comments_comment
+               SET reaction_count = GREATEST(0, reaction_count + :delta)
+             WHERE id = :commentId
+            """, nativeQuery = true)
+    int adjustReactionCount(@Param("commentId") UUID commentId, @Param("delta") int delta);
+}

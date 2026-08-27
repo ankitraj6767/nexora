@@ -20,6 +20,8 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -70,6 +72,46 @@ public class GraphController {
         writes.unfollow(CurrentPrincipal.require(), targetId);
     }
 
+    // ------------------------------------------------------------------ follow approval
+
+    /**
+     * Follow requests awaiting the caller's approval.
+     *
+     * <p>These three routes are what make {@code privacy.graph.follow_approval_required} a real setting.
+     * Without them, turning it on did not restrict who could follow the account — it stopped anybody from
+     * following it at all, since every new edge landed in {@code PENDING}, a pending edge grants nothing,
+     * and there was no way to see or approve one.
+     */
+    @GetMapping("/follow-requests")
+    @RequiresPermission(Permission.USERS_FOLLOW_WRITE_OWN)
+    public List<PendingFollowView> followRequests(
+            @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return writes.pendingFollowRequests(CurrentPrincipal.require(), before, limit).stream()
+                .map(p -> new PendingFollowView(p.followId(), p.userId(), p.requestedAt()))
+                .toList();
+    }
+
+    @GetMapping("/follow-requests/count")
+    @RequiresPermission(Permission.USERS_FOLLOW_WRITE_OWN)
+    public CountResponse followRequestCount() {
+        return new CountResponse(writes.pendingFollowRequestCount(CurrentPrincipal.require()));
+    }
+
+    @PostMapping("/follow-requests/{followId}/approve")
+    @RequiresPermission(Permission.USERS_FOLLOW_WRITE_OWN)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void approveFollowRequest(@PathVariable UUID followId) {
+        writes.approveFollowRequest(CurrentPrincipal.require(), followId);
+    }
+
+    @DeleteMapping("/follow-requests/{followId}")
+    @RequiresPermission(Permission.USERS_FOLLOW_WRITE_OWN)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void rejectFollowRequest(@PathVariable UUID followId) {
+        writes.rejectFollowRequest(CurrentPrincipal.require(), followId);
+    }
+
     // ------------------------------------------------------------------ block
 
     @PostMapping("/blocks/{targetId}")
@@ -84,6 +126,26 @@ public class GraphController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void unblock(@PathVariable UUID targetId) {
         writes.unblock(CurrentPrincipal.require(), targetId);
+    }
+
+    /**
+     * The caller's own block list.
+     *
+     * <p>Not a convenience. A blocked account's profile returns 404 to the blocker as well — the block gate
+     * runs before everything and does not care which side is asking — so without this endpoint there is no
+     * surface anywhere that can name the people a user has blocked, and no way to offer an unblock short of
+     * remembering a raw id. Blocking would be a door that only opens one way.
+     *
+     * <p>Own-account only, with no moderator override on this route. A list of the people someone is
+     * avoiding is among the most sensitive things this product stores.
+     */
+    @GetMapping("/blocks")
+    @RequiresPermission(Permission.USERS_BLOCK_READ_OWN)
+    public List<BlockedView> blocks(
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return writes.blockedByCaller(CurrentPrincipal.require(), limit).stream()
+                .map(b -> new BlockedView(b.userId(), b.since()))
+                .toList();
     }
 
     // ------------------------------------------------------------------ mute / restrict
@@ -166,10 +228,17 @@ public class GraphController {
                 relationship.targetFollowsViewer(),
                 relationship.friends(),
                 relationship.targetListsViewerAsCloseFriend(),
-                relationship.viewerMutedTarget(),
-                // targetRestrictsViewer is deliberately NOT returned. Restriction is invisible by design,
-                // and an API that reports it converts a de-escalation tool into a notification.
-                relationship.blocked());
+                relationship.viewerMutedTarget());
+        // Two fields are deliberately absent.
+        //
+        // targetRestrictsViewer, because restriction is invisible by design and an API that reports it
+        // converts a de-escalation tool into a notification.
+        //
+        // blocked, because it could never be true. The canViewProfile gate above rejects a blocked pair in
+        // either direction, so this method returns 404 long before it could report a block. The field used
+        // to be here and was always false; a client written against it would have shown "not blocked" for
+        // every account the caller had blocked. GET /api/v1/graph/blocks is the honest surface for that
+        // question.
     }
 
     /** Follower and following counts, gated by the target's list-visibility settings. */
@@ -207,16 +276,43 @@ public class GraphController {
     public record FollowResponse(boolean following, boolean pending) {
     }
 
+    /**
+     * The viewer's relationship to an account.
+     *
+     * <p>There is no {@code blocked} field. Reaching this response at all means the pair is not blocked; a
+     * blocked pair gets 404 from the gate. See {@link #relationship}.
+     */
     public record RelationshipResponse(
             boolean following,
             boolean followedBy,
             boolean friends,
             boolean closeFriend,
-            boolean muted,
-            boolean blocked
+            boolean muted
     ) {
     }
 
     public record CountsResponse(Long followers, Long following, Long friends) {
+    }
+
+    /**
+     * One entry in the caller's block list.
+     *
+     * @param userId the blocked account; hydrate through the profiles API
+     * @param since  when the block was applied
+     */
+    public record BlockedView(UUID userId, Instant since) {
+    }
+
+    /**
+     * One follow request awaiting approval.
+     *
+     * @param followId    the id to approve or reject
+     * @param userId      who asked; hydrate through the profiles API
+     * @param requestedAt also the {@code before} cursor for the next page
+     */
+    public record PendingFollowView(UUID followId, UUID userId, Instant requestedAt) {
+    }
+
+    public record CountResponse(long count) {
     }
 }

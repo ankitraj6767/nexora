@@ -1,0 +1,266 @@
+package com.nexora.reactions.domain;
+
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.ratelimit.RateLimitPolicy;
+import com.nexora.platform.ratelimit.RateLimiter;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.reactions.api.ReactableTarget;
+import com.nexora.reactions.api.ReactionTarget;
+import com.nexora.reactions.infrastructure.ReactionCounterRepository;
+import com.nexora.reactions.infrastructure.ReactionRepository;
+import com.nexora.reactions.infrastructure.ReactionTypeRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Reactions.
+ *
+ * <h2>Idempotent replace, not append</h2>
+ * {@link #react} is the implementation of an HTTP {@code PUT}: reacting when you already have a reaction
+ * changes the type, and reacting with the type you already have is a no-op that still returns success. A
+ * double-tap on a bad connection therefore converges rather than producing two rows or a conflict the user
+ * has no way to resolve.
+ *
+ * <h2>Two counters, deliberately</h2>
+ * The sharded table is authoritative and contention-free; the content row's own {@code reaction_count} is
+ * the cheap read that a feed page uses. Both are updated in the same transaction. They can drift — a crashed
+ * transaction, a manual repair — and the reconciliation job that fixes that is not built yet, which is
+ * recorded rather than papered over.
+ */
+@Service
+public class ReactionService {
+
+    private static final Logger log = LoggerFactory.getLogger(ReactionService.class);
+
+    private static final int ACTORS_PAGE = 50;
+
+    private final ReactionRepository reactions;
+    private final ReactionCounterRepository counters;
+    private final ReactionTypeRepository types;
+    private final RateLimiter rateLimiter;
+    private final Clock clock;
+
+    /** One resolver per implemented target type, wired by Spring from every {@link ReactableTarget}. */
+    private final Map<ReactionTarget, ReactableTarget> resolvers;
+
+    public ReactionService(ReactionRepository reactions,
+                           ReactionCounterRepository counters,
+                           ReactionTypeRepository types,
+                           RateLimiter rateLimiter,
+                           Clock clock,
+                           List<ReactableTarget> targetResolvers) {
+        this.reactions = reactions;
+        this.counters = counters;
+        this.types = types;
+        this.rateLimiter = rateLimiter;
+        this.clock = clock;
+
+        Map<ReactionTarget, ReactableTarget> byType = new EnumMap<>(ReactionTarget.class);
+        for (ReactableTarget resolver : targetResolvers) {
+            ReactableTarget previous = byType.put(resolver.targetType(), resolver);
+            if (previous != null) {
+                // Two resolvers for one target type would make visibility non-deterministic — whichever
+                // Spring listed first would decide. Fail at startup rather than serve a coin flip.
+                throw new IllegalStateException(
+                        "Two ReactableTarget beans claim " + resolver.targetType() + ": "
+                                + previous.getClass().getName() + " and "
+                                + resolver.getClass().getName());
+            }
+        }
+        this.resolvers = Map.copyOf(byType);
+        log.info("ReactionService ready for target type(s): {}", this.resolvers.keySet());
+    }
+
+    /**
+     * Sets or replaces the actor's reaction.
+     *
+     * @return the resulting state, including the fresh totals
+     * @throws NexoraException {@code NOT_IMPLEMENTED} for a target type with no module,
+     *         {@code VALIDATION_FAILED} for an unknown reaction type, or the target's own not-found code
+     */
+    @Transactional
+    public ReactionState react(NexoraPrincipal actor, ReactionTarget targetType, UUID targetId,
+                              String reactionType) {
+        ReactableTarget resolver = resolverFor(targetType);
+
+        // Fails open. Reacting is a product action, not a security boundary, and refusing every reaction
+        // because Redis is unwell would be a worse outage than the abuse it prevents (adr/0003).
+        rateLimiter.consumeOrThrow(RateLimitPolicy.REACTION_WRITE, RateLimiter.userKey(actor.userId()));
+
+        if (!types.isActive(reactionType)) {
+            // Covers both "no such type" and "retired type". A client sending a retired key is out of
+            // date, and the meta endpoint is how it finds out.
+            throw NexoraException.validation("reactionType", "UNKNOWN_REACTION",
+                    "That reaction isn't available.");
+        }
+
+        ReactableTarget.Resolved target = resolver.resolveForActor(actor, targetId)
+                .orElseThrow(() -> NexoraException.notFound(targetType.notFoundCode()));
+
+        Optional<ReactionEntity> existing =
+                reactions.findOwn(targetType.name(), targetId, actor.userId());
+
+        short shard = ReactionCounterRepository.shardFor(actor.userId());
+
+        if (existing.isPresent()) {
+            ReactionEntity current = existing.get();
+            if (current.getReactionType().equals(reactionType)) {
+                // Already in the requested state. Returning success rather than a conflict is what makes
+                // the endpoint safely retryable.
+                return stateOf(actor, targetType, targetId, reactionType);
+            }
+
+            // Move the count from the old type to the new one, on the same shard. Same shard because it is
+            // this actor's arithmetic, and splitting it across shards is how a shard goes negative.
+            counters.applyDelta(targetType.name(), targetId, current.getReactionType(), shard, -1);
+            counters.applyDelta(targetType.name(), targetId, reactionType, shard, +1);
+
+            current.changeType(reactionType);
+            reactions.save(current);
+
+            log.debug("Actor {} changed reaction on {}/{} to {}",
+                    actor.userId(), targetType, targetId, reactionType);
+            // The target's total is unchanged by a type switch, so its own counter is not touched.
+            return stateOf(actor, targetType, targetId, reactionType);
+        }
+
+        reactions.save(new ReactionEntity(Uuid7.generate(), targetType, targetId, actor.userId(),
+                reactionType, clock.instant()));
+        counters.applyDelta(targetType.name(), targetId, reactionType, shard, +1);
+        resolver.adjustCounter(targetId, +1);
+
+        log.debug("Actor {} reacted {} to {}/{}", actor.userId(), reactionType, targetType, targetId);
+        return stateOf(actor, targetType, targetId, reactionType);
+    }
+
+    /**
+     * Removes the actor's reaction.
+     *
+     * <p>Absent reaction is a no-op returning the current state, not a {@code 404}. The caller asked for a
+     * state and that state already holds; failing would make a double-tap look like an error.
+     */
+    @Transactional
+    public ReactionState unreact(NexoraPrincipal actor, ReactionTarget targetType, UUID targetId) {
+        ReactableTarget resolver = resolverFor(targetType);
+
+        // Visibility is still checked. An actor who has lost access to a target should not be able to
+        // discover that their old reaction is still there.
+        resolver.resolveForActor(actor, targetId)
+                .orElseThrow(() -> NexoraException.notFound(targetType.notFoundCode()));
+
+        Optional<ReactionEntity> existing =
+                reactions.findOwn(targetType.name(), targetId, actor.userId());
+        if (existing.isEmpty()) {
+            return stateOf(actor, targetType, targetId, null);
+        }
+
+        ReactionEntity current = existing.get();
+        counters.applyDelta(targetType.name(), targetId, current.getReactionType(),
+                ReactionCounterRepository.shardFor(actor.userId()), -1);
+        reactions.deleteOwn(targetType.name(), targetId, actor.userId());
+        resolver.adjustCounter(targetId, -1);
+
+        log.debug("Actor {} removed their reaction from {}/{}", actor.userId(), targetType, targetId);
+        return stateOf(actor, targetType, targetId, null);
+    }
+
+    /** Totals per type plus the caller's own reaction. */
+    @Transactional(readOnly = true)
+    public ReactionState state(NexoraPrincipal viewer, ReactionTarget targetType, UUID targetId) {
+        ReactableTarget resolver = resolverFor(targetType);
+        resolver.resolveForActor(viewer, targetId)
+                .orElseThrow(() -> NexoraException.notFound(targetType.notFoundCode()));
+
+        String own = viewer == null || viewer.isAnonymous()
+                ? null
+                : reactions.findOwn(targetType.name(), targetId, viewer.userId())
+                        .map(ReactionEntity::getReactionType)
+                        .orElse(null);
+
+        return stateOf(viewer, targetType, targetId, own);
+    }
+
+    /**
+     * Who reacted.
+     *
+     * <p>Returns actor ids. The caller hydrates them through the privacy gate, so this cannot become a way
+     * to enumerate accounts that would otherwise be invisible to the viewer — a reaction list on a popular
+     * post is otherwise a very convenient directory.
+     */
+    @Transactional(readOnly = true)
+    public List<UUID> actors(NexoraPrincipal viewer, ReactionTarget targetType, UUID targetId,
+                             String reactionType) {
+        resolverFor(targetType).resolveForActor(viewer, targetId)
+                .orElseThrow(() -> NexoraException.notFound(targetType.notFoundCode()));
+
+        return reactionType == null
+                ? reactions.findActorIds(targetType.name(), targetId, Limit.of(ACTORS_PAGE))
+                : reactions.findActorIdsByType(targetType.name(), targetId, reactionType,
+                        Limit.of(ACTORS_PAGE));
+    }
+
+    /**
+     * The viewer's own reactions across a page of targets.
+     *
+     * <p>One query for the whole page. This is what lets a feed render "you reacted" without a query per
+     * post, and it is called by the content modules rather than by a client.
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, String> ownReactionsAmong(UUID actorId, ReactionTarget targetType,
+                                               Set<UUID> targetIds) {
+        if (actorId == null || targetIds == null || targetIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, String> own = new HashMap<>();
+        for (Object[] row : reactions.findOwnAmong(targetType.name(), targetIds, actorId)) {
+            own.put((UUID) row[0], (String) row[1]);
+        }
+        return Map.copyOf(own);
+    }
+
+    /** The active reaction catalogue, for {@code GET /api/v1/meta/reaction-types}. */
+    @Transactional(readOnly = true)
+    public List<ReactionTypeEntity> activeTypes() {
+        return types.findActiveOrdered();
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    private ReactableTarget resolverFor(ReactionTarget targetType) {
+        ReactableTarget resolver = resolvers.get(targetType);
+        if (resolver == null) {
+            // Valid in the schema, no owning module. 501 rather than a pretend success.
+            throw NexoraException.notImplemented("reactions:" + targetType.name().toLowerCase());
+        }
+        return resolver;
+    }
+
+    private ReactionState stateOf(NexoraPrincipal viewer, ReactionTarget targetType, UUID targetId,
+                                  String ownReaction) {
+        Map<String, Long> breakdown = counters.breakdown(targetType.name(), targetId);
+        long total = breakdown.values().stream().mapToLong(Long::longValue).sum();
+        return new ReactionState(total, breakdown, ownReaction);
+    }
+
+    /**
+     * @param total      across every type, summed from the shards
+     * @param breakdown  per type, non-zero only
+     * @param ownReaction the caller's own reaction key, or null
+     */
+    public record ReactionState(long total, Map<String, Long> breakdown, String ownReaction) {
+    }
+}

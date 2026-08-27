@@ -60,6 +60,52 @@ public interface FollowRepository extends JpaRepository<FollowEntity, UUID> {
             """)
     List<FollowEntity> findFollowing(@Param("followerId") UUID followerId, Limit limit);
 
+    /**
+     * Follow requests awaiting this account's approval, newest first.
+     *
+     * <p>Split from {@link #findPendingFollowersAfter} rather than written with
+     * {@code (:after IS NULL OR ...)}, which PostgreSQL rejects for a parameter it can only see inside an
+     * {@code IS NULL} test.
+     */
+    @Query("""
+            SELECT f FROM FollowEntity f
+             WHERE f.followeeId = :followeeId AND f.state = 'PENDING'
+             ORDER BY f.createdAt DESC
+            """)
+    List<FollowEntity> findPendingFollowersFirstPage(@Param("followeeId") UUID followeeId, Limit limit);
+
+    @Query("""
+            SELECT f FROM FollowEntity f
+             WHERE f.followeeId = :followeeId AND f.state = 'PENDING'
+               AND f.createdAt < :after
+             ORDER BY f.createdAt DESC
+            """)
+    List<FollowEntity> findPendingFollowersAfter(@Param("followeeId") UUID followeeId,
+                                                 @Param("after") Instant after,
+                                                 Limit limit);
+
+    default List<FollowEntity> findPendingFollowers(UUID followeeId, Instant after, Limit limit) {
+        return after == null
+                ? findPendingFollowersFirstPage(followeeId, limit)
+                : findPendingFollowersAfter(followeeId, after, limit);
+    }
+
+    /**
+     * One pending edge, addressed to this account.
+     *
+     * <p>Scoped by {@code followeeId} in the query rather than checked after loading, so a caller cannot
+     * approve an edge pointing at somebody else even if it knows the id.
+     */
+    @Query("""
+            SELECT f FROM FollowEntity f
+             WHERE f.id = :id AND f.followeeId = :followeeId AND f.state = 'PENDING'
+            """)
+    Optional<FollowEntity> findPendingFor(@Param("id") UUID id,
+                                          @Param("followeeId") UUID followeeId);
+
+    @Query("SELECT COUNT(f) FROM FollowEntity f WHERE f.followeeId = :userId AND f.state = 'PENDING'")
+    long countPendingFollowers(@Param("userId") UUID userId);
+
     @Query("SELECT COUNT(f) FROM FollowEntity f WHERE f.followeeId = :userId AND f.state = 'ACTIVE'")
     long countFollowers(@Param("userId") UUID userId);
 
