@@ -1,0 +1,305 @@
+package com.nexora.privacy.domain;
+
+import com.nexora.identity.api.AccountDirectory;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.Audience;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyLevel;
+import com.nexora.privacy.api.PrivacySetting;
+import com.nexora.privacy.api.PrivacySettings;
+import com.nexora.socialgraph.api.Relationship;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import java.util.UUID;
+
+/**
+ * The ordered visibility algorithm, as a pure function.
+ *
+ * <p>Deliberately has no repositories and no Spring dependencies beyond being a bean. Everything it needs
+ * — the relationship, the author's account state, the author's settings — is passed in, already loaded.
+ * Two consequences, both of which matter more than the mild inconvenience:
+ *
+ * <ol>
+ *   <li><b>It is exhaustively testable.</b> 6 audiences × 10 relationship shapes × 6 account states is 360
+ *       cases, and with no I/O they run in milliseconds. A version that loaded its own data could not be
+ *       enumerated like that, so it would be tested on the handful of cases someone thought of.</li>
+ *   <li><b>The batch loader can hoist all the I/O.</b> A feed page loads relationships and settings once
+ *       and then calls this 20 times, which is the only way applying the gate everywhere is affordable.</li>
+ * </ol>
+ *
+ * <h2>Fail closed</h2>
+ * Every path returns a decision; there is no path that returns null and no path that throws. Where a value
+ * is missing or nonsensical the answer is deny. The one thing this class must never do is let an
+ * unexpected state become an allow.
+ */
+@Component
+public class VisibilityEvaluator {
+
+    private static final Logger log = LoggerFactory.getLogger(VisibilityEvaluator.class);
+
+    /**
+     * Evaluates content visibility.
+     *
+     * @param viewer        the caller, possibly anonymous
+     * @param author        the author's account facts, or null if the account could not be loaded
+     * @param relationship  viewer-to-author relationship, already resolved
+     * @param settings      the author's resolved settings
+     * @param audience      the per-item audience the author chose
+     * @param customMember  for {@link Audience#CUSTOM}, whether the viewer is on the item's list
+     * @param deleted       whether the item itself is removed
+     * @param notFoundCode  the resource's own not-found code, used for existence-hiding denials
+     */
+    public PrivacyDecision evaluateContent(NexoraPrincipal viewer,
+                                           AccountDirectory.Account author,
+                                           Relationship relationship,
+                                           PrivacySettings settings,
+                                           Audience audience,
+                                           boolean customMember,
+                                           boolean deleted,
+                                           ErrorCode notFoundCode) {
+        try {
+            // ---- 1. deleted ------------------------------------------------------------------
+            if (deleted) {
+                return PrivacyDecision.denyNotFound(notFoundCode,
+                        PrivacyDecision.Rule.DELETED, "ITEM_DELETED");
+            }
+
+            // The author is always allowed to see their own content, whatever the audience says and
+            // whatever state their account is in. Without this, a suspended user could not read their own
+            // post in order to appeal a decision about it.
+            boolean isAuthor = relationship != null && relationship.self();
+
+            // ---- 2. block --------------------------------------------------------------------
+            // Before every relational rule. A blocked viewer must not reach the content by any path,
+            // including one where a later rule would have allowed it.
+            if (!isAuthor && relationship != null && relationship.blocked()) {
+                return PrivacyDecision.denyNotFound(notFoundCode,
+                        PrivacyDecision.Rule.BLOCK, "BLOCKED_EITHER_DIRECTION");
+            }
+
+            // ---- 3. account state ------------------------------------------------------------
+            if (author == null) {
+                // Could not resolve the author. Fail closed: an unresolvable author is not a public one.
+                return PrivacyDecision.denyNotFound(notFoundCode,
+                        PrivacyDecision.Rule.ACCOUNT_STATE, "AUTHOR_UNRESOLVED");
+            }
+            if (!isAuthor && !author.state().isDiscoverable()) {
+                return PrivacyDecision.denyNotFound(notFoundCode,
+                        PrivacyDecision.Rule.ACCOUNT_STATE,
+                        "AUTHOR_STATE_" + author.state().name());
+            }
+
+            if (isAuthor) {
+                return PrivacyDecision.allow();
+            }
+
+            // ---- 4. audience -----------------------------------------------------------------
+            if (audience == null) {
+                return PrivacyDecision.denyNotFound(notFoundCode,
+                        PrivacyDecision.Rule.AUDIENCE, "AUDIENCE_MISSING");
+            }
+            if (!audienceSatisfied(audience, relationship, customMember)) {
+                return PrivacyDecision.denyNotFound(notFoundCode,
+                        PrivacyDecision.Rule.AUDIENCE, "AUDIENCE_" + audience.name());
+            }
+
+            // ---- 5. setting ------------------------------------------------------------------
+            // The narrower of audience and standing setting wins. This is what makes "I made my account
+            // private" retroactively narrow old posts, while widening a setting never widens a post the
+            // author chose to restrict.
+            PrivacyLevel ceiling = settings.level(PrivacySetting.POST_VISIBILITY_CEILING);
+            if (!ceiling.satisfiedBy(relationship)) {
+                return PrivacyDecision.denyNotFound(notFoundCode,
+                        PrivacyDecision.Rule.SETTING, "CEILING_" + ceiling.name());
+            }
+
+            // ---- 6. mute / restrict ----------------------------------------------------------
+            // Neither denies access. A mute shapes the muter's own feed and a restriction shapes
+            // interaction, and a restricted viewer must not be able to detect the restriction — so
+            // returning a denial here would break the feature by making it observable.
+
+            // ---- 7. label --------------------------------------------------------------------
+            // Age gate. Safety labels arrive with the moderation module; when they do they belong here,
+            // last, so that a label can add a friction step to content that is otherwise permitted.
+            if (viewer != null && viewer.ageBand().isMinor()
+                    && settings.flag(PrivacySetting.SENSITIVE_CONTENT_FILTER)) {
+                // Placeholder for the label check rather than a pretend one: with no labels in the system
+                // there is nothing to gate on yet, so this deliberately does not deny. Wiring it is
+                // tracked in TODO.md, and doing it here keeps the ordering honest in the meantime.
+                log.trace("Age-gate stage reached for minor viewer; no safety labels exist yet");
+            }
+
+            return PrivacyDecision.allow();
+
+        } catch (RuntimeException e) {
+            // Fail closed. An evaluator that throws must not become an allow, and it must be loud.
+            log.error("Visibility evaluation failed for author={} audience={}; denying",
+                    author == null ? null : author.userId(), audience, e);
+            return PrivacyDecision.denyNotFound(notFoundCode,
+                    PrivacyDecision.Rule.NONE, "EVALUATOR_ERROR");
+        }
+    }
+
+    /**
+     * Evaluates whether a viewer may see an account's profile at all.
+     *
+     * <p>Same ordering, with {@code PROFILE_VISIBILITY} as the deciding setting and no per-item audience —
+     * a profile has no author-chosen audience, only a standing rule.
+     */
+    public PrivacyDecision evaluateProfile(NexoraPrincipal viewer,
+                                           AccountDirectory.Account target,
+                                           Relationship relationship,
+                                           PrivacySettings settings) {
+        try {
+            boolean isSelf = relationship != null && relationship.self();
+
+            if (!isSelf && relationship != null && relationship.blocked()) {
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.BLOCK, "BLOCKED_EITHER_DIRECTION");
+            }
+            if (target == null) {
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.ACCOUNT_STATE, "TARGET_UNRESOLVED");
+            }
+            if (isSelf) {
+                return PrivacyDecision.allow();
+            }
+            if (!target.state().isDiscoverable()) {
+                // A deactivated or suspended account is not browsable by others. 404, not 403: whether
+                // the account exists is not something a stranger gets to learn.
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.ACCOUNT_STATE, "STATE_" + target.state().name());
+            }
+
+            PrivacyLevel visibility = settings.level(PrivacySetting.PROFILE_VISIBILITY);
+            if (!visibility.satisfiedBy(relationship)) {
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.SETTING, "PROFILE_VISIBILITY_" + visibility.name());
+            }
+
+            return PrivacyDecision.allow();
+
+        } catch (RuntimeException e) {
+            log.error("Profile visibility evaluation failed for target={}; denying",
+                    target == null ? null : target.userId(), e);
+            return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                    PrivacyDecision.Rule.NONE, "EVALUATOR_ERROR");
+        }
+    }
+
+    /**
+     * Evaluates a setting-gated interaction: comment, share, tag, mention, message.
+     *
+     * <p>Denies with {@code DENY_FORBIDDEN} and the caller's specific code. Hiding the resource would be
+     * incoherent — the viewer is looking at it — so this is the one family of decisions that is honestly a
+     * {@code 403}.
+     */
+    public PrivacyDecision evaluateInteraction(NexoraPrincipal viewer,
+                                               AccountDirectory.Account target,
+                                               Relationship relationship,
+                                               PrivacySettings settings,
+                                               PrivacySetting gate,
+                                               ErrorCode denialCode) {
+        try {
+            if (relationship != null && relationship.self()) {
+                return PrivacyDecision.allow();
+            }
+            if (relationship != null && relationship.blocked()) {
+                // Reported as the resource being unavailable rather than as a refused interaction, so a
+                // blocked viewer does not learn that they were blocked specifically.
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.BLOCK, "BLOCKED_EITHER_DIRECTION");
+            }
+            if (target == null) {
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.ACCOUNT_STATE, "TARGET_UNRESOLVED");
+            }
+            if (!target.state().isDiscoverable()) {
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.ACCOUNT_STATE, "STATE_" + target.state().name());
+            }
+            if (viewer == null || viewer.isAnonymous()) {
+                // No interaction is available anonymously. A 401 is produced upstream by the endpoint
+                // declaration; reaching here means a caller invoked the gate directly.
+                return PrivacyDecision.denyForbidden(ErrorCode.UNAUTHENTICATED,
+                        PrivacyDecision.Rule.SETTING, "ANONYMOUS");
+            }
+
+            PrivacyLevel level = settings.level(gate);
+            if (!level.satisfiedBy(relationship)) {
+                return PrivacyDecision.denyForbidden(denialCode,
+                        PrivacyDecision.Rule.SETTING, gate.name() + "_" + level.name());
+            }
+
+            return PrivacyDecision.allow();
+
+        } catch (RuntimeException e) {
+            log.error("Interaction evaluation failed for gate={} target={}; denying",
+                    gate, target == null ? null : target.userId(), e);
+            return PrivacyDecision.denyForbidden(denialCode,
+                    PrivacyDecision.Rule.NONE, "EVALUATOR_ERROR");
+        }
+    }
+
+    /**
+     * Whether a per-item audience admits this viewer.
+     *
+     * <p>{@code CUSTOM} is membership only and never falls back to a broader tier: an author who chose
+     * "custom" and selected nobody meant nobody.
+     */
+    private static boolean audienceSatisfied(Audience audience, Relationship relationship,
+                                             boolean customMember) {
+        if (relationship == null || relationship.viewerId() == null) {
+            return audience.reachableAnonymously();
+        }
+        return switch (audience) {
+            case PUBLIC -> true;
+            case FOLLOWERS -> relationship.viewerFollowsTarget();
+            case FRIENDS -> relationship.friends();
+            case CLOSE_FRIENDS -> relationship.targetListsViewerAsCloseFriend();
+            case PRIVATE -> false;
+            case CUSTOM -> customMember;
+        };
+    }
+
+    /**
+     * The narrower of an audience and a standing level.
+     *
+     * <p>Used by the composer to show the effective audience of a post before it is written, so a user
+     * with a {@code FRIENDS} ceiling is not offered {@code PUBLIC} and then quietly overridden. Returns
+     * the audience unchanged when the two are not comparable ({@code CUSTOM}), because a specific
+     * allow-list is not wider or narrower than a tier — it is a different kind of thing, and it is still
+     * subject to the ceiling at evaluation time.
+     */
+    public Audience effectiveAudience(Audience chosen, PrivacyLevel ceiling) {
+        if (chosen == null) {
+            return Audience.PRIVATE;
+        }
+        if (!chosen.isComparable()) {
+            return chosen;
+        }
+        if (ceiling == PrivacyLevel.NO_ONE) {
+            return Audience.PRIVATE;
+        }
+        if (chosen.breadth() <= ceiling.breadth()) {
+            return chosen;
+        }
+        return switch (ceiling) {
+            case EVERYONE -> chosen;
+            case FOLLOWERS, FRIENDS_OF_FRIENDS -> Audience.FOLLOWERS;
+            case FRIENDS -> Audience.FRIENDS;
+            case CLOSE_FRIENDS -> Audience.CLOSE_FRIENDS;
+            case NO_ONE -> Audience.PRIVATE;
+        };
+    }
+
+    /** Convenience for a caller that has only ids and needs a denial. */
+    public PrivacyDecision denyUnresolved(UUID targetId, ErrorCode notFoundCode) {
+        log.debug("Denying visibility for unresolved target {}", targetId);
+        return PrivacyDecision.denyNotFound(notFoundCode,
+                PrivacyDecision.Rule.ACCOUNT_STATE, "TARGET_UNRESOLVED");
+    }
+}

@@ -1,0 +1,437 @@
+# ============================================================================
+# Nexora API - base configuration
+#
+# Every nexora.* key here has a matching entry in .env.example. scripts/verify.sh
+# diffs the two and fails CI when they drift, which is what makes .env.example a
+# contract rather than a stale comment.
+#
+# Profiles: local (default) | test | staging | production
+# ============================================================================
+
+spring:
+  application:
+    name: nexora-api
+
+  profiles:
+    default: local
+
+  threads:
+    # Virtual threads. The reason a thread-per-request model is affordable again, and
+    # the reason we did not need a reactive stack for a workload that is overwhelmingly
+    # "wait on Postgres, wait on Redis".
+    virtual:
+      enabled: true
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/nexora}
+    username: ${SPRING_DATASOURCE_USERNAME:nexora}
+    password: ${SPRING_DATASOURCE_PASSWORD:nexora_local_only}
+    hikari:
+      # Connections, not CPU, are the first ceiling on this workload
+      # (SCALING_STRATEGY.md section 2.1). 20 per pod against a db.t4g.medium's ~340
+      # leaves headroom for migrations, workers and break-glass access.
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 3000
+      idle-timeout: 300000
+      max-lifetime: 1200000
+      # Surfaces a connection held longer than 30s, which is almost always a
+      # transaction that outlived its usefulness.
+      leak-detection-threshold: 30000
+      pool-name: nexora-primary
+
+  jpa:
+    open-in-view: false          # An open EntityManager in the view layer hides N+1s.
+    hibernate:
+      ddl-auto: validate         # Flyway owns the schema. Hibernate never alters it.
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+        # Statement inspection is how QueryCountAssertion counts queries in tests.
+        generate_statistics: false
+        query:
+          in_clause_parameter_padding: true
+          fail_on_pagination_over_collection_fetch: true
+        # A missing explicit fetch strategy should be loud, not a silent N+1.
+        max_fetch_depth: 2
+
+  flyway:
+    enabled: true
+    # Migrations live outside the jar so that the same SQL is used by the app, by
+    # Testcontainers, and by the standalone migrate task in the deploy pipeline.
+    locations: ${NEXORA_FLYWAY_LOCATIONS:filesystem:../../database/migrations}
+    baseline-on-migrate: false
+    validate-on-migrate: true
+    # Forward-only. A down-migration that has never been exercised is a comfortable
+    # lie (DATABASE.md).
+    clean-disabled: true
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      ssl:
+        enabled: ${REDIS_SSL:false}
+      timeout: 2000ms
+      lettuce:
+        pool:
+          enabled: true
+          max-active: 16
+          max-idle: 8
+          min-idle: 2
+
+  jackson:
+    default-property-inclusion: non_null
+    deserialization:
+      # A payload carrying `role` is a 400, not a silently ignored field
+      # (THREAT_MODEL.md T-05).
+      fail-on-unknown-properties: true
+    serialization:
+      write-dates-as-timestamps: false
+
+  servlet:
+    multipart:
+      # Media never transits the API (adr/0004), so a large multipart body is either a
+      # mistake or an attack. 2 MiB covers the only legitimate case.
+      max-file-size: 2MB
+      max-request-size: 2MB
+
+  mvc:
+    problemdetails:
+      # ProblemMapper owns the error body. RFC 7807 would be a second, competing shape.
+      enabled: false
+    throw-exception-if-no-handler-found: true
+
+  web:
+    resources:
+      add-mappings: false
+
+server:
+  port: ${SERVER_PORT:8080}
+  # Behind CloudFront + ALB, both of which set these.
+  forward-headers-strategy: framework
+  shutdown: graceful
+  error:
+    # Never leak a stack trace, a message, or a binding error through the default
+    # error page. ProblemMapper is the only thing that writes an error body.
+    include-stacktrace: never
+    include-message: never
+    include-binding-errors: never
+    include-exception: false
+  tomcat:
+    max-http-form-post-size: 1MB
+    connection-timeout: 10s
+    threads:
+      max: 200
+  compression:
+    enabled: true
+    mime-types: application/json,text/plain,text/css,application/javascript
+    min-response-size: 1024
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # Nothing else. env, configprops, heapdump and beans all leak configuration
+        # or memory contents.
+        include: health,info,prometheus,metrics
+      base-path: /actuator
+  endpoint:
+    health:
+      # Liveness deliberately excludes dependency checks: a 30-second database
+      # failover must not recycle every pod (OBSERVABILITY.md section 9).
+      probes:
+        enabled: true
+      show-details: never
+      group:
+        liveness:
+          include: ping
+        readiness:
+          include: db,redis
+  health:
+    redis:
+      # Redis is a cache. Its absence degrades latency, not correctness, so it must
+      # not remove a pod from the load balancer (adr/0003).
+      enabled: true
+  metrics:
+    tags:
+      application: nexora-api
+      env: ${NEXORA_ENV:local}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+      percentiles:
+        http.server.requests: 0.5,0.95,0.99
+      slo:
+        http.server.requests: 100ms,200ms,400ms,800ms,2s
+  observations:
+    key-values:
+      service: nexora-api
+  tracing:
+    sampling:
+      probability: ${OTEL_TRACES_SAMPLER_ARG:0.1}
+
+springdoc:
+  api-docs:
+    path: /api/v1/openapi.json
+  swagger-ui:
+    path: /swagger-ui.html
+    disable-swagger-default-url: true
+  # Disabled in production by the production profile below.
+  use-management-port: false
+
+logging:
+  level:
+    root: ${NEXORA_LOG_LEVEL:INFO}
+    com.nexora: ${NEXORA_LOG_LEVEL:INFO}
+    # Query logging is off. When it is needed it is enabled per-investigation, because
+    # SQL in logs is both a volume problem and a potential data leak.
+    org.hibernate.SQL: WARN
+    org.springframework.web: INFO
+
+# ============================================================================
+# Nexora application configuration
+# ============================================================================
+nexora:
+  env: ${NEXORA_ENV:local}
+
+  branding:
+    product-name: ${NEXORA_PRODUCT_NAME:Nexora}
+    legal-name: ${NEXORA_PRODUCT_LEGAL_NAME:Nexora Technologies}
+    support-email: ${NEXORA_SUPPORT_EMAIL:support@nexora.example}
+    web-base-url: ${NEXORA_WEB_BASE_URL:http://localhost:3000}
+    admin-base-url: ${NEXORA_ADMIN_BASE_URL:http://localhost:3100}
+    api-base-url: ${NEXORA_API_BASE_URL:http://localhost:8080}
+
+  jwt:
+    algorithm: ${NEXORA_JWT_ALGORITHM:HS256}
+    secret: ${NEXORA_JWT_SECRET:}
+    private-key-pem: ${NEXORA_JWT_PRIVATE_KEY_PEM:}
+    public-key-pem: ${NEXORA_JWT_PUBLIC_KEY_PEM:}
+    issuer: ${NEXORA_JWT_ISSUER:https://api.nexora.example}
+    audience: ${NEXORA_JWT_AUDIENCE:nexora-clients}
+    access-token-ttl: ${NEXORA_ACCESS_TOKEN_TTL:PT15M}
+    refresh-token-ttl: ${NEXORA_REFRESH_TOKEN_TTL:P30D}
+    # A client racing two refreshes must not lose its session. Outside this window a
+    # reused token revokes the whole family (THREAT_MODEL.md T-03).
+    refresh-reuse-leeway: ${NEXORA_REFRESH_TOKEN_REUSE_LEEWAY:PT10S}
+    # How long a revoked role can still be honoured. Short, because this is the window
+    # in which a suspension or an offboarding has not taken effect yet.
+    principal-cache-ttl: PT30S
+    step-up-window: PT15M
+
+  password:
+    memory-kib: ${NEXORA_ARGON2_MEMORY_KIB:19456}
+    iterations: ${NEXORA_ARGON2_ITERATIONS:2}
+    parallelism: ${NEXORA_ARGON2_PARALLELISM:1}
+    salt-length: 16
+    hash-length: 32
+    min-length: 10
+    max-length: 128
+
+  storage:
+    provider: ${NEXORA_STORAGE_PROVIDER:s3}
+    endpoint: ${NEXORA_S3_ENDPOINT:http://localhost:9000}
+    region: ${NEXORA_S3_REGION:ap-south-1}
+    uploads-bucket: ${NEXORA_S3_BUCKET_UPLOADS:nexora-uploads}
+    media-bucket: ${NEXORA_S3_BUCKET_MEDIA:nexora-media}
+    exports-bucket: ${NEXORA_S3_BUCKET_EXPORTS:nexora-exports}
+    path-style-access: ${NEXORA_S3_PATH_STYLE_ACCESS:true}
+    cdn-base-url: ${NEXORA_CDN_BASE_URL:http://localhost:9000/nexora-media}
+    signed-upload-ttl: ${NEXORA_SIGNED_UPLOAD_TTL:PT15M}
+    # 5 minutes for private media. A forwarded URL dies quickly, and re-issuing runs
+    # the privacy gate again so a block takes effect immediately (adr/0004).
+    signed-read-ttl-private: PT5M
+    signed-read-ttl-public: PT60M
+    local-base-path: ${NEXORA_STORAGE_LOCAL_PATH:./.data/media}
+
+  feed:
+    fanout-threshold: ${NEXORA_FEED_FANOUT_THRESHOLD:10000}
+    timeline-max-entries-per-user: 800
+    fanout-batch-size: 1000
+    pull-author-limit: 200
+    backfill-posts-on-follow: 50
+    cache-ttl: PT3M
+    # The floor that makes PRD.md P1 real rather than aspirational.
+    min-followed-share-percent: 70
+    weights:
+      version: 1
+      freshness: 1.0
+      relationship-strength: 1.2
+      engagement-quality: 0.8
+      user-interest: 0.7
+      conversation-probability: 0.6
+      content-quality: 0.4
+      spam-penalty: 2.0
+      repetition-penalty: 0.9
+      safety-penalty: 3.0
+      freshness-half-life: PT8H
+
+  limits:
+    post-body-max-chars: 5000
+    comment-body-max-chars: 2000
+    message-body-max-chars: 4000
+    bio-max-chars: 300
+    display-name-max-chars: 50
+    alt-text-max-chars: 1000
+    media-per-post-max: 10
+    poll-options-max: 4
+    comment-max-depth: 3
+    page-size-default: 20
+    page-size-max: 50
+    post-edit-window: PT24H
+    comment-edit-window: PT15M
+    message-delete-window: PT1H
+    story-duration: PT24H
+    max-image-bytes: ${NEXORA_MEDIA_MAX_IMAGE_BYTES:26214400}
+    max-video-bytes: ${NEXORA_MEDIA_MAX_VIDEO_BYTES:536870912}
+    max-video-seconds: ${NEXORA_MEDIA_MAX_VIDEO_SECONDS:600}
+    # SVG is absent deliberately: it is a script container. Any SVG that enters the
+    # system is rasterised (THREAT_MODEL.md section 7.11).
+    allowed-image-types:
+      - image/jpeg
+      - image/png
+      - image/webp
+      - image/heic
+      - image/avif
+    allowed-video-types:
+      - video/mp4
+      - video/quicktime
+      - video/webm
+
+  cursor:
+    signing-key: ${NEXORA_CURSOR_SIGNING_KEY:CHANGE_ME_local_dev_only_cursor_signing_key_32b}
+    previous-signing-key: ${NEXORA_CURSOR_PREVIOUS_SIGNING_KEY:}
+    # Caps how long a harvesting run can be resumed without re-listing
+    # (THREAT_MODEL.md T-15).
+    ttl: PT1H
+
+  # Keys that cannot be rotated without a data migration. See NexoraProperties.Secrets.
+  secrets:
+    contact-lookup-pepper: ${NEXORA_CONTACT_LOOKUP_PEPPER:}
+    pseudonymisation-key: ${NEXORA_PSEUDONYMISATION_KEY:}
+    data-encryption-key: ${NEXORA_DATA_ENCRYPTION_KEY:}
+
+  providers:
+    mail: ${NEXORA_MAIL_PROVIDER:log}
+    sms: ${NEXORA_SMS_PROVIDER:log}
+    push: ${NEXORA_PUSH_PROVIDER:noop}
+    malware-scanner: ${NEXORA_MALWARE_SCANNER:noop}
+    search: ${NEXORA_SEARCH_ENGINE:postgres}
+    events-transport: ${NEXORA_EVENTS_TRANSPORT:inprocess}
+    # Derived from whether credentials are present. When false the provider button is
+    # hidden in the clients and the endpoint returns 501 - it does not pretend to work.
+    google-oauth-configured: false
+    apple-sign-in-configured: false
+    webauthn-configured: false
+
+  bootstrap:
+    admin-enabled: ${NEXORA_BOOTSTRAP_ADMIN_ENABLED:false}
+    admin-email: ${NEXORA_BOOTSTRAP_ADMIN_EMAIL:}
+    admin-password: ${NEXORA_BOOTSTRAP_ADMIN_PASSWORD:}
+
+---
+# ============================================================================
+# local
+# ============================================================================
+spring:
+  config:
+    activate:
+      on-profile: local
+
+logging:
+  level:
+    com.nexora: DEBUG
+
+nexora:
+  env: LOCAL
+  jwt:
+    # Local-only HMAC secret so a clean clone boots without any setup. The staging and
+    # production profiles force RS256 and StartupSafetyValidator refuses HMAC there, so
+    # this value cannot be promoted by accident.
+    secret: ${NEXORA_JWT_SECRET:nexora_local_dev_only_hmac_signing_secret_32b+}
+  cursor:
+    signing-key: ${NEXORA_CURSOR_SIGNING_KEY:nexora_local_dev_only_cursor_signing_key_32b}
+  secrets:
+    contact-lookup-pepper: ${NEXORA_CONTACT_LOOKUP_PEPPER:nexora_local_dev_only_contact_pepper_32b+}
+    pseudonymisation-key: ${NEXORA_PSEUDONYMISATION_KEY:nexora_local_dev_only_pseudonym_key_32b+}
+    data-encryption-key: ${NEXORA_DATA_ENCRYPTION_KEY:bmV4b3JhX2xvY2FsX2Rldl9vbmx5X2Rla18zMmJ5dGU=}
+  bootstrap:
+    admin-enabled: ${NEXORA_BOOTSTRAP_ADMIN_ENABLED:true}
+    admin-email: ${NEXORA_BOOTSTRAP_ADMIN_EMAIL:admin@nexora.local}
+    admin-password: ${NEXORA_BOOTSTRAP_ADMIN_PASSWORD:ChangeMe_Local_123!}
+
+---
+# ============================================================================
+# test - Testcontainers supplies the datasource and Redis
+# ============================================================================
+spring:
+  config:
+    activate:
+      on-profile: test
+
+  jpa:
+    properties:
+      hibernate:
+        generate_statistics: true   # QueryCountAssertion needs this.
+
+logging:
+  level:
+    com.nexora: DEBUG
+    org.testcontainers: WARN
+
+nexora:
+  env: TEST
+  jwt:
+    secret: test_only_secret_value_at_least_32_bytes_long_x
+  cursor:
+    signing-key: test_only_cursor_signing_key_at_least_32b_x
+  secrets:
+    contact-lookup-pepper: test_only_contact_lookup_pepper_at_least_32b
+    pseudonymisation-key: test_only_pseudonymisation_key_at_least_32b
+    data-encryption-key: bmV4b3JhX3Rlc3Rfb25seV9kZWtfMzJieXRlc19wYWQ=
+  bootstrap:
+    admin-enabled: true
+    admin-email: admin@nexora.test
+    admin-password: TestOnly_Password_123!
+
+---
+# ============================================================================
+# staging / production
+#
+# StartupSafetyValidator refuses to boot here if a .env file is present, if any
+# secret still holds a CHANGE_ME placeholder, if the JWT algorithm is HMAC, or if
+# the bootstrap admin is enabled.
+# ============================================================================
+spring:
+  config:
+    activate:
+      on-profile: staging | production
+
+  jpa:
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 100
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+logging:
+  level:
+    root: INFO
+    com.nexora: INFO
+
+nexora:
+  jwt:
+    algorithm: RS256
+  bootstrap:
+    admin-enabled: false

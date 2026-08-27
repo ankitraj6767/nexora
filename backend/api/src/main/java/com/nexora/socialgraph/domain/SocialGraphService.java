@@ -1,0 +1,236 @@
+package com.nexora.socialgraph.domain;
+
+import com.nexora.socialgraph.api.Relationship;
+import com.nexora.socialgraph.api.SocialGraph;
+import com.nexora.socialgraph.infrastructure.BlockRepository;
+import com.nexora.socialgraph.infrastructure.CloseFriendRepository;
+import com.nexora.socialgraph.infrastructure.FollowRepository;
+import com.nexora.socialgraph.infrastructure.FriendshipRepository;
+import com.nexora.socialgraph.infrastructure.MuteRepository;
+import com.nexora.socialgraph.infrastructure.RestrictRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Resolves relationships, in batch.
+ *
+ * <h2>Why the batch shape is the important part</h2>
+ * The visibility algorithm asks six questions about the author of every piece of content
+ * ({@code PRIVACY_MODEL.md} §3.1). A 20-item feed page answered one author at a time is 120 queries; the
+ * same page answered here is <b>six</b>, and it stays six at any page size. That is the difference
+ * between a privacy gate you can afford to apply everywhere and one people start skipping "just on the
+ * hot path" — which is how privacy bugs are actually born.
+ *
+ * <p>{@link #relationship} exists for genuine single-object reads and is implemented in terms of the
+ * batch method, so there is one code path and no chance of the two disagreeing about, say, whether a
+ * pending follow counts.
+ *
+ * <h2>Mutual friend counts are not batched</h2>
+ * Deliberately. Each one is an intersection over two friend sets, so N of them is N intersections however
+ * they are issued, and only the {@code FRIENDS_OF_FRIENDS} setting needs one. It is therefore computed
+ * lazily, for a single pair, and never as part of a page render.
+ */
+@Service
+public class SocialGraphService implements SocialGraph {
+
+    private static final Logger log = LoggerFactory.getLogger(SocialGraphService.class);
+
+    /**
+     * Above this, the honest answer is "many".
+     *
+     * <p>A precise count in the thousands is both a slow query and a number no interface shows.
+     */
+    private static final int MUTUAL_FRIEND_CAP = 100;
+
+    private final BlockRepository blocks;
+    private final FollowRepository follows;
+    private final FriendshipRepository friendships;
+    private final CloseFriendRepository closeFriends;
+    private final RestrictRepository restricts;
+    private final MuteRepository mutes;
+    private final Clock clock;
+
+    public SocialGraphService(BlockRepository blocks,
+                              FollowRepository follows,
+                              FriendshipRepository friendships,
+                              CloseFriendRepository closeFriends,
+                              RestrictRepository restricts,
+                              MuteRepository mutes,
+                              Clock clock) {
+        this.blocks = blocks;
+        this.follows = follows;
+        this.friendships = friendships;
+        this.closeFriends = closeFriends;
+        this.restricts = restricts;
+        this.mutes = mutes;
+        this.clock = clock;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Relationship relationship(UUID viewerId, UUID targetId) {
+        if (targetId == null) {
+            throw new IllegalArgumentException("targetId is required");
+        }
+        if (viewerId == null) {
+            return Relationship.anonymous(targetId);
+        }
+        if (viewerId.equals(targetId)) {
+            return Relationship.ownAccount(viewerId);
+        }
+        return relationships(viewerId, List.of(targetId))
+                .getOrDefault(targetId, Relationship.none(viewerId, targetId));
+    }
+
+    /**
+     * Six queries, whatever the page size.
+     *
+     * <p>Every requested id is present in the result. An id with no relationship maps to
+     * {@link Relationship#none} rather than being absent, so a caller cannot mistake a missing key for a
+     * permissive default — the single most likely way to turn a batch optimisation into a privacy leak.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Relationship> relationships(UUID viewerId, Collection<UUID> targetIds) {
+        if (targetIds == null || targetIds.isEmpty()) {
+            return Map.of();
+        }
+
+        // Deduplicated and order-preserving: a feed page routinely contains several posts by the same
+        // author, and querying for a repeated id would inflate the IN list for no benefit.
+        Set<UUID> ids = new LinkedHashSet<>(targetIds);
+        ids.remove(null);
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+
+        if (viewerId == null) {
+            Map<UUID, Relationship> anonymous = new HashMap<>(ids.size());
+            ids.forEach(id -> anonymous.put(id, Relationship.anonymous(id)));
+            return Map.copyOf(anonymous);
+        }
+
+        Instant now = clock.instant();
+
+        // The six queries. Ordered so the cheapest and most decisive comes first, which also means a
+        // profiler shows the block check separately from everything else.
+        Set<UUID> blocked = Set.copyOf(blocks.findBlockedAmong(viewerId, ids));
+        Set<UUID> viewerFollows = Set.copyOf(follows.findActiveFolloweeIdsIn(viewerId, ids));
+        Set<UUID> followsViewer = Set.copyOf(follows.findActiveFollowerIdsIn(viewerId, ids));
+        Set<UUID> friends = Set.copyOf(friendships.findFriendIdsAmong(viewerId, ids));
+        Set<UUID> listsViewerClose = Set.copyOf(closeFriends.findOwnersListing(viewerId, ids));
+        Set<UUID> restrictsViewer = Set.copyOf(restricts.findOwnersRestricting(viewerId, ids));
+        Set<UUID> muted = Set.copyOf(mutes.findMutedAmong(viewerId, ids, now));
+
+        Map<UUID, Relationship> resolved = new HashMap<>(ids.size());
+        for (UUID id : ids) {
+            if (id.equals(viewerId)) {
+                resolved.put(id, Relationship.ownAccount(viewerId));
+                continue;
+            }
+            resolved.put(id, new Relationship(
+                    viewerId,
+                    id,
+                    false,
+                    blocked.contains(id),
+                    viewerFollows.contains(id),
+                    followsViewer.contains(id),
+                    friends.contains(id),
+                    listsViewerClose.contains(id),
+                    muted.contains(id),
+                    restrictsViewer.contains(id),
+                    // Not computed in batch. See the class comment.
+                    -1));
+        }
+
+        log.trace("Resolved {} relationship(s) for viewer {}", resolved.size(), viewerId);
+        return Map.copyOf(resolved);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean blockedEitherWay(UUID a, UUID b) {
+        if (a == null || b == null || a.equals(b)) {
+            return false;
+        }
+        return blocks.existsEitherDirection(a, b);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> blockedAmong(UUID viewerId, Collection<UUID> candidateIds) {
+        if (viewerId == null || candidateIds == null || candidateIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(blocks.findBlockedAmong(viewerId, Set.copyOf(candidateIds)));
+    }
+
+    /**
+     * Counts, read live.
+     *
+     * <p>{@code socialgraph_counter} exists for the denormalised path and is maintained by event
+     * consumers, which are not built yet. Until they are, counting live is correct-but-slower rather than
+     * fast-but-wrong, and a profile page issuing three counts is a cost we can carry at this stage. The
+     * swap to the counter table is a change inside this method.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Counts counts(UUID userId) {
+        if (userId == null) {
+            return Counts.ZERO;
+        }
+        return new Counts(
+                follows.countFollowers(userId),
+                follows.countFollowing(userId),
+                friendships.countByUser(userId));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public int mutualFriendCount(UUID viewerId, UUID targetId) {
+        if (viewerId == null || targetId == null || viewerId.equals(targetId)) {
+            return 0;
+        }
+        long count = friendships.countMutualFriends(viewerId, targetId);
+        return (int) Math.min(count, MUTUAL_FRIEND_CAP);
+    }
+
+    /**
+     * Fills in {@code mutualFriendCount} on an already-resolved relationship.
+     *
+     * <p>Called only by the visibility evaluator, and only when it has established that a
+     * {@code FRIENDS_OF_FRIENDS} setting is the deciding rule. Anything else would pay for an
+     * intersection nobody reads.
+     */
+    @Transactional(readOnly = true)
+    public Relationship withMutualFriendCount(Relationship relationship) {
+        if (relationship.viewerId() == null || relationship.self()
+                || relationship.mutualFriendCount() >= 0) {
+            return relationship;
+        }
+        return new Relationship(
+                relationship.viewerId(),
+                relationship.targetId(),
+                relationship.self(),
+                relationship.blocked(),
+                relationship.viewerFollowsTarget(),
+                relationship.targetFollowsViewer(),
+                relationship.friends(),
+                relationship.targetListsViewerAsCloseFriend(),
+                relationship.viewerMutedTarget(),
+                relationship.targetRestrictsViewer(),
+                mutualFriendCount(relationship.viewerId(), relationship.targetId()));
+    }
+}

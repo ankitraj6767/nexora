@@ -1,0 +1,327 @@
+package com.nexora.socialgraph.domain;
+
+import com.nexora.identity.api.AccountDirectory;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.ratelimit.RateLimitPolicy;
+import com.nexora.platform.ratelimit.RateLimiter;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.privacy.api.PrivacySetting;
+import com.nexora.socialgraph.infrastructure.BlockRepository;
+import com.nexora.socialgraph.infrastructure.CloseFriendRepository;
+import com.nexora.socialgraph.infrastructure.FollowRepository;
+import com.nexora.socialgraph.infrastructure.FriendshipRepository;
+import com.nexora.socialgraph.infrastructure.MuteRepository;
+import com.nexora.socialgraph.infrastructure.RestrictRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Mutations to the social graph.
+ *
+ * <h2>Blocking is a cascade, not a row</h2>
+ * Creating a block deletes the follow edges in both directions, the friendship, and the close-friend
+ * grants both ways. That is not tidiness. Leaving a friendship row in place would mean the blocked account
+ * still satisfied a {@code FRIENDS} audience the instant the block were lifted, still appeared in the
+ * friend count, and — depending on which surface asked — might still satisfy a check that ran before the
+ * block test. Deleting the edges makes the block true rather than merely enforced.
+ *
+ * <p>It is also the reason blocking is not reversible into the previous state: unblocking does not restore
+ * the follow. That is the correct product behaviour, and stating it plainly in the UI is part of the
+ * feature.
+ *
+ * <h2>Follow churn</h2>
+ * Follow-then-unfollow of the same account more than twice in seven days is refused. The behaviour exists
+ * only to fire a follow-back notification and then reclaim the follow slot
+ * ({@code THREAT_MODEL.md} T-18), and the person on the receiving end experiences it as harassment by
+ * notification.
+ */
+@Service
+public class RelationshipWriteService {
+
+    private static final Logger log = LoggerFactory.getLogger(RelationshipWriteService.class);
+
+    private static final Duration CHURN_WINDOW = Duration.ofDays(7);
+    private static final int CHURN_CYCLES_ALLOWED = 2;
+
+    private final FollowRepository follows;
+    private final FriendshipRepository friendships;
+    private final BlockRepository blocks;
+    private final CloseFriendRepository closeFriends;
+    private final MuteRepository mutes;
+    private final RestrictRepository restricts;
+    private final AccountDirectory accounts;
+    private final PrivacyDecisionService privacy;
+    private final RateLimiter rateLimiter;
+    private final Clock clock;
+
+    public RelationshipWriteService(FollowRepository follows,
+                                    FriendshipRepository friendships,
+                                    BlockRepository blocks,
+                                    CloseFriendRepository closeFriends,
+                                    MuteRepository mutes,
+                                    RestrictRepository restricts,
+                                    AccountDirectory accounts,
+                                    PrivacyDecisionService privacy,
+                                    RateLimiter rateLimiter,
+                                    Clock clock) {
+        this.follows = follows;
+        this.friendships = friendships;
+        this.blocks = blocks;
+        this.closeFriends = closeFriends;
+        this.mutes = mutes;
+        this.restricts = restricts;
+        this.accounts = accounts;
+        this.privacy = privacy;
+        this.rateLimiter = rateLimiter;
+        this.clock = clock;
+    }
+
+    // ------------------------------------------------------------------ follow
+
+    /**
+     * Follows an account, or requests to.
+     *
+     * @return {@code true} when the edge is active, {@code false} when it is pending approval
+     * @throws NexoraException {@code USER_NOT_FOUND} when the target is absent or invisible,
+     *         {@code FOLLOW_CHURN_BLOCKED}, {@code ALREADY_FOLLOWING}
+     */
+    @Transactional
+    public boolean follow(NexoraPrincipal actor, UUID targetId) {
+        requireDistinct(actor, targetId);
+
+        // Two budgets: hourly to blunt a burst, daily to bound total reach-building. Both fail open —
+        // these are product limits, and denying every follow because Redis is unwell would be worse
+        // than the abuse they prevent (adr/0003).
+        rateLimiter.consumeAllOrThrow(List.of(
+                RateLimiter.Bucket.of(RateLimitPolicy.FOLLOW_WRITE_HOURLY,
+                        RateLimiter.userKey(actor.userId())),
+                RateLimiter.Bucket.of(RateLimitPolicy.FOLLOW_WRITE_DAILY,
+                        RateLimiter.userKey(actor.userId()))));
+
+        // The privacy gate decides whether this account is even addressable. A blocked or invisible
+        // target produces a 404, so following cannot be used to probe for existence.
+        PrivacyDecision visible = privacy.canViewProfile(actor, targetId);
+        if (visible.isDenied()) {
+            visible.enforce();
+        }
+
+        Instant now = clock.instant();
+
+        if (isChurning(actor.userId(), targetId, now)) {
+            log.info("Follow refused for {} -> {}: churn limit", actor.userId(), targetId);
+            throw new NexoraException(ErrorCode.FOLLOW_CHURN_BLOCKED);
+        }
+
+        if (follows.findByFollowerIdAndFolloweeId(actor.userId(), targetId).isPresent()) {
+            throw NexoraException.conflict(ErrorCode.ALREADY_FOLLOWING);
+        }
+
+        boolean approvalRequired = privacy.settingsOf(targetId)
+                .flag(PrivacySetting.FOLLOW_APPROVAL_REQUIRED);
+        FollowEntity.State state = approvalRequired
+                ? FollowEntity.State.PENDING
+                : FollowEntity.State.ACTIVE;
+
+        try {
+            follows.saveAndFlush(new FollowEntity(
+                    Uuid7.generate(), actor.userId(), targetId, state, now));
+        } catch (DataIntegrityViolationException e) {
+            // Lost the race against a concurrent identical request. The unique index is the authority.
+            throw NexoraException.conflict(ErrorCode.ALREADY_FOLLOWING);
+        }
+
+        log.info("{} now {} {}", actor.userId(),
+                approvalRequired ? "has requested to follow" : "follows", targetId);
+        return !approvalRequired;
+    }
+
+    /**
+     * Unfollows.
+     *
+     * <p>Records a churn cycle. The record is what makes the third follow of the same account inside a week
+     * refusable, and it is written on the unfollow rather than the follow because the cycle is only
+     * complete here.
+     */
+    @Transactional
+    public void unfollow(NexoraPrincipal actor, UUID targetId) {
+        requireDistinct(actor, targetId);
+        Instant now = clock.instant();
+
+        follows.findByFollowerIdAndFolloweeId(actor.userId(), targetId)
+                .ifPresent(edge -> {
+                    follows.delete(edge);
+                    follows.recordChurnCycle(actor.userId(), targetId, now,
+                            now.minus(CHURN_WINDOW));
+                    log.info("{} unfollowed {}", actor.userId(), targetId);
+                });
+        // Absent edge is a no-op, not a 404: unfollowing something you do not follow has already
+        // achieved what the caller wanted, and a 404 would make a double-tap look like an error.
+    }
+
+    // ------------------------------------------------------------------ block
+
+    /**
+     * Blocks an account and destroys every edge between the pair.
+     *
+     * <p>Not rate limited. Blocking is a safety action, and a user being harassed by many accounts must be
+     * able to block all of them as fast as they can tap.
+     */
+    @Transactional
+    public void block(NexoraPrincipal actor, UUID targetId) {
+        requireDistinct(actor, targetId);
+
+        // Existence is checked without the privacy gate: a user must be able to block an account that
+        // has already blocked them, or made itself invisible. Requiring visibility here would mean the
+        // person who most needs the block cannot apply it.
+        if (accounts.findById(targetId).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.USER_NOT_FOUND);
+        }
+
+        Instant now = clock.instant();
+
+        if (blocks.existsByBlockerIdAndBlockedId(actor.userId(), targetId)) {
+            // Idempotent. Re-blocking is a no-op rather than a conflict, because a user tapping block
+            // twice is asking for the same end state.
+            return;
+        }
+
+        blocks.save(new BlockEntity(Uuid7.generate(), actor.userId(), targetId, now));
+
+        // The cascade. Each of these is load-bearing; see the class comment.
+        int removedFollows = follows.deleteBothDirections(actor.userId(), targetId);
+        int removedFriendship = friendships.deleteCanonical(
+                FriendshipEntity.canonicalLow(actor.userId(), targetId),
+                FriendshipEntity.canonicalHigh(actor.userId(), targetId));
+        int removedCloseFriends = closeFriends.deleteBothDirections(actor.userId(), targetId);
+
+        log.info("{} blocked {}; removed {} follow(s), {} friendship(s), {} close-friend grant(s)",
+                actor.userId(), targetId, removedFollows, removedFriendship, removedCloseFriends);
+    }
+
+    /**
+     * Unblocks.
+     *
+     * <p>Deliberately does <b>not</b> restore the follow or friendship the block destroyed. Restoring them
+     * would mean unblocking silently re-established a connection the user may not want, and there is no
+     * honest way to ask "did you also want them following you again?" in a toast.
+     */
+    @Transactional
+    public void unblock(NexoraPrincipal actor, UUID targetId) {
+        requireDistinct(actor, targetId);
+        if (blocks.delete(actor.userId(), targetId) > 0) {
+            log.info("{} unblocked {}", actor.userId(), targetId);
+        }
+    }
+
+    // ------------------------------------------------------------------ mute / restrict
+
+    @Transactional
+    public void muteUser(NexoraPrincipal actor, UUID targetId, MuteEntity.Scope scope,
+                         Duration duration) {
+        requireDistinct(actor, targetId);
+        Instant now = clock.instant();
+        Instant expiresAt = duration == null ? null : now.plus(duration);
+
+        if (mutes.findMutedAmong(actor.userId(), List.of(targetId), now).isEmpty()) {
+            mutes.save(MuteEntity.ofUser(
+                    Uuid7.generate(), actor.userId(), targetId, scope, expiresAt, now));
+            log.info("{} muted {} (scope={}, until={})", actor.userId(), targetId, scope, expiresAt);
+        }
+    }
+
+    @Transactional
+    public void unmuteUser(NexoraPrincipal actor, UUID targetId) {
+        mutes.deleteUserMute(actor.userId(), targetId);
+    }
+
+    /**
+     * Restricts an account. The target is never told, which is the whole feature.
+     */
+    @Transactional
+    public void restrict(NexoraPrincipal actor, UUID targetId) {
+        requireDistinct(actor, targetId);
+        if (!restricts.exists(actor.userId(), targetId)) {
+            restricts.save(new RestrictEntity(actor.userId(), targetId, clock.instant()));
+            log.info("{} restricted {}", actor.userId(), targetId);
+        }
+    }
+
+    @Transactional
+    public void unrestrict(NexoraPrincipal actor, UUID targetId) {
+        restricts.delete(actor.userId(), targetId);
+    }
+
+    // ------------------------------------------------------------------ close friends
+
+    /**
+     * Adds someone to the close-friends list.
+     *
+     * <p>Requires an existing friendship. A close-friends audience that could include a non-friend would
+     * make the tier meaningless, and the name actively misleading.
+     */
+    @Transactional
+    public void addCloseFriend(NexoraPrincipal actor, UUID targetId) {
+        requireDistinct(actor, targetId);
+
+        boolean areFriends = friendships.existsCanonical(
+                FriendshipEntity.canonicalLow(actor.userId(), targetId),
+                FriendshipEntity.canonicalHigh(actor.userId(), targetId));
+        if (!areFriends) {
+            throw NexoraException.validation("targetId", "NOT_A_FRIEND",
+                    "You can only add friends to your close friends list.");
+        }
+        if (!closeFriends.exists(actor.userId(), targetId)) {
+            closeFriends.save(new CloseFriendEntity(actor.userId(), targetId, clock.instant()));
+        }
+    }
+
+    @Transactional
+    public void removeCloseFriend(NexoraPrincipal actor, UUID targetId) {
+        closeFriends.deleteById(new CloseFriendEntity.Key(actor.userId(), targetId));
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /**
+     * Whether this pair has churned too often inside the window.
+     *
+     * <p>Both conditions are required: enough cycles <em>and</em> recently. Counting cycles without the
+     * window would make a single burst two years ago a permanent bar on ever following that account
+     * again, which is a punishment nobody asked for.
+     */
+    private boolean isChurning(UUID followerId, UUID followeeId, Instant now) {
+        return follows.findChurn(followerId, followeeId).stream()
+                .findFirst()
+                .map(row -> {
+                    Instant lastAt = row.getLastAt();
+                    boolean inWindow = lastAt != null && lastAt.isAfter(now.minus(CHURN_WINDOW));
+                    return inWindow && row.getCycleCount() >= CHURN_CYCLES_ALLOWED;
+                })
+                .orElse(false);
+    }
+
+    private static void requireDistinct(NexoraPrincipal actor, UUID targetId) {
+        if (targetId == null) {
+            throw NexoraException.validation("targetId", "REQUIRED", "A target is required.");
+        }
+        if (actor.userId().equals(targetId)) {
+            // Every table has a no-self check constraint, so this would be a 500 rather than a 400
+            // without an explicit guard.
+            throw NexoraException.validation("targetId", "SELF",
+                    "You can't do that to your own account.");
+        }
+    }
+}

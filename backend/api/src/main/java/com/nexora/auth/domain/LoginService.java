@@ -1,0 +1,278 @@
+package com.nexora.auth.domain;
+
+import com.nexora.auth.infrastructure.CredentialRepository;
+import com.nexora.auth.infrastructure.MfaChallengeRepository;
+import com.nexora.auth.infrastructure.RecoveryCodeRepository;
+import com.nexora.auth.infrastructure.TotpRepository;
+import com.nexora.identity.api.AccountDirectory;
+import com.nexora.platform.crypto.Hashing;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.ratelimit.RateLimitPolicy;
+import com.nexora.platform.ratelimit.RateLimiter;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.security.api.LoginEventRecorder;
+import com.nexora.security.domain.LoginEventEntity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Password authentication.
+ *
+ * <h2>Every failure looks the same</h2>
+ * Unknown account, wrong password, and an account with no credential row all return
+ * {@code INVALID_CREDENTIALS} — and all three spend the same CPU, because
+ * {@link PasswordHasher#burnComparableTime()} runs a real Argon2 verification on the paths that would
+ * otherwise return in microseconds. A uniform error body with a 100× timing difference is not uniform
+ * ({@code THREAT_MODEL.md} T-16).
+ *
+ * <h2>Two limiters, and both fail closed</h2>
+ * Per-account and per-IP. Per-account alone is defeated by spreading across accounts; per-IP alone is
+ * defeated by a proxy pool. On a Redis failure both deny: a brief inability to sign in is a much smaller
+ * problem than unmetered credential stuffing, and this is the specific case {@code adr/0003} names as
+ * fail-closed.
+ *
+ * <h2>Progressive lockout is measured from the last success</h2>
+ * Consecutive failures since the account's most recent successful sign-in, not failures in a rolling
+ * window. A window resets on a timer, which an attacker simply waits out; counting from the last success
+ * means the counter resets when the real owner gets in, which is the event that should reset it.
+ *
+ * <h2>State handling</h2>
+ * {@code PENDING_VERIFICATION} <b>can</b> sign in — an unverified account can read and finish verifying,
+ * it just cannot write. {@code SUSPENDED} can sign in too, deliberately, because otherwise the appeal and
+ * data-export rights are theoretical ({@code MODERATION_SYSTEM.md} §7). {@code BANNED} and
+ * {@code DELETED} cannot.
+ */
+@Service
+public class LoginService {
+
+    private static final Logger log = LoggerFactory.getLogger(LoginService.class);
+
+    /** Consecutive failures after which the account is locked for the limiter window. */
+    private static final long LOCKOUT_THRESHOLD = 10;
+    private static final Duration LOCKOUT_DURATION = Duration.ofMinutes(15);
+    private static final Duration MFA_TICKET_TTL = Duration.ofMinutes(5);
+
+    private final AccountDirectory accounts;
+    private final CredentialRepository credentials;
+    private final PasswordHasher passwordHasher;
+    private final TotpRepository totp;
+    private final RecoveryCodeRepository recoveryCodes;
+    private final MfaChallengeRepository mfaChallenges;
+    private final TokenIssuer tokenIssuer;
+    private final RateLimiter rateLimiter;
+    private final LoginEventRecorder loginEvents;
+    private final AuthMailer mailer;
+    private final Clock clock;
+
+    public LoginService(AccountDirectory accounts,
+                        CredentialRepository credentials,
+                        PasswordHasher passwordHasher,
+                        TotpRepository totp,
+                        RecoveryCodeRepository recoveryCodes,
+                        MfaChallengeRepository mfaChallenges,
+                        TokenIssuer tokenIssuer,
+                        RateLimiter rateLimiter,
+                        LoginEventRecorder loginEvents,
+                        AuthMailer mailer,
+                        Clock clock) {
+        this.accounts = accounts;
+        this.credentials = credentials;
+        this.passwordHasher = passwordHasher;
+        this.totp = totp;
+        this.recoveryCodes = recoveryCodes;
+        this.mfaChallenges = mfaChallenges;
+        this.tokenIssuer = tokenIssuer;
+        this.rateLimiter = rateLimiter;
+        this.loginEvents = loginEvents;
+        this.mailer = mailer;
+        this.clock = clock;
+    }
+
+    /**
+     * Authenticates an email address or handle plus a password.
+     *
+     * @throws NexoraException {@code INVALID_CREDENTIALS}, {@code RATE_LIMITED} or
+     *         {@code ACCOUNT_RESTRICTED}
+     */
+    @Transactional
+    public LoginOutcome login(String identifier, String password, ClientContext client) {
+        Instant now = clock.instant();
+        String normalisedIdentifier = identifier == null ? "" : identifier.strip().toLowerCase(
+                java.util.Locale.ROOT);
+
+        rateLimiter.consumeAllOrThrow(List.of(
+                RateLimiter.Bucket.of(RateLimitPolicy.LOGIN_PER_ACCOUNT,
+                        RateLimiter.accountKey(normalisedIdentifier)),
+                RateLimiter.Bucket.of(RateLimitPolicy.LOGIN_PER_IP,
+                        RateLimiter.ipKey(client.ipAddress()))));
+
+        Optional<AccountDirectory.Account> maybeAccount = resolve(normalisedIdentifier);
+
+        if (maybeAccount.isEmpty()) {
+            // Spend the same CPU as a real verification, then give the same answer.
+            passwordHasher.burnComparableTime();
+            loginEvents.record(LoginEventRecorder.Attempt.failure(
+                    null, LoginEventEntity.Outcome.FAILED_UNKNOWN_ACCOUNT, "NO_SUCH_ACCOUNT", "pwd",
+                    client.ipAddress(), client.deviceIdHash(), client.platform(), client.appVersion()));
+            throw new NexoraException(ErrorCode.INVALID_CREDENTIALS);
+        }
+
+        AccountDirectory.Account account = maybeAccount.get();
+
+        if (loginEvents.consecutiveFailures(account.userId()) >= LOCKOUT_THRESHOLD) {
+            loginEvents.record(LoginEventRecorder.Attempt.failure(
+                    account.userId(), LoginEventEntity.Outcome.FAILED_LOCKED, "LOCKOUT_THRESHOLD",
+                    "pwd", client.ipAddress(), client.deviceIdHash(), client.platform(),
+                    client.appVersion()));
+            log.info("Login refused for {}: lockout threshold reached", account.userId());
+            throw NexoraException.rateLimited(LOCKOUT_DURATION.toSeconds());
+        }
+
+        Optional<CredentialEntity> maybeCredential = credentials.findById(account.userId());
+        if (maybeCredential.isEmpty()) {
+            // An OAuth-only account, or a data problem. Either way there is no password to check.
+            passwordHasher.burnComparableTime();
+            loginEvents.record(LoginEventRecorder.Attempt.failure(
+                    account.userId(), LoginEventEntity.Outcome.FAILED_CREDENTIALS, "NO_CREDENTIAL",
+                    "pwd", client.ipAddress(), client.deviceIdHash(), client.platform(),
+                    client.appVersion()));
+            throw new NexoraException(ErrorCode.INVALID_CREDENTIALS);
+        }
+
+        CredentialEntity credential = maybeCredential.get();
+
+        if (!passwordHasher.matches(password, credential.getPasswordHash())) {
+            loginEvents.record(LoginEventRecorder.Attempt.failure(
+                    account.userId(), LoginEventEntity.Outcome.FAILED_CREDENTIALS, "BAD_PASSWORD",
+                    "pwd", client.ipAddress(), client.deviceIdHash(), client.platform(),
+                    client.appVersion()));
+            throw new NexoraException(ErrorCode.INVALID_CREDENTIALS);
+        }
+
+        // The password was right. State comes next, so an attacker learns nothing about state from a
+        // wrong password.
+        if (!account.state().canAuthenticate()) {
+            loginEvents.record(LoginEventRecorder.Attempt.failure(
+                    account.userId(), LoginEventEntity.Outcome.FAILED_STATE, account.state().name(),
+                    "pwd", client.ipAddress(), client.deviceIdHash(), client.platform(),
+                    client.appVersion()));
+            log.info("Login refused for {}: state {}", account.userId(), account.state());
+            // A banned account is told that the account is unavailable rather than that the password
+            // was wrong. A dedicated code plus a deep link to the appeal form is a follow-up in the
+            // moderation module; it is not implemented here and is not pretended to be.
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+        }
+
+        // Cost parameters have risen since this hash was made. This is the only moment the plaintext
+        // exists, so it is the only moment a rehash is possible.
+        if (passwordHasher.needsRehash(credential)) {
+            credential.replaceHash(passwordHasher.hash(password), passwordHasher.currentParams(), now);
+            credentials.save(credential);
+            log.debug("Rehashed the credential for {} at the current cost parameters", account.userId());
+        }
+
+        Set<String> availableFactors = availableSecondFactors(account.userId());
+        if (!availableFactors.isEmpty()) {
+            return beginMfa(account.userId(), availableFactors, client, now);
+        }
+
+        return completeLogin(account, Set.of("pwd"), client);
+    }
+
+    /**
+     * Opens the session once every factor has been satisfied.
+     *
+     * <p>Shared by the password-only path and the MFA completion path so that session creation, the
+     * success event and the new-device alert cannot drift between them.
+     */
+    LoginOutcome.Authenticated completeLogin(AccountDirectory.Account account,
+                                             Set<String> authMethods,
+                                             ClientContext client) {
+        IssuedSession session = tokenIssuer.openSession(account.userId(), authMethods, client);
+
+        LoginEventRecorder.RecordedAttempt recorded = loginEvents.record(
+                LoginEventRecorder.Attempt.success(
+                        account.userId(),
+                        authMethods.contains("webauthn") ? "webauthn"
+                                : authMethods.contains("otp") ? "otp" : "pwd",
+                        client.ipAddress(), client.approximateCity(), client.deviceIdHash(),
+                        client.platform(), client.appVersion(), session.sessionId()));
+
+        if (recorded.newDevice()) {
+            accounts.primaryEmailAddress(account.userId()).ifPresent(address ->
+                    mailer.sendNewDeviceAlert(address, client, account.locale()));
+        }
+
+        log.info("Signed in {} (amr={}, newDevice={})",
+                account.userId(), authMethods, recorded.newDevice());
+        return new LoginOutcome.Authenticated(session, recorded.newDevice());
+    }
+
+    /** Resolves the account from an email address or a handle. */
+    private Optional<AccountDirectory.Account> resolve(String identifier) {
+        if (identifier.isEmpty()) {
+            return Optional.empty();
+        }
+        if (identifier.indexOf('@') > 0) {
+            return accounts.findByVerifiedEmail(identifier);
+        }
+        return accounts.findByHandle(identifier);
+    }
+
+    /**
+     * Which second factors this account can actually produce.
+     *
+     * <p>Only <em>confirmed</em> TOTP counts. An abandoned enrolment must not make login demand a code
+     * the user has no way to generate — that is a self-inflicted lockout, and it is the most common way
+     * MFA goes wrong.
+     */
+    private Set<String> availableSecondFactors(UUID userId) {
+        java.util.Set<String> factors = new java.util.LinkedHashSet<>();
+        if (totp.hasConfirmedTotp(userId)) {
+            factors.add("totp");
+        }
+        if (!factors.isEmpty() && recoveryCodes.countUnused(userId) > 0) {
+            // Only offered alongside a real factor. Recovery codes are a fallback, not a factor.
+            factors.add("recovery-code");
+        }
+        return Set.copyOf(factors);
+    }
+
+    private LoginOutcome.MfaRequired beginMfa(UUID userId, Set<String> factors,
+                                             ClientContext client, Instant now) {
+        // Only the newest ticket is redeemable, so restarting a login invalidates the previous
+        // attempt rather than accumulating live tickets.
+        mfaChallenges.supersedeForUser(userId, now);
+
+        String ticket = Hashing.randomToken();
+        Instant expiresAt = now.plus(MFA_TICKET_TTL);
+
+        mfaChallenges.save(new MfaChallengeEntity(
+                Uuid7.generate(), userId, Hashing.sha256(ticket), client, now, expiresAt));
+
+        log.debug("Password step passed for {}; awaiting {}", userId, factors);
+        return new LoginOutcome.MfaRequired(ticket, factors, expiresAt);
+    }
+
+    /** Exposed for the MFA completion path, which needs the account after redeeming a ticket. */
+    Optional<AccountDirectory.Account> accountById(UUID userId) {
+        return accounts.findById(userId);
+    }
+
+    /** True when the account state permits authentication right now. */
+    static boolean canAuthenticate(NexoraPrincipal.AccountState state) {
+        return state.canAuthenticate();
+    }
+}

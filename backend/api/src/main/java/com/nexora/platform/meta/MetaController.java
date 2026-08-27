@@ -1,0 +1,221 @@
+package com.nexora.platform.meta;
+
+import com.nexora.platform.config.NexoraProperties;
+import com.nexora.platform.security.PermitAnonymous;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Metadata every client needs before, or independently of, signing in.
+ *
+ * <p>The interesting one is {@code /meta/status}. Most products let a client discover an outage by
+ * timing out and then guess at a message. That produces the worst version of a degradation: a spinner,
+ * a vague "something went wrong", and a user who assumes their own connection is broken. Publishing
+ * what is actually degraded lets a client say something true — "search is unavailable right now,
+ * everything else is working" — which is the honesty commitment in
+ * {@code docs/product/PRD.md} P5 expressed as an endpoint.
+ */
+@RestController
+@RequestMapping("/api/v1/meta")
+public class MetaController {
+
+    private final NexoraProperties properties;
+    private final JdbcTemplate jdbc;
+    private final StringRedisTemplate redis;
+    private final Clock clock;
+
+    public MetaController(NexoraProperties properties,
+                          JdbcTemplate jdbc,
+                          StringRedisTemplate redis,
+                          Clock clock) {
+        this.properties = properties;
+        this.jdbc = jdbc;
+        this.redis = redis;
+        this.clock = clock;
+    }
+
+    /**
+     * Honest degradation state.
+     *
+     * <p>Deliberately probes dependencies rather than reporting a cached health value: a client asking
+     * "what is broken right now" deserves an answer about now. The probes are cheap and this endpoint
+     * is not on any hot path.
+     *
+     * <p>Note the asymmetry — Redis being down is reported as a <em>degradation</em>, not as
+     * unavailability, because by design it costs latency and not correctness ({@code adr/0003}).
+     */
+    @GetMapping("/status")
+    @PermitAnonymous(reason = "Clients must be able to learn what is degraded without a session, "
+            + "including when authentication itself is the thing that is degraded")
+    public ResponseEntity<StatusResponse> status() {
+        List<String> degraded = new ArrayList<>();
+        boolean readOnly = false;
+
+        boolean databaseWritable = true;
+        try {
+            jdbc.queryForObject("SELECT 1", Integer.class);
+        } catch (RuntimeException e) {
+            databaseWritable = false;
+            readOnly = true;
+            degraded.add("database");
+        }
+
+        try {
+            redis.hasKey("nexora:v1:healthprobe");
+        } catch (RuntimeException e) {
+            // Caches miss through to PostgreSQL, presence reports everyone offline, and the
+            // security-critical limiters fail closed. Worth telling a client about, because
+            // sign-in may be briefly unavailable.
+            degraded.add("cache");
+        }
+
+        return ResponseEntity.ok(new StatusResponse(
+                readOnly,
+                List.copyOf(degraded),
+                databaseWritable,
+                clock.instant().toString()));
+    }
+
+    /**
+     * Per-platform version floors.
+     *
+     * <p>Anonymous and excluded from the authentication filter, because a client below the floor must
+     * be able to learn that it is below the floor. An endpoint that required a valid session to
+     * discover "you need to upgrade" would leave stale installs with no path forward.
+     */
+    @GetMapping("/minimum-versions")
+    @PermitAnonymous(reason = "A stale client must be able to discover that it needs to upgrade")
+    public ResponseEntity<Map<String, MinimumVersion>> minimumVersions() {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT platform, minimum_supported, forced_update_below, upgrade_url
+                  FROM featureflags_min_version
+                """);
+
+        Map<String, MinimumVersion> result = new java.util.LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            result.put((String) row.get("platform"), new MinimumVersion(
+                    (String) row.get("minimum_supported"),
+                    (String) row.get("forced_update_below"),
+                    (String) row.get("upgrade_url")));
+        }
+        return ResponseEntity.ok(result);
+    }
+
+    /**
+     * Product limits the clients enforce for a fast, local failure.
+     *
+     * <p>Served from configuration so a limit change reaches clients without an app release. The
+     * clients use these to fail early and show a counter; the server re-validates everything, because
+     * a client-side limit is a courtesy and never a control.
+     */
+    @GetMapping("/config")
+    @PermitAnonymous(reason = "Product limits are needed to render the composer before sign-in "
+            + "completes, and none of them are sensitive")
+    public ResponseEntity<ClientConfig> config() {
+        NexoraProperties.Limits limits = properties.limits();
+        return ResponseEntity.ok(new ClientConfig(
+                properties.branding().productName(),
+                limits.postBodyMaxChars(),
+                limits.commentBodyMaxChars(),
+                limits.messageBodyMaxChars(),
+                limits.bioMaxChars(),
+                limits.displayNameMaxChars(),
+                limits.altTextMaxChars(),
+                limits.mediaPerPostMax(),
+                limits.pollOptionsMax(),
+                limits.commentMaxDepth(),
+                limits.pageSizeDefault(),
+                limits.pageSizeMax(),
+                limits.maxImageBytes(),
+                limits.maxVideoBytes(),
+                limits.maxVideoSeconds(),
+                limits.allowedImageTypes(),
+                limits.allowedVideoTypes(),
+                limits.postEditWindow().toSeconds(),
+                limits.commentEditWindow().toSeconds(),
+                limits.messageDeleteWindow().toSeconds(),
+                limits.storyDuration().toSeconds(),
+                List.of("en", "hi"),
+                // Stated as data so no client has to hardcode it, and so the absence of E2EE is
+                // discoverable rather than assumed. See PRIVACY_MODEL.md#messaging.
+                new Capabilities(false, false, false)));
+    }
+
+    /** The configurable reaction set, so adding one is a row rather than a client release. */
+    @GetMapping("/reaction-types")
+    @PermitAnonymous(reason = "Needed to render any post; not sensitive")
+    public ResponseEntity<List<ReactionType>> reactionTypes() {
+        List<ReactionType> types = jdbc.query("""
+                SELECT key, icon_key, sort_order
+                  FROM reactions_type
+                 WHERE is_active = true
+                 ORDER BY sort_order
+                """, (rs, rowNum) -> new ReactionType(
+                rs.getString("key"),
+                rs.getString("icon_key"),
+                rs.getInt("sort_order")));
+        return ResponseEntity.ok(types);
+    }
+
+    // ------------------------------------------------------------------ responses
+
+    public record StatusResponse(boolean readOnly,
+                                 List<String> degraded,
+                                 boolean databaseWritable,
+                                 String serverTime) {
+    }
+
+    public record MinimumVersion(String minimumSupported,
+                                 String forcedUpdateBelow,
+                                 String upgradeUrl) {
+    }
+
+    public record ClientConfig(String productName,
+                               int postBodyMaxChars,
+                               int commentBodyMaxChars,
+                               int messageBodyMaxChars,
+                               int bioMaxChars,
+                               int displayNameMaxChars,
+                               int altTextMaxChars,
+                               int mediaPerPostMax,
+                               int pollOptionsMax,
+                               int commentMaxDepth,
+                               int pageSizeDefault,
+                               int pageSizeMax,
+                               long maxImageBytes,
+                               long maxVideoBytes,
+                               int maxVideoSeconds,
+                               List<String> allowedImageTypes,
+                               List<String> allowedVideoTypes,
+                               long postEditWindowSeconds,
+                               long commentEditWindowSeconds,
+                               long messageDeleteWindowSeconds,
+                               long storyDurationSeconds,
+                               List<String> supportedLocales,
+                               Capabilities capabilities) {
+    }
+
+    /**
+     * What the platform can and cannot do, stated as data.
+     *
+     * <p>All three are {@code false} and that is the honest answer today. A client reads this rather
+     * than assuming, and a UI that would imply any of them can be gated on it instead of on a comment
+     * nobody reads.
+     */
+    public record Capabilities(boolean endToEndEncryptedMessaging,
+                               boolean automatedContentClassification,
+                               boolean verifiedAgeAssurance) {
+    }
+
+    public record ReactionType(String key, String iconKey, int sortOrder) {
+    }
+}

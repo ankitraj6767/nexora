@@ -1,0 +1,36 @@
+# Local Prometheus. Mirrors the production scrape config so a dashboard developed
+# here works there unchanged.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    env: local
+
+scrape_configs:
+  - job_name: nexora-api
+    metrics_path: /actuator/prometheus
+    static_configs:
+      # host.docker.internal so a backend running on the host is scraped, which is
+      # how most backend development actually happens.
+      - targets: ["host.docker.internal:8080"]
+        labels:
+          service: nexora-api
+
+  - job_name: nexora-realtime
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8081"]
+        labels:
+          service: nexora-realtime
+
+  - job_name: nexora-workers
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8082"]
+        labels:
+          service: nexora-workers
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

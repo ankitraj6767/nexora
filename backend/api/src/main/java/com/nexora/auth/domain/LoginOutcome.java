@@ -1,0 +1,37 @@
+package com.nexora.auth.domain;
+
+import java.time.Instant;
+import java.util.Set;
+
+/**
+ * What a password check produced.
+ *
+ * <p>A sealed type rather than a nullable field or a status enum, so that a caller physically cannot
+ * hand back tokens for a login that only got halfway. The compiler enforces that both branches are
+ * handled, which is the correct level of rigour for the one place in the system where "nearly
+ * authenticated" is a real state.
+ */
+public sealed interface LoginOutcome {
+
+    /** The login completed. */
+    record Authenticated(IssuedSession session, boolean newDevice) implements LoginOutcome {
+    }
+
+    /**
+     * The password was correct and a second factor is required.
+     *
+     * @param mfaTicket opaque, single-use, 5-minute ticket. Only its {@code sha256} is stored, and it is
+     *                  bound to the device that passed the password step
+     * @param methods   which factors this account can use, e.g. {@code totp}, {@code recovery-code}
+     * @param expiresAt when the ticket stops working
+     */
+    record MfaRequired(String mfaTicket, Set<String> methods, Instant expiresAt)
+            implements LoginOutcome {
+
+        /** Never prints the ticket. */
+        @Override
+        public String toString() {
+            return "MfaRequired[methods=%s, expiresAt=%s]".formatted(methods, expiresAt);
+        }
+    }
+}

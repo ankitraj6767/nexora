@@ -1,0 +1,327 @@
+package com.nexora.identity.domain;
+
+import com.nexora.identity.api.AccountDirectory;
+import com.nexora.identity.infrastructure.EmailRepository;
+import com.nexora.identity.infrastructure.ReservedHandleRepository;
+import com.nexora.identity.infrastructure.SignupAttemptRepository;
+import com.nexora.identity.infrastructure.UserRepository;
+import com.nexora.identity.infrastructure.UserRoleRepository;
+import com.nexora.platform.config.NexoraProperties;
+import com.nexora.platform.crypto.Hashing;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.platform.security.PrincipalLoader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * The {@code identity} module's implementation of {@link AccountDirectory}.
+ *
+ * <p>Owns every write to {@code identity_user}, {@code identity_email} and {@code identity_user_role}.
+ */
+@Service
+public class AccountDirectoryService implements AccountDirectory {
+
+    private static final Logger log = LoggerFactory.getLogger(AccountDirectoryService.class);
+
+    /** The minimum age. Enforced here rather than in a controller so no path can bypass it. */
+    private static final int MINIMUM_AGE_YEARS = 13;
+
+    private static final Set<String> VALID_REGIONS = Set.of("EU_UK", "IN", "US_STATE", "ROW");
+
+    private final UserRepository users;
+    private final EmailRepository emails;
+    private final UserRoleRepository roles;
+    private final ReservedHandleRepository reservedHandles;
+    private final SignupAttemptRepository signupAttempts;
+    private final PrincipalLoader principalLoader;
+    private final Clock clock;
+    private final String contactPepper;
+
+    public AccountDirectoryService(UserRepository users,
+                                   EmailRepository emails,
+                                   UserRoleRepository roles,
+                                   ReservedHandleRepository reservedHandles,
+                                   SignupAttemptRepository signupAttempts,
+                                   PrincipalLoader principalLoader,
+                                   Clock clock,
+                                   NexoraProperties properties) {
+        this.users = users;
+        this.emails = emails;
+        this.roles = roles;
+        this.reservedHandles = reservedHandles;
+        this.signupAttempts = signupAttempts;
+        this.principalLoader = principalLoader;
+        this.clock = clock;
+        this.contactPepper = properties.secrets().contactLookupPepper().reveal();
+    }
+
+    // ------------------------------------------------------------------ provisioning
+
+    @Override
+    @Transactional
+    public ProvisionResult provision(ProvisionCommand command) {
+        Instant now = clock.instant();
+        String handle = HandleNormaliser.normalise(command.handle());
+        String emailDomain = EmailEntity.domainOf(command.emailAddress());
+
+        validateHandleOrThrow(handle);
+        validateAgeOrThrow(command.birthDate(), now);
+        validateRegionOrThrow(command.region());
+
+        String normalisedEmail = EmailEntity.normalise(command.emailAddress());
+        if (normalisedEmail == null || normalisedEmail.indexOf('@') <= 0) {
+            throw NexoraException.validation("email", "INVALID_EMAIL",
+                    "Enter an email address we can reach you at.");
+        }
+
+        // An address that already belongs to a verified account: create nothing, record the
+        // attempt, and let the caller return the same response it would for a success. Refusing
+        // here with a distinct error would turn signup into an account-existence oracle
+        // (THREAT_MODEL.md T-16).
+        if (emails.findVerifiedByNormalized(normalisedEmail).isPresent()) {
+            signupAttempts.save(SignupAttemptEntity.refused(
+                    Uuid7.generate(), SignupAttemptEntity.Method.EMAIL, command.ipAddress(),
+                    command.deviceIdHash(), emailDomain, command.clientFingerprint(),
+                    SignupAttemptEntity.Outcome.DUPLICATE, "EMAIL_ALREADY_VERIFIED", now));
+            log.debug("Signup suppressed: the address already belongs to a verified account");
+            return ProvisionResult.duplicateContact();
+        }
+
+        UUID userId = Uuid7.generate();
+        UserEntity user = UserEntity.register(
+                userId,
+                handle,
+                command.displayName().strip(),
+                command.birthDate(),
+                command.region(),
+                command.locale(),
+                command.timezone(),
+                now);
+
+        try {
+            users.saveAndFlush(user);
+        } catch (DataIntegrityViolationException e) {
+            // Lost the race on the handle or its skeleton between the check above and the insert.
+            // The unique constraint is the real authority; the pre-check exists only to give a
+            // better error most of the time.
+            log.debug("Handle {} lost a registration race", handle);
+            throw NexoraException.conflict(ErrorCode.HANDLE_TAKEN);
+        }
+
+        UUID emailId = Uuid7.generate();
+        emails.save(new EmailEntity(
+                emailId,
+                userId,
+                command.emailAddress().strip(),
+                normalisedEmail,
+                Hashing.hmacSha256(contactPepper, normalisedEmail),
+                true,
+                now));
+
+        roles.save(UserRoleEntity.defaultUserRole(Uuid7.generate(), userId, now));
+
+        signupAttempts.save(SignupAttemptEntity.created(
+                Uuid7.generate(), userId, SignupAttemptEntity.Method.EMAIL, command.ipAddress(),
+                command.deviceIdHash(), emailDomain, command.clientFingerprint(), now));
+
+        log.info("Provisioned account {} with handle {}", userId, handle);
+        return ProvisionResult.created(userId, emailId, handle);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<UUID> pendingAccountIdForEmail(String rawEmailAddress) {
+        String normalised = EmailEntity.normalise(rawEmailAddress);
+        if (normalised == null) {
+            return Optional.empty();
+        }
+        return emails.findByNormalized(normalised).stream()
+                .filter(row -> !row.isVerified())
+                .map(EmailEntity::getUserId)
+                .findFirst();
+    }
+
+    @Override
+    @Transactional
+    public void completeEmailVerification(UUID userId, String rawEmailAddress) {
+        Instant now = clock.instant();
+        String normalised = EmailEntity.normalise(rawEmailAddress);
+
+        EmailEntity email = emails.findByUserId(userId).stream()
+                .filter(row -> row.getNormalized().equals(normalised))
+                .findFirst()
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+
+        if (email.isVerified()) {
+            throw NexoraException.conflict(ErrorCode.CONTACT_ALREADY_VERIFIED);
+        }
+
+        email.markVerified(now);
+
+        try {
+            emails.flush();
+        } catch (DataIntegrityViolationException e) {
+            // The partial unique index on verified addresses fired: somebody else verified the
+            // same mailbox first. They own it.
+            log.info("Verification refused for email {}: the address is already verified elsewhere",
+                    email.getId());
+            throw NexoraException.conflict(ErrorCode.CONTACT_ALREADY_VERIFIED);
+        }
+
+        UserEntity user = users.findById(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        user.activate(now);
+        users.save(user);
+
+        // The account just moved PENDING_VERIFICATION -> ACTIVE, which changes what it may do.
+        // Without this the change would take up to the cache TTL to be visible, and the user
+        // would see "verify your email" on the screen immediately after verifying it.
+        principalLoader.invalidate(userId);
+
+        log.info("Account {} verified and activated", userId);
+    }
+
+    // ------------------------------------------------------------------ lookup
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Account> findByVerifiedEmail(String rawEmailAddress) {
+        String normalised = EmailEntity.normalise(rawEmailAddress);
+        if (normalised == null) {
+            return Optional.empty();
+        }
+        return emails.findVerifiedByNormalized(normalised)
+                .flatMap(email -> users.findById(email.getUserId()))
+                .map(AccountDirectoryService::toAccount);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Account> findByHandle(String handle) {
+        return users.findByHandle(HandleNormaliser.normalise(handle))
+                .map(AccountDirectoryService::toAccount);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Account> findById(UUID userId) {
+        return users.findById(userId).map(AccountDirectoryService::toAccount);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<Account> findAllById(java.util.Collection<UUID> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        return users.findAllByIdIn(userIds).stream()
+                .map(AccountDirectoryService::toAccount)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isEmailTakenByVerifiedAccount(String rawEmailAddress) {
+        String normalised = EmailEntity.normalise(rawEmailAddress);
+        return normalised != null && emails.findVerifiedByNormalized(normalised).isPresent();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<String> primaryEmailAddress(UUID userId) {
+        return emails.findPrimaryByUserId(userId).map(EmailEntity::getAddress);
+    }
+
+    // ------------------------------------------------------------------ handles
+
+    @Override
+    @Transactional(readOnly = true)
+    public HandleAvailability checkHandle(String rawHandle) {
+        String handle = HandleNormaliser.normalise(rawHandle);
+
+        if (!HandleNormaliser.isValid(handle)) {
+            return HandleAvailability.invalid();
+        }
+        // Reserved and taken are reported identically. A distinct "reserved" reason would let
+        // anyone enumerate the reserved list, which is operational information.
+        if (reservedHandles.existsByHandle(handle)
+                || users.existsByHandle(handle)
+                || users.existsByHandleNormalized(HandleNormaliser.skeleton(handle))) {
+            return HandleAvailability.taken(HandleNormaliser.suggestions(handle));
+        }
+        return HandleAvailability.free();
+    }
+
+    // ------------------------------------------------------------------ validation
+
+    private void validateHandleOrThrow(String handle) {
+        if (!HandleNormaliser.isValid(handle)) {
+            throw NexoraException.validation("handle", "INVALID_HANDLE",
+                    "Usernames are 3-24 characters using letters, numbers, dots and underscores.");
+        }
+        if (reservedHandles.existsByHandle(handle)) {
+            throw NexoraException.conflict(ErrorCode.HANDLE_RESERVED);
+        }
+        if (users.existsByHandle(handle)) {
+            throw NexoraException.conflict(ErrorCode.HANDLE_TAKEN);
+        }
+        // The confusable check. @nexora_he1p must not be registrable next to @nexora_help
+        // (THREAT_MODEL.md T-30).
+        if (users.existsByHandleNormalized(HandleNormaliser.skeleton(handle))) {
+            throw NexoraException.conflict(ErrorCode.HANDLE_TAKEN);
+        }
+    }
+
+    private void validateAgeOrThrow(LocalDate birthDate, Instant now) {
+        if (birthDate == null) {
+            throw NexoraException.validation("birthDate", "REQUIRED",
+                    "We need your date of birth to keep Nexora age-appropriate.");
+        }
+        LocalDate today = now.atZone(java.time.ZoneOffset.UTC).toLocalDate();
+        if (birthDate.isAfter(today)) {
+            throw NexoraException.validation("birthDate", "IN_FUTURE",
+                    "That date of birth is in the future.");
+        }
+        if (java.time.Period.between(birthDate, today).getYears() < MINIMUM_AGE_YEARS) {
+            // A distinct code rather than a generic validation failure, because the client shows a
+            // specific screen and, in some regions, must not offer a retry.
+            throw new NexoraException(ErrorCode.AGE_REQUIREMENT_NOT_MET);
+        }
+    }
+
+    private void validateRegionOrThrow(String region) {
+        if (region == null || !VALID_REGIONS.contains(region)) {
+            throw NexoraException.validation("region", "INVALID_REGION",
+                    "We couldn't determine your region.");
+        }
+    }
+
+    private static Account toAccount(UserEntity user) {
+        return new Account(
+                user.getId(),
+                user.getHandle(),
+                user.getDisplayName(),
+                user.getState(),
+                user.getAgeBand() == null
+                        ? NexoraPrincipal.AgeBand.ADULT_18_PLUS
+                        : user.getAgeBand(),
+                user.getLocale(),
+                user.getTimezone(),
+                user.getRegion(),
+                user.isStaff());
+    }
+}

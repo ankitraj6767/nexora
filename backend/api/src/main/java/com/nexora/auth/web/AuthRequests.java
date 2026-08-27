@@ -1,0 +1,151 @@
+package com.nexora.auth.web;
+
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Past;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+
+import java.time.LocalDate;
+
+/**
+ * Request bodies for the authentication endpoints.
+ *
+ * <h2>Why validation is here and not only in the service</h2>
+ * Bean Validation rejects a malformed body before any service runs, which keeps a 400 cheap and keeps the
+ * service free of shape-checking. It is <b>not</b> the security boundary: every rule that matters — handle
+ * uniqueness, password strength, age, region — is re-checked in the domain, because a validation
+ * annotation only sees one field at a time and only on this one path.
+ *
+ * <h2>Unknown fields are rejected</h2>
+ * {@code spring.jackson.deserialization.fail-on-unknown-properties=true} makes a body carrying, say,
+ * {@code "role": "ADMIN"} a {@code 400} rather than a silently ignored field. Silently ignoring it is how
+ * a mass-assignment bug hides ({@code THREAT_MODEL.md} T-05).
+ */
+public final class AuthRequests {
+
+    private AuthRequests() {
+    }
+
+    /**
+     * @param handle      lower-case, 3-24 characters. The pattern here mirrors the database check
+     *                    constraint; the authoritative rule lives in {@code HandleNormaliser}
+     * @param password    length is checked here only to reject something absurd early. The real policy is
+     *                    {@code PasswordPolicy}
+     * @param birthDate   required. Under-13 is refused by the domain, not by an annotation, because the
+     *                    error needs a distinct code
+     * @param region      optional; resolved from the request when absent
+     */
+    public record RegisterRequest(
+            @NotBlank
+            @Size(min = 3, max = 24)
+            @Pattern(regexp = "^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$",
+                    message = "Use 3-24 lower-case letters, numbers, dots or underscores.")
+            String handle,
+
+            @NotBlank @Size(max = 50) String displayName,
+            @NotBlank @Email @Size(max = 320) String email,
+            @NotBlank @Size(min = 1, max = 200) String password,
+            @NotNull @Past LocalDate birthDate,
+
+            @Pattern(regexp = "^(EU_UK|IN|US_STATE|ROW)$") String region,
+            @Size(max = 10) String locale,
+            @Size(max = 64) String timezone,
+            @Size(max = 128) String clientFingerprint
+    ) {
+        /** Never prints the password or the email. */
+        @Override
+        public String toString() {
+            return "RegisterRequest[handle=%s, region=%s]".formatted(handle, region);
+        }
+    }
+
+    public record VerifyEmailRequest(
+            @NotBlank @Email @Size(max = 320) String email,
+            @NotBlank @Pattern(regexp = "^[0-9]{6}$", message = "Enter the 6-digit code.") String code
+    ) {
+        @Override
+        public String toString() {
+            return "VerifyEmailRequest[code withheld]";
+        }
+    }
+
+    public record ResendVerificationRequest(
+            @NotBlank @Email @Size(max = 320) String email,
+            @Size(max = 10) String locale
+    ) {
+    }
+
+    /**
+     * @param identifier an email address or a handle. Both are accepted because users do not remember
+     *                   which one they signed up with
+     */
+    public record LoginRequest(
+            @NotBlank @Size(max = 320) String identifier,
+            @NotBlank @Size(max = 200) String password
+    ) {
+        @Override
+        public String toString() {
+            return "LoginRequest[identifier and password withheld]";
+        }
+    }
+
+    /**
+     * @param mfaTicket the opaque ticket returned by the password step
+     * @param code      a TOTP code or a recovery code. One field, because the user types them into one box
+     */
+    public record MfaRequest(
+            @NotBlank @Size(max = 128) String mfaTicket,
+            @NotBlank @Size(min = 6, max = 20) String code
+    ) {
+        @Override
+        public String toString() {
+            return "MfaRequest[ticket and code withheld]";
+        }
+    }
+
+    public record RefreshRequest(
+            @NotBlank @Size(max = 128) String refreshToken
+    ) {
+        @Override
+        public String toString() {
+            return "RefreshRequest[token withheld]";
+        }
+    }
+
+    public record ChangePasswordRequest(
+            @NotBlank @Size(max = 200) String currentPassword,
+            @NotBlank @Size(max = 200) String newPassword
+    ) {
+        @Override
+        public String toString() {
+            return "ChangePasswordRequest[passwords withheld]";
+        }
+    }
+
+    public record ForgotPasswordRequest(
+            @NotBlank @Email @Size(max = 320) String email,
+            @Size(max = 10) String locale
+    ) {
+    }
+
+    public record ResetPasswordRequest(
+            @NotBlank @Size(max = 128) String token,
+            @NotBlank @Size(max = 200) String newPassword
+    ) {
+        @Override
+        public String toString() {
+            return "ResetPasswordRequest[token and password withheld]";
+        }
+    }
+
+    public record CodeRequest(
+            @NotBlank @Size(min = 6, max = 20) String code
+    ) {
+        @Override
+        public String toString() {
+            return "CodeRequest[code withheld]";
+        }
+    }
+}

@@ -1,0 +1,209 @@
+# Nexora — Module Boundaries
+
+> The contract that keeps the monolith modular. Conforms to `CANONICAL_DECISIONS.md` §4.
+> Every rule here is enforced by a test that fails the build, not by convention.
+
+---
+
+## 1. Package shape
+
+```
+com.nexora
+├── platform/                 # shared kernel — imports NO module
+│   ├── id  error  security  ratelimit  pagination  event  storage
+│   ├── cache  logging  observability  text  http  config  time  i18n  branding
+│   └── web                   # base controller plumbing, Jackson config, ProblemMapper
+│
+└── <module>/                 # one package per module key
+    ├── api/                  # ★ PUBLIC. The only package other modules may import.
+    │   ├── <Module>Service   #   interfaces
+    │   ├── dto/              #   records crossing the boundary
+    │   └── event/            #   domain events
+    ├── domain/               # entities, value objects, domain services, guards
+    ├── infrastructure/       # repositories, adapters, external clients
+    ├── web/                  # @RestController + request/response records
+    └── <Module>Configuration.java
+```
+
+## 2. The four rules
+
+| # | Rule | Enforced by |
+| --- | --- | --- |
+| 1 | A module may import `com.nexora.<other>.api..` and nothing else from another module | `ModuleBoundaryArchTest#modulesMayOnlyDependOnOtherModulesApi` |
+| 2 | `com.nexora.platform..` imports no module | `ModuleBoundaryArchTest#platformIsIndependent` |
+| 3 | No JPA relationship (`@ManyToOne`, `@OneToMany`, `@OneToOne`, `@ManyToMany`) crosses a module | `ModuleBoundaryArchTest#noCrossModuleJpaRelationships` |
+| 4 | `web` never depends on `infrastructure`; controllers go through `domain` or another module's `api` | `LayerArchTest#webMustNotAccessInfrastructure` |
+
+Supporting rules in the same suite: no `System.out`/`printStackTrace`; no `java.util.Random` for
+security values; no `Pattern.compile` on non-constant input; no field named `role`/`roles`/
+`permissions`/`isStaff`/`verified`/`strikeCount` on a `*Request` type; guards must be pure
+(no repository writes, no event publishing); every `@RestController` method carries an
+authorization declaration.
+
+## 3. Modules
+
+`Depends on` lists only `api`-level dependencies. `Owns tables` is the authoritative table
+ownership map — no other module writes those tables.
+
+| Module | Responsibility | Depends on | Owns tables |
+| --- | --- | --- | --- |
+| `identity` | The account record: existence, state, contact points, verification, age band, roles, handles, registration clusters | — | `identity_user`, `identity_email`, `identity_phone`, `identity_handle_history`, `identity_user_role`, `identity_age_assurance`, `identity_signup_attempt`, `identity_registration_cluster`, `identity_service_account_grant`, `identity_user_tombstone` |
+| `auth` | Proving who you are: credentials, sessions, tokens, MFA, passkeys, OAuth, resets | `identity`, `security` | `auth_credential`, `auth_session`, `auth_refresh_token`, `auth_mfa_totp`, `auth_recovery_code`, `auth_webauthn_credential`, `auth_oauth_identity`, `auth_password_reset`, `auth_otp_challenge`, `auth_device` |
+| `users` | The user-facing façade over identity + profile + settings; onboarding state | `identity`, `profiles`, `privacy`, `socialgraph` | `users_onboarding_state`, `users_notification_setting` |
+| `profiles` | Profile content and its variants (personal/creator/business/organization), badges, verification | `identity`, `media` | `profiles_profile`, `profiles_link`, `profiles_badge`, `profiles_interest` |
+| `privacy` | Privacy settings and **the single visibility evaluator every read path calls** | `identity`, `socialgraph` | `privacy_settings`, `privacy_settings_change`, `privacy_consent_record`, `privacy_data_request`, `privacy_deletion_replay` |
+| `socialgraph` | Follows, friendships, close friends, blocks, mutes, restricts, counters, mutuals | `identity`, `privacy` | `socialgraph_follow`, `socialgraph_friend_request`, `socialgraph_friendship`, `socialgraph_close_friend`, `socialgraph_block`, `socialgraph_mute`, `socialgraph_restrict`, `socialgraph_counter` |
+| `posts` | Posts, drafts, audiences, entities (mentions/hashtags/links), tags, polls, reposts, bookmarks | `identity`, `privacy`, `socialgraph`, `media`, `moderation` | `posts_post`, `posts_media`, `posts_entity`, `posts_custom_audience_member`, `posts_tag`, `posts_poll`, `posts_poll_option`, `posts_poll_vote`, `posts_bookmark`, `posts_draft`, `posts_hashtag`, `posts_hashtag_follow`, `posts_link_preview` |
+| `media` | Upload tickets, asset lifecycle, variants, signed URLs, alt text | `identity`, `privacy` | `media_asset`, `media_variant`, `media_upload_ticket` |
+| `comments` | Comments, replies, comment controls, approval queue | `posts`, `privacy`, `socialgraph`, `moderation` | `comments_comment`, `comments_entity` |
+| `reactions` | Configurable reaction types and shard-based counters | `privacy`, `socialgraph` | `reactions_reaction`, `reactions_counter_shard`, `reactions_type` |
+| `feed` | Timeline materialisation, fan-out, ranking, all feed reads | `posts`, `socialgraph`, `privacy`, `recommendations`, `communities` | `feed_timeline_entry`, `feed_pull_author`, `feed_seen_marker` |
+| `stories` | Stories, media, views, replies, reactions, expiry, archive | `identity`, `media`, `privacy`, `socialgraph` | `stories_story`, `stories_media`, `stories_view`, `stories_reaction`, `stories_sticker` |
+| `shortvideo` | Short-form vertical video, watch events, immersive feed | `identity`, `media`, `privacy`, `recommendations` | `shortvideo_item`, `shortvideo_view`, `shortvideo_watch_event` |
+| `messaging` | Conversations, participants, messages, receipts, requests, group admin | `identity`, `privacy`, `socialgraph`, `media` | `messaging_conversation`, `messaging_participant`, `messaging_message`, `messaging_receipt`, `messaging_reaction`, `messaging_request` |
+| `notifications` | Notification records, grouping, preferences, channel dispatch, device tokens | `identity`, `privacy`, `socialgraph` | `notifications_notification`, `notifications_group`, `notifications_device_token`, `notifications_delivery` |
+| `search` | Indexing and querying across every searchable entity | `privacy`, `socialgraph` | `search_document`, `search_query_log`, `search_trending` |
+| `communities` | Communities/groups: visibility, membership, roles, rules, approval queue, bans, community moderation | `identity`, `privacy`, `posts`, `moderation` | `communities_community`, `communities_membership`, `communities_join_request`, `communities_rule`, `communities_ban`, `communities_announcement`, `communities_moderation_log` |
+| `pages` | Business/creator/organization pages, roles, followers, insights | `identity`, `profiles`, `posts` | `pages_page`, `pages_role`, `pages_follower`, `pages_verification_request` |
+| `events` | Events, visibility, invitations, RSVPs, reminders, discussions | `identity`, `privacy`, `communities` | `events_event`, `events_attendee`, `events_invite`, `events_cohost` |
+| `creators` | Creator status, content library, analytics surfaces, scheduling | `identity`, `posts`, `analytics` | `creators_profile`, `creators_scheduled_post` |
+| `moderation` | Reports, cases, queues, decisions, enforcement, appeals, strikes, safety labels, policy | `identity`, `privacy` | `moderation_report`, `moderation_case`, `moderation_case_evidence`, `moderation_decision`, `moderation_appeal`, `moderation_strike`, `moderation_restriction`, `moderation_enforcement`, `moderation_safety_label`, `moderation_policy`, `moderation_queue`, `moderation_known_bad_hash`, `moderation_conflict`, `moderation_wellbeing_optout`, `moderation_exposure_ledger`, `moderation_quality_sample`, `moderation_sla_daily` |
+| `security` | Audit log, trust levels, risk signals, abuse detectors, blocklists, sensitive accounts, approvals | `identity` | `security_audit_event`, `security_login_event`, `security_signal`, `security_trust_override`, `security_blocklist`, `security_sensitive_account`, `security_approval`, `security_alert` |
+| `analytics` | Event ingestion, aggregation, product metrics, dashboards | `privacy` | `analytics_event`, `analytics_actor`, `analytics_daily_metric`, `analytics_cohort` |
+| `recommendations` | Candidate generation, filtering, diversity, people/community/content/topic suggestions | `socialgraph`, `privacy`, `posts`, `communities` | `recommendations_feature`, `recommendations_candidate`, `recommendations_impression` |
+| `featureflags` | Flag definitions, targeting, evaluation, runtime config, minimum app versions | — | `featureflags_flag`, `featureflags_rule`, `featureflags_assignment`, `featureflags_config`, `featureflags_min_version` |
+| `admin` | Staff-facing operations: user administration, staff/role management, announcements, data requests, legal holds | `identity`, `auth`, `moderation`, `security`, `featureflags` | `admin_announcement`, `admin_legal_hold` |
+
+`groups` is not a module. Groups are the concrete aggregate inside `communities`
+(canonical §4). One authorization surface, one table set, one set of moderation semantics.
+
+## 4. Dependency direction
+
+```
+                        ┌──────────────┐
+                        │   platform   │  (imported by all, imports none)
+                        └──────────────┘
+
+ identity ◄── auth        identity ◄── privacy ◄── socialgraph
+    ▲                          ▲            ▲
+    │                          │            │
+ profiles ── media         posts ───────────┤── comments ── reactions
+    ▲                          ▲            │
+    │                          │            │
+  users                      feed ◄─── recommendations
+                               ▲
+              stories  shortvideo  messaging  notifications  search
+                     communities ── pages ── events ── creators
+                            moderation ── security ── analytics
+                                   featureflags
+                                      admin   (depends on many, depended on by none)
+```
+
+No cycles. `ModuleBoundaryArchTest#noCyclesBetweenModules` asserts it, and the assertion is over
+the actual import graph, not a hand-maintained list.
+
+`admin` sits at the top and is depended on by nothing, which is why it is safe for it to reach
+into several modules' `api` packages: it can be deleted without breaking anything else.
+
+Two apparent cycles that are not cycles:
+
+- `posts → moderation` (to read safety labels) and `moderation → posts` (to read evidence). Broken
+  by having `moderation` consume `PostCreated`/`PostUpdated` events and store its own denormalised
+  evidence snapshot, rather than calling back into `posts`. `moderation` depends on `identity` and
+  `privacy` only.
+- `privacy → socialgraph` (to evaluate `FRIENDS_OF_FRIENDS`) and `socialgraph → privacy` (to check
+  who may follow). Broken by `socialgraph` exposing a narrow
+  `RelationshipQuery` port in its `api` that `privacy` consumes, while `socialgraph` consumes
+  `privacy`'s `PrivacyDecisionService`. Both interfaces live in `api`, the implementations never
+  reference each other, and the request-scoped `RelationshipSnapshot` resolves the whole thing in
+  one query.
+
+## 5. How modules talk
+
+Three mechanisms, in order of preference.
+
+### 5.1 Synchronous, through the other module's `api` interface
+
+For reads a request cannot proceed without.
+
+```java
+// posts/domain/PostReadService.java
+private final PrivacyDecisionService privacy;   // com.nexora.privacy.api
+private final RelationshipQuery relationships;  // com.nexora.socialgraph.api
+
+public Optional<PostView> read(Principal viewer, UUID postId) {
+    PostEntity post = repository.findById(postId).orElse(null);
+    return privacy.canView(viewer, PrivacyTarget.post(post)).isAllowed()
+        ? Optional.of(projection.of(post, viewer))
+        : Optional.empty();       // controller turns empty into 404
+}
+```
+
+### 5.2 Asynchronous, via a domain event
+
+For anything the originating transaction should not wait for: fan-out, indexing, notifications,
+analytics, moderation heuristics, counter maintenance.
+
+```java
+// posts/domain/PostCreateService.java  — one transaction
+@Transactional
+public PostView create(Principal author, CreatePostCommand cmd) {
+    PostEntity post = repository.save(PostEntity.from(author, cmd));
+    outbox.append(new PostCreated(post.id(), author.userId(), post.audience(), post.createdAt()));
+    return projection.of(post, author);
+}
+```
+
+### 5.3 A shared read model owned by the consumer
+
+When a module needs another module's data on a hot path, it keeps its own denormalised copy, built
+from events, and owns that table. `feed_timeline_entry` holds `authorId` and `createdAt` copied
+from `posts`; `search_document` holds a text projection; `moderation_case_evidence` holds a content
+snapshot. The copy is explicitly a copy, with a `sourceEventId`, and a reconciliation job that
+compares it against the owner periodically and reports drift.
+
+What is **never** allowed: a module reading another module's table directly, whether by JPA, native
+SQL, or a view. `SchemaOwnershipTest` parses every `@Table`, `@Query(nativeQuery = true)`, and
+JdbcTemplate string literal in the codebase and asserts the table prefix matches the owning
+module's prefix.
+
+## 6. Extraction readiness
+
+A module is extractable when all six hold. The checklist is a real gate, not a wish.
+
+| Criterion | How we verify |
+| --- | --- |
+| 1. No inbound dependency except through `api` | `ModuleBoundaryArchTest` |
+| 2. No cross-module FK into or out of its tables | `SchemaOwnershipTest` reads `information_schema.table_constraints` against the migrated schema in a Testcontainer and asserts every FK has both ends in the same module prefix |
+| 3. Every cross-module read is either an `api` call or an event-built read model | Code review + `SchemaOwnershipTest` |
+| 4. Its tables are cleanly separable | `pg_dump --table='<prefix>_*'` produces a self-contained dump; asserted by a nightly job in staging |
+| 5. Its `api` interfaces are network-shaped | No `Stream`, no lazy JPA proxy, no `Optional<Entity>` crossing the boundary — only records and primitives. `ApiSurfaceArchTest` enforces it |
+| 6. Its events are versioned | Every event has `schemaVersion`; `EventSchemaCompatibilityTest` keeps golden JSON fixtures per version |
+
+Current extraction readiness, honestly assessed:
+
+| Module | Ready | Blocker |
+| --- | --- | --- |
+| `media` | Yes | — (the most natural first extraction: separate scaling, ffmpeg CPU profile, no inbound sync calls) |
+| `search` | Yes | — |
+| `notifications` | Yes | — |
+| `analytics` | Yes | — |
+| `messaging` | Yes | — (already deployed separately for realtime) |
+| `feed` | Nearly | Reads `posts` synchronously during hydration; needs a batch `PostBatchQuery` port, which is planned |
+| `moderation` | Nearly | Depends on the same audit table as `security`; extract them together |
+| Everything else | No | Deliberately. `identity`/`auth`/`privacy`/`socialgraph` are the core and should stay together — splitting the authorization core is how you get authorization bugs |
+
+Extraction only happens when `adr/0010-microservice-extraction-criteria.md` conditions are met and
+a measured bottleneck exists. "Microservices scale" is not a reason.
+
+## 7. Adding a module
+
+1. Add the key to `CANONICAL_DECISIONS.md` §4 and to this document.
+2. Create `com.nexora.<module>/{api,domain,infrastructure,web}` and `<Module>Configuration`.
+3. Add the table prefix to `SchemaOwnershipTest`'s ownership map.
+4. Write the Flyway migration with the prefix; cross-module references are bare `uuid` with a
+   comment naming the logical owner.
+5. Declare the module in `docs/api/API_SPEC.md` if it exposes endpoints, and add permissions to
+   `docs/security/RBAC_MATRIX.md` §3.
+6. Add events to `docs/architecture/EVENT_CATALOG.md`.
+7. `./mvnw -pl backend/api test -Dtest='*ArchTest'` must pass before the PR is reviewable.

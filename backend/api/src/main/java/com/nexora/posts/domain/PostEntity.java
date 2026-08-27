@@ -1,0 +1,338 @@
+package com.nexora.posts.domain;
+
+import com.nexora.privacy.api.Audience;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.UUID;
+
+/**
+ * A post.
+ *
+ * <h2>{@code body} is plain text. Always.</h2>
+ * Never HTML, never Markdown-rendered-to-HTML, never a rich-text blob. Mentions, hashtags and links live
+ * in {@code posts_entity} as <em>code-point</em> offsets into this string. That single decision is what
+ * makes stored XSS structurally impossible rather than merely defended: there is no markup to sanitise, so
+ * there is no sanitiser to get wrong, and a client that renders the text as text cannot be attacked by it
+ * ({@code THREAT_MODEL.md} §7.11).
+ *
+ * <p>Offsets are code points rather than UTF-16 units on purpose. Nexora's first market routinely mixes
+ * Devanagari, Latin and emoji in one sentence, and a UTF-16 offset splits a surrogate pair — producing a
+ * mention highlight that starts halfway through a character.
+ *
+ * <h2>Soft delete</h2>
+ * {@code deletedAt} rather than a real delete, because content must survive the appeal window: a
+ * successful appeal has to be able to restore something ({@code MODERATION_SYSTEM.md} §7.1). Every read
+ * index is partial on {@code deleted_at IS NULL}, so deleted rows cost nothing on the hot path.
+ */
+@Entity
+@Table(name = "posts_post")
+public class PostEntity {
+
+    public enum Kind {
+        TEXT, IMAGE, GALLERY, VIDEO, GIF, POLL, LINK, REPOST, QUOTE, SHORT_VIDEO
+    }
+
+    public enum State {
+        DRAFT, AWAITING_MEDIA, PUBLISHED, SCHEDULED
+    }
+
+    /**
+     * Who may reply.
+     *
+     * <p>Set at compose time rather than buried in account settings, because most harassment arrives
+     * through replies and the moment a person is most able to judge the risk is when they are writing the
+     * thing. {@code MENTIONED} means only accounts named in the body.
+     */
+    public enum ReplySettings {
+        EVERYONE, FOLLOWERS, FRIENDS, MENTIONED, NO_ONE
+    }
+
+    @Id
+    @Column(name = "id", nullable = false, updatable = false)
+    private UUID id;
+
+    @Column(name = "author_id", nullable = false, updatable = false)
+    private UUID authorId;
+
+    @Column(name = "author_page_id", updatable = false)
+    private UUID authorPageId;
+
+    @Column(name = "community_id", updatable = false)
+    private UUID communityId;
+
+    @Column(name = "kind", nullable = false, length = 16)
+    private String kind = Kind.TEXT.name();
+
+    @Column(name = "body", length = 5000)
+    private String body;
+
+    @Column(name = "audience", nullable = false, length = 16)
+    private String audience = Audience.FOLLOWERS.name();
+
+    @Column(name = "reply_settings", nullable = false, length = 16)
+    private String replySettings = ReplySettings.EVERYONE.name();
+
+    @Column(name = "allow_reshare", nullable = false)
+    private boolean allowReshare = true;
+
+    @Column(name = "original_post_id", updatable = false)
+    private UUID originalPostId;
+
+    @Column(name = "state", nullable = false, length = 16)
+    private String state = State.PUBLISHED.name();
+
+    @Column(name = "scheduled_for")
+    private Instant scheduledFor;
+
+    @Column(name = "location_name", length = 160)
+    private String locationName;
+
+    /** Rounded to three decimal places (~110 m) before it ever reaches here. */
+    @Column(name = "location_lat", precision = 8, scale = 3)
+    private java.math.BigDecimal locationLat;
+
+    @Column(name = "location_lon", precision = 8, scale = 3)
+    private java.math.BigDecimal locationLon;
+
+    @Column(name = "feeling", length = 40)
+    private String feeling;
+
+    @Column(name = "language", length = 10)
+    private String language;
+
+    /**
+     * Denormalised counters.
+     *
+     * <p>Maintained by the reaction and comment paths. {@code reactions_counter_shard} is the
+     * contention-free source for a viral post; this column is the cheap read for everything else and is
+     * reconciled rather than trusted absolutely.
+     */
+    @Column(name = "reaction_count", nullable = false)
+    private int reactionCount;
+
+    @Column(name = "comment_count", nullable = false)
+    private int commentCount;
+
+    @Column(name = "share_count", nullable = false)
+    private int shareCount;
+
+    @Column(name = "impression_count", nullable = false)
+    private long impressionCount;
+
+    /** 64-bit SimHash for near-duplicate detection across accounts. */
+    @Column(name = "simhash")
+    private Long simhash;
+
+    @Column(name = "edited_at")
+    private Instant editedAt;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @Column(name = "updated_at", nullable = false, insertable = false, updatable = false)
+    private Instant updatedAt;
+
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
+    protected PostEntity() {
+        // JPA
+    }
+
+    private PostEntity(UUID id, UUID authorId, Kind kind, String body, Audience audience,
+                       ReplySettings replySettings, boolean allowReshare, String language,
+                       Long simhash, Instant createdAt) {
+        this.id = id;
+        this.authorId = authorId;
+        this.kind = kind.name();
+        this.body = body;
+        this.audience = audience.name();
+        this.replySettings = replySettings.name();
+        this.allowReshare = allowReshare;
+        this.language = language;
+        this.simhash = simhash;
+        this.state = State.PUBLISHED.name();
+        this.createdAt = createdAt;
+    }
+
+    public static PostEntity publish(UUID id, UUID authorId, Kind kind, String body,
+                                     Audience audience, ReplySettings replySettings,
+                                     boolean allowReshare, String language, Long simhash,
+                                     Instant now) {
+        return new PostEntity(id, authorId, kind, body, audience, replySettings, allowReshare,
+                language, simhash, now);
+    }
+
+    // ------------------------------------------------------------------ transitions
+
+    /**
+     * Edits the body.
+     *
+     * <p>Sets {@code editedAt}, which clients must surface. An edit that is invisible to readers is a way
+     * to change what a widely-shared post said after the fact, which is a misinformation vector rather
+     * than a convenience.
+     */
+    public void edit(String newBody, Long newSimhash, Instant now) {
+        this.body = newBody;
+        this.simhash = newSimhash;
+        this.editedAt = now;
+    }
+
+    /**
+     * Changes the audience.
+     *
+     * <p>Deliberately separate from {@link #edit}: narrowing an audience is not an edit and must not mark
+     * the post as edited, or every privacy tightening would look to readers like the text had changed.
+     */
+    public void changeAudience(Audience newAudience) {
+        this.audience = newAudience.name();
+    }
+
+    public void changeReplySettings(ReplySettings newSettings) {
+        this.replySettings = newSettings.name();
+    }
+
+    public void softDelete(Instant now) {
+        if (this.deletedAt == null) {
+            this.deletedAt = now;
+        }
+    }
+
+    /** Restores a soft-deleted post. Used only by a successful appeal. */
+    public void restore() {
+        this.deletedAt = null;
+    }
+
+    public void setLocation(String name, java.math.BigDecimal lat, java.math.BigDecimal lon) {
+        this.locationName = name;
+        this.locationLat = lat;
+        this.locationLon = lon;
+    }
+
+    public void setFeeling(String value) {
+        this.feeling = value;
+    }
+
+    /** Whether the author may still edit, given the configured window. */
+    public boolean withinEditWindow(Instant now, Duration window) {
+        return createdAt.plus(window).isAfter(now);
+    }
+
+    public boolean isDeleted() {
+        return deletedAt != null;
+    }
+
+    public boolean isPublished() {
+        return State.PUBLISHED.name().equals(state);
+    }
+
+    // ------------------------------------------------------------------ accessors
+
+    public UUID getId() {
+        return id;
+    }
+
+    public UUID getAuthorId() {
+        return authorId;
+    }
+
+    public UUID getAuthorPageId() {
+        return authorPageId;
+    }
+
+    public UUID getCommunityId() {
+        return communityId;
+    }
+
+    public Kind getKind() {
+        return Kind.valueOf(kind);
+    }
+
+    public String getBody() {
+        return body;
+    }
+
+    public Audience getAudience() {
+        return Audience.valueOf(audience);
+    }
+
+    public ReplySettings getReplySettings() {
+        return ReplySettings.valueOf(replySettings);
+    }
+
+    public boolean isAllowReshare() {
+        return allowReshare;
+    }
+
+    public UUID getOriginalPostId() {
+        return originalPostId;
+    }
+
+    public State getState() {
+        return State.valueOf(state);
+    }
+
+    public Instant getScheduledFor() {
+        return scheduledFor;
+    }
+
+    public String getLocationName() {
+        return locationName;
+    }
+
+    public String getFeeling() {
+        return feeling;
+    }
+
+    public String getLanguage() {
+        return language;
+    }
+
+    public int getReactionCount() {
+        return reactionCount;
+    }
+
+    public int getCommentCount() {
+        return commentCount;
+    }
+
+    public int getShareCount() {
+        return shareCount;
+    }
+
+    public long getImpressionCount() {
+        return impressionCount;
+    }
+
+    public Long getSimhash() {
+        return simhash;
+    }
+
+    public Instant getEditedAt() {
+        return editedAt;
+    }
+
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public Instant getDeletedAt() {
+        return deletedAt;
+    }
+
+    /** Never prints the body: it is user content and this can reach a log line. */
+    @Override
+    public String toString() {
+        return "PostEntity[id=%s, authorId=%s, kind=%s, audience=%s, deleted=%s]"
+                .formatted(id, authorId, kind, audience, isDeleted());
+    }
+}

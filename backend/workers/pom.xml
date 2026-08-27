@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.nexora</groupId>
+        <artifactId>nexora-backend</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>nexora-workers</artifactId>
+    <name>Nexora Workers</name>
+    <description>
+        Background work: outbox drain, feed fan-out, media pipeline, notification dispatch, link
+        unfurl, export/delete sagas, retention reapers. Serves no HTTP traffic except actuator.
+        Split out because an ffmpeg transcode needs 2 vCPU for two minutes and must never compete
+        with a request thread. See docs/architecture/adr/0009-three-deployables.md.
+    </description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.nexora</groupId>
+            <artifactId>nexora-api</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <mainClass>com.nexora.NexoraWorkersApplication</mainClass>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

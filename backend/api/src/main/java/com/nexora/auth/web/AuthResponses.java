@@ -1,0 +1,226 @@
+package com.nexora.auth.web;
+
+import com.nexora.auth.domain.IssuedSession;
+import com.nexora.auth.domain.MfaService;
+import com.nexora.auth.domain.RegistrationService;
+import com.nexora.auth.domain.SessionService;
+import com.nexora.identity.api.AccountDirectory;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Response bodies for the authentication endpoints.
+ *
+ * <h2>Separate from the domain records on purpose</h2>
+ * A domain record is free to change shape as the domain does; a response body is a published contract.
+ * Returning domain objects directly is how a refactor silently becomes a breaking API change, and how an
+ * internal field ends up on the wire because somebody added it for an unrelated reason.
+ *
+ * <h2>What is never in here</h2>
+ * A full IP address, a raw user agent, another account's contact details, or any hint about whether an
+ * account exists. The session list carries platform, coarse version, approximate city and timestamps —
+ * enough for "was that me?", not enough to fingerprint the owner's other devices from a stolen session.
+ */
+public final class AuthResponses {
+
+    private AuthResponses() {
+    }
+
+    /**
+     * A token pair.
+     *
+     * <p>{@code tokenType} is always {@code Bearer} and is included because clients build the
+     * {@code Authorization} header from it rather than hardcoding a string.
+     */
+    public record TokenResponse(
+            String tokenType,
+            String accessToken,
+            long expiresIn,
+            Instant accessTokenExpiresAt,
+            String refreshToken,
+            Instant refreshTokenExpiresAt,
+            UUID sessionId
+    ) {
+        public static TokenResponse of(IssuedSession session) {
+            return new TokenResponse(
+                    "Bearer",
+                    session.accessToken(),
+                    session.expiresInSeconds(),
+                    session.accessExpiresAt(),
+                    session.refreshToken(),
+                    session.refreshExpiresAt(),
+                    session.sessionId());
+        }
+
+        /** Never prints either token. */
+        @Override
+        public String toString() {
+            return "TokenResponse[sessionId=%s, expiresIn=%d]".formatted(sessionId, expiresIn);
+        }
+    }
+
+    /**
+     * The result of a password step.
+     *
+     * <p>Exactly one of {@code tokens} or {@code mfa} is populated. {@code status} says which, so a client
+     * branches on a documented string rather than on which field happens to be null.
+     */
+    public record LoginResponse(
+            String status,
+            TokenResponse tokens,
+            MfaChallengeResponse mfa,
+            boolean newDevice
+    ) {
+        public static LoginResponse authenticated(IssuedSession session, boolean newDevice) {
+            return new LoginResponse("AUTHENTICATED", TokenResponse.of(session), null, newDevice);
+        }
+
+        public static LoginResponse mfaRequired(String ticket, java.util.Set<String> methods,
+                                               Instant expiresAt) {
+            return new LoginResponse("MFA_REQUIRED", null,
+                    new MfaChallengeResponse(ticket, List.copyOf(methods), expiresAt), false);
+        }
+    }
+
+    public record MfaChallengeResponse(String mfaTicket, List<String> methods, Instant expiresAt) {
+        @Override
+        public String toString() {
+            return "MfaChallengeResponse[methods=%s]".formatted(methods);
+        }
+    }
+
+    /**
+     * The uniform signup / resend acknowledgement.
+     *
+     * <p>Identical whether an account was created, an address was already taken, or nothing happened at
+     * all. {@code destinationHint} is a mask of the address the caller just typed, so they can catch their
+     * own typo without the response revealing anything they did not already supply.
+     */
+    public record VerificationPendingResponse(
+            String destinationHint,
+            String channel,
+            long validForSeconds
+    ) {
+        public static VerificationPendingResponse of(RegistrationService.RegistrationResult result) {
+            return new VerificationPendingResponse(
+                    result.destinationHint(), result.channel(), result.validFor().toSeconds());
+        }
+    }
+
+    public record SessionResponse(
+            UUID sessionId,
+            String platform,
+            String appVersion,
+            String approximateCity,
+            Instant createdAt,
+            Instant lastSeenAt,
+            boolean current,
+            List<String> authMethods
+    ) {
+        public static SessionResponse of(SessionService.SessionSummary summary) {
+            return new SessionResponse(
+                    summary.sessionId(), summary.platform(), summary.appVersion(),
+                    summary.approximateCity(), summary.createdAt(), summary.lastSeenAt(),
+                    summary.current(), summary.authMethods());
+        }
+    }
+
+    public record SigninResponse(
+            Instant at,
+            String outcome,
+            String platform,
+            String appVersion,
+            String approximateCity,
+            boolean newDevice,
+            boolean currentSession
+    ) {
+        public static SigninResponse of(com.nexora.security.api.LoginEventRecorder.Signin signin) {
+            return new SigninResponse(
+                    signin.at(), signin.outcome(), signin.platform(), signin.appVersion(),
+                    signin.approximateCity(), signin.newDevice(), signin.currentSession());
+        }
+    }
+
+    public record MfaStatusResponse(
+            boolean totpEnrolled,
+            long recoveryCodesRemaining,
+            List<String> methods,
+            boolean webauthnAvailable
+    ) {
+        /**
+         * @param webauthnConfigured comes from configuration, and is false in this build. Surfaced so a
+         *                           client can hide the passkey option rather than show a button that
+         *                           returns {@code 501}
+         */
+        public static MfaStatusResponse of(MfaService.MfaStatus status, boolean webauthnConfigured) {
+            return new MfaStatusResponse(
+                    status.totpEnrolled(),
+                    status.recoveryCodesRemaining(),
+                    List.copyOf(status.methods()),
+                    webauthnConfigured);
+        }
+    }
+
+    /**
+     * A started TOTP enrolment.
+     *
+     * @param secret          base32, for manual entry
+     * @param provisioningUri {@code otpauth://} URI for the QR code
+     */
+    public record TotpEnrolmentResponse(String secret, String provisioningUri, String issuer) {
+        @Override
+        public String toString() {
+            return "TotpEnrolmentResponse[secret and URI withheld]";
+        }
+    }
+
+    /**
+     * The recovery codes, returned once.
+     *
+     * <p>{@code shownOnce} is true to make the contract explicit to the client author: there is no
+     * endpoint that returns these again.
+     */
+    public record RecoveryCodesResponse(List<String> codes, boolean shownOnce) {
+        public static RecoveryCodesResponse of(List<String> codes) {
+            return new RecoveryCodesResponse(codes, true);
+        }
+
+        @Override
+        public String toString() {
+            return "RecoveryCodesResponse[%d codes withheld]".formatted(codes.size());
+        }
+    }
+
+    /**
+     * Handle availability.
+     *
+     * <p>{@code reason} is {@code TAKEN} for anything unavailable, including reserved names, so the
+     * reserved list cannot be enumerated by probing.
+     */
+    public record HandleAvailabilityResponse(
+            String handle,
+            boolean available,
+            String reason,
+            List<String> suggestions
+    ) {
+        public static HandleAvailabilityResponse of(String handle,
+                                                    AccountDirectory.HandleAvailability availability) {
+            return new HandleAvailabilityResponse(
+                    handle, availability.available(), availability.reason(),
+                    availability.suggestions());
+        }
+    }
+
+    /** @param otherSessionsEnded how many sessions the change signed out, so the UI can say so */
+    public record PasswordChangedResponse(int otherSessionsEnded) {
+    }
+
+    public record StepUpResponse(Instant steppedUpAt, long validForSeconds) {
+    }
+
+    /** @param sessionsEnded how many were revoked */
+    public record SessionsRevokedResponse(int sessionsEnded) {
+    }
+}

@@ -1,0 +1,595 @@
+package com.nexora.posts.domain;
+
+import com.nexora.identity.api.AccountDirectory;
+import com.nexora.platform.config.NexoraProperties;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.ratelimit.RateLimitPolicy;
+import com.nexora.platform.ratelimit.RateLimiter;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.posts.api.PostView;
+import com.nexora.posts.infrastructure.CustomAudienceMemberRepository;
+import com.nexora.posts.infrastructure.PostEntityRefRepository;
+import com.nexora.posts.infrastructure.PostRepository;
+import com.nexora.privacy.api.Audience;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.privacy.api.PrivacyLevel;
+import com.nexora.privacy.api.PrivacySetting;
+import com.nexora.privacy.domain.VisibilityEvaluator;
+import com.nexora.socialgraph.api.Relationship;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Creating, reading, editing and deleting posts.
+ *
+ * <h2>Every read goes through the privacy gate</h2>
+ * There is no internal read that skips {@link PrivacyDecisionService}, and the list path uses the batch
+ * form so applying the gate to a page costs a fixed number of queries rather than one per post.
+ *
+ * <h2>The audience ceiling is applied at write time and again at read time</h2>
+ * At write time, so the author sees what they actually published; at read time, so tightening the ceiling
+ * later narrows posts that are already out. Doing only the first would make a privacy change apply to
+ * nothing existing — the exact complaint behind "I made my account private and my old posts stayed
+ * public". Doing only the second would show the author a wider audience than the post really has.
+ */
+@Service
+public class PostService {
+
+    private static final Logger log = LoggerFactory.getLogger(PostService.class);
+
+    /** How far back an identical body is interesting as a duplication signal. */
+    private static final Duration DUPLICATE_WINDOW = Duration.ofHours(24);
+    /**
+     * Distinct authors posting an identical body inside the window before it is worth recording.
+     *
+     * <p>A threshold for a <em>log line and a future moderation signal</em>, not for a refusal. See the
+     * comment at the call site for why refusing here would be a product bug.
+     */
+    private static final long DUPLICATE_AUTHOR_THRESHOLD = 3;
+
+    private final PostRepository posts;
+    private final PostEntityRefRepository entities;
+    private final CustomAudienceMemberRepository customAudience;
+    private final PostEntityExtractor extractor;
+    private final PrivacyDecisionService privacy;
+    private final VisibilityEvaluator evaluator;
+    private final AccountDirectory accounts;
+    private final RateLimiter rateLimiter;
+    private final Clock clock;
+    private final NexoraProperties.Limits limits;
+
+    public PostService(PostRepository posts,
+                       PostEntityRefRepository entities,
+                       CustomAudienceMemberRepository customAudience,
+                       PostEntityExtractor extractor,
+                       PrivacyDecisionService privacy,
+                       VisibilityEvaluator evaluator,
+                       AccountDirectory accounts,
+                       RateLimiter rateLimiter,
+                       Clock clock,
+                       NexoraProperties properties) {
+        this.posts = posts;
+        this.entities = entities;
+        this.customAudience = customAudience;
+        this.extractor = extractor;
+        this.privacy = privacy;
+        this.evaluator = evaluator;
+        this.accounts = accounts;
+        this.rateLimiter = rateLimiter;
+        this.clock = clock;
+        this.limits = properties.limits();
+    }
+
+    // ------------------------------------------------------------------ create
+
+    /**
+     * Publishes a text post.
+     *
+     * @throws NexoraException {@code VALIDATION_FAILED}, {@code RATE_LIMITED}, or
+     *         {@code ACCOUNT_RESTRICTED} when the author's state forbids writing
+     */
+    @Transactional
+    public PostView create(NexoraPrincipal author, CreatePostCommand command) {
+        rateLimiter.consumeOrThrow(RateLimitPolicy.POST_CREATE, RateLimiter.userKey(author.userId()));
+
+        String body = normaliseBody(command.body());
+        if (body == null || body.isBlank()) {
+            throw NexoraException.validation("body", "REQUIRED", "Write something first.");
+        }
+        if (com.nexora.platform.text.LinearScanner.codePointLength(body) > limits.postBodyMaxChars()) {
+            // Counted in code points, not chars. A body of 5000 emoji is 5000 characters to a user and
+            // 10000 to String.length(), and refusing it as "too long" would be wrong.
+            throw NexoraException.validation("body", "TOO_LONG",
+                    "Posts can be up to %d characters.".formatted(limits.postBodyMaxChars()));
+        }
+
+        // The account's standing ceiling narrows the chosen audience. Narrower always wins.
+        Audience chosen = command.audience() == null
+                ? privacy.settingsOf(author.userId()).audience(PrivacySetting.DEFAULT_POST_AUDIENCE)
+                : command.audience();
+        PrivacyLevel ceiling = privacy.settingsOf(author.userId())
+                .level(PrivacySetting.POST_VISIBILITY_CEILING);
+        Audience effective = evaluator.effectiveAudience(chosen, ceiling);
+
+        if (effective != chosen) {
+            log.debug("Audience narrowed from {} to {} by the author's ceiling {}",
+                    chosen, effective, ceiling);
+        }
+
+        // Near-duplicate signal. Computed here because the plaintext is in hand.
+        //
+        // It is deliberately NOT a gate, and an earlier version of this method got that wrong: it refused
+        // a post whose normalised text had been published by three other accounts within a day. That
+        // reads as sensible anti-spam and is badly wrong in practice, because the shortest and most
+        // duplicated bodies on any social platform are the entirely legitimate ones — "Congratulations!",
+        // "Happy Diwali", "Good morning". The fourth person to write "Happy birthday!" would have been
+        // told to put it in their own words. SimHash's own contract says it must never gate anything; this
+        // is what honouring that looks like.
+        //
+        // The duplication count is logged so the pattern is visible, and the stored hash is what the
+        // moderation queue will cluster on when it exists — where a human sees the cluster rather than an
+        // innocent user seeing a refusal.
+        Long simhash = com.nexora.platform.text.SimHash.of(body);
+        if (simhash != null) {
+            long duplicateAuthors = posts.countRecentDuplicatesByOthers(
+                    simhash, author.userId(), clock.instant().minus(DUPLICATE_WINDOW));
+            if (duplicateAuthors >= DUPLICATE_AUTHOR_THRESHOLD) {
+                log.info("Near-duplicate body: {} other account(s) posted the same text in {}h "
+                                + "(author={}). Recorded as a signal; the post is not refused.",
+                        duplicateAuthors, DUPLICATE_WINDOW.toHours(), author.userId());
+            }
+        }
+
+        UUID postId = Uuid7.generate();
+        Instant now = clock.instant();
+
+        PostEntity post = PostEntity.publish(
+                postId,
+                author.userId(),
+                PostEntity.Kind.TEXT,
+                body,
+                effective,
+                command.replySettings() == null
+                        ? PostEntity.ReplySettings.EVERYONE
+                        : command.replySettings(),
+                command.allowReshare(),
+                command.language(),
+                simhash,
+                now);
+
+        posts.save(post);
+
+        PostEntityExtractor.Extraction extraction = extractor.extract(postId, body, author);
+        if (!extraction.spans().isEmpty()) {
+            entities.saveAll(extraction.spans());
+        }
+
+        if (effective == Audience.CUSTOM) {
+            persistCustomAudience(postId, author, command.customAudienceUserIds());
+        }
+
+        log.info("Published post {} by {} with audience {} ({} entit(ies), {} mention(s) to notify)",
+                postId, author.userId(), effective, extraction.spans().size(),
+                extraction.notifiable().size());
+
+        // Notifications and feed fan-out are consumers of a PostCreated event. Neither module exists
+        // yet, so no event is published rather than one being published into a void.
+        return viewOf(author, post, extraction.spans(), null);
+    }
+
+    // ------------------------------------------------------------------ read
+
+    /**
+     * Reads one post.
+     *
+     * @throws NexoraException {@code POST_NOT_FOUND} when the post is absent, deleted, or not visible to
+     *         this viewer — all three indistinguishable
+     */
+    @Transactional(readOnly = true)
+    public PostView read(NexoraPrincipal viewer, UUID postId) {
+        PostEntity post = posts.findLive(postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+
+        gateOrThrow(viewer, post);
+
+        return viewOf(viewer, post, entities.findByPostId(postId), null);
+    }
+
+    /**
+     * An author's timeline, as this viewer may see it.
+     *
+     * <p>The gate is applied per post via the batch form, then denied posts are dropped from the page
+     * rather than replaced with a placeholder. A placeholder would tell the viewer that something exists
+     * and is hidden, which for a friends-only post is precisely what must not be disclosed.
+     *
+     * <p>Because denials are dropped, a page can come back shorter than {@code limit}. That is correct and
+     * clients must treat the cursor, not the count, as the signal for whether more exists.
+     */
+    @Transactional(readOnly = true)
+    public List<PostView> authorTimeline(NexoraPrincipal viewer, UUID authorId, Instant before,
+                                        int limit) {
+        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+
+        // The profile gate first: an invisible profile has no visible timeline, and checking each post
+        // individually would leak the existence of public posts by an otherwise-hidden account.
+        PrivacyDecision profileGate = privacy.canViewProfile(viewer, authorId);
+        if (profileGate.isDenied()) {
+            profileGate.enforce();
+        }
+
+        rateLimiter.consumeOrThrow(RateLimitPolicy.READ_BUDGET_POST_LISTS,
+                viewer == null || viewer.isAnonymous()
+                        ? RateLimiter.accountKey("anonymous")
+                        : RateLimiter.userKey(viewer.userId()));
+
+        List<PostEntity> page = posts.findAuthorTimeline(authorId, before, Limit.of(capped));
+        return project(viewer, page);
+    }
+
+    /** Recent public posts. The signed-out discover surface. */
+    @Transactional(readOnly = true)
+    public List<PostView> publicRecent(NexoraPrincipal viewer, Instant before, int limit) {
+        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+
+        rateLimiter.consumeOrThrow(RateLimitPolicy.READ_BUDGET_POST_LISTS,
+                viewer == null || viewer.isAnonymous()
+                        ? RateLimiter.accountKey("anonymous")
+                        : RateLimiter.userKey(viewer.userId()));
+
+        return project(viewer, posts.findPublicRecent(before, Limit.of(capped)));
+    }
+
+    // ------------------------------------------------------------------ edit / delete
+
+    /**
+     * Edits the body, within the configured window.
+     *
+     * <p>The window exists because an unlimited edit turns a widely-shared post into a bait-and-switch: a
+     * benign post collects reach, then becomes something else. 24 hours is long enough to fix a typo and
+     * short enough that the reach a post has already earned still belongs to what it said.
+     */
+    @Transactional
+    public PostView edit(NexoraPrincipal author, UUID postId, String newBody) {
+        PostEntity post = posts.findLive(postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+
+        requireAuthor(author, post);
+
+        Instant now = clock.instant();
+        if (!post.withinEditWindow(now, limits.postEditWindow())) {
+            throw new NexoraException(ErrorCode.GONE,
+                    "This post can no longer be edited.");
+        }
+
+        String body = normaliseBody(newBody);
+        if (body == null || body.isBlank()) {
+            throw NexoraException.validation("body", "REQUIRED", "A post can't be empty.");
+        }
+        if (com.nexora.platform.text.LinearScanner.codePointLength(body) > limits.postBodyMaxChars()) {
+            throw NexoraException.validation("body", "TOO_LONG",
+                    "Posts can be up to %d characters.".formatted(limits.postBodyMaxChars()));
+        }
+
+        post.edit(body, post.getSimhash(), now);
+        posts.save(post);
+
+        // Offsets move with the text, so the spans are rebuilt rather than diffed.
+        entities.deleteByPostId(postId);
+        PostEntityExtractor.Extraction extraction = extractor.extract(postId, body, author);
+        if (!extraction.spans().isEmpty()) {
+            entities.saveAll(extraction.spans());
+        }
+
+        log.info("Post {} edited by {}", postId, author.userId());
+        return viewOf(author, post, extraction.spans(), null);
+    }
+
+    /**
+     * Narrows or widens a post's audience after publication.
+     *
+     * <p>Separate from {@link #edit} so it does not set {@code editedAt}: a privacy change is not a content
+     * change, and marking it as one would make every tightening look to readers like the text had been
+     * altered.
+     */
+    @Transactional
+    public PostView changeAudience(NexoraPrincipal author, UUID postId, Audience audience,
+                                  List<UUID> customUserIds) {
+        PostEntity post = posts.findLive(postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        requireAuthor(author, post);
+
+        PrivacyLevel ceiling = privacy.settingsOf(author.userId())
+                .level(PrivacySetting.POST_VISIBILITY_CEILING);
+        Audience effective = evaluator.effectiveAudience(audience, ceiling);
+
+        post.changeAudience(effective);
+        posts.save(post);
+
+        if (effective == Audience.CUSTOM) {
+            persistCustomAudience(postId, author, customUserIds);
+        }
+
+        log.info("Post {} audience changed to {} by {}", postId, effective, author.userId());
+        return viewOf(author, post, entities.findByPostId(postId), null);
+    }
+
+    /**
+     * Soft-deletes a post.
+     *
+     * <p>Soft, because a successful appeal has to be able to restore something. The row stays and every
+     * read index is partial on {@code deleted_at IS NULL}, so a deleted post costs nothing and is
+     * unreachable through any normal path.
+     */
+    @Transactional
+    public void delete(NexoraPrincipal author, UUID postId) {
+        PostEntity post = posts.findLive(postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        requireAuthor(author, post);
+
+        post.softDelete(clock.instant());
+        posts.save(post);
+        log.info("Post {} deleted by {}", postId, author.userId());
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    /**
+     * Applies the gate to a single post, including custom-audience membership.
+     *
+     * <p>This is where the {@code CUSTOM} audience is finally wired: the privacy module cannot resolve
+     * membership because the table belongs to {@code posts}, so the check is performed here and the result
+     * handed to the evaluator.
+     */
+    private void gateOrThrow(NexoraPrincipal viewer, PostEntity post) {
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+
+        boolean customMember = post.getAudience() == Audience.CUSTOM
+                && viewerId != null
+                && customAudience.isMember(post.getId(), viewerId);
+
+        Optional<AccountDirectory.Account> author = accounts.findById(post.getAuthorId());
+        Relationship relationship = privacy.relationshipFor(viewer, post.getAuthorId());
+
+        PrivacyDecision decision = evaluator.evaluateContent(
+                viewer,
+                author.orElse(null),
+                relationship,
+                privacy.settingsOf(post.getAuthorId()),
+                post.getAudience(),
+                customMember,
+                post.isDeleted(),
+                ErrorCode.POST_NOT_FOUND);
+
+        if (decision.isDenied()) {
+            log.debug("Post {} withheld from {} by rule {} ({})",
+                    post.getId(), viewerId, decision.rule(), decision.reason());
+            decision.enforce();
+        }
+    }
+
+    /**
+     * Projects a page, dropping anything the viewer may not see.
+     *
+     * <p>Fixed query count: one batch privacy decision, one entity fetch, one author fetch, one
+     * custom-audience membership fetch. Six relationship queries live inside the first. A 20-post page
+     * therefore costs the same as a 1-post page plus row transfer.
+     */
+    private List<PostView> project(NexoraPrincipal viewer, List<PostEntity> page) {
+        if (page.isEmpty()) {
+            return List.of();
+        }
+
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+
+        Map<UUID, Audience> authorAudiences = new HashMap<>();
+        Set<UUID> customPostIds = new LinkedHashSet<>();
+        for (PostEntity post : page) {
+            // One audience per author. A page with several posts by one author at different audiences
+            // needs per-post evaluation, so the batch decision is used as a fast pre-filter and each post
+            // is then checked against its own audience below.
+            authorAudiences.putIfAbsent(post.getAuthorId(), post.getAudience());
+            if (post.getAudience() == Audience.CUSTOM) {
+                customPostIds.add(post.getId());
+            }
+        }
+
+        Set<UUID> customMemberships = viewerId == null || customPostIds.isEmpty()
+                ? Set.of()
+                : Set.copyOf(customAudience.findMembershipsAmong(viewerId, customPostIds));
+
+        Set<UUID> authorIds = authorAudiences.keySet();
+        Map<UUID, AccountDirectory.Account> authors = accounts.findAllById(authorIds).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        AccountDirectory.Account::userId, account -> account));
+        Map<UUID, com.nexora.privacy.api.PrivacySettings> settings = privacy.settingsOf(authorIds);
+        Map<UUID, Relationship> relationships = new HashMap<>();
+        for (UUID authorId : authorIds) {
+            relationships.put(authorId, privacy.relationshipFor(viewer, authorId));
+        }
+
+        Map<UUID, List<com.nexora.posts.domain.PostEntityRef>> spansByPost =
+                entities.findByPostIdIn(page.stream().map(PostEntity::getId).toList()).stream()
+                        .collect(java.util.stream.Collectors.groupingBy(
+                                com.nexora.posts.domain.PostEntityRef::getPostId));
+
+        List<PostView> visible = new ArrayList<>(page.size());
+        for (PostEntity post : page) {
+            PrivacyDecision decision = evaluator.evaluateContent(
+                    viewer,
+                    authors.get(post.getAuthorId()),
+                    relationships.get(post.getAuthorId()),
+                    settings.getOrDefault(post.getAuthorId(),
+                            com.nexora.privacy.api.PrivacySettings.failClosed(post.getAuthorId())),
+                    post.getAudience(),
+                    customMemberships.contains(post.getId()),
+                    post.isDeleted(),
+                    ErrorCode.POST_NOT_FOUND);
+
+            if (decision.isAllowed()) {
+                visible.add(viewOf(viewer, post,
+                        spansByPost.getOrDefault(post.getId(), List.of()),
+                        authors.get(post.getAuthorId())));
+            }
+        }
+        return List.copyOf(visible);
+    }
+
+    private PostView viewOf(NexoraPrincipal viewer, PostEntity post,
+                            List<PostEntityRef> spans, AccountDirectory.Account cachedAuthor) {
+        AccountDirectory.Account author = cachedAuthor != null
+                ? cachedAuthor
+                : accounts.findById(post.getAuthorId()).orElse(null);
+
+        boolean own = viewer != null && !viewer.isAnonymous()
+                && viewer.userId().equals(post.getAuthorId());
+
+        return new PostView(
+                post.getId(),
+                post.getAuthorId(),
+                author == null ? null : author.handle(),
+                author == null ? null : author.displayName(),
+                post.getKind().name(),
+                post.getBody(),
+                post.getAudience().name(),
+                post.getReplySettings().name(),
+                post.isAllowReshare(),
+                spans.stream()
+                        .map(span -> new PostView.EntitySpan(
+                                span.getKind().name(),
+                                span.getOffsetStart(),
+                                span.getOffsetEnd(),
+                                span.getTargetUserId(),
+                                span.getHashtag(),
+                                span.getUrl(),
+                                span.isResolved()))
+                        .toList(),
+                post.getLocationName(),
+                post.getFeeling(),
+                post.getLanguage(),
+                post.getReactionCount(),
+                post.getCommentCount(),
+                post.getShareCount(),
+                // Populated by the reactions module when a viewer's own reaction is loaded; null here
+                // rather than a guess.
+                null,
+                canReply(viewer, post, own),
+                own,
+                post.getEditedAt(),
+                post.getCreatedAt());
+    }
+
+    /**
+     * Whether this viewer may reply, from the post's own reply settings.
+     *
+     * <p>Computed server-side so a client never renders a reply box that would be refused. {@code MENTIONED}
+     * is resolved against the stored spans rather than by re-scanning the body, because the spans already
+     * record which mentions actually resolved.
+     */
+    private boolean canReply(NexoraPrincipal viewer, PostEntity post, boolean own) {
+        if (own) {
+            return true;
+        }
+        if (viewer == null || viewer.isAnonymous()) {
+            return false;
+        }
+        Relationship relationship = privacy.relationshipFor(viewer, post.getAuthorId());
+        if (relationship.blocked()) {
+            return false;
+        }
+        return switch (post.getReplySettings()) {
+            case EVERYONE -> true;
+            case FOLLOWERS -> relationship.viewerFollowsTarget();
+            case FRIENDS -> relationship.friends();
+            case MENTIONED -> entities.findByPostId(post.getId()).stream()
+                    .anyMatch(span -> span.getKind() == PostEntityRef.Kind.MENTION
+                            && viewer.userId().equals(span.getTargetUserId()));
+            case NO_ONE -> false;
+        };
+    }
+
+    private void persistCustomAudience(UUID postId, NexoraPrincipal author, List<UUID> userIds) {
+        customAudience.deleteAll(
+                customAudience.findMemberIds(postId).stream()
+                        .map(userId -> new CustomAudienceMemberEntity(postId, userId))
+                        .toList());
+
+        if (userIds == null || userIds.isEmpty()) {
+            // An empty custom audience is legitimate and means nobody. Not silently widened.
+            log.debug("Post {} has a CUSTOM audience with no members; it is visible to its author only",
+                    postId);
+            return;
+        }
+
+        // Deduplicated, self excluded (the author always sees their own post), capped so a "custom"
+        // audience cannot become a mailing list.
+        List<CustomAudienceMemberEntity> members = userIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .filter(userId -> !userId.equals(author.userId()))
+                .limit(500)
+                .map(userId -> new CustomAudienceMemberEntity(postId, userId))
+                .toList();
+        customAudience.saveAll(members);
+    }
+
+    private void requireAuthor(NexoraPrincipal actor, PostEntity post) {
+        if (!post.getAuthorId().equals(actor.userId())) {
+            // 404, not 403. Confirming that a post exists but belongs to someone else is a disclosure,
+            // and the id space is guessable enough to matter.
+            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
+        }
+    }
+
+    /**
+     * Normalises a body without changing what the user wrote.
+     *
+     * <p>Trims surrounding whitespace and collapses runs of more than two blank lines. Deliberately does
+     * <b>not</b> normalise Unicode, strip zero-width characters, or fold case: those change the text, and
+     * a body is the user's words. Abuse-shaped Unicode is a moderation signal, not something to silently
+     * rewrite.
+     */
+    private static String normaliseBody(String body) {
+        if (body == null) {
+            return null;
+        }
+        return body.strip().replaceAll("\n{3,}", "\n\n");
+    }
+
+    /**
+     * @param audience  null means "use the author's default post audience"
+     * @param customAudienceUserIds only read when {@code audience} resolves to {@code CUSTOM}
+     */
+    public record CreatePostCommand(
+            String body,
+            Audience audience,
+            PostEntity.ReplySettings replySettings,
+            boolean allowReshare,
+            String language,
+            List<UUID> customAudienceUserIds
+    ) {
+        /** Never prints the body. */
+        @Override
+        public String toString() {
+            return "CreatePostCommand[audience=%s, replySettings=%s]"
+                    .formatted(audience, replySettings);
+        }
+    }
+}

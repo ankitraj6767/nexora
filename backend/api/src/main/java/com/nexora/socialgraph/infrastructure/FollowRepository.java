@@ -1,0 +1,140 @@
+package com.nexora.socialgraph.infrastructure;
+
+import com.nexora.socialgraph.domain.FollowEntity;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface FollowRepository extends JpaRepository<FollowEntity, UUID> {
+
+    Optional<FollowEntity> findByFollowerIdAndFolloweeId(UUID followerId, UUID followeeId);
+
+    /**
+     * Which of {@code followeeIds} the viewer actively follows.
+     *
+     * <p>Returns ids rather than entities: this runs on every list render and the rows are never used
+     * for anything but a set-membership test, so materialising entities would be wasted work and wasted
+     * heap. {@code state = 'ACTIVE'} is in the query, not the caller — a pending follow grants nothing,
+     * and a caller that forgot to filter would silently make a private account public.
+     */
+    @Query("""
+            SELECT f.followeeId FROM FollowEntity f
+             WHERE f.followerId = :followerId
+               AND f.followeeId IN :followeeIds
+               AND f.state = 'ACTIVE'
+            """)
+    List<UUID> findActiveFolloweeIdsIn(@Param("followerId") UUID followerId,
+                                       @Param("followeeIds") Collection<UUID> followeeIds);
+
+    /** The reverse direction, for the same batch. */
+    @Query("""
+            SELECT f.followerId FROM FollowEntity f
+             WHERE f.followeeId = :followeeId
+               AND f.followerId IN :followerIds
+               AND f.state = 'ACTIVE'
+            """)
+    List<UUID> findActiveFollowerIdsIn(@Param("followeeId") UUID followeeId,
+                                       @Param("followerIds") Collection<UUID> followerIds);
+
+    @Query("""
+            SELECT f FROM FollowEntity f
+             WHERE f.followeeId = :followeeId AND f.state = 'ACTIVE'
+             ORDER BY f.createdAt DESC
+            """)
+    List<FollowEntity> findFollowers(@Param("followeeId") UUID followeeId, Limit limit);
+
+    @Query("""
+            SELECT f FROM FollowEntity f
+             WHERE f.followerId = :followerId AND f.state = 'ACTIVE'
+             ORDER BY f.createdAt DESC
+            """)
+    List<FollowEntity> findFollowing(@Param("followerId") UUID followerId, Limit limit);
+
+    @Query("SELECT COUNT(f) FROM FollowEntity f WHERE f.followeeId = :userId AND f.state = 'ACTIVE'")
+    long countFollowers(@Param("userId") UUID userId);
+
+    @Query("SELECT COUNT(f) FROM FollowEntity f WHERE f.followerId = :userId AND f.state = 'ACTIVE'")
+    long countFollowing(@Param("userId") UUID userId);
+
+    /**
+     * Removes both follow edges between a pair.
+     *
+     * <p>Called when a block is created. Leaving the edges would mean the blocked account still counted
+     * as a follower, still satisfied a {@code FOLLOWERS} audience the instant the block were lifted, and
+     * still showed up in the follower list.
+     */
+    @Modifying
+    @Query("""
+            DELETE FROM FollowEntity f
+             WHERE (f.followerId = :one AND f.followeeId = :other)
+                OR (f.followerId = :other AND f.followeeId = :one)
+            """)
+    int deleteBothDirections(@Param("one") UUID one, @Param("other") UUID other);
+
+    /**
+     * Follow-then-unfollow cycles against one target, and when the last one was.
+     *
+     * <p>The follow-farming signal: follow to trigger a follow-back notification, then quietly reclaim
+     * the follow slot ({@code THREAT_MODEL.md} T-18). Counted from a dedicated churn row rather than from
+     * live edges, because the live edge is exactly what the pattern removes.
+     *
+     * <p>Returns a typed projection rather than {@code Object[]}. The array form looked simpler and was a
+     * trap: for a native query with no matching row, Spring Data hands back a <em>present</em>
+     * {@code Optional} wrapping a zero-length array, so {@code row[0]} throws
+     * {@code ArrayIndexOutOfBoundsException} on the completely normal "this pair has no history" path. A
+     * projection cannot express that state at all.
+     */
+    @Query(value = """
+            SELECT cycle_count AS cycleCount, last_at AS lastAt
+              FROM socialgraph_follow_churn
+             WHERE follower_id = :followerId
+               AND followee_id = :followeeId
+            """, nativeQuery = true)
+    List<ChurnRow> findChurn(@Param("followerId") UUID followerId,
+                             @Param("followeeId") UUID followeeId);
+
+    /** Projection for {@link #findChurn}. Aliases in the query must match these accessors. */
+    interface ChurnRow {
+        int getCycleCount();
+
+        Instant getLastAt();
+    }
+
+    /**
+     * Records one follow-then-unfollow cycle.
+     *
+     * <p>An upsert rather than a read-modify-write, so two concurrent unfollows cannot both read
+     * {@code cycle_count = 1} and both write 2. The window reset is part of the same statement: a pair
+     * that has been quiet for longer than the window starts again from one rather than carrying a grudge
+     * forever.
+     */
+    @Modifying
+    @Query(value = """
+            INSERT INTO socialgraph_follow_churn (follower_id, followee_id, cycle_count, first_at, last_at)
+            VALUES (:followerId, :followeeId, 1, :now, :now)
+            ON CONFLICT (follower_id, followee_id) DO UPDATE
+               SET cycle_count = CASE
+                       WHEN socialgraph_follow_churn.last_at < :windowStart THEN 1
+                       ELSE socialgraph_follow_churn.cycle_count + 1
+                   END,
+                   first_at = CASE
+                       WHEN socialgraph_follow_churn.last_at < :windowStart THEN :now
+                       ELSE socialgraph_follow_churn.first_at
+                   END,
+                   last_at = :now
+            """, nativeQuery = true)
+    int recordChurnCycle(@Param("followerId") UUID followerId,
+                         @Param("followeeId") UUID followeeId,
+                         @Param("now") Instant now,
+                         @Param("windowStart") Instant windowStart);
+}

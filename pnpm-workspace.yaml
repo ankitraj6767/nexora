@@ -1,0 +1,6 @@
+packages:
+  - 'apps/web'
+  - 'apps/admin'
+  - 'apps/creator-studio'
+  - 'packages/*'
+  - 'scripts/node'

@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.nexora</groupId>
+        <artifactId>nexora-backend</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>nexora-api</artifactId>
+    <name>Nexora API</name>
+    <description>
+        The HTTP API deployable. Serves /api/v1 and hosts every domain module.
+        See docs/architecture/adr/0009-three-deployables.md.
+    </description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.nexora</groupId>
+            <artifactId>nexora-platform</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+        </dependency>
+
+        <!-- Integration tests run against real PostgreSQL and Redis. No H2, no embedded Redis:
+             they diverge exactly where we depend on Postgres (tsvector, partitioning,
+             FOR UPDATE SKIP LOCKED). See docs/testing/TEST_STRATEGY.md section 14 rule 5. -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.redis</groupId>
+            <artifactId>testcontainers-redis</artifactId>
+            <version>2.2.2</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <mainClass>com.nexora.NexoraApiApplication</mainClass>
+                    <!--
+                      The domain modules live in this artifact, and `realtime` and `workers` depend on
+                      them (they are the same codebase, deployed as three processes - adr/0009).
+                      A classifier keeps the plain library jar as the primary artifact so it stays
+                      usable as a dependency, while the executable jar is produced alongside it.
+                    -->
+                    <classifier>app</classifier>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

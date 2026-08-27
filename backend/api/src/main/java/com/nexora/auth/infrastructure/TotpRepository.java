@@ -1,0 +1,25 @@
+package com.nexora.auth.infrastructure;
+
+import com.nexora.auth.domain.TotpEntity;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.util.UUID;
+
+@Repository
+public interface TotpRepository extends JpaRepository<TotpEntity, UUID> {
+
+    /**
+     * Whether the account has a <b>confirmed</b> TOTP factor.
+     *
+     * <p>The {@code confirmedAt} filter is the whole query. An unconfirmed row is an abandoned enrolment
+     * and must not make login demand a code the user cannot produce.
+     */
+    @Query("""
+            SELECT COUNT(t) > 0 FROM TotpEntity t
+             WHERE t.userId = :userId AND t.confirmedAt IS NOT NULL
+            """)
+    boolean hasConfirmedTotp(@Param("userId") UUID userId);
+}

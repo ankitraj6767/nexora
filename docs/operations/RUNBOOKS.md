@@ -1,0 +1,324 @@
+# Nexora — Runbooks
+
+> One entry per alert in `OBSERVABILITY.md` §7. An alert without an entry here gets deleted, not
+> muted. Every entry answers the same four questions: **what fired, what it means, what to check,
+> what to do.**
+>
+> Severity ladder and roles: `../security/THREAT_MODEL.md` §10.
+
+---
+
+## Before anything: the first five minutes
+
+```
+1. Acknowledge the page. Silence is worse than a wrong guess.
+2. Look at the deploy markers. Most incidents are the last deploy.
+   -> If a deploy is within 30 min: consider rollback FIRST, diagnose after.
+3. Check GET /api/v1/meta/status and the service-health dashboard.
+4. Declare an incident in the channel with a severity. Over-declaring is encouraged.
+5. Assign a Scribe. The timeline is the post-mortem's spine.
+```
+
+**Preserve evidence before you clean up** (snapshot, export the audit range) and **revoke before you
+investigate** when a credential may be exposed.
+
+---
+
+## RB-01 — API 5xx rate above 1 %
+
+**Means:** requests are failing for real users.
+
+**Check:** error-code breakdown on `service-health` · deploy markers · `nexora_db_*` and
+`hikaricp_connections_pending` · a single failing task versus all of them · `ERROR` logs grouped by
+`logger`.
+
+**Do:**
+1. Deploy within 30 minutes → roll back to the previous task definition. Do not debug first.
+2. One task failing → drain it; ECS replaces it.
+3. Errors concentrated in one module → flip that module's kill switch (`flags:killswitch:write`) and
+   accept the degradation.
+4. `DEPENDENCY_UNAVAILABLE` dominating → follow RB-03 or RB-06.
+5. `AUDIT_WRITE_FAILED` present → RB-08 immediately; those transactions rolled back by design.
+
+---
+
+## RB-02 — API health checks failing on the majority of targets
+
+**Check:** readiness versus liveness (they are separate for exactly this reason) · migrations at head
+(`/actuator/info`) · database reachability · a migration release still running.
+
+**Do:** if readiness fails but liveness passes, the dependency is the problem, not the code — go to
+RB-03/RB-06. If a migration is mid-flight, wait; do not restart tasks. If the image is bad, roll back.
+Never "fix" this by pointing liveness at nothing.
+
+---
+
+## RB-03 — Database unreachable
+
+**Check:** RDS events for a failover · security-group changes · connection count against
+`max_connections` · whether it is one AZ or all.
+
+**Do:**
+1. Multi-AZ failover in progress → it completes in 60–120 s. Post to the status page, do not restart
+   pods (a restart storm makes reconnection slower).
+2. Not a failover → check for a security-group or credential-rotation change in the last hour.
+3. Confirmed down → the system enters degraded read-only via the replica. Verify
+   `GET /api/v1/meta/status` reports `readOnly: true` so clients show an honest banner.
+4. Data loss suspected → `DISASTER_RECOVERY.md` §3.1. **Restore to a new cluster, never over the live one.**
+
+---
+
+## RB-04 — Connection pool exhausted
+
+**Means:** connection count is the ceiling, not CPU — the usual first limit for our workload.
+
+**Check:** `hikaricp_connections_pending` and `_active` per task · `pg_stat_activity` for
+`idle in transaction` · a long-running query · a recent task-count increase multiplying pool size.
+
+**Do:** terminate `idle in transaction` sessions older than 5 minutes (`idle_in_transaction_session_timeout`
+should have done it — if not, that is the bug). Cancel a runaway query.
+Reduce task count temporarily if a scale-out multiplied pools past the ceiling.
+Then fix the leak: a pool exhausted without load is a missing `@Transactional` boundary or an
+unclosed stream. Longer term: pgbouncer (`../architecture/SCALING_STRATEGY.md` §3).
+
+---
+
+## RB-05 — Replica lag above 30 s
+
+**Check:** write volume spike · a long transaction on the primary blocking WAL apply · replica CPU/IO
+· a bulk backfill worker.
+
+**Do:** pause any running backfill worker first — that is the usual cause. Route reads back to the
+primary by clearing `NEXORA_DATASOURCE_REPLICA_URL` if lag makes reads visibly stale. Watch primary
+saturation; if it climbs, flip the ranker to chronological to cut query cost.
+
+---
+
+## RB-06 — Redis unreachable
+
+**Means (by design):** latency degrades, correctness does not (`../architecture/adr/0003`).
+
+**Expect:** caches miss through to PostgreSQL · presence shows everyone offline · **login, OTP,
+signup and password reset fail closed with `429`** · idempotency-required writes return
+`IDEMPOTENCY_UNAVAILABLE`.
+
+**Do:** confirm the fail-closed behaviour is actually happening (`nexora_ratelimit_fail_mode_total`)
+— if security limiters are failing *open*, that is a far more serious problem than the outage.
+Watch database load, which will rise. Post an honest status note: sign-in may be temporarily
+unavailable. Do not "fix" it by disabling the limiters.
+
+---
+
+## RB-07 — Audit chain verification failure
+
+**SEV1 candidate. Treat as a possible active cover-up until proven otherwise.**
+
+**Do:**
+1. **Preserve first.** Snapshot the database. Export the affected audit range to the incident bucket.
+   Do not run any repair.
+2. Page Security and the exec sponsor. This is not a normal engineering incident.
+3. Identify the break point: `AuditChainVerifier` reports the shard and `sequence_no`.
+4. Reconcile against the sealed S3 Object Lock archive — it cannot have been altered, so it is the
+   ground truth for what the rows were.
+5. If the archive matches and only the database diverges → tampering or corruption in the database.
+   Investigate access to that shard's rows in the window.
+6. If both diverge → suspect the writer. Check for a code change to `AuditHashChain`.
+7. Never "repair" the chain by rewriting rows. The break itself is evidence.
+
+---
+
+## RB-08 — Audit write failure
+
+**Means:** a privileged action rolled back because its audit event could not be written. That is the
+designed behaviour (`AuditRequired` is a post-condition), so the alert is about *why* the write failed.
+
+**Check:** database writability · the `security_audit_event` partition for the current month exists ·
+a grant change on the table · disk.
+
+**Do:** if the current month's partition is missing, create it (the partition-provisioning job should
+have; that job failing is the real bug). If grants were altered, restore them from the migration.
+Staff actions will keep failing until fixed — that is correct, not a reason to relax the constraint.
+
+---
+
+## RB-09 — `SEV_CRITICAL` queue has unassigned cases
+
+**Means:** a severity-5 case is waiting. SLA is 15–30 minutes.
+
+**Do:** page the T&S on-call if not already acknowledged. Check whether reviewers are actually online
+and whether wellbeing opt-outs have left no eligible reviewer for the category — if so, escalate to
+`TRUST_SAFETY_ADMIN` who can review or reassign. If the queue query is failing rather than empty of
+reviewers, that is RB-01. Never clear the queue by bulk-closing.
+
+---
+
+## RB-10 — Child-safety or terrorism case created
+
+**Do:** follow `../moderation/MODERATION_SYSTEM.md` §3 exactly. The content is already behind
+`PENDING_REVIEW` containment. `SENIOR_MODERATOR`+ only; `TRUST_SAFETY_ADMIN` confirms within 4 h.
+Legal is notified automatically. Preserve evidence under legal hold **before** any removal, so
+removal cannot destroy the record. Referral via `moderation:law-enforcement:refer`.
+Mandatory 30-minute break for the reviewer afterwards.
+
+---
+
+## RB-11 — Credential stuffing (many accounts failing from one ASN)
+
+**Do:** confirm the pattern (distinct accounts, high failure ratio, few source ASNs). Add a
+time-boxed ASN entry via `security:blocklist:write` (30-day max, expiry mandatory). Raise the WAF
+rate rule for `/auth/login`. Identify any account that *succeeded* from that ASN — those are
+compromised: revoke sessions, force a reset, notify. Do not mass-lock accounts; that hands the
+attacker a denial-of-service.
+
+---
+
+## RB-12 — Refresh-token reuse detected
+
+**Means:** a used refresh token was replayed. Either a stolen token or a client bug.
+
+**Do:** the family is already revoked automatically. Check whether reuse is concentrated on one app
+version — that is a client bug (a race between two refresh calls), not theft, and the fix is client
+side. If spread across versions and accounts, treat as token theft: notify affected users, review
+their sessions, consider a global refresh rotation.
+
+---
+
+## RB-13 — Staff read of a sensitive account
+
+**Do:** identify the actor, the target, the justification and whether a case was attached. No case
+attached → contact the actor's lead within the hour. A read of an account sharing a surname or
+geography with the actor is a red flag. Unexplained → SEV2 insider-abuse investigation, and the
+staff account is disabled pending it (disable, never delete — deleting orphans the audit trail).
+
+---
+
+## RB-14 — Break-glass session activated
+
+**Do:** confirm a second approver exists and an incident or change reference is attached. Verify the
+60-minute box. Watch the real-time stream to the separate log account. When the session ends, open the
+mandatory review ticket — an unreviewed session older than 5 business days blocks further activations.
+If activation was not expected, treat as a compromise: revoke, rotate, investigate.
+
+---
+
+## RB-15 — Outbox stalled (lag above 5 minutes)
+
+**Means:** state changed but downstream work is not happening — feeds are not fanning out, search is
+not indexing, notifications are not sending. Nothing is lost; it is queued.
+
+**Check:** the drain worker is running · a poison message at the head (`attempts` climbing on one row)
+· database contention on `platform_outbox_event` · a consumer throwing.
+
+**Do:** a poison message at the head is the usual cause — move it to the dead-letter table manually so
+the queue drains, then debug the single event. Scale worker tasks if the depth is genuine volume.
+Never `DELETE FROM platform_outbox_event WHERE published_at IS NULL` to "clear" it.
+
+---
+
+## RB-16 — Realtime connection collapse
+
+**Check:** was a realtime deploy just performed (expected — clients reconnect with backoff) · pod
+count · `nexora_ws_close_total` by code (`4401` mass close means token verification is failing) ·
+Redis pub/sub health.
+
+**Do:** mass `4401` → check the JWKS/key rotation; a bad rotation invalidates every token. Reconnect
+storm → confirm client backoff has jitter (it does; if not, that is the bug) and scale realtime
+temporarily. Clients fall back to REST polling meanwhile, so messaging still works — verify that
+fallback engaged.
+
+---
+
+## RB-17 — Certificate expiring within 14 days
+
+**Do:** ACM renews automatically for DNS-validated certificates; confirm the validation CNAME still
+exists (the usual failure is someone cleaning up DNS). Manually re-validate if needed. Anything
+under 7 days is a page, not a ticket.
+
+---
+
+## RB-18 — Backup failure
+
+**Do:** check RDS events for the reason. Take a manual snapshot immediately so the gap is bounded.
+Verify PITR is still continuous (it is independent of the daily snapshot). If two consecutive
+failures, escalate to SEV2 — we are operating without a recent restore point.
+**Never** disable the alarm to stop the noise.
+
+---
+
+## RB-19 to RB-26 — Backup and DR monitoring
+
+| ID | Alert | Action |
+| --- | --- | --- |
+| RB-19 | PITR window shorter than 35 days | Check the retention setting; someone reduced it. Restore the Terraform value |
+| RB-20 | Cross-region monthly copy missing | Trigger manually; check the multi-region KMS key grant |
+| RB-21 | Cross-account vault copy failed twice | SEV2. This is the ransomware protection; without it a compromised production account can destroy every backup |
+| RB-22 | Snapshot storage growth above 20 % month over month | Usually an unpruned manual snapshot set. Review and prune with retention in mind |
+| RB-23 | Audit archive batch not sealed in 2 h | Check `AuditArchiveWorker`; the archive is the ground truth for RB-07, so a gap is serious |
+| RB-24 | Object Lock retention changed | **Page.** Compliance mode should make this impossible — a change means a policy or account boundary was altered |
+| RB-25 | KMS key deletion scheduled | **Page immediately, cancel it.** A deleted key silently destroys every backup encrypted with it. There is no recovery |
+| RB-26 | Last restore drill older than 100 days | Schedule it. At 120 days it pages, because an untested backup is a hypothesis |
+
+---
+
+## RB-27 — Media backlog above 5 minutes
+
+**Means:** uploads sit in `PROCESSING`. Users see an honest progress state, so this is a degradation,
+not an outage.
+
+**Do:** scale the media worker pool. Check for a single pathological file consuming a worker (ffmpeg
+should be killed at 120 s — if not, that is the bug). Verify the composer's backlog threshold has
+kicked in and is refusing new video uploads with an explanation. If the backlog is a spike from one
+account, check for an upload flood and apply a rate limit.
+
+---
+
+## RB-28 — Ranker fallback rate above 1 %
+
+**Means:** `HeuristicFeedRanker` is throwing and feeds are silently chronological — which is the
+correct degradation, but it should be rare.
+
+**Do:** find the exception in logs grouped by `logger = ...feed.domain.HeuristicFeedRanker`. Usually a
+null in a newly-added signal. Fix forward or pin the ranker to chronological by flag until fixed.
+Feed composition metrics will look unusual during this; note it in the incident so the product read is
+not misinterpreted.
+
+---
+
+## RB-29 — Notification failure rate above 5 %
+
+**Do:** identify the channel. Push → check FCM/APNs status and credential validity (an expired APNs
+key is the classic). Email/SMS → provider status. Failures retry with backoff and dead-letter, so
+nothing is lost. **The in-app badge remains correct even when push is down** — verify that, because it
+is what makes this a degradation rather than an outage.
+
+---
+
+## RB-30 — Read-only mode (deliberate)
+
+Sometimes the right move is to *choose* degradation.
+
+```
+1. flags:killswitch:write on `writes.enabled` = false
+2. Verify GET /api/v1/meta/status reports readOnly: true
+3. Clients show a persistent banner. The composer disables with a reason.
+   Mobile queues NOTHING that could be silently lost - it refuses and says why.
+4. Post to the status page.
+5. Exit: re-enable, watch the write error rate, confirm queued client mutations drain
+   without duplicates (idempotency keys make this safe).
+```
+
+Use when the primary database is degraded but readable, during an emergency migration, or while
+containing an active abuse campaign.
+
+---
+
+## Post-incident
+
+Every SEV1 and SEV2 gets a blameless written post-mortem within 5 business days
+(`../security/THREAT_MODEL.md` §10.5). Required: a summary a non-engineer can read, impact in
+numbers, a timestamped timeline, root cause as a chain of conditions, **what worked**, what did not
+(including detection gaps), action items with named owners and dates, and the threat-model delta.
+
+An incident is closed when every action item ships or is explicitly dropped with a documented
+rationale. A post-mortem that produces no change to this document, the tests, or the detections is
+re-opened as too shallow.

@@ -1,0 +1,108 @@
+package com.nexora.platform.storage;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Object storage, abstracted so the media pipeline works identically against S3, MinIO and the local
+ * filesystem.
+ *
+ * <p>Deliberately narrow: presign, head, copy, delete. Notice what is <b>missing</b> — there is no
+ * method that reads or writes bytes through the application. That absence is the design. Bytes go
+ * client → storage and storage → CDN, never through an API pod, because a 512 MiB upload proxied
+ * through a request thread is a denial-of-service primitive and CDN-scale egress on origin instances
+ * is a cost incident ({@code adr/0004}).
+ *
+ * <p>The local implementation exists so a developer can work on the media pipeline without MinIO
+ * running, and so CI does not need a container for tests that only care about key generation.
+ */
+public interface ObjectStoragePort {
+
+    /**
+     * Presigns a single-object upload.
+     *
+     * <p>Implementations must pin {@code Content-Type} and exact {@code Content-Length}, and must allow
+     * exactly one object at the given key. Without those conditions a ticket becomes a general-purpose
+     * write capability into the bucket ({@code THREAT_MODEL.md} T-10).
+     *
+     * @param bucket        target bucket — always the uploads bucket, never the CDN-backed media bucket
+     * @param key           server-generated key; the client never chooses it
+     * @param contentType   exact declared type
+     * @param contentLength exact declared length in bytes
+     * @param ttl           validity, capped at 15 minutes by configuration
+     */
+    PresignedUpload presignUpload(String bucket,
+                                  String key,
+                                  String contentType,
+                                  long contentLength,
+                                  Duration ttl);
+
+    /**
+     * Presigns a read.
+     *
+     * <p>The caller must have already passed the privacy gate. This method does no authorization — it
+     * mints a capability, and minting one for a viewer who should not have it is the caller's bug.
+     *
+     * <p>TTLs are short by policy: 5 minutes for private media, 60 for public. A forwarded URL therefore
+     * stops working quickly, and revoking access (a block, an unfriend) takes effect on the next refresh
+     * because that refresh runs the gate again.
+     */
+    PresignedRead presignRead(String bucket, String key, Duration ttl);
+
+    /** Metadata without transferring the object. Used to verify a client's declared size and type. */
+    Optional<ObjectMetadata> head(String bucket, String key);
+
+    /**
+     * Server-side copy, used to promote a validated object from uploads to media.
+     *
+     * <p>Server-side so the bytes never traverse the worker, which keeps promotion O(1) in worker
+     * memory regardless of file size.
+     */
+    void copy(String sourceBucket, String sourceKey, String targetBucket, String targetKey);
+
+    void delete(String bucket, String key);
+
+    /**
+     * Deletes every object under a prefix.
+     *
+     * <p>Used by the account-deletion saga, which then verifies the prefix is empty by listing it —
+     * a delete that reports success without verification is how "we deleted your data" becomes untrue.
+     */
+    int deletePrefix(String bucket, String prefix);
+
+    /** Lists keys under a prefix. Bounded; used for deletion verification and orphan reaping. */
+    java.util.List<String> listPrefix(String bucket, String prefix, int maxKeys);
+
+    boolean exists(String bucket, String key);
+
+    /** Public CDN URL for an object. Only valid for objects whose content is genuinely public. */
+    String publicUrl(String key);
+
+    /**
+     * A presigned upload ticket.
+     *
+     * @param url     the URL to PUT to
+     * @param method  always {@code PUT} — a single-object write, never a multipart form POST
+     * @param headers headers the client must send exactly, including the pinned content type
+     */
+    record PresignedUpload(String url, String method, Map<String, String> headers, Instant expiresAt) {
+        /** Never logs the URL: it carries a signature and is treated as a credential. */
+        @Override
+        public String toString() {
+            return "PresignedUpload[method=%s, expiresAt=%s]".formatted(method, expiresAt);
+        }
+    }
+
+    record PresignedRead(String url, Instant expiresAt) {
+        @Override
+        public String toString() {
+            return "PresignedRead[expiresAt=%s]".formatted(expiresAt);
+        }
+    }
+
+    record ObjectMetadata(String key, long contentLength, String contentType, String etag,
+                          Instant lastModified) {
+    }
+}
