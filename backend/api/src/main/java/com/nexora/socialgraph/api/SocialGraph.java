@@ -1,6 +1,7 @@
 package com.nexora.socialgraph.api;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -46,6 +47,34 @@ public interface SocialGraph {
 
     /** Follower and following counts, from the denormalised counter table. */
     Counts counts(UUID userId);
+
+    /**
+     * Accounts with an <b>active</b> follow edge to this one, for fan-out.
+     *
+     * <p>Pending edges are excluded. A pending follow grants nothing, and materialising a post into the
+     * timeline of somebody whose request has not been approved would hand out exactly the visibility that
+     * approval exists to withhold.
+     *
+     * <p>Bounded by {@code limit} and paged by {@code afterFollowerId}, because the whole point of the
+     * fan-out threshold is that this is never called for an account with millions of followers — but the
+     * method still must not be able to load an unbounded list if the threshold is misconfigured.
+     *
+     * @param afterFollowerId exclusive keyset cursor; {@code null} for the first page
+     */
+    List<UUID> activeFollowerIds(UUID userId, UUID afterFollowerId, int limit);
+
+    /**
+     * Accounts this one actively follows, for the read half of the hybrid fan-out.
+     *
+     * <p>Ordered by follower count descending, so a viewer's most-followed followees come first. That
+     * ordering is what makes a capped pull list sensible: if the cap has to drop somebody, dropping the
+     * small account whose posts were materialised anyway costs nothing, while dropping the large account
+     * would silently remove it from the feed entirely.
+     */
+    List<UUID> activeFolloweeIdsByReach(UUID userId, int limit);
+
+    /** Friend ids, for the friends feed. Bounded. */
+    List<UUID> friendIds(UUID userId, int limit);
 
     /**
      * Number of the viewer's friends who are also friends of the target.

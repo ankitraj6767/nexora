@@ -69,6 +69,12 @@ public final class Permission {
     public static final String POSTS_INSIGHTS_READ_OWN = "posts:insights:read:own";
     public static final String POSTS_POST_READ_CASE = "posts:post:read:case";
 
+    // ---------------------------------------------------------------- feed
+    /** Read one's own feeds. Own-account only; there is no permission to read somebody else's feed. */
+    public static final String FEED_READ_OWN = "feed:read:own";
+    /** Record "not interested" / "hide" against one's own feed. */
+    public static final String FEED_SIGNAL_WRITE_OWN = "feed:signal:write:own";
+
     // ------------------------------------------------------------------ comments
     public static final String COMMENTS_COMMENT_CREATE = "comments:comment:create";
     public static final String COMMENTS_COMMENT_READ = "comments:comment:read";

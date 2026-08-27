@@ -48,6 +48,16 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
 @EnableTransactionManagement
 @EnableJpaAuditing
 @EnableAsync
+/*
+ * Scheduling drives OutboxDrainWorker. Without it the outbox is an append-only table nobody reads:
+ * DomainEventPublisher writes rows correctly, every transaction commits, and no event is ever delivered.
+ * That failure is quieter than having no outbox at all, because the writes look like working asynchrony.
+ *
+ * The drain runs in the API process for now. It belongs in `workers` once that deployable is real, and
+ * moving it is a matter of deleting this annotation there and adding it here — the worker claims rows with
+ * SKIP_LOCKED, so both running at once is safe rather than a migration hazard.
+ */
+@org.springframework.scheduling.annotation.EnableScheduling
 public class NexoraApiApplication {
 
     public static void main(String[] args) {

@@ -161,13 +161,16 @@ Status values: `API done` means the endpoint exists, is reachable, and is covere
 | Feature | W | M | A | CS | Module | Pri | Phase | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Home feed (ranked) | ● | ● | ○ | ○ | `feed` | P0 | 2 | `Planned` |
-| Following feed (chronological) | ● | ● | ○ | ○ | `feed` | P0 | 2 | `Planned` |
-| Friends feed | ● | ● | ○ | ○ | `feed` | P0 | 2 | `Planned` |
+| Following feed (chronological) | ● | ● | ○ | ○ | `feed` | P0 | 2 | `API done` — strictly reverse-chronological and never reordered; reports `rankingVersion: 0` so a metric shift cannot be misattributed to weights |
+| Friends feed | ● | ● | ○ | ○ | `feed` | P0 | 2 | `API done` — friends only, also unranked |
+| Home feed (ranked, hybrid fan-out) | ● | ● | ● | ○ | `feed` | P0 | 2 | `API done` — write fan-out below the threshold, read-time pull above it, driven by the outbox drain worker |
+| Transactional outbox + drain worker | ○ | ○ | ● | ○ | `platform` | P0 | 2 | `API done` — at-least-once, `FOR UPDATE SKIP LOCKED`, bounded retries, idempotent handlers |
+| Not interested / hide post / hide author | ● | ● | ○ | ○ | `feed` | P1 | 2 | `API done` — real effect: hard filters before ranking, plus a repetition penalty. Hide-topic returns 501 rather than pretending |
 | Communities feed | ● | ● | ○ | ○ | `feed` | P1 | 5 | `Planned` |
 | Discover feed | ● | ● | ○ | ○ | `feed` | P1 | 6 | `Planned` |
 | Hybrid fan-out + threshold | ○ | ○ | ● | ○ | `feed` | P0 | 2 | `Planned` |
 | Heuristic ranker + chronological fallback | ○ | ○ | ● | ○ | `feed` | P0 | 2 | `Planned` |
-| Feed-composition floor (≥70% followed) | ○ | ○ | ● | ○ | `feed` | P0 | 2 | `Planned` |
+| Feed-composition floor (≥70% followed) | ○ | ○ | ● | ○ | `feed` | P0 | 2 | `Partial` — measured and reported per page, and breaches are logged; there is nothing to dilute the feed yet because recommendations are not built |
 | Cursor pagination everywhere | ● | ● | ● | ● | `platform` | P0 | 1 | `Planned` |
 | Impression reporting | ● | ● | ○ | ○ | `feed` | P1 | 2 | `Planned` |
 | Search: people | ● | ● | ● | ○ | `search` | P0 | 2 | `Planned` |

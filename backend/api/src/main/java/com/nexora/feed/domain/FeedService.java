@@ -1,0 +1,420 @@
+package com.nexora.feed.domain;
+
+import com.nexora.feed.api.FeedKind;
+import com.nexora.feed.infrastructure.NegativeSignalRepository;
+import com.nexora.feed.infrastructure.PullAuthorRepository;
+import com.nexora.feed.infrastructure.TimelineEntryRepository;
+import com.nexora.platform.config.NexoraProperties;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.ratelimit.RateLimitPolicy;
+import com.nexora.platform.ratelimit.RateLimiter;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.posts.api.PostAccess;
+import com.nexora.posts.api.PostFeedHydration;
+import com.nexora.posts.api.PostView;
+import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.socialgraph.api.Relationship;
+import com.nexora.socialgraph.api.SocialGraph;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Reads the feeds.
+ *
+ * <h2>Three feeds, not one feed with a switch</h2>
+ * {@code FOLLOWING} and {@code FRIENDS} are strictly reverse-chronological and are never reordered. That is the
+ * product promise: a user who does not want a ranked feed must have somewhere to go that is genuinely not
+ * ranked. A "chronological" toggle that still reorders is the single most-complained-about behaviour in this
+ * category of product, and it is worth giving up the flexibility to avoid it.
+ *
+ * <h2>How a HOME page is built</h2>
+ * <ol>
+ *   <li>Read materialised timeline entries — the posts fanned out at write time.</li>
+ *   <li>Add a bounded pull over large authors from {@code feed_pull_author}, the other half of the hybrid.</li>
+ *   <li>Drop candidates the viewer has hidden. Hard filter, before ranking, so a hidden post cannot be
+ *       promoted back by a high score.</li>
+ *   <li>Score the survivors with {@link FeedRanker}.</li>
+ *   <li>Hydrate through {@code PostAccess}, which re-applies the full privacy gate in batch.</li>
+ * </ol>
+ *
+ * <p>Step 5 is why steps 1–4 may be approximate. A timeline row is a <em>candidate</em>; nothing is authorized
+ * by being in the table. A row for a post the viewer may no longer see produces a page one item shorter, never
+ * a leak — and that separation is what allows the fan-out to be fast and dumb.
+ *
+ * <h2>Over-fetch, and why the page can be short</h2>
+ * Candidates are fetched at a multiple of the requested size because the gate will drop some. Even so a page
+ * can come back shorter than asked. Clients must page on the cursor and not treat a short page as the end,
+ * which is documented on the response.
+ */
+@Service
+public class FeedService {
+
+    private static final Logger log = LoggerFactory.getLogger(FeedService.class);
+
+    /**
+     * How many candidates to fetch per requested item.
+     *
+     * <p>Three is a compromise. Too low and a viewer who follows mostly restricted accounts gets near-empty
+     * pages; too high and every feed request pays to load and score posts it throws away.
+     */
+    private static final int OVERFETCH_FACTOR = 3;
+
+    /** Window over which a {@code NOT_INTERESTED} tap still shades ranking. */
+    private static final Duration NEGATIVE_SIGNAL_WINDOW = Duration.ofDays(90);
+
+    private final TimelineEntryRepository timeline;
+    private final PullAuthorRepository pullAuthors;
+    private final NegativeSignalRepository negativeSignals;
+    private final PostAccess posts;
+    private final PostFeedHydration hydration;
+    private final SocialGraph socialGraph;
+    private final PrivacyDecisionService privacy;
+    private final FeedRanker ranker;
+    private final RateLimiter rateLimiter;
+    private final NexoraProperties.Feed config;
+    private final NexoraProperties.Limits limits;
+    private final Clock clock;
+
+    public FeedService(TimelineEntryRepository timeline,
+                       PullAuthorRepository pullAuthors,
+                       NegativeSignalRepository negativeSignals,
+                       PostAccess posts,
+                       PostFeedHydration hydration,
+                       SocialGraph socialGraph,
+                       PrivacyDecisionService privacy,
+                       FeedRanker ranker,
+                       RateLimiter rateLimiter,
+                       NexoraProperties properties,
+                       Clock clock) {
+        this.timeline = timeline;
+        this.pullAuthors = pullAuthors;
+        this.negativeSignals = negativeSignals;
+        this.posts = posts;
+        this.hydration = hydration;
+        this.socialGraph = socialGraph;
+        this.privacy = privacy;
+        this.ranker = ranker;
+        this.rateLimiter = rateLimiter;
+        this.config = properties.feed();
+        this.limits = properties.limits();
+        this.clock = clock;
+    }
+
+    /**
+     * Reads a page of a feed.
+     *
+     * @param before cursor: return posts created strictly before this instant. Null for the first page
+     * @return the page, plus the cursor for the next one
+     */
+    @Transactional(readOnly = true)
+    public Page read(NexoraPrincipal viewer, FeedKind kind, Instant before, int limit) {
+        UUID viewerId = viewer.userId();
+        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+
+        rateLimiter.consumeOrThrow(RateLimitPolicy.READ_BUDGET_POST_LISTS,
+                RateLimiter.userKey(viewerId));
+
+        return switch (kind) {
+            case HOME -> home(viewer, before, capped);
+            case FOLLOWING -> chronological(viewer, before, capped, FeedKind.FOLLOWING);
+            case FRIENDS -> chronological(viewer, before, capped, FeedKind.FRIENDS);
+        };
+    }
+
+    // ------------------------------------------------------------------ HOME
+
+    private Page home(NexoraPrincipal viewer, Instant before, int limit) {
+        UUID viewerId = viewer.userId();
+        int candidateLimit = limit * OVERFETCH_FACTOR;
+
+        Set<UUID> hiddenPosts = new HashSet<>(negativeSignals.hiddenPostIds(viewerId));
+        Set<UUID> hiddenAuthors = new HashSet<>(negativeSignals.hiddenAuthorIds(viewerId));
+
+        // Materialised half.
+        List<TimelineEntryEntity> entries =
+                timeline.findChronological(viewerId, before, Limit.of(candidateLimit));
+
+        Map<UUID, Cand> candidates = new LinkedHashMap<>();
+        for (TimelineEntryEntity entry : entries) {
+            if (hiddenPosts.contains(entry.getPostId()) || hiddenAuthors.contains(entry.getAuthorId())) {
+                continue;
+            }
+            candidates.putIfAbsent(entry.getPostId(),
+                    new Cand(entry.getPostId(), entry.getAuthorId(), entry.getPostCreatedAt(),
+                            entry.getSource()));
+        }
+
+        // Pull half: large authors, fetched at read time.
+        List<UUID> pullList = pullAuthors.findAuthorIds(viewerId);
+        if (!pullList.isEmpty()) {
+            List<UUID> bounded = pullList.size() > config.pullAuthorLimit()
+                    ? pullList.subList(0, config.pullAuthorLimit())
+                    : pullList;
+            for (TimelineEntryEntity entry :
+                    timeline.findByAuthors(viewerId, bounded, before, Limit.of(candidateLimit))) {
+                if (hiddenPosts.contains(entry.getPostId())
+                        || hiddenAuthors.contains(entry.getAuthorId())) {
+                    continue;
+                }
+                candidates.putIfAbsent(entry.getPostId(),
+                        new Cand(entry.getPostId(), entry.getAuthorId(), entry.getPostCreatedAt(),
+                                entry.getSource()));
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            return Page.empty(FeedKind.HOME);
+        }
+
+        List<UUID> ranked = rank(viewer, candidates.values());
+        List<PostView> hydrated = hydration.hydrate(viewer, ranked.subList(0, Math.min(ranked.size(), limit)));
+
+        return page(FeedKind.HOME, hydrated, candidates);
+    }
+
+    /**
+     * Scores and orders candidates.
+     *
+     * <p>Relationships and negative-signal counts are loaded once for the whole candidate set, not per
+     * candidate. Per-candidate loading is the N+1 that makes a feed page slow in a way that only shows up with
+     * real follow graphs, and {@code QueryCountAssertion} is meant to fail the build over it.
+     */
+    private List<UUID> rank(NexoraPrincipal viewer, java.util.Collection<Cand> candidates) {
+        UUID viewerId = viewer.userId();
+
+        Set<UUID> authorIds = new LinkedHashSet<>();
+        for (Cand candidate : candidates) {
+            authorIds.add(candidate.authorId());
+        }
+
+        Map<UUID, Relationship> relationships = socialGraph.relationships(viewerId, authorIds);
+
+        Map<UUID, Integer> notInterested = new HashMap<>();
+        for (Object[] row : negativeSignals.notInterestedCounts(
+                viewerId, authorIds, clock.instant().minus(NEGATIVE_SIGNAL_WINDOW))) {
+            notInterested.put((UUID) row[0], ((Number) row[1]).intValue());
+        }
+
+        Instant now = clock.instant();
+        Map<UUID, Integer> perAuthorInPage = new HashMap<>();
+
+        record Scored(UUID postId, double score, Instant createdAt) {
+        }
+        List<Scored> scored = new ArrayList<>(candidates.size());
+
+        for (Cand candidate : candidates) {
+            int alreadyFromAuthor = perAuthorInPage.getOrDefault(candidate.authorId(), 0);
+
+            // Reaction and comment counts are not loaded here. Fetching them would be a query per post or a
+            // join across a module boundary; the honest options are to leave the engagement term at zero or to
+            // denormalise the counts into the timeline row. The latter is the plan and is recorded in TODO.md,
+            // so today the term contributes nothing rather than contributing a guess.
+            FeedRanker.Candidate input = new FeedRanker.Candidate(
+                    candidate.postId(),
+                    candidate.authorId(),
+                    candidate.createdAt(),
+                    relationships.get(candidate.authorId()),
+                    0,
+                    0,
+                    notInterested.getOrDefault(candidate.authorId(), 0),
+                    false,
+                    alreadyFromAuthor);
+
+            scored.add(new Scored(candidate.postId(), ranker.score(input, now), candidate.createdAt()));
+            perAuthorInPage.merge(candidate.authorId(), 1, Integer::sum);
+        }
+
+        scored.sort((a, b) -> {
+            int byScore = Double.compare(b.score(), a.score());
+            // Deterministic tie-break, newest first. Without it two equal scores can swap between requests and
+            // the same post appears on two consecutive pages while another is skipped entirely.
+            return byScore != 0 ? byScore : b.createdAt().compareTo(a.createdAt());
+        });
+
+        return scored.stream().map(Scored::postId).toList();
+    }
+
+    // ------------------------------------------------------------------ FOLLOWING / FRIENDS
+
+    /**
+     * Reverse-chronological, restricted to a relationship.
+     *
+     * <p>Not ranked, ever. The author set is resolved from the graph and used to filter the viewer's own
+     * materialised timeline, so this shares the fan-out rather than re-querying posts.
+     */
+    private Page chronological(NexoraPrincipal viewer, Instant before, int limit, FeedKind kind) {
+        UUID viewerId = viewer.userId();
+
+        List<UUID> authorIds = kind == FeedKind.FRIENDS
+                ? socialGraph.friendIds(viewerId, config.pullAuthorLimit())
+                : socialGraph.activeFolloweeIdsByReach(viewerId, config.pullAuthorLimit());
+
+        if (authorIds.isEmpty()) {
+            return Page.empty(kind);
+        }
+
+        Set<UUID> hiddenPosts = new HashSet<>(negativeSignals.hiddenPostIds(viewerId));
+        Set<UUID> hiddenAuthors = new HashSet<>(negativeSignals.hiddenAuthorIds(viewerId));
+
+        List<TimelineEntryEntity> entries = timeline.findByAuthors(
+                viewerId, authorIds, before, Limit.of(limit * OVERFETCH_FACTOR));
+
+        Map<UUID, Cand> ordered = new LinkedHashMap<>();
+        for (TimelineEntryEntity entry : entries) {
+            if (hiddenPosts.contains(entry.getPostId()) || hiddenAuthors.contains(entry.getAuthorId())) {
+                continue;
+            }
+            ordered.putIfAbsent(entry.getPostId(),
+                    new Cand(entry.getPostId(), entry.getAuthorId(), entry.getPostCreatedAt(),
+                            entry.getSource()));
+        }
+
+        List<UUID> ids = ordered.keySet().stream().limit(limit).toList();
+        return page(kind, hydration.hydrate(viewer, ids), ordered);
+    }
+
+    // ------------------------------------------------------------------ negative signals
+
+    /**
+     * Records "not interested", "hide this post" or "hide this author".
+     *
+     * <p>These have visible effect — {@code HIDE_POST} and {@code HIDE_AUTHOR} are hard filters applied before
+     * ranking, and {@code NOT_INTERESTED} feeds the repetition penalty. A control that recorded a row and
+     * changed nothing would be the worst kind of fake button: the user believes they have taught the system
+     * something.
+     */
+    @Transactional
+    public void recordNegativeSignal(NexoraPrincipal actor, NegativeSignalEntity.Signal signal,
+                                     UUID postId, UUID authorId, FeedKind feedKind) {
+        UUID viewerId = actor.userId();
+
+        if (signal == NegativeSignalEntity.Signal.HIDE_TOPIC) {
+            // No topic classifier exists, so this cannot be honoured. Accepting it silently would be a
+            // control that does nothing.
+            throw NexoraException.notImplemented("Hiding a topic needs the topic classifier.");
+        }
+
+        UUID resolvedAuthor = authorId;
+        if (postId != null) {
+            // Resolving through the gate means a signal cannot be recorded against a post the caller cannot
+            // see, which would otherwise make this endpoint an existence oracle.
+            var facts = posts.resolveForActor(actor, postId)
+                    .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+            resolvedAuthor = facts.authorId();
+        }
+
+        if (signal == NegativeSignalEntity.Signal.HIDE_AUTHOR && resolvedAuthor == null) {
+            throw NexoraException.validation("authorId", "REQUIRED",
+                    "Hiding an author needs the author or a post by them.");
+        }
+        if (resolvedAuthor != null && resolvedAuthor.equals(viewerId)) {
+            throw NexoraException.validation("authorId", "SELF",
+                    "You can't hide your own posts from your feed.");
+        }
+
+        // Idempotent: tapping twice is the same intent, and a duplicate row would double the penalty for one
+        // decision.
+        boolean already = switch (signal) {
+            case HIDE_POST -> postId != null
+                    && negativeSignals.existsByUserIdAndSignalAndPostId(viewerId, signal, postId);
+            case HIDE_AUTHOR -> negativeSignals
+                    .existsByUserIdAndSignalAndAuthorId(viewerId, signal, resolvedAuthor);
+            default -> false;
+        };
+        if (already) {
+            return;
+        }
+
+        negativeSignals.save(new NegativeSignalEntity(
+                Uuid7.generate(), viewerId, signal, postId, resolvedAuthor, null,
+                feedKind == null ? null : feedKind.name(), clock.instant()));
+
+        // Hiding an author is acted on immediately rather than only at the next read, so the feed visibly
+        // responds to the tap.
+        if (signal == NegativeSignalEntity.Signal.HIDE_AUTHOR) {
+            int removed = timeline.deleteByViewerAndAuthor(viewerId, resolvedAuthor);
+            log.info("{} hid author {}; removed {} timeline entr(ies)", viewerId, resolvedAuthor, removed);
+        } else {
+            log.debug("{} recorded {} on post {}", viewerId, signal, postId);
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /**
+     * Assembles a page.
+     *
+     * <p>{@code rankingVersion} is {@code 0} for {@code FOLLOWING} and {@code FRIENDS}, not the current weight
+     * set. Those feeds are ordered by time and no weight touched them, so reporting a version would invite an
+     * analyst to attribute a chronological-feed metric shift to a ranking change — a false trail, and the kind
+     * that costs days because the number looked authoritative.
+     */
+    private Page page(FeedKind kind, List<PostView> items, Map<UUID, Cand> candidates) {
+        Instant next = items.isEmpty() ? null : items.get(items.size() - 1).createdAt();
+
+        long followedShare = items.stream()
+                .filter(item -> {
+                    Cand candidate = candidates.get(item.id());
+                    return candidate != null
+                            && (candidate.source() == TimelineEntryEntity.Source.FOLLOW
+                            || candidate.source() == TimelineEntryEntity.Source.FRIEND);
+                })
+                .count();
+
+        int percent = items.isEmpty() ? 100 : (int) ((followedShare * 100) / items.size());
+
+        // Measured, not asserted. The floor in PRD.md is only real if a page that violates it produces a
+        // signal an operator can see; today every entry is FOLLOW-sourced, and this is the check that will
+        // catch it when recommendations start being injected.
+        if (percent < config.minFollowedSharePercent() && !items.isEmpty()) {
+            log.warn("Feed composition floor breached for {}: {}% followed, floor is {}%",
+                    kind, percent, config.minFollowedSharePercent());
+        }
+
+        int version = kind == FeedKind.HOME ? ranker.weightsVersion() : 0;
+        return new Page(kind, items, next, percent, version);
+    }
+
+    /** Internal candidate, before scoring. */
+    private record Cand(UUID postId, UUID authorId, Instant createdAt,
+                        TimelineEntryEntity.Source source) {
+    }
+
+    /**
+     * One page of a feed.
+     *
+     * @param items              hydrated posts, already privacy-gated. <b>May be shorter than requested</b>
+     * @param nextCursor         pass as {@code before} for the next page; null when the feed is exhausted
+     * @param followedSharePercent share of this page from followed or friend accounts, for the composition floor
+     * @param rankingVersion     which weight set produced the order, so a metric change is attributable
+     */
+    public record Page(
+            FeedKind kind,
+            List<PostView> items,
+            Instant nextCursor,
+            int followedSharePercent,
+            int rankingVersion
+    ) {
+        static Page empty(FeedKind kind) {
+            return new Page(kind, List.of(), null, 100, 0);
+        }
+    }
+}

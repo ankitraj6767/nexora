@@ -1,0 +1,149 @@
+package com.nexora.feed.domain;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.IdClass;
+import jakarta.persistence.Table;
+
+import java.io.Serializable;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * One post in one viewer's materialised timeline.
+ *
+ * <p>The write half of the hybrid fan-out. An author below the follower threshold has each post copied into
+ * every eligible follower's timeline; above the threshold the author goes in {@code feed_pull_author} instead
+ * and is merged in at read time.
+ *
+ * <h2>author_id and post_created_at are deliberate copies</h2>
+ * Both are denormalised from {@code posts_post}. That is not an oversight to be normalised away later: the
+ * feed module owns this table and builds it from {@code PostCreated} events, so reading a page must not have
+ * to join across a module boundary. The copy is also what makes the purge-on-block path fast — deleting every
+ * row for an author is one index scan here, and would be a join there.
+ *
+ * <p>The trade is that an author who is blocked, suspended or deleted leaves stale rows until the purge runs.
+ * That is safe because hydration re-applies the full privacy gate: a stale row produces a post that is simply
+ * dropped from the page. The timeline is a candidate set, never an authorization decision.
+ */
+@Entity
+@Table(name = "feed_timeline_entry")
+@IdClass(TimelineEntryEntity.Key.class)
+public class TimelineEntryEntity {
+
+    /**
+     * Why this post is in the timeline.
+     *
+     * <p>Aggregated into the feed-composition metric that enforces the followed-share floor. Without a
+     * recorded reason that floor could not be measured, only asserted.
+     */
+    public enum Source {
+        FOLLOW,
+        FRIEND,
+        COMMUNITY,
+        REPOST,
+        RECOMMENDED
+    }
+
+    @Id
+    @Column(name = "user_id", nullable = false, updatable = false)
+    private UUID userId;
+
+    @Id
+    @Column(name = "post_id", nullable = false, updatable = false)
+    private UUID postId;
+
+    @Column(name = "author_id", nullable = false, updatable = false)
+    private UUID authorId;
+
+    @Column(name = "post_created_at", nullable = false, updatable = false)
+    private Instant postCreatedAt;
+
+    /** Null until a ranking pass scores it. Chronological reads never need it. */
+    @Column(name = "score")
+    private Float score;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source", nullable = false, length = 16, updatable = false)
+    private Source source;
+
+    @Column(name = "injected_at", nullable = false, updatable = false)
+    private Instant injectedAt;
+
+    protected TimelineEntryEntity() {
+        // JPA
+    }
+
+    public TimelineEntryEntity(UUID userId, UUID postId, UUID authorId, Instant postCreatedAt,
+                               Source source, Instant injectedAt) {
+        this.userId = userId;
+        this.postId = postId;
+        this.authorId = authorId;
+        this.postCreatedAt = postCreatedAt;
+        this.source = source;
+        this.injectedAt = injectedAt;
+    }
+
+    public UUID getUserId() {
+        return userId;
+    }
+
+    public UUID getPostId() {
+        return postId;
+    }
+
+    public UUID getAuthorId() {
+        return authorId;
+    }
+
+    public Instant getPostCreatedAt() {
+        return postCreatedAt;
+    }
+
+    public Float getScore() {
+        return score;
+    }
+
+    public Source getSource() {
+        return source;
+    }
+
+    public Instant getInjectedAt() {
+        return injectedAt;
+    }
+
+    /** Composite key. The pair is the natural key, so a duplicate fan-out is a primary-key conflict. */
+    public static class Key implements Serializable {
+
+        private UUID userId;
+        private UUID postId;
+
+        public Key() {
+        }
+
+        public Key(UUID userId, UUID postId) {
+            this.userId = userId;
+            this.postId = postId;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof Key key)) {
+                return false;
+            }
+            return Objects.equals(userId, key.userId) && Objects.equals(postId, key.postId);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(userId, postId);
+        }
+    }
+}

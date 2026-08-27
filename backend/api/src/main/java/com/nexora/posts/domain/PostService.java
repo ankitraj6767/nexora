@@ -4,10 +4,12 @@ import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.posts.api.PostCreated;
 import com.nexora.posts.api.PostView;
 import com.nexora.posts.infrastructure.CustomAudienceMemberRepository;
 import com.nexora.posts.infrastructure.PostEntityRefRepository;
@@ -75,6 +77,7 @@ public class PostService {
     private final AccountDirectory accounts;
     private final com.nexora.reactions.domain.ReactionService reactions;
     private final RateLimiter rateLimiter;
+    private final DomainEventPublisher events;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
 
@@ -88,6 +91,7 @@ public class PostService {
                        AccountDirectory accounts,
                        com.nexora.reactions.domain.ReactionService reactions,
                        RateLimiter rateLimiter,
+                       DomainEventPublisher events,
                        Clock clock,
                        NexoraProperties properties) {
         this.posts = posts;
@@ -100,6 +104,7 @@ public class PostService {
         this.accounts = accounts;
         this.reactions = reactions;
         this.rateLimiter = rateLimiter;
+        this.events = events;
         this.clock = clock;
         this.limits = properties.limits();
     }
@@ -196,8 +201,13 @@ public class PostService {
                 postId, author.userId(), effective, extraction.spans().size(),
                 extraction.notifiable().size());
 
-        // Notifications and feed fan-out are consumers of a PostCreated event. Neither module exists
-        // yet, so no event is published rather than one being published into a void.
+        // Appended to the outbox in this transaction, so the post and the intent to fan it out commit
+        // together. Fan-out then happens after the drain worker picks the row up, which is why creating a
+        // post is fast regardless of how many followers the author has.
+        events.publish(new PostCreated(
+                Uuid7.generate(), postId, author.userId(), effective, post.getCreatedAt(),
+                clock.instant()));
+
         return viewOf(author, post, extraction.spans(), null);
     }
 
@@ -261,6 +271,43 @@ public class PostService {
                         : RateLimiter.userKey(viewer.userId()));
 
         return project(viewer, posts.findPublicRecent(before, Limit.of(capped)));
+    }
+
+    /**
+     * Hydrates specific posts, in a caller-supplied order, through the ordinary privacy gate.
+     *
+     * <p>Backs {@code PostAccess.hydrate}, which exists for {@code feed}: the feed decides which posts and in
+     * what order, and knows nothing about how one is stored or projected. Without this the feed would read
+     * {@code posts_post} itself and there would be a second visibility gate in the codebase — the one thing
+     * the privacy design cannot survive.
+     *
+     * <p>{@code findAllLiveByIdIn} returns rows in whatever order the database finds them, which for a ranked
+     * feed is no order at all. The result is re-sorted into {@code postIds} order here, because a feed whose
+     * ranking is silently discarded during hydration looks like a ranking bug and is not one.
+     *
+     * <p>Posts the viewer may not see are omitted, so the returned list can be shorter than the input. No
+     * read budget is consumed: the caller has already spent one for the page, and charging twice for a single
+     * feed request would make the anti-scraping limit fire at half the intended traffic.
+     */
+    @Transactional(readOnly = true)
+    public List<PostView> hydrateOrdered(NexoraPrincipal viewer, List<UUID> postIds) {
+        if (postIds == null || postIds.isEmpty()) {
+            return List.of();
+        }
+
+        List<PostEntity> found = posts.findAllLiveByIdIn(postIds);
+        Map<UUID, PostEntity> byId = found.stream()
+                .collect(java.util.stream.Collectors.toMap(PostEntity::getId, p -> p, (a, b) -> a));
+
+        List<PostEntity> ordered = new ArrayList<>(postIds.size());
+        for (UUID id : postIds) {
+            PostEntity post = byId.get(id);
+            if (post != null) {
+                ordered.add(post);
+            }
+        }
+
+        return project(viewer, ordered);
     }
 
     // ------------------------------------------------------------------ edit / delete

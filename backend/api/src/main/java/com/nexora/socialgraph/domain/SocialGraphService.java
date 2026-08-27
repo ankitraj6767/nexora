@@ -10,6 +10,7 @@ import com.nexora.socialgraph.infrastructure.MuteRepository;
 import com.nexora.socialgraph.infrastructure.RestrictRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -195,6 +196,41 @@ public class SocialGraphService implements SocialGraph {
                 follows.countFollowers(userId),
                 follows.countFollowing(userId),
                 friendships.countByUser(userId));
+    }
+
+    /**
+     * Active follower ids, for feed fan-out.
+     *
+     * <p>Excludes pending edges. Materialising a post into the timeline of somebody whose follow request has
+     * not been approved would grant exactly the visibility that approval exists to withhold, and it would do
+     * it invisibly — the requester would see the content without ever appearing as a follower.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> activeFollowerIds(UUID userId, UUID afterFollowerId, int limit) {
+        if (userId == null) {
+            return List.of();
+        }
+        return follows.findActiveFollowerIds(userId, afterFollowerId,
+                Limit.of(Math.max(limit, 1)));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> activeFolloweeIdsByReach(UUID userId, int limit) {
+        if (userId == null) {
+            return List.of();
+        }
+        return follows.findActiveFolloweeIdsByReach(userId, Math.max(limit, 1));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> friendIds(UUID userId, int limit) {
+        if (userId == null) {
+            return List.of();
+        }
+        return friendships.findFriendIds(userId, Limit.of(Math.max(limit, 1)));
     }
 
     @Override

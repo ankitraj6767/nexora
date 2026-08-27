@@ -21,7 +21,7 @@ been **executed and observed to work**, because those are different claims.
 - The API boots against real PostgreSQL 16 and Redis 7. Flyway applies all 12 migrations at startup;
   Hibernate then validates every entity against the resulting schema, so an entity that disagrees with
   a migration prevents boot.
-- `EndpointAuthorizationCoverage` verifies 72 endpoints (19 anonymous) at startup and throws if any
+- `EndpointAuthorizationCoverage` verifies 80 endpoints (19 anonymous) at startup and throws if any
   handler lacks a declaration. This is enforced by the process refusing to boot, not by a test.
 - `scripts/verify-schema.sh` passes: 12/12 migrations applied, 0 foreign keys crossing a module
   prefix, 186 tables all carrying a known module prefix, `security_audit_event` provably refusing
@@ -42,7 +42,11 @@ been **executed and observed to work**, because those are different claims.
   decline, reciprocal-send auto-accept, and the decline cooldown returning the same code as a settings
   refusal) plus the round trip that matters: a `FRIENDS` post and a `CLOSE_FRIENDS` post going from
   invisible, through a friendship, back to invisible after an unfriend.
-- `scripts/verify-all.sh` runs all seven suites: **364 assertions, 0 failures**, and is re-runnable.
+- `scripts/smoke-feed.sh` passes 61 assertions covering the whole feed pipeline: a post is appended to the
+  transactional outbox, drained by `OutboxDrainWorker`, fanned out by `FeedFanoutHandler`, and read back
+  ranked — plus that narrowing a post's audience after fan-out removes it from a follower's feed, proving the
+  timeline is a candidate set and not an authorization decision.
+- `scripts/verify-all.sh` runs all eight suites: **425 assertions, 0 failures**, and is re-runnable.
 
 **Not started at all:** shared TypeScript packages, web app, admin app, Flutter app, Terraform,
 Kubernetes manifests, CI workflows, the JUnit suite, and seed data.
@@ -80,6 +84,39 @@ these is a correctness or honesty problem, not a nice-to-have.
       committed in the spec disagrees with the source, and `verify-all.sh` runs it. Correcting 76 rows by
       hand would only have reset the clock. The generated count is cross-checked against the
       `Authorization coverage verified: N endpoint(s)` line the application logs at startup.
+- [x] **The transactional outbox had no reader.** Fixed by `OutboxDrainWorker`. `DomainEventPublisher`
+      wrote rows correctly and nothing ever drained them, so every transaction committed and no event was
+      ever delivered — a quieter failure than having no outbox, because the writes look like working
+      asynchrony. Found while building `feed`, which needed the event.
+- [x] **`@Transactional` on a self-invoked method was silently inert.** The drain worker's scheduled
+      `drain()` called `this.drainBatch()`, which never passes through the Spring proxy, so the claim query
+      ran with no transaction. It failed loudly only because `claimUnpublished` takes a pessimistic lock; a
+      plain read would have worked in development and quietly lost its lock guarantee in production, letting
+      two workers deliver the same event. Now an explicit `TransactionTemplate`.
+- [x] **Bulk feed hydration on `PostAccess` closed a bean cycle.** `PostAccess` is reached from
+      `ReactionService → CommentReactableTarget`, and rendering a post needs the viewer's reaction, so the
+      implementation had to depend on `PostService → ReactionService`. Split into a separate
+      `PostFeedHydration` port. The cycle was the design pointing out that one interface was serving two
+      unrelated consumers.
+- [ ] **The feed's engagement term contributes zero.** `FeedRanker` receives `reactionCount` and
+      `commentCount` as `0` from `FeedService`, because fetching them would be a query per candidate or a
+      join across a module boundary. The fix is to denormalise both counts onto `feed_timeline_entry` and
+      refresh them on reaction and comment events. Deliberately zero rather than guessed — a plausible
+      number from no data would look like ranking and be noise.
+- [ ] **`feed_seen_marker` is written by nothing.** `FeedRanker` takes a `seen` flag and `FeedService`
+      passes a hardcoded `false`, so the seen half of the repetition penalty is inert. Needs an impression
+      endpoint or a client-batched write.
+- [ ] **No feed prune or purge worker.** `TimelineEntryRepository.pruneToNewest` and `deleteByPost` exist
+      and nothing calls them, so timelines grow without bound and a deleted post leaves rows behind.
+      Hydration filters the deleted post out, so this is cost and page-shrinkage, not a leak.
+- [ ] **`userInterest`, `conversationProbability`, `spamPenalty` and `safetyPenalty` are all zero.** Each
+      needs a model or classifier that does not exist. The weights are configured and the terms are wired,
+      so they light up when the models do. Do not describe the feed as personalised beyond recency,
+      relationship and negative signals.
+- [ ] **Only `posts.PostCreated` is published.** Every other event in brief §34 —
+      `FollowCreated`, `FriendshipCreated`, `CommentCreated`, `ReactionCreated`, `UserBlocked` and the rest
+      — is still unpublished, so a block does not purge timelines and an audience change is caught only
+      because hydration re-checks. Correct today; not sufficient once the feed is large.
 - [ ] **No follower or following list endpoints.** `USERS_FOLLOWERSLIST_READ` and
       `USERS_FOLLOWINGLIST_READ` are granted, the settings that gate them are enforced by
       `GET /graph/counts/{id}`, and `FollowRepository` has the queries — but only the friends list has an

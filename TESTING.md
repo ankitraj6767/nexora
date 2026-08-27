@@ -13,15 +13,16 @@ PostgreSQL and Redis in containers — no stubs, no mocks.
 | `platform` and `api` compile clean | `scripts/mvnq.sh -pl api -am compile` | passing, zero warnings |
 | All 12 Flyway migrations apply | boot the API; Flyway runs at startup | passing, 186 tables |
 | Hibernate validates every entity against the migrated schema | `spring.jpa.hibernate.ddl-auto=validate` at boot | passing |
-| Deny-by-default endpoint coverage | enforced at startup by `EndpointAuthorizationCoverage` | passing, 72 endpoints declared / 19 anonymous |
+| Deny-by-default endpoint coverage | enforced at startup by `EndpointAuthorizationCoverage` | passing, 80 endpoints declared / 19 anonymous |
 | Schema invariants | `scripts/verify-schema.sh` | passing |
 | Auth flow end to end | `scripts/smoke-auth.sh` | passing, 48 assertions |
 | Privacy and visibility end to end | `scripts/smoke-privacy.sh` | passing, 49 assertions |
 | Post audiences end to end | `scripts/smoke-posts.sh` | passing, 61 assertions |
 | Reactions and comments end to end | `scripts/smoke-social.sh` | passing, 78 assertions |
 | Friend requests, follow approval, block list | `scripts/smoke-friends.sh` | passing, 128 assertions |
-| Route inventory in `API_SPEC.md` matches the source | `scripts/verify-routes.sh` | passing, 76 routes |
-| **All of the above** | `scripts/verify-all.sh` | passing, **364 assertions** |
+| Route inventory in `API_SPEC.md` matches the source | `scripts/verify-routes.sh` | passing, 80 routes |
+| Feed: outbox → drain → fan-out → ranked read | `scripts/smoke-feed.sh` | passing, 61 assertions |
+| **All of the above** | `scripts/verify-all.sh` | passing, **425 assertions** |
 
 The JUnit suites in [The hard floor](#the-hard-floor) are **not yet written**. The shell
 suites exist because a running system that can be exercised end to end catches a different class
@@ -230,6 +231,7 @@ scripts/smoke-privacy.sh                             # visibility evaluator end 
 scripts/smoke-posts.sh                               # post audiences end to end, 61 assertions
 scripts/smoke-social.sh                              # reactions and comments, 78 assertions
 scripts/smoke-friends.sh                             # friend requests, follow approval, block list, 128 assertions
+scripts/smoke-feed.sh                                # the whole feed pipeline, 61 assertions
 scripts/verify-routes.sh                             # API_SPEC.md route block matches the source
 scripts/verify-all.sh                                # all five suites, one summary
 scripts/mvnq.sh -pl api -am compile                  # quiet Maven: prints only warnings and the verdict

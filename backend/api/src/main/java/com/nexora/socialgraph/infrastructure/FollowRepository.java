@@ -113,6 +113,63 @@ public interface FollowRepository extends JpaRepository<FollowEntity, UUID> {
     long countFollowing(@Param("userId") UUID userId);
 
     /**
+     * Active follower ids for fan-out, keyset-paged by follower id.
+     *
+     * <p>Paged on {@code followerId} rather than {@code createdAt} because ties matter here: a burst of
+     * follows sharing a timestamp would make a timestamp cursor skip or repeat rows, and a fan-out that
+     * skips rows drops a post out of somebody's feed with no error anywhere.
+     */
+    @Query("""
+            SELECT f.followerId FROM FollowEntity f
+             WHERE f.followeeId = :userId AND f.state = 'ACTIVE'
+             ORDER BY f.followerId ASC
+            """)
+    List<UUID> findActiveFollowerIdsFirstPage(@Param("userId") UUID userId, Limit limit);
+
+    @Query("""
+            SELECT f.followerId FROM FollowEntity f
+             WHERE f.followeeId = :userId AND f.state = 'ACTIVE'
+               AND f.followerId > :after
+             ORDER BY f.followerId ASC
+            """)
+    List<UUID> findActiveFollowerIdsAfter(@Param("userId") UUID userId,
+                                          @Param("after") UUID after,
+                                          Limit limit);
+
+    default List<UUID> findActiveFollowerIds(UUID userId, UUID after, Limit limit) {
+        return after == null
+                ? findActiveFollowerIdsFirstPage(userId, limit)
+                : findActiveFollowerIdsAfter(userId, after, limit);
+    }
+
+    /**
+     * Followees ordered by their follower count, largest first.
+     *
+     * <p>A left join, not an inner one: {@code socialgraph_counter} has a row per account only once
+     * something has updated it, and an inner join would silently drop every followee whose counter row does
+     * not exist yet — which for a young account is all of them. {@code COALESCE} treats a missing counter as
+     * zero reach, which puts it last rather than nowhere.
+     */
+    @Query(value = """
+            SELECT f.followee_id
+              FROM socialgraph_follow f
+              LEFT JOIN socialgraph_counter c ON c.user_id = f.followee_id
+             WHERE f.follower_id = :userId AND f.state = 'ACTIVE'
+             ORDER BY COALESCE(c.follower_count, 0) DESC, f.followee_id ASC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<UUID> findActiveFolloweeIdsByReach(@Param("userId") UUID userId, @Param("max") int max);
+
+    /** Follower counts for a set of authors, for the fan-out threshold decision. */
+    @Query(value = """
+            SELECT f.followee_id, COUNT(*) AS follower_count
+              FROM socialgraph_follow f
+             WHERE f.followee_id IN (:authorIds) AND f.state = 'ACTIVE'
+             GROUP BY f.followee_id
+            """, nativeQuery = true)
+    List<Object[]> countActiveFollowersFor(@Param("authorIds") Collection<UUID> authorIds);
+
+    /**
      * Removes both follow edges between a pair.
      *
      * <p>Called when a block is created. Leaving the edges would mean the blocked account still counted

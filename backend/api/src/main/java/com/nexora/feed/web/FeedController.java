@@ -1,0 +1,139 @@
+package com.nexora.feed.web;
+
+import com.nexora.feed.api.FeedKind;
+import com.nexora.feed.domain.FeedService;
+import com.nexora.feed.domain.NegativeSignalEntity;
+import com.nexora.platform.security.CurrentPrincipal;
+import com.nexora.platform.security.Permission;
+import com.nexora.platform.security.RequiresPermission;
+import com.nexora.posts.api.PostView;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * The feeds.
+ *
+ * <h2>Authenticated only, with no anonymous variant</h2>
+ * A feed is a personalised object; there is no meaningful anonymous version of "your home feed", and offering
+ * one would either be a lie or a second ranked surface with different privacy properties. Signed-out discovery
+ * is {@code GET /api/v1/posts/public}, which selects only {@code PUBLIC} rows in the query as well as at the
+ * gate.
+ *
+ * <h2>Cursor pagination, never offsets</h2>
+ * {@code before} is a timestamp cursor. Offsets are wrong for a feed on their own terms: new posts arrive
+ * between requests, so page 2 by offset re-shows items from page 1 and skips others. The cursor is stable
+ * against insertions.
+ *
+ * <p><b>A page may be shorter than {@code limit}.</b> Candidates are re-checked against the privacy gate during
+ * hydration, so some are dropped. Clients must follow {@code nextCursor} and must not treat a short page as the
+ * end of the feed — {@code nextCursor: null} is the only end-of-feed signal.
+ */
+@RestController
+@RequestMapping("/api/v1/feed")
+public class FeedController {
+
+    private final FeedService feed;
+
+    public FeedController(FeedService feed) {
+        this.feed = feed;
+    }
+
+    /**
+     * Ranked home feed.
+     *
+     * <p>Hybrid: materialised entries for ordinary authors merged with a bounded read-time pull for accounts
+     * above the fan-out threshold.
+     */
+    @GetMapping
+    @RequiresPermission(Permission.FEED_READ_OWN)
+    public FeedResponse home(@RequestParam(name = "before", required = false) Instant before,
+                             @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return FeedResponse.of(feed.read(CurrentPrincipal.require(), FeedKind.HOME, before, limit));
+    }
+
+    /**
+     * Reverse-chronological, followed accounts only.
+     *
+     * <p>Never ranked. A user who does not want a ranked feed needs somewhere that is genuinely not ranked, and
+     * a "chronological" toggle that quietly reorders is the most-complained-about behaviour in this product
+     * category.
+     */
+    @GetMapping("/following")
+    @RequiresPermission(Permission.FEED_READ_OWN)
+    public FeedResponse following(@RequestParam(name = "before", required = false) Instant before,
+                                  @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return FeedResponse.of(
+                feed.read(CurrentPrincipal.require(), FeedKind.FOLLOWING, before, limit));
+    }
+
+    /** Reverse-chronological, accepted friends only. Also never ranked. */
+    @GetMapping("/friends")
+    @RequiresPermission(Permission.FEED_READ_OWN)
+    public FeedResponse friends(@RequestParam(name = "before", required = false) Instant before,
+                                @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return FeedResponse.of(feed.read(CurrentPrincipal.require(), FeedKind.FRIENDS, before, limit));
+    }
+
+    /**
+     * Records that the viewer did not want something.
+     *
+     * <p>Has real effect: {@code HIDE_POST} and {@code HIDE_AUTHOR} are hard filters applied before ranking,
+     * and {@code NOT_INTERESTED} feeds the repetition penalty. {@code HIDE_TOPIC} returns {@code 501} because
+     * there is no topic classifier — accepting it and doing nothing would be a control that lies about having
+     * taught the system something.
+     */
+    @PostMapping("/signals/{signal}")
+    @RequiresPermission(Permission.FEED_SIGNAL_WRITE_OWN)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void signal(@PathVariable NegativeSignalEntity.Signal signal,
+                       @RequestBody(required = false) SignalRequest body) {
+        feed.recordNegativeSignal(
+                CurrentPrincipal.require(),
+                signal,
+                body == null ? null : body.postId(),
+                body == null ? null : body.authorId(),
+                body == null ? null : body.feedKind());
+    }
+
+    // ------------------------------------------------------------------ payloads
+
+    /**
+     * @param postId   the post the signal is about; resolved through the privacy gate, so a post the caller
+     *                 cannot see is a 404 rather than a recorded signal
+     * @param authorId required only for {@code HIDE_AUTHOR} without a post
+     * @param feedKind where the signal came from, for later attribution
+     */
+    public record SignalRequest(UUID postId, UUID authorId, FeedKind feedKind) {
+    }
+
+    /**
+     * @param items                hydrated posts, privacy-gated. May be shorter than the requested limit
+     * @param nextCursor           pass as {@code before} for the next page. Null means end of feed — this,
+     *                             not a short page, is the end signal
+     * @param followedSharePercent share of this page from followed or friend accounts
+     * @param rankingVersion       the weight set that produced the order; {@code 0} for unranked feeds
+     */
+    public record FeedResponse(
+            String kind,
+            List<PostView> items,
+            Instant nextCursor,
+            int followedSharePercent,
+            int rankingVersion
+    ) {
+        static FeedResponse of(FeedService.Page page) {
+            return new FeedResponse(page.kind().name(), page.items(), page.nextCursor(),
+                    page.followedSharePercent(), page.rankingVersion());
+        }
+    }
+}
