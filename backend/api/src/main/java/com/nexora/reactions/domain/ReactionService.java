@@ -2,12 +2,14 @@ package com.nexora.reactions.domain;
 
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.reactions.api.ReactableTarget;
 import com.nexora.reactions.api.ReactionTarget;
+import com.nexora.reactions.api.ReactionCreated;
 import com.nexora.reactions.infrastructure.ReactionCounterRepository;
 import com.nexora.reactions.infrastructure.ReactionRepository;
 import com.nexora.reactions.infrastructure.ReactionTypeRepository;
@@ -52,6 +54,7 @@ public class ReactionService {
     private final ReactionCounterRepository counters;
     private final ReactionTypeRepository types;
     private final RateLimiter rateLimiter;
+    private final DomainEventPublisher events;
     private final Clock clock;
 
     /** One resolver per implemented target type, wired by Spring from every {@link ReactableTarget}. */
@@ -61,12 +64,14 @@ public class ReactionService {
                            ReactionCounterRepository counters,
                            ReactionTypeRepository types,
                            RateLimiter rateLimiter,
+                           DomainEventPublisher events,
                            Clock clock,
                            List<ReactableTarget> targetResolvers) {
         this.reactions = reactions;
         this.counters = counters;
         this.types = types;
         this.rateLimiter = rateLimiter;
+        this.events = events;
         this.clock = clock;
 
         Map<ReactionTarget, ReactableTarget> byType = new EnumMap<>(ReactionTarget.class);
@@ -142,6 +147,13 @@ public class ReactionService {
                 reactionType, clock.instant()));
         counters.applyDelta(targetType.name(), targetId, reactionType, shard, +1);
         resolver.adjustCounter(targetId, +1);
+
+        // Announced only for a new reaction, not for a type change and not for a removal. "X changed their
+        // reaction" carries no information anybody wants, and "X un-reacted" is a small social injury for
+        // none at all.
+        events.publish(new ReactionCreated(
+                Uuid7.generate(), targetType.name(), targetId, target.authorId(), actor.userId(),
+                reactionType, clock.instant()));
 
         log.debug("Actor {} reacted {} to {}/{}", actor.userId(), reactionType, targetType, targetId);
         return stateOf(actor, targetType, targetId, reactionType);

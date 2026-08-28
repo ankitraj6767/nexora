@@ -3,6 +3,7 @@ package com.nexora.socialgraph.domain;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
@@ -10,6 +11,7 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.privacy.api.PrivacyDecision;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacySetting;
+import com.nexora.socialgraph.api.GraphEvents;
 import com.nexora.socialgraph.infrastructure.CloseFriendRepository;
 import com.nexora.socialgraph.infrastructure.FriendRequestRepository;
 import com.nexora.socialgraph.infrastructure.FriendshipRepository;
@@ -78,6 +80,7 @@ public class FriendRequestService {
     private final CloseFriendRepository closeFriends;
     private final PrivacyDecisionService privacy;
     private final RateLimiter rateLimiter;
+    private final DomainEventPublisher events;
     private final NexoraProperties.Limits limits;
     private final Clock clock;
 
@@ -86,6 +89,7 @@ public class FriendRequestService {
                                CloseFriendRepository closeFriends,
                                PrivacyDecisionService privacy,
                                RateLimiter rateLimiter,
+                               DomainEventPublisher events,
                                NexoraProperties properties,
                                Clock clock) {
         this.requests = requests;
@@ -93,6 +97,7 @@ public class FriendRequestService {
         this.closeFriends = closeFriends;
         this.privacy = privacy;
         this.rateLimiter = rateLimiter;
+        this.events = events;
         this.limits = properties.limits();
         this.clock = clock;
     }
@@ -136,6 +141,9 @@ public class FriendRequestService {
             theirs.decide(FriendRequestEntity.State.ACCEPTED, now);
             createFriendship(theirs.getRequesterId(), theirs.getAddresseeId(),
                     theirs.getRequesterId(), now);
+            events.publish(new GraphEvents.FriendshipCreated(
+                    Uuid7.generate(), theirs.getRequesterId(), actor.userId(), now));
+
             log.info("Friend request {} accepted by reciprocal send from {}", theirs.getId(),
                     actor.userId());
             return new Outcome(theirs.getId(), FriendRequestEntity.State.ACCEPTED);
@@ -169,8 +177,9 @@ public class FriendRequestService {
             throw NexoraException.conflict(ErrorCode.REQUEST_ALREADY_PENDING);
         }
 
-        // No notification is emitted. The notifications module does not exist yet, and writing an outbox row
-        // that nothing drains would be a queue that silently grows, not a delivered notification.
+        events.publish(new GraphEvents.FriendRequestCreated(
+                Uuid7.generate(), request.getId(), actor.userId(), targetId, now));
+
         log.info("Friend request {} sent by {} to {}", request.getId(), actor.userId(), targetId);
         return new Outcome(request.getId(), FriendRequestEntity.State.PENDING);
     }
@@ -201,6 +210,12 @@ public class FriendRequestService {
         request.decide(FriendRequestEntity.State.ACCEPTED, now);
         createFriendship(request.getRequesterId(), request.getAddresseeId(),
                 request.getRequesterId(), now);
+
+        // Notifies the requester, who has been waiting. The accepter performed the action and needs no
+        // telling.
+        events.publish(new GraphEvents.FriendshipCreated(
+                Uuid7.generate(), request.getRequesterId(), actor.userId(), now));
+
         log.info("Friend request {} accepted by {}", requestId, actor.userId());
     }
 

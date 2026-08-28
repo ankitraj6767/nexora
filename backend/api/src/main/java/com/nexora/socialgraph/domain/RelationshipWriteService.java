@@ -3,6 +3,7 @@ package com.nexora.socialgraph.domain;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
@@ -11,6 +12,7 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.privacy.api.PrivacyDecision;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacySetting;
+import com.nexora.socialgraph.api.GraphEvents;
 import com.nexora.socialgraph.infrastructure.BlockRepository;
 import com.nexora.socialgraph.infrastructure.CloseFriendRepository;
 import com.nexora.socialgraph.infrastructure.FollowRepository;
@@ -74,6 +76,7 @@ public class RelationshipWriteService {
     private final AccountDirectory accounts;
     private final PrivacyDecisionService privacy;
     private final RateLimiter rateLimiter;
+    private final DomainEventPublisher events;
     private final NexoraProperties.Limits limits;
     private final Clock clock;
 
@@ -86,6 +89,7 @@ public class RelationshipWriteService {
                                     AccountDirectory accounts,
                                     PrivacyDecisionService privacy,
                                     RateLimiter rateLimiter,
+                                    DomainEventPublisher events,
                                     NexoraProperties properties,
                                     Clock clock) {
         this.follows = follows;
@@ -97,6 +101,7 @@ public class RelationshipWriteService {
         this.accounts = accounts;
         this.privacy = privacy;
         this.rateLimiter = rateLimiter;
+        this.events = events;
         this.limits = properties.limits();
         this.clock = clock;
     }
@@ -154,6 +159,9 @@ public class RelationshipWriteService {
             // Lost the race against a concurrent identical request. The unique index is the authority.
             throw NexoraException.conflict(ErrorCode.ALREADY_FOLLOWING);
         }
+
+        events.publish(new GraphEvents.FollowCreated(
+                Uuid7.generate(), actor.userId(), targetId, approvalRequired, now));
 
         log.info("{} now {} {}", actor.userId(),
                 approvalRequired ? "has requested to follow" : "follows", targetId);

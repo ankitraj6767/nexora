@@ -7,6 +7,8 @@ import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
+import com.nexora.comments.api.CommentCreated;
+import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
@@ -77,6 +79,7 @@ public class CommentService {
     private final AccountDirectory accounts;
     private final ReactionService reactions;
     private final RateLimiter rateLimiter;
+    private final DomainEventPublisher events;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
 
@@ -87,6 +90,7 @@ public class CommentService {
                           AccountDirectory accounts,
                           ReactionService reactions,
                           RateLimiter rateLimiter,
+                          DomainEventPublisher events,
                           Clock clock,
                           NexoraProperties properties) {
         this.comments = comments;
@@ -96,6 +100,7 @@ public class CommentService {
         this.accounts = accounts;
         this.reactions = reactions;
         this.rateLimiter = rateLimiter;
+        this.events = events;
         this.clock = clock;
         this.limits = properties.limits();
     }
@@ -186,6 +191,22 @@ public class CommentService {
                 parent.adjustReplyCount(+1);
                 comments.save(parent);
             }
+        }
+
+        // Only a published comment is announced. Notifying on a held comment would defeat hold-for-review
+        // entirely: the point is that the post author decides whether it appears, and a notification has
+        // already put it in front of them and everybody mentioned.
+        if (state == CommentEntity.State.PUBLISHED) {
+            events.publish(new CommentCreated(
+                    Uuid7.generate(),
+                    comment.getId(),
+                    postId,
+                    post.authorId(),
+                    actor.userId(),
+                    parent == null ? null : parent.getAuthorId(),
+                    List.of(),
+                    comment.getCreatedAt(),
+                    now));
         }
 
         log.info("Comment {} on post {} by {} ({})",

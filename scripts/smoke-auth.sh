@@ -16,6 +16,8 @@
 # Exits non-zero on the first unexpected response.
 set -uo pipefail
 
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/nexora-lib.sh"
+
 BASE="${1:-http://localhost:8080}"
 APP_LOG="${2:-/tmp/boot3.log}"
 SUFFIX="$(date +%s)"
@@ -89,15 +91,12 @@ body() {
 # production. If Redis is not reachable this is skipped and the run may be throttled,
 # which the output will say plainly.
 reset_rate_limits() {
-  local container="${NEXORA_REDIS_CONTAINER:-nexora-redis}"
-  if ! docker exec "$container" redis-cli PING >/dev/null 2>&1; then
-    echo "  note  could not reach Redis in container '$container'; not clearing limiter buckets"
-    return
-  fi
-  local cleared
-  cleared="$(docker exec "$container" sh -c \
-      "redis-cli --scan --pattern 'nexora:v1:rl:*' | xargs -r redis-cli del" 2>/dev/null | tail -1)"
-  echo "  note  cleared ${cleared:-0} rate-limit bucket(s) in $container"
+  # Delegated to scripts/lib/nexora-lib.sh, which reaches Redis over the network when a
+  # client is available and falls back to docker exec. That indirection is what lets this
+  # suite run in CI, where the service container has a generated name rather than
+  # 'nexora-redis'.
+  nexora_clear_rate_limits
+  echo "  note  cleared rate-limit buckets via $(nexora_redis_describe)"
 }
 
 echo "Nexora auth smoke test"

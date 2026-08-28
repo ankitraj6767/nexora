@@ -13,16 +13,17 @@ PostgreSQL and Redis in containers — no stubs, no mocks.
 | `platform` and `api` compile clean | `scripts/mvnq.sh -pl api -am compile` | passing, zero warnings |
 | All 12 Flyway migrations apply | boot the API; Flyway runs at startup | passing, 186 tables |
 | Hibernate validates every entity against the migrated schema | `spring.jpa.hibernate.ddl-auto=validate` at boot | passing |
-| Deny-by-default endpoint coverage | enforced at startup by `EndpointAuthorizationCoverage` | passing, 80 endpoints declared / 19 anonymous |
+| Deny-by-default endpoint coverage | enforced at startup by `EndpointAuthorizationCoverage` | passing, 85 endpoints declared / 19 anonymous |
 | Schema invariants | `scripts/verify-schema.sh` | passing |
 | Auth flow end to end | `scripts/smoke-auth.sh` | passing, 48 assertions |
 | Privacy and visibility end to end | `scripts/smoke-privacy.sh` | passing, 49 assertions |
 | Post audiences end to end | `scripts/smoke-posts.sh` | passing, 61 assertions |
 | Reactions and comments end to end | `scripts/smoke-social.sh` | passing, 78 assertions |
 | Friend requests, follow approval, block list | `scripts/smoke-friends.sh` | passing, 128 assertions |
-| Route inventory in `API_SPEC.md` matches the source | `scripts/verify-routes.sh` | passing, 80 routes |
+| Route inventory in `API_SPEC.md` matches the source | `scripts/verify-routes.sh` | passing, 85 routes |
 | Feed: outbox → drain → fan-out → ranked read | `scripts/smoke-feed.sh` | passing, 61 assertions |
-| **All of the above** | `scripts/verify-all.sh` | passing, **425 assertions** |
+| Notifications: 6 event types → tray, grouping, per-pair budget | `scripts/smoke-notifications.sh` | passing, 82 assertions |
+| **All of the above** | `scripts/verify-all.sh` | passing, **507 assertions** |
 
 The JUnit suites in [The hard floor](#the-hard-floor) are **not yet written**. The shell
 suites exist because a running system that can be exercised end to end catches a different class
@@ -220,6 +221,29 @@ The generator also fails when any handler carries neither `@RequiresPermission` 
 `EndpointAuthorizationCoverage` enforces at boot. The two are independent and agree: 76 routes from
 source, 76 declared at startup.
 
+### `.github/workflows/ci.yml`
+
+Three jobs. `static` compiles the backend, fails on any compiler warning, parses every shell
+script, and runs the route-inventory check — no services, so a broken PR fails in under two
+minutes. `verify` boots the application against real PostgreSQL 16 and Redis 7 service containers
+and runs `verify-all.sh`, then asserts the startup authorization-coverage line appeared and that
+the log contains no unhandled exceptions. `frontend` builds `packages/*` and skips itself while
+none exist.
+
+There is deliberately **no `mvn test` step**, because there is no JUnit suite. A step that ran zero
+tests and reported green would be worse than no step at all: the badge would imply coverage that
+does not exist. Dependency, SAST and container scanning are absent for the same reason — no scanner
+is configured, and a disabled scan that always passes is a false negative with a checkmark beside
+it.
+
+Making the suites runnable in CI took a real change, not just a workflow file. All seven scripts
+reached PostgreSQL and Redis through `docker exec nexora-postgres …`, which works on a laptop
+running `scripts/dev-up.sh` and nowhere else — a GitHub Actions service container has a generated
+name. `scripts/lib/nexora-lib.sh` now resolves access at runtime, preferring a direct client and
+falling back to `docker exec`, and six byte-identical copies of `clear_rate_limits` collapsed into
+one. Verified by re-running all nine suites through the refactored path: 507 assertions, 0
+failures, unchanged.
+
 ## Commands
 
 ```bash
@@ -232,6 +256,7 @@ scripts/smoke-posts.sh                               # post audiences end to end
 scripts/smoke-social.sh                              # reactions and comments, 78 assertions
 scripts/smoke-friends.sh                             # friend requests, follow approval, block list, 128 assertions
 scripts/smoke-feed.sh                                # the whole feed pipeline, 61 assertions
+scripts/smoke-notifications.sh                       # notifications end to end, 82 assertions
 scripts/verify-routes.sh                             # API_SPEC.md route block matches the source
 scripts/verify-all.sh                                # all five suites, one summary
 scripts/mvnq.sh -pl api -am compile                  # quiet Maven: prints only warnings and the verdict

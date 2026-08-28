@@ -21,7 +21,7 @@ been **executed and observed to work**, because those are different claims.
 - The API boots against real PostgreSQL 16 and Redis 7. Flyway applies all 12 migrations at startup;
   Hibernate then validates every entity against the resulting schema, so an entity that disagrees with
   a migration prevents boot.
-- `EndpointAuthorizationCoverage` verifies 80 endpoints (19 anonymous) at startup and throws if any
+- `EndpointAuthorizationCoverage` verifies 85 endpoints (19 anonymous) at startup and throws if any
   handler lacks a declaration. This is enforced by the process refusing to boot, not by a test.
 - `scripts/verify-schema.sh` passes: 12/12 migrations applied, 0 foreign keys crossing a module
   prefix, 186 tables all carrying a known module prefix, `security_audit_event` provably refusing
@@ -46,7 +46,11 @@ been **executed and observed to work**, because those are different claims.
   transactional outbox, drained by `OutboxDrainWorker`, fanned out by `FeedFanoutHandler`, and read back
   ranked — plus that narrowing a post's audience after fan-out removes it from a follower's feed, proving the
   timeline is a candidate set and not an authorization decision.
-- `scripts/verify-all.sh` runs all eight suites: **425 assertions, 0 failures**, and is re-runnable.
+- `scripts/smoke-notifications.sh` passes 82 assertions covering notifications produced by six real event
+  types through the outbox: follow, friend request, friend accepted, reaction, comment, reply and mention;
+  plus reaction grouping collapsing many actors onto one row, the per-pair anti-harassment budget dropping
+  past the cap, and one user being unable to read or mark another's notifications.
+- `scripts/verify-all.sh` runs all nine suites: **507 assertions, 0 failures**, and is re-runnable.
 
 **Not started at all:** shared TypeScript packages, web app, admin app, Flutter app, Terraform,
 Kubernetes manifests, CI workflows, the JUnit suite, and seed data.
@@ -98,6 +102,54 @@ these is a correctness or honesty problem, not a nice-to-have.
       implementation had to depend on `PostService → ReactionService`. Split into a separate
       `PostFeedHydration` port. The cycle was the design pointing out that one interface was serving two
       unrelated consumers.
+- [x] **`catch` inside a transaction does not make a handler resilient.** `NotificationEventHandler` wrapped
+      each notification in a try/catch so one bad recipient would not fail the event. It did not work: the
+      inner failure marked the shared transaction rollback-only, the catch swallowed the exception, and the
+      commit then threw `UnexpectedRollbackException` — losing the recipients that had succeeded. Fixed by
+      making `NotificationService.notify` run `REQUIRES_NEW`, so each notification is its own unit of work.
+      Resilience needs a transaction boundary, not an exception handler.
+- [x] **`save()` on an assigned composite id returns a different instance.** Grouped notifications came back
+      with a null `groupId` because the code called `save(entity)` and then mutated `entity` — but with an
+      assigned `@IdClass` and no `@Version`, Spring Data takes the `merge` path and returns a *different*
+      managed object, so the mutation landed on a detached copy and was discarded. The group is now set before
+      the save, and the returned instance is the one used.
+- [x] **Placeholders inside a CASE branch are not inferable.** Both notification upserts failed with
+      `bad SQL grammar` until every parameter carried an explicit cast (`?::timestamptz`, `?::uuid`,
+      `?::int`). Same family as the `could not determine data type of parameter` defect that cost a 500 on
+      every timeline first page. `Instant` is also not in the JDBC type map, so timestamps bind as
+      `OffsetDateTime` at UTC.
+- [x] **CI did not exist, and the suites could not have run in it.** `.github/workflows/ci.yml` now
+      builds the backend, fails on compiler warnings, parses every shell script, checks the route
+      inventory, then boots the app against real PostgreSQL and Redis service containers and runs all
+      nine suites. Deliberately no `mvn test` step: there is no JUnit suite, and a green step that ran
+      zero tests is worse than no step.
+- [x] **Seven verification scripts were unrunnable outside one laptop.** Each reached PostgreSQL and
+      Redis via `docker exec nexora-postgres …`; a CI service container has a generated name. Extracted
+      `scripts/lib/nexora-lib.sh`, which prefers a direct client and falls back to `docker exec`, and
+      collapsed six byte-identical copies of `clear_rate_limits` into one. Re-verified: 507 assertions,
+      0 failures, unchanged.
+- [x] **`package.json` advertised scripts that could not run.** `bootstrap`, `verify`, `backend:test`,
+      `backend:run`, `backend:build`, `mobile:run`, `mobile:test`, `test` and `test:e2e` pointed at
+      `scripts/bootstrap.sh`, `scripts/verify.sh`, `backend/api/mvnw` or empty workspaces — none of which
+      exist. Repointed at what exists; removed the ones with no subject. `backend:test` is gone rather
+      than repointed, for the same reason CI has no test step.
+- [ ] **No dependency, SAST or container scanning.** Brief §37 and §53 require them. Nothing is
+      configured, and CI has no step for it rather than a step that always passes.
+- [ ] **No push notifications and no email fan-out.** `notifications_device_token` and
+      `notifications_delivery` exist in the schema and are deliberately left **unwritten**: there is no
+      provider, and filling a delivery table with rows describing sends that never happened would be worse
+      than leaving it empty, because it reads as evidence. In-app only.
+- [ ] **No notification preferences.** `USERS_NOTIFICATION_PREFS_WRITE_OWN` is granted and there is no
+      endpoint. Every discretionary category is currently delivered to everyone; the per-pair budget is the
+      only volume control. `SECURITY_ALERT` and `ENFORCEMENT_NOTICE` are already exempt in code, so
+      preferences can be added without revisiting the critical path.
+- [ ] **No notification retention job.** The table is partitioned monthly and the design calls for a 90-day
+      partition drop. Nothing drops partitions yet, and only five months were pre-created by the migration —
+      so inserts will fail once the newest partition is passed. Needs a partition-maintenance job before this
+      can run unattended for more than a few months.
+- [ ] **`SECURITY_ALERT` and `ENFORCEMENT_NOTICE` have no producer.** The categories exist and bypass every
+      gate correctly, but `auth` does not raise one on a password change or a new-device sign-in, and there is
+      no moderation module to raise the other. The security tab is real and currently always empty.
 - [ ] **The feed's engagement term contributes zero.** `FeedRanker` receives `reactionCount` and
       `commentCount` as `0` from `FeedService`, because fetching them would be a query per candidate or a
       join across a module boundary. The fix is to denormalise both counts onto `feed_timeline_entry` and

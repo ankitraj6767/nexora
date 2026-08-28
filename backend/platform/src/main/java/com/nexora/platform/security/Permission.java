@@ -75,6 +75,18 @@ public final class Permission {
     /** Record "not interested" / "hide" against one's own feed. */
     public static final String FEED_SIGNAL_WRITE_OWN = "feed:signal:write:own";
 
+    // ---------------------------------------------------------------- notifications
+    /**
+     * Read one's own notification tray.
+     *
+     * <p>There is deliberately no {@code :any} counterpart. A tray lists who interacted with a person and
+     * when, and no staff role has a reason to read one — a support agent investigating "I got no notification"
+     * does not need its contents to do that.
+     */
+    public static final String NOTIFICATIONS_READ_OWN = "notifications:read:own";
+    /** Mark one's own notifications read. */
+    public static final String NOTIFICATIONS_WRITE_OWN = "notifications:write:own";
+
     // ------------------------------------------------------------------ comments
     public static final String COMMENTS_COMMENT_CREATE = "comments:comment:create";
     public static final String COMMENTS_COMMENT_READ = "comments:comment:read";

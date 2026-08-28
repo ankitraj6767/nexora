@@ -16,13 +16,13 @@ that column is not pedantry. Verification counts come from `scripts/verify-all.s
 | | Count |
 | --- | --- |
 | Phase 0 architecture documents | **20 / 20 built** |
-| Backend modules (brief §4 lists 27) | **12 built**, 15 not started |
-| HTTP routes | **80**, all authorization-declared, verified at startup |
-| Verified assertions (`scripts/verify-all.sh`) | **425 across 8 suites, 0 failures** |
+| Backend modules (brief §4 lists 27) | **13 built**, 14 not started |
+| HTTP routes | **85**, all authorization-declared, verified at startup |
+| Verified assertions (`scripts/verify-all.sh`) | **507 across 9 suites, 0 failures** |
 | Flyway migrations / tables | **12 / 186**, 0 cross-module foreign keys |
 | Client applications | **0 of 4** — every `apps/*` directory is empty |
 | Shared packages | **0 of 5** — every `packages/*` directory is empty |
-| CI/CD | **not started** — `.github/workflows` is empty |
+| CI/CD | **built** — 3 jobs; boots the app against real Postgres/Redis and runs all 9 suites. No test/scan steps, because there is nothing to run |
 | JUnit test suite | **not started** — verification is shell-based end-to-end today |
 
 The backend is materially ahead of everything else. There is no user-facing product yet: nothing in
@@ -59,7 +59,7 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 | Metrics | partial | `/actuator/prometheus` exposed; no dashboards, no alerts |
 | Object storage abstraction | scaffolded | MinIO runs locally; no signed-URL endpoint, no worker |
 | Docker | partial | local compose for Postgres/Redis/MinIO; no application image |
-| **CI/CD** | **not started** | `.github/workflows` empty. Highest-priority foundation gap |
+| **CI/CD** | built | `ci.yml`: build + warnings + shell parse + route drift, then end-to-end against real services. No `mvn test` (no JUnit suite) and no scanners (none configured) |
 | **Flutter project** | **not started** | |
 | **Next.js web** | **not started** | |
 | **Next.js admin** | **not started** | |
@@ -90,7 +90,10 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 | Feed seen-markers (`feed_seen_marker`) | scaffolded | table exists; the repetition penalty reads a hardcoded `false` for `seen` |
 | **Image upload / media pipeline** | **not started** | brief §12; `media_*` tables exist, no signed-URL route, no worker |
 | **Search** | **not started** | brief §21 |
-| **Notifications** | **not started** | 6 `notifications_*` tables exist and are unused. Blocked on an outbox drain worker |
+| **Notifications (in-app)** | built | 6 event types → tray, grouping, per-pair budget. `smoke-notifications.sh`, 82 assertions |
+| Push notifications | **not started** | no provider; `device_token` and `delivery` tables deliberately left unwritten |
+| Notification preferences | **not started** | permission granted, no endpoint; the per-pair budget is the only volume control |
+| Security-alert producers | scaffolded | the category bypasses every gate correctly and **nothing raises one**, so the security tab is always empty |
 | **Reporting** | **not started** | brief §28; `moderation_*` and `reports_*` tables exist |
 | **Admin moderation** | **not started** | brief §29 |
 | **Messaging** | **not started** | brief §19; Phase 3 |
@@ -108,7 +111,7 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 | §36 anti-spam / risk scoring | partial — follow churn, signup velocity, SimHash duplicate signal. No composite risk score |
 | §37 security baseline | built for the API surface; no SAST, dependency or container scanning (needs CI) |
 | §38 API design, §39 cursor pagination | built; keyset everywhere, no offsets |
-| §34 domain events | built for `posts.PostCreated` — append, drain, dispatch, retry, exhaustion. One producer and one consumer so far; every other event listed in the brief is still unpublished |
+| §34 domain events | built for 6 types — `posts.PostCreated`, `comments.CommentCreated`, `reactions.ReactionCreated`, `socialgraph.{FollowCreated,FriendRequestCreated,FriendshipCreated}` — with 2 consumers (feed fan-out, notifications). Append, drain, dispatch, bounded retry, exhaustion. `UserBlocked`, `PostDeleted` and the rest are still unpublished |
 | §40 design system | design tokens specified in docs; `packages/design-tokens` is empty |
 | §44 UX states, §45 offline, §80–82 interactions | not started (no client) |
 | §46 analytics | schema documented; no collector, no events emitted |
@@ -137,12 +140,12 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
 
 ## Next, in priority order
 
-1. **`notifications`** — the drain worker now exists, so this is unblocked. Mentions, reactions,
-   comments and friend requests all currently produce a log line where a notification belongs.
-2. **CI** (`.github/workflows/ci.yml`) — cheap, and every later gate depends on it.
-3. **`packages/design-tokens`** then **`apps/web`** — the first surface a user could actually see.
-4. **`media`** signed-URL upload + worker.
-5. **`search`**, then **`reports`** + **admin moderation**.
-6. Feed follow-ups, all recorded in `TODO.md`: denormalise reaction/comment counts into the timeline
-   row so the engagement term stops contributing zero; wire `feed_seen_marker`; add the prune and
-   purge workers (`pruneToNewest` and `deleteByPost` exist and nothing calls them).
+1. **`packages/design-tokens`** then **`apps/web`** — now the largest gap. Nothing built so far is
+   reachable without curl, and the brief's §95 foundation explicitly includes the web app.
+2. Dependency, SAST and container scanning in CI (brief §37, §53) — no scanner is configured.
+3. **`media`** signed-URL upload + worker.
+4. **`search`**, then **`reports`** + **admin moderation**.
+5. Notification follow-ups in `TODO.md`: preferences, a partition-maintenance job (only five months of
+   partitions exist, so inserts fail past the newest), and a producer for `SECURITY_ALERT`.
+6. Feed follow-ups in `TODO.md`: denormalise reaction/comment counts into the timeline row so the
+   engagement term stops contributing zero; wire `feed_seen_marker`; add the prune and purge workers.

@@ -85,7 +85,7 @@ Status values: `API done` means the endpoint exists, is reachable, and is covere
 | Highlights | ● | ● | ○ | ○ | `profiles` | P2 | 4 | `Not started` |
 | **Privacy settings (31 controls, one screen)** | ● | ● | ○ | ○ | `privacy` | P0 | 2 | `API done` — sparse PATCH, explicit-key tracking, change history |
 | **Backend visibility evaluator (single implementation)** | ○ | ○ | ○ | ○ | `privacy` | P0 | 2 | `API done` — verified by `scripts/smoke-privacy.sh`. Label/age stage is a no-op until moderation lands |
-| Notification preferences (granular) | ● | ● | ○ | ○ | `users` | P0 | 2 | `Planned` |
+| Notification preferences (granular) | ● | ● | ○ | ○ | `users` | P0 | 2 | `Planned` — permission granted, no endpoint. Today the per-pair budget is the only volume control |
 | Protective minor defaults | ○ | ○ | ● | ○ | `privacy` | P0 | 2 | `API done` — applied in `PrivacySetting.defaultFor`; unknown age resolves as minor |
 | Data export | ● | ● | ● | ○ | `privacy` | P0 | 2 | `Planned` |
 | Account deactivation | ● | ● | ○ | ○ | `identity` | P0 | 2 | `Planned` |
@@ -204,13 +204,13 @@ Status values: `API done` means the endpoint exists, is reachable, and is covere
 
 | Feature | W | M | A | CS | Module | Pri | Phase | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| In-app notifications (15 categories) | ● | ● | ○ | ○ | `notifications` | P0 | 2 | `Planned` |
-| Grouping ("Ankit and 14 others…") | ● | ● | ○ | ○ | `notifications` | P1 | 2 | `Planned` |
-| Per-pair rate caps (anti-harassment) | ○ | ○ | ● | ○ | `notifications` | P0 | 2 | `Planned` |
+| In-app notifications | ● | ● | ○ | ○ | `notifications` | P0 | 2 | `API done` — 10 categories with a producer: follow, follow-request, friend-request, friend-accepted, reaction, comment, reply, mention (+2 critical with none yet). Driven by 6 real events through the outbox |
+| Grouping ("Ankit and 14 others…") | ● | ● | ○ | ○ | `notifications` | P1 | 2 | `API done` — collapsed at write time, not render time, so the unread badge cannot overstate. Reading a group closes it, so the next actor opens a fresh one |
+| Per-pair rate caps (anti-harassment) | ○ | ○ | ● | ○ | `notifications` | P0 | 2 | `API done` — 5/hour and 15/day per (actor,target), one atomic upsert. Past the cap the ping is **dropped**, not queued and not marked delivered; the content stays and stays reportable |
 | Email notifications | ○ | ○ | ○ | ○ | `notifications` | P1 | 2 | `Planned` |
-| Push (FCM / APNs) | ○ | ● | ○ | ○ | `notifications` | P0 | 3 | `Planned` |
+| Push (FCM / APNs) | ○ | ● | ○ | ○ | `notifications` | P0 | 3 | `Not started` — no provider, no device-token endpoint. `notifications_device_token` and `notifications_delivery` are deliberately left unwritten rather than filled with fictional sends |
 | Preview privacy (FULL/SENDER_ONLY/GENERIC) | ○ | ● | ○ | ○ | `notifications` | P1 | 3 | `Planned` |
-| Security alerts | ● | ● | ● | ○ | `notifications` | P0 | 2 | `Planned` |
+| Security alerts | ● | ● | ● | ○ | `notifications` | P0 | 2 | `Partial` — the category exists and correctly bypasses budgets and preferences, but **no module raises one yet**, so the security tab is real and always empty |
 | Delivery retry + DLQ | ○ | ○ | ● | ○ | `notifications` | P1 | 3 | `Planned` |
 
 ## 10. Stories, short video, communities, pages, events, creators

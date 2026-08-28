@@ -22,19 +22,24 @@ import java.util.UUID;
  * dead-letter tables and logs. A consumer that needs the text loads the post by id and re-authorizes, which
  * is also what makes replaying this event safe after an edit or a delete.
  *
- * @param eventId     assigned by the publisher
- * @param postId      the aggregate
- * @param authorId    who wrote it
- * @param audience    compose-time audience, so fan-out can skip work for a private post
- * @param createdAt   the post's own timestamp, which is the feed sort key — not {@code occurredAt}, so a
- *                    delayed drain does not reorder somebody's timeline
- * @param occurredAt  when the event was raised
+ * @param eventId          assigned by the publisher
+ * @param postId           the aggregate
+ * @param authorId         who wrote it
+ * @param audience         compose-time audience, so fan-out can skip work for a private post
+ * @param mentionedUserIds accounts named in <b>resolved</b> mentions, excluding the author. Ids, so this stays
+ *                         within the payload rules — a user id is an identifier, not PII, and the alternative
+ *                         (the consumer re-parsing the body) would make notification delivery depend on the
+ *                         body still saying what it said at publish time
+ * @param createdAt        the post's own timestamp, which is the feed sort key — not {@code occurredAt}, so a
+ *                         delayed drain does not reorder somebody's timeline
+ * @param occurredAt       when the event was raised
  */
 public record PostCreated(
         UUID eventId,
         UUID postId,
         UUID authorId,
         Audience audience,
+        java.util.List<UUID> mentionedUserIds,
         Instant createdAt,
         Instant occurredAt
 ) implements DomainEvent {

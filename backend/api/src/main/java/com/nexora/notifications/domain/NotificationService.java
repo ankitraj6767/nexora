@@ -1,0 +1,263 @@
+package com.nexora.notifications.domain;
+
+import com.nexora.notifications.api.NotificationCategory;
+import com.nexora.notifications.infrastructure.NotificationGroupStore;
+import com.nexora.notifications.infrastructure.NotificationRepository;
+import com.nexora.notifications.infrastructure.PairBudgetStore;
+import com.nexora.platform.config.NexoraProperties;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.socialgraph.api.SocialGraph;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Creates and reads in-app notifications.
+ *
+ * <h2>Four gates, in this order</h2>
+ * <ol>
+ *   <li><b>Self.</b> Nobody is told about their own action. Cheapest check, and the most common no-op.</li>
+ *   <li><b>Block.</b> Bidirectional. A blocked account must not be able to reach someone through a
+ *       notification, which would be a way around the block that leaves no trace on any surface the
+ *       blocker looks at.</li>
+ *   <li><b>Critical bypass.</b> {@code SECURITY_ALERT} and {@code ENFORCEMENT_NOTICE} skip everything below.
+ *       A user who muted every notification still has to learn their password changed, because the case where
+ *       that matters is the case where they did not change it.</li>
+ *   <li><b>Per-pair budget.</b> {@code THREAT_MODEL.md} T-19. Five per hour and fifteen per day from one
+ *       actor to one target; past that the notification is dropped, not queued.</li>
+ * </ol>
+ *
+ * <p>The order matters for reasons beyond cost. Checking the budget before the block would let a blocked
+ * account consume its target's budget, which is a way to suppress notifications from everyone else.
+ *
+ * <h2>Nothing here is pushed</h2>
+ * These are in-app notifications only. There is no push provider configured, no device-token registration
+ * endpoint, and no email fan-out. {@code notifications_device_token} and {@code notifications_delivery} exist
+ * in the schema and are deliberately left unwritten rather than filled with rows describing deliveries that
+ * never happened — a {@code delivery} table full of fictional sends is worse than an empty one, because it
+ * reads as evidence.
+ */
+@Service
+public class NotificationService {
+
+    private static final Logger log = LoggerFactory.getLogger(NotificationService.class);
+
+    private final NotificationRepository notifications;
+    private final NotificationGroupStore groups;
+    private final PairBudgetStore budgets;
+    private final SocialGraph socialGraph;
+    private final NexoraProperties.Limits limits;
+    private final Clock clock;
+
+    public NotificationService(NotificationRepository notifications,
+                              NotificationGroupStore groups,
+                              PairBudgetStore budgets,
+                              SocialGraph socialGraph,
+                              NexoraProperties properties,
+                              Clock clock) {
+        this.notifications = notifications;
+        this.groups = groups;
+        this.budgets = budgets;
+        this.socialGraph = socialGraph;
+        this.limits = properties.limits();
+        this.clock = clock;
+    }
+
+    // ------------------------------------------------------------------ write
+
+    /**
+     * Creates a notification, or declines to.
+     *
+     * <p>Returns quietly rather than throwing when a gate rejects. A suppressed notification is a normal
+     * outcome, not an error: the caller is an event handler, and throwing would fail the event, retry it, and
+     * suppress it again five times before exhausting.
+     *
+     * <h2>Its own transaction, deliberately</h2>
+     * {@code REQUIRES_NEW}, not the caller's. A post mentioning five people produces five independent calls,
+     * and joining the caller's transaction makes them one unit: one failure marks the whole thing rollback-only,
+     * so the four that succeeded are discarded and the handler's {@code catch} cannot save them — it swallows
+     * the exception and then the commit throws {@code UnexpectedRollbackException} anyway. That is exactly what
+     * happened the first time this ran, and it is worth stating plainly: <b>catching an exception does not
+     * un-mark a transaction for rollback.</b> Resilience needs a transaction boundary, not a try/catch.
+     *
+     * @param command what happened
+     * @return the notification if one was created, empty when a gate suppressed it or it already existed
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public Optional<NotificationEntity> notify(Notify command) {
+        UUID recipientId = command.recipientId();
+        UUID actorId = command.actorId();
+
+        if (recipientId == null) {
+            return Optional.empty();
+        }
+
+        // 1. Self.
+        if (actorId != null && actorId.equals(recipientId)) {
+            return Optional.empty();
+        }
+
+        // 2. Block, bidirectional.
+        if (actorId != null && socialGraph.blockedEitherWay(actorId, recipientId)) {
+            log.debug("Suppressed {} to {}: blocked pair", command.category(), recipientId);
+            return Optional.empty();
+        }
+
+        Instant now = clock.instant();
+
+        // Idempotency. The drain worker delivers at least once, so the same event can arrive twice; without
+        // this the recipient is told about one comment twice.
+        if (actorId != null && command.targetId() != null
+                && notifications.exists(recipientId, command.category(), actorId, command.targetId())) {
+            log.debug("Suppressed duplicate {} to {} for target {}",
+                    command.category(), recipientId, command.targetId());
+            return Optional.empty();
+        }
+
+        // 3. Critical categories bypass the budget entirely.
+        if (!command.category().isCritical() && actorId != null
+                && !budgets.tryConsume(actorId, recipientId, now)) {
+            log.info("Suppressed {} from {} to {}: per-pair budget exhausted",
+                    command.category(), actorId, recipientId);
+            return Optional.empty();
+        }
+
+        // 4. Grouping. A groupable category collapses many actors onto one row.
+        UUID groupId = null;
+        if (command.category().isGroupable() && actorId != null && command.targetId() != null) {
+            var result = groups.record(recipientId, command.category(), command.targetType(),
+                    command.targetId(), actorId, now);
+            if (!result.created()) {
+                // An open group already represents this target. Incrementing it is the whole update; adding
+                // another notification row would put the badge back to one-per-actor and undo the grouping.
+                log.debug("Added actor {} to notification group {}", actorId, result.groupId());
+                return Optional.empty();
+            }
+            groupId = result.groupId();
+        }
+
+        return Optional.of(persist(command, groupId, now));
+    }
+
+    /**
+     * Writes the row.
+     *
+     * <p>{@code groupId} is set <b>before</b> the save, not after. That is not style. This entity has an
+     * assigned composite id and no version, so Spring Data's {@code save} takes the {@code merge} path and
+     * returns a <em>different</em>, managed instance — mutating the object that was passed in afterwards
+     * changes a detached copy and is silently discarded at commit. The first version of this method did exactly
+     * that, and every grouped notification came back with a null {@code groupId}.
+     *
+     * <p>The returned instance is the managed one, for the same reason.
+     */
+    private NotificationEntity persist(Notify command, UUID groupId, Instant now) {
+        NotificationEntity entity = new NotificationEntity(
+                Uuid7.generate(),
+                command.recipientId(),
+                command.category(),
+                command.actorId(),
+                command.targetType(),
+                command.targetId(),
+                command.payloadJson(),
+                now);
+        if (groupId != null) {
+            entity.attachToGroup(groupId);
+        }
+
+        NotificationEntity saved = notifications.save(entity);
+        log.debug("Notified {} of {} by {}", command.recipientId(), command.category(),
+                command.actorId());
+        return saved;
+    }
+
+    // ------------------------------------------------------------------ read
+
+    @Transactional(readOnly = true)
+    public List<NotificationEntity> list(NexoraPrincipal viewer, Collection<NotificationCategory> categories,
+                                         Instant before, int limit) {
+        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        return categories == null || categories.isEmpty()
+                ? notifications.findForRecipient(viewer.userId(), before, Limit.of(capped))
+                : notifications.findByCategories(viewer.userId(), categories, before, Limit.of(capped));
+    }
+
+    @Transactional(readOnly = true)
+    public long unreadCount(NexoraPrincipal viewer) {
+        return notifications.countUnread(viewer.userId());
+    }
+
+    /** Group detail, for rendering "Ankit and 14 others". */
+    @Transactional(readOnly = true)
+    public Optional<NotificationGroupStore.Group> group(NexoraPrincipal viewer, UUID groupId) {
+        return groups.find(groupId)
+                // Scoped to the caller. A group id is guessable in principle, and a group names the people who
+                // interacted with somebody's content.
+                .filter(group -> group.recipientId().equals(viewer.userId()));
+    }
+
+    /**
+     * Marks one notification read.
+     *
+     * @throws NexoraException {@code NOTIFICATION_NOT_FOUND} when it is absent or belongs to somebody else —
+     *         the two indistinguishable, so an id cannot be probed
+     */
+    @Transactional
+    public void markRead(NexoraPrincipal viewer, UUID notificationId) {
+        NotificationEntity entity = notifications.findOwned(notificationId, viewer.userId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOTIFICATION_NOT_FOUND));
+
+        Instant now = clock.instant();
+        entity.markOpened(now);
+
+        // Closing the group means the next actor starts a fresh one. After you have read "12 people reacted",
+        // the thirteenth is new information rather than a correction to a number you already saw.
+        if (entity.getGroupId() != null) {
+            groups.close(entity.getGroupId(), now);
+        }
+    }
+
+    /** Marks the whole tray read. Returns how many were unread. */
+    @Transactional
+    public int markAllRead(NexoraPrincipal viewer) {
+        Instant now = clock.instant();
+        int marked = notifications.markAllRead(viewer.userId(), now);
+        groups.closeAllOpen(viewer.userId(), now);
+        log.info("Marked {} notification(s) read for {}", marked, viewer.userId());
+        return marked;
+    }
+
+    /**
+     * What to notify somebody about.
+     *
+     * @param recipientId who is told
+     * @param actorId     who caused it; null for a system notification
+     * @param targetType  {@code POST} | {@code COMMENT} | {@code USER}, for rendering and for grouping
+     * @param targetId    the thing it is about
+     * @param payloadJson ids and counts only, never text. See {@link NotificationEntity}
+     */
+    public record Notify(
+            UUID recipientId,
+            NotificationCategory category,
+            UUID actorId,
+            String targetType,
+            UUID targetId,
+            String payloadJson
+    ) {
+        public static Notify of(UUID recipientId, NotificationCategory category, UUID actorId,
+                                String targetType, UUID targetId) {
+            return new Notify(recipientId, category, actorId, targetType, targetId, null);
+        }
+    }
+}

@@ -23,6 +23,8 @@
 #   scripts/smoke-feed.sh [BASE_URL] [APP_LOG_PATH]
 set -uo pipefail
 
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/nexora-lib.sh"
+
 BASE="${1:-http://localhost:8080}"
 APP_LOG="${2:-/tmp/boot31.log}"
 SUFFIX="$(date +%s)"
@@ -99,10 +101,11 @@ request() {
   curl "${args[@]}"
 }
 
-clear_rate_limits() {
-  docker exec "${NEXORA_REDIS_CONTAINER:-nexora-redis}" sh -c \
-      "redis-cli --scan --pattern 'nexora:v1:rl:*' | xargs -r redis-cli del" >/dev/null 2>&1
-}
+# Rate-limit buckets are cleared through scripts/lib/nexora-lib.sh, which resolves
+# Redis over the network when a client is available and falls back to docker exec.
+# That indirection is what lets this suite run in CI, where the service container
+# has a generated name.
+clear_rate_limits() { nexora_clear_rate_limits; }
 
 register_account() {
   local handle="$1" email="$2"

@@ -205,8 +205,8 @@ public class PostService {
         // together. Fan-out then happens after the drain worker picks the row up, which is why creating a
         // post is fast regardless of how many followers the author has.
         events.publish(new PostCreated(
-                Uuid7.generate(), postId, author.userId(), effective, post.getCreatedAt(),
-                clock.instant()));
+                Uuid7.generate(), postId, author.userId(), effective, extraction.notifiable(),
+                post.getCreatedAt(), clock.instant()));
 
         return viewOf(author, post, extraction.spans(), null);
     }

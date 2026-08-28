@@ -22,16 +22,20 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CONTAINER="${NEXORA_PG_CONTAINER:-nexora-postgres}"
-DB="${NEXORA_PG_DB:-nexora}"
-DB_USER="${NEXORA_PG_USER:-nexora}"
+
+# Resolves how to reach PostgreSQL: a local psql over the published port when one is
+# available, docker exec into the named container otherwise. Hardcoding docker exec here
+# is what previously made this script unrunnable in CI, where the service container has a
+# generated name.
+source "$REPO_ROOT/scripts/lib/nexora-lib.sh"
+
 MIGRATIONS_DIR="$REPO_ROOT/database/migrations"
 
 RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; RESET=$'\033[0m'
 failures=0
 
 q() {
-  docker exec -i "$CONTAINER" psql -tAq -U "$DB_USER" -d "$DB" -c "$1" 2>/dev/null | tr -d '\r'
+  nexora_psql_raw -tAq -c "$1" 2>/dev/null | tr -d '\r'
 }
 
 expect_zero() {
@@ -44,18 +48,18 @@ expect_zero() {
     printf '%s✗%s %s (found %s)\n' "$RED" "$RESET" "$label" "${value:-?}"
     failures=$((failures + 1))
     if [[ -n "$detail_sql" ]]; then
-      docker exec -i "$CONTAINER" psql -U "$DB_USER" -d "$DB" -c "$detail_sql" 2>/dev/null | sed 's/^/    /'
+      nexora_psql_raw -c "$detail_sql" 2>/dev/null | sed 's/^/    /'
     fi
   fi
 }
 
-if ! docker exec "$CONTAINER" pg_isready -U "$DB_USER" -d "$DB" >/dev/null 2>&1; then
-  printf '%s✗%s cannot reach database %s in container %s\n' "$RED" "$RESET" "$DB" "$CONTAINER"
+if ! nexora_pg_isready; then
+  printf '%s✗%s cannot reach the database at %s\n' "$RED" "$RESET" "$(nexora_pg_describe)"
   printf '  start the stack with: scripts/dev-up.sh\n'
   exit 1
 fi
 
-echo "Verifying schema in $CONTAINER/$DB"
+echo "Verifying schema at $(nexora_pg_describe)"
 echo
 
 # --- 1. every migration applied -------------------------------------------
@@ -145,7 +149,7 @@ expect_zero "every table carries a known module prefix" "
 check_audit_append_only() {
   local label="security_audit_event refuses UPDATE and DELETE"
   local out
-  out="$(docker exec -i "$CONTAINER" psql -tAq -U "$DB_USER" -d "$DB" 2>&1 <<'SQL'
+  out="$(nexora_psql_raw -tAq 2>&1 <<'SQL'
 BEGIN;
 INSERT INTO security_audit_event (
     id, occurred_at, shard_key, sequence_no, actor_id, actor_roles, actor_type,
@@ -208,7 +212,7 @@ fi
 
 echo
 echo "Tables per module (partitions counted with their parent):"
-docker exec -i "$CONTAINER" psql -U "$DB_USER" -d "$DB" <<'SQL' 2>/dev/null | sed 's/^/  /'
+nexora_psql_raw <<'SQL' 2>/dev/null | sed 's/^/  /'
 \pset border 2
 SELECT split_part(tablename, '_', 1) AS module,
        count(*)                      AS tables

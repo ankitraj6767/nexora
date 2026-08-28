@@ -1,0 +1,283 @@
+name: CI
+
+# What this pipeline actually does, and what it does not
+# ------------------------------------------------------
+# The brief (§53) describes formatting, lint, static analysis, unit tests,
+# integration tests, security scan, build, container scan, staging deploy, E2E.
+# This file implements the parts that exist. Specifically:
+#
+#   IMPLEMENTED
+#     - the backend compiles with zero warnings
+#     - the route inventory in docs/api/API_SPEC.md matches the source, and every
+#       handler declares an authorization annotation (static check)
+#     - the full end-to-end suite runs against real PostgreSQL and Redis:
+#       9 suites, 507 assertions at the time of writing
+#     - shell scripts parse
+#
+#   NOT IMPLEMENTED, and deliberately absent rather than stubbed
+#     - `mvn test`: there is no JUnit suite yet. A step that ran zero tests and
+#       reported green would be worse than no step, because the badge would imply
+#       coverage that does not exist. Tracked in TODO.md.
+#     - dependency / SAST / container scanning: no scanner is configured.
+#     - staging deploy and E2E: there is no deployable web app yet.
+#
+# Adding a job here before the thing it checks exists is how a pipeline starts
+# lying, so each is added with its subject.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # A second push to the same branch cancels the first. The end-to-end job takes
+  # minutes and boots a real application; queueing them serially wastes runner
+  # time on a result nobody will read.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: '21'
+  # Matches .nvmrc. Duplicated because actions/setup-node cannot read .nvmrc for
+  # a version that is only a major.
+  NODE_VERSION: '22'
+
+jobs:
+  # --------------------------------------------------------------------------
+  # Fast, no services. Fails a PR in under two minutes for the common mistakes.
+  # --------------------------------------------------------------------------
+  static:
+    name: Build and static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - name: Compile backend
+        # -Werror is not set globally in the POM, so the build is checked for
+        # warnings by asserting the log is clean below rather than by failing javac.
+        run: |
+          cd backend
+          mvn -B --no-transfer-progress -pl api -am install -DskipTests \
+            | tee /tmp/build.log
+
+      - name: Fail on compiler warnings
+        run: |
+          if grep -E '^\[WARNING\].*\.java' /tmp/build.log; then
+            echo "::error::the backend compiled with warnings; fix them or justify them in the POM"
+            exit 1
+          fi
+          echo "no compiler warnings"
+
+      - name: Shell scripts parse
+        # Cheap, and it catches the class of mistake that only shows up when a
+        # verification script is run — by which point it is masking a real result.
+        run: |
+          status=0
+          for f in scripts/*.sh scripts/lib/*.sh; do
+            bash -n "$f" || { echo "::error file=$f::syntax error"; status=1; }
+          done
+          exit $status
+
+      - name: Route inventory matches the source
+        # Also fails when any handler lacks @RequiresPermission or @PermitAnonymous,
+        # which is the same invariant EndpointAuthorizationCoverage enforces at boot.
+        # Two independent checks of one rule, on purpose: this one runs without a
+        # database, so it fails the PR early.
+        run: bash scripts/verify-routes.sh
+
+  # --------------------------------------------------------------------------
+  # The real gate. Boots the application against real PostgreSQL and Redis and
+  # runs every end-to-end suite. No mocks, no in-memory database — a suite that
+  # passes against H2 tells you nothing about the partial indexes, the ON CONFLICT
+  # clauses or the partitioned tables this schema depends on.
+  # --------------------------------------------------------------------------
+  verify:
+    name: End-to-end verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: static
+
+    services:
+      postgres:
+        # Must match the local stack. Flyway validates checksums, and a different
+        # major version can plan a partial index differently.
+        image: postgres:16
+        env:
+          POSTGRES_USER: nexora
+          POSTGRES_PASSWORD: nexora_ci_only
+          POSTGRES_DB: nexora
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexora -d nexora"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      # scripts/lib/nexora-lib.sh prefers a direct client over docker exec, which is
+      # what makes these suites runnable here: a service container has a generated
+      # name, so the old hardcoded `docker exec nexora-postgres` could never work.
+      NEXORA_PG_HOST: localhost
+      NEXORA_PG_PORT: '5432'
+      NEXORA_PG_USER: nexora
+      NEXORA_PG_DB: nexora
+      NEXORA_PG_PASSWORD: nexora_ci_only
+      NEXORA_REDIS_HOST: localhost
+      NEXORA_REDIS_PORT: '6379'
+
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/nexora
+      SPRING_DATASOURCE_USERNAME: nexora
+      SPRING_DATASOURCE_PASSWORD: nexora_ci_only
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - name: Install psql and redis-cli
+        # The suites need clients on the runner, not in a container. Without them
+        # nexora-lib falls back to docker exec against a container name that does
+        # not exist here.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client redis-tools
+
+      - name: Build
+        run: |
+          cd backend
+          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+
+      - name: Start the API
+        # Flyway applies all migrations at boot, then Hibernate validates every
+        # entity against the resulting schema. An entity that disagrees with a
+        # migration fails this step, which is the check working.
+        run: |
+          cd backend/api
+          nohup mvn -B --no-transfer-progress spring-boot:run > /tmp/boot.log 2>&1 &
+          echo "waiting for the API to become healthy"
+          for i in $(seq 1 90); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
+                    http://localhost:8080/actuator/health || true)"
+            if [ "$code" = "200" ]; then
+              echo "healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the API did not become healthy within 90s"
+          tail -120 /tmp/boot.log
+          exit 1
+
+      - name: Authorization coverage was verified at startup
+        # EndpointAuthorizationCoverage throws if any handler lacks a declaration, so
+        # a booted application already proves it. Asserting the line is present turns
+        # "it booted" into "the control ran", which are not the same claim.
+        run: |
+          if ! grep -q "Authorization coverage verified" /tmp/boot.log; then
+            echo "::error::the startup authorization coverage check did not run"
+            exit 1
+          fi
+          grep "Authorization coverage verified" /tmp/boot.log
+
+      - name: Run every verification suite
+        run: bash scripts/verify-all.sh http://localhost:8080 /tmp/boot.log
+
+      - name: No unexpected server errors
+        # A suite can pass while the application logs 500s that happen to fall on
+        # paths nothing asserts. This catches that.
+        if: always()
+        run: |
+          if grep -c "Unhandled exception" /tmp/boot.log > /dev/null 2>&1; then
+            count="$(grep -c "Unhandled exception" /tmp/boot.log)"
+            if [ "$count" -gt 0 ]; then
+              echo "::error::the application logged $count unhandled exception(s)"
+              grep -A3 "Unhandled exception" /tmp/boot.log | head -60
+              exit 1
+            fi
+          fi
+          echo "no unhandled exceptions"
+
+      - name: Upload the application log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-log
+          path: /tmp/boot.log
+          retention-days: 7
+
+  # --------------------------------------------------------------------------
+  # Frontend. Runs only when there is something to build, so an empty apps/
+  # directory does not produce a permanently red or permanently vacuous job.
+  # --------------------------------------------------------------------------
+  frontend:
+    name: Packages and web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is there anything to build?
+        id: probe
+        run: |
+          if ls packages/*/package.json >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "no packages/*/package.json yet; skipping"
+          fi
+
+      - uses: pnpm/action-setup@v4
+        if: steps.probe.outputs.found == 'true'
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        if: steps.probe.outputs.found == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Format check
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm format:check
+
+      - name: Typecheck
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm typecheck
+
+      - name: Build packages
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm build:packages

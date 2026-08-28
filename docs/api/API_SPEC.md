@@ -183,6 +183,12 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET | `/api/v1/feed/following` | `feed:read:own` |
 | GET | `/api/v1/feed/friends` | `feed:read:own` |
 | POST | `/api/v1/feed/signals/{signal}` | `feed:signal:write:own` |
+| | **`notifications`** | |
+| GET | `/api/v1/notifications` | `notifications:read:own` |
+| GET | `/api/v1/notifications/groups/{groupId}` | `notifications:read:own` |
+| POST | `/api/v1/notifications/read-all` | `notifications:write:own` |
+| GET | `/api/v1/notifications/unread-count` | `notifications:read:own` |
+| POST | `/api/v1/notifications/{notificationId}/read` | `notifications:write:own` |
 | | **`platform`** | |
 | GET | `/api/v1/meta/config` | _anonymous_ |
 | GET | `/api/v1/meta/minimum-versions` | _anonymous_ |
@@ -237,7 +243,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | DELETE | `/api/v1/graph/restrictions/{targetId}` | `users:restrict:write:own` |
 | POST | `/api/v1/graph/restrictions/{targetId}` | `users:restrict:write:own` |
 
-**80 routes.** Regenerate with `scripts/list-routes.sh`.
+**85 routes.** Regenerate with `scripts/list-routes.sh`.
 <!-- END GENERATED ROUTES -->
 
 ### 2.1 `/api/v1/auth`
