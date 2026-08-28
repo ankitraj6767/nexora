@@ -1,0 +1,151 @@
+package com.nexora.moderation.infrastructure;
+
+import com.nexora.moderation.domain.CaseEntity;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.QueryHint;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.QueryHints;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
+
+    /**
+     * Claims the next case from a queue. <b>The most important query in this module.</b>
+     *
+     * <p>{@code PESSIMISTIC_WRITE} with {@code SKIP_LOCKED} (the {@code -2} lock timeout hint) is what makes
+     * it impossible for two moderators to hold the same case. Without the skip, the second moderator blocks
+     * on the first's row and then receives the case the first is already working — two people reviewing the
+     * same content, reaching possibly different conclusions, one of them wasting their time.
+     *
+     * <p>Ordering matches {@code moderation_case_claim_idx} exactly, so this is an index scan.
+     * That is not an optimisation: under lock, a sequential scan means every moderator's "next case" click
+     * serialises behind every other one.
+     *
+     * <p>The ordering itself encodes policy. {@code escalation_flag DESC} puts {@code IMMEDIATE} first
+     * unconditionally, ahead of any priority score, because a triage heuristic must never be able to delay a
+     * child-safety case. Then priority, then the SLA deadline — so a case about to breach beats a newer one
+     * with the same score.
+     *
+     * @param excludedReasons reasons the reviewer has opted out of. Applied <b>in the predicate</b>, so an
+     *                        opted-out reviewer never sees the case at all — not even a redacted title.
+     *                        Filtering after the fetch would mean the row was read, logged and possibly
+     *                        rendered before being dropped
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))
+    @Query("""
+            SELECT c FROM CaseEntity c
+            WHERE c.queueName = :queueName
+              AND c.status IN ('OPEN', 'REOPENED')
+              AND c.reason NOT IN :excludedReasons
+            ORDER BY c.escalationFlag DESC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC
+            """)
+    List<CaseEntity> claimNext(@Param("queueName") String queueName,
+                              @Param("excludedReasons") java.util.Collection<String> excludedReasons,
+                              Limit limit);
+
+    /**
+     * The queue as a reviewer sees it, without claiming anything.
+     *
+     * <p>Separate from {@link #claimNext} because reading a queue and taking a case are different actions with
+     * different consequences. A shared "peek then claim" would either lock rows for anybody who looked, or
+     * hand out a case id that somebody else has already taken by the time it is used.
+     */
+    @Query("""
+            SELECT c FROM CaseEntity c
+            WHERE c.queueName = :queueName
+              AND c.status IN ('OPEN', 'REOPENED')
+              AND c.reason NOT IN :excludedReasons
+            ORDER BY c.escalationFlag DESC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC
+            """)
+    List<CaseEntity> peekQueue(@Param("queueName") String queueName,
+                              @Param("excludedReasons") java.util.Collection<String> excludedReasons,
+                              Limit limit);
+
+    /**
+     * An existing open case for the same target, so reports join rather than multiply.
+     *
+     * <p>Locked, because two reports arriving simultaneously would otherwise both find nothing and both create
+     * a case — producing exactly the duplicate this method exists to prevent, and only under the concurrency
+     * that makes it likely.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT c FROM CaseEntity c
+            WHERE c.targetType = :targetType AND c.targetId = :targetId
+              AND c.status IN ('OPEN', 'IN_REVIEW', 'REOPENED')
+            ORDER BY c.createdAt
+            """)
+    List<CaseEntity> findOpenForTarget(@Param("targetType") String targetType,
+                                       @Param("targetId") UUID targetId,
+                                       Limit limit);
+
+    default Optional<CaseEntity> findOpenForTarget(String targetType, UUID targetId) {
+        return findOpenForTarget(targetType, targetId, Limit.of(1)).stream().findFirst();
+    }
+
+    /** Cases claimed by one reviewer, for their own working list. */
+    @Query("SELECT c FROM CaseEntity c WHERE c.assigneeId = :reviewerId AND c.status = 'IN_REVIEW' "
+            + "ORDER BY c.slaDeadline")
+    List<CaseEntity> findClaimedBy(@Param("reviewerId") UUID reviewerId);
+
+    /**
+     * Cases whose lock has expired.
+     *
+     * <p>Reclaimed by the reaper rather than left indefinitely. A moderator who closes their laptop mid-case
+     * would otherwise hold it forever, and the case would sit at the top of the queue invisible to everybody —
+     * the worst kind of backlog, because the queue depth metric looks fine.
+     */
+    @Query("SELECT c FROM CaseEntity c WHERE c.status = 'IN_REVIEW' AND c.lockExpiresAt < :now "
+            + "ORDER BY c.lockExpiresAt")
+    List<CaseEntity> findStaleLocks(@Param("now") Instant now, Limit limit);
+
+    /** An account's case history, for the reviewer's context panel. */
+    @Query("SELECT c FROM CaseEntity c WHERE c.subjectUserId = :userId ORDER BY c.createdAt DESC")
+    List<CaseEntity> findBySubject(@Param("userId") UUID userId, Limit limit);
+
+    @Query("""
+            SELECT COUNT(c) FROM CaseEntity c
+            WHERE c.queueName = :queueName AND c.status IN ('OPEN', 'REOPENED')
+            """)
+    long countOpenInQueue(@Param("queueName") String queueName);
+
+    @Query("""
+            SELECT COUNT(c) FROM CaseEntity c
+            WHERE c.status IN ('OPEN', 'IN_REVIEW', 'REOPENED') AND c.slaDeadline < :now
+            """)
+    long countOverdue(@Param("now") Instant now);
+
+    /**
+     * Queue depths in one query, for the operations dashboard.
+     *
+     * <p>Grouped rather than one count per queue: there are twelve queues and a dashboard that polls would
+     * otherwise issue twelve queries every refresh.
+     */
+    @Query("""
+            SELECT c.queueName AS queueName, COUNT(c) AS depth,
+                   SUM(CASE WHEN c.slaDeadline < :now THEN 1 ELSE 0 END) AS overdue
+            FROM CaseEntity c
+            WHERE c.status IN ('OPEN', 'REOPENED')
+            GROUP BY c.queueName
+            """)
+    List<QueueDepth> queueDepths(@Param("now") Instant now);
+
+    interface QueueDepth {
+        String getQueueName();
+
+        long getDepth();
+
+        long getOverdue();
+    }
+}

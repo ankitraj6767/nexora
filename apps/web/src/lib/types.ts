@@ -75,57 +75,35 @@ export interface ReactionState {
   ownReaction?: string;
 }
 
-export interface MeResponse {
-  userId: string;
-  handle: string;
-  displayName: string;
-  email?: string;
-  emailVerified: boolean;
-  roles: string[];
-  createdAt: string;
-}
+/*
+ * `MeResponse` used to be declared here as `{ userId, handle, displayName, email, emailVerified,
+ * roles, createdAt }`. No such type exists on the server: `GET /api/v1/users/me` returns
+ * `ProfileView`, which has a substantially different set of fields — `email`, `emailVerified`, `roles`
+ * and `createdAt` were invented outright. Nothing broke only because the single call site reads
+ * `handle`. Use the re-exported `ProfileView` above.
+ */
 
 /**
- * `AuthResponses.TokenResponse` — the flat token envelope.
+ * Authentication shapes come from `@nexora/contracts`, which generates them from the API's own
+ * OpenAPI document. They are re-exported here so call sites have one import for API types.
  *
- * Returned directly by `POST /auth/verify-email` and `POST /auth/refresh`, and nested under
- * `tokens` by `POST /auth/login` and `POST /auth/mfa`. That asymmetry is real and this file used to
- * get it wrong; see `LoginResponse`.
+ * These are the shapes that went wrong when they were written by hand. `POST /auth/login` returns its
+ * tokens nested under `tokens`; the hand-written type declared them at the top level. It type-checked,
+ * and at runtime `accessToken` was `undefined` — an empty cookie was written, sign-in reported
+ * success, and the next render bounced back to `/login` with nothing logged anywhere.
+ *
+ * Note that every generated field is optional. That is not a defect in the generator: springdoc cannot
+ * know which Java record components are non-null, so it declines to guess. It is also the property
+ * that makes this worth adopting — `accessToken` is `string | undefined`, so code that assumes a token
+ * is present has to say so explicitly and prove it, which is precisely the step that was missing.
  */
-export interface TokenResponse {
-  tokenType: string;
-  accessToken: string;
-  accessTokenExpiresAt: string;
-  expiresIn: number;
-  refreshToken: string;
-  refreshTokenExpiresAt: string;
-  sessionId: string;
-}
-
-/** `AuthResponses.MfaChallengeResponse` — issued when a password alone is not enough. */
-export interface MfaChallenge {
-  mfaTicket: string;
-  methods: string[];
-  expiresAt: string;
-}
-
-/**
- * `AuthResponses.LoginResponse` — the result of the password step.
- *
- * Tokens are *nested* under `tokens`, and present only when `status` is `AUTHENTICATED`. This app
- * previously typed the login response as a flat token envelope, which type-checked fine and failed
- * silently at runtime: `accessToken` was `undefined`, an empty cookie was written, sign-in reported
- * success, and the very next page render redirected back to `/login`. Every symptom pointed at the
- * session layer rather than at a mistyped response.
- *
- * Branch on `status`, not on which field happens to be null — that is what the server documents.
- */
-export interface LoginResponse {
-  status: 'AUTHENTICATED' | 'MFA_REQUIRED';
-  tokens?: TokenResponse;
-  mfa?: MfaChallenge;
-  newDevice: boolean;
-}
+export type {
+  TokenResponse,
+  LoginResponse,
+  MfaChallengeResponse,
+  VerificationPendingResponse,
+  ProfileView,
+} from '@nexora/contracts';
 
 export interface NotificationView {
   id: string;

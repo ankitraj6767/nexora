@@ -65,6 +65,15 @@ run social  bash "$REPO_ROOT/scripts/smoke-social.sh"  "$BASE" "$APP_LOG"
 run friends bash "$REPO_ROOT/scripts/smoke-friends.sh" "$BASE" "$APP_LOG"
 run feed    bash "$REPO_ROOT/scripts/smoke-feed.sh"    "$BASE" "$APP_LOG"
 run notify  bash "$REPO_ROOT/scripts/smoke-notifications.sh" "$BASE" "$APP_LOG"
+# Media and search last: both wait for real background workers rather than asserting
+# against a stub, so each takes tens of seconds. A slow suite should not delay the
+# feedback from the eight that take two.
+run media   bash "$REPO_ROOT/scripts/smoke-media.sh"   "$BASE" "$APP_LOG"
+run search  bash "$REPO_ROOT/scripts/smoke-search.sh"  "$BASE" "$APP_LOG"
+# Moderation last. It grants staff roles directly in the database and clears the
+# principal cache to make them visible, which is the one suite that mutates something
+# outside its own fixtures — so it runs where it cannot affect the others.
+run moderation bash "$REPO_ROOT/scripts/smoke-moderation.sh" "$BASE" "$APP_LOG"
 
 echo
 total_pass=0

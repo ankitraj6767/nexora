@@ -52,6 +52,17 @@ public final class Permission {
     public static final String USERS_FOLLOWINGLIST_READ = "users:followinglist:read";
     public static final String USERS_FOLLOWERSLIST_READ = "users:followerslist:read";
     public static final String USERS_DISCOVERY_CONTACTS = "users:discovery:contacts";
+    /**
+     * Read one's own search history.
+     *
+     * <p>Own-scoped with no {@code :any} counterpart, and there will not be one. A search history is
+     * frequently the most sensitive thing the platform holds about somebody — people search for illnesses,
+     * for lawyers, for their exes — and no staff role has a reason to read one. A support agent investigating
+     * "search doesn't find my friend" needs the query that failed, which the person can supply themselves.
+     */
+    public static final String USERS_SEARCH_HISTORY_READ_OWN = "users:search-history:read:own";
+    /** Clear one's own search history. Separate from reading, because erasing is the more important half. */
+    public static final String USERS_SEARCH_HISTORY_CLEAR_OWN = "users:search-history:clear:own";
     public static final String USERS_NOTIFICATION_PREFS_WRITE_OWN = "users:notification-prefs:write:own";
     public static final String USERS_PII_READ_CASE = "users:pii:read:case";
 

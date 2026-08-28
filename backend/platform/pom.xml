@@ -83,6 +83,24 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!--
+          S3 presigning. `s3` is needed for the request models, `aws-crt-client` deliberately is
+          NOT: nothing here ever transfers bytes, so the sync client's HTTP stack is only used for
+          head/copy/delete calls that are small and infrequent. Adding a high-throughput transfer
+          client would advertise a capability adr/0004 forbids.
+        -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>s3</artifactId>
+            <exclusions>
+                <!-- Netty is only needed by the async client, which we do not use. -->
+                <exclusion>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>netty-nio-client</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
         <dependency>
             <groupId>com.tngtech.archunit</groupId>
             <artifactId>archunit-junit5</artifactId>

@@ -2,7 +2,7 @@
 
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
-import { setSession, clearSession, getAccessToken } from '@/lib/session';
+import { setSession, clearSession, getAccessToken, toSessionTokens } from '@/lib/session';
 import type { LoginResponse, TokenResponse } from '@/lib/types';
 
 /**
@@ -79,11 +79,22 @@ export async function signIn(_previous: FormState, data: FormData): Promise<Form
     };
   }
 
+  // Narrowed explicitly. The generated envelope has every field optional, so this is the step that
+  // proves a real token arrived — the step whose absence previously wrote an empty cookie and called
+  // it a successful sign-in.
+  const tokens = toSessionTokens(outcome.tokens);
+  if (!tokens) {
+    return {
+      error: 'Nexora signed you in but did not return a session. Try again.',
+      code: 'TOKENS_MISSING',
+    };
+  }
+
   // A failed cookie write is reported, not ignored. Falling through to the redirect would send
   // the user to /feed with no session, which bounces straight back to /login and reads exactly
   // like "my correct password was rejected". Cookie writes are permitted in a Server Action, so
   // this failing means something is genuinely misconfigured and should be visible.
-  if (!(await setSession(outcome.tokens))) {
+  if (!(await setSession(tokens))) {
     return {
       error: 'Signed in, but the session could not be saved. Check that cookies are enabled.',
       code: 'SESSION_NOT_PERSISTED',
@@ -141,10 +152,10 @@ export async function verifyEmail(_previous: FormState, data: FormData): Promise
     return { error: 'Enter the six-digit code from your email.' };
   }
 
-  let tokens: TokenResponse;
+  let envelope: TokenResponse;
   try {
     // Flat here, unlike login: verify-email returns the token envelope directly.
-    tokens = await api<TokenResponse>('/api/v1/auth/verify-email', {
+    envelope = await api<TokenResponse>('/api/v1/auth/verify-email', {
       method: 'POST',
       anonymous: true,
       body: { email, code },
@@ -154,6 +165,14 @@ export async function verifyEmail(_previous: FormState, data: FormData): Promise
       return { error: error.message, code: error.code };
     }
     return { error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+
+  const tokens = toSessionTokens(envelope);
+  if (!tokens) {
+    return {
+      error: 'Your email was verified but Nexora did not return a session. Try signing in.',
+      code: 'TOKENS_MISSING',
+    };
   }
 
   // Outside the try, so a cookie-write problem is not reported as "we could not reach Nexora".

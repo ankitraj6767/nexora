@@ -41,13 +41,16 @@ public class GraphController {
 
     private final RelationshipWriteService writes;
     private final SocialGraph socialGraph;
+    private final com.nexora.socialgraph.domain.GraphListService graphLists;
     private final PrivacyDecisionService privacy;
 
     public GraphController(RelationshipWriteService writes,
                            SocialGraph socialGraph,
+                           com.nexora.socialgraph.domain.GraphListService graphLists,
                            PrivacyDecisionService privacy) {
         this.writes = writes;
         this.socialGraph = socialGraph;
+        this.graphLists = graphLists;
         this.privacy = privacy;
     }
 
@@ -270,7 +273,61 @@ public class GraphController {
                 friends ? counts.friends() : null);
     }
 
+    /**
+     * An account's followers.
+     *
+     * <p>Gated by {@code FOLLOWERS_LIST_VISIBILITY}, which is a <b>different</b> setting from the count. Somebody
+     * can legitimately want the number public and the names private: the list is a map of their social circle,
+     * and a count is not.
+     *
+     * <p>Refuses with {@code 403 FOLLOWERS_LIST_PRIVATE} rather than returning an empty array. An empty array
+     * is a lie a client renders as "no followers", and it is indistinguishable from an account that genuinely
+     * has none — so the person reading it draws a false conclusion about somebody rather than learning that the
+     * information is withheld.
+     *
+     * <p>Until this existed, {@code USERS_FOLLOWERSLIST_READ} was granted, the settings gating it were enforced
+     * by the counts endpoint, and {@code FollowRepository.findFollowers} existed — with nothing calling any of
+     * them. The counts were readable and the lists behind them were not.
+     */
+    @GetMapping("/followers/{targetId}")
+    @RequiresPermission(Permission.USERS_FOLLOWERSLIST_READ)
+    public List<GraphMemberView> followers(
+            @PathVariable UUID targetId,
+            @RequestParam(name = "limit", defaultValue = "50") int limit) {
+        return graphLists.followersOf(CurrentPrincipal.require(), targetId, limit).stream()
+                .map(member -> new GraphMemberView(
+                        member.userId(), member.handle(), member.displayName(), member.since()))
+                .toList();
+    }
+
+    /**
+     * The accounts this account follows.
+     *
+     * <p>Gated by {@code FOLLOWING_LIST_VISIBILITY}, separately from the followers list. The two are different
+     * disclosures: who follows you is largely other people's choice, and who you follow is entirely yours — and
+     * is frequently the more revealing of the two.
+     */
+    @GetMapping("/following/{targetId}")
+    @RequiresPermission(Permission.USERS_FOLLOWINGLIST_READ)
+    public List<GraphMemberView> following(
+            @PathVariable UUID targetId,
+            @RequestParam(name = "limit", defaultValue = "50") int limit) {
+        return graphLists.followingOf(CurrentPrincipal.require(), targetId, limit).stream()
+                .map(member -> new GraphMemberView(
+                        member.userId(), member.handle(), member.displayName(), member.since()))
+                .toList();
+    }
+
     // ------------------------------------------------------------------ payloads
+
+    /**
+     * One entry in a follower or following list.
+     *
+     * @param since when the follow began. Real context, and the cursor a future page would use
+     */
+    public record GraphMemberView(UUID userId, String handle, String displayName,
+                                  Instant since) {
+    }
 
     /** @param pending true when the target requires approval, so the client says "Requested" */
     public record FollowResponse(boolean following, boolean pending) {

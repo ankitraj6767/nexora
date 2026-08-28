@@ -70,12 +70,15 @@ public class PostService {
     private final PostRepository posts;
     private final PostEntityRefRepository entities;
     private final CustomAudienceMemberRepository customAudience;
+    private final com.nexora.posts.infrastructure.PostMediaRepository postMedia;
     private final PostEntityExtractor extractor;
     private final PrivacyDecisionService privacy;
     private final VisibilityEvaluator evaluator;
     private final PostVisibility visibility;
     private final AccountDirectory accounts;
     private final com.nexora.reactions.domain.ReactionService reactions;
+    private final com.nexora.media.api.MediaAccess mediaAccess;
+    private final com.nexora.moderation.api.RestrictionCheck restrictions;
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
     private final Clock clock;
@@ -84,12 +87,15 @@ public class PostService {
     public PostService(PostRepository posts,
                        PostEntityRefRepository entities,
                        CustomAudienceMemberRepository customAudience,
+                       com.nexora.posts.infrastructure.PostMediaRepository postMedia,
                        PostEntityExtractor extractor,
                        PrivacyDecisionService privacy,
                        VisibilityEvaluator evaluator,
                        PostVisibility visibility,
                        AccountDirectory accounts,
                        com.nexora.reactions.domain.ReactionService reactions,
+                       com.nexora.media.api.MediaAccess mediaAccess,
+                       com.nexora.moderation.api.RestrictionCheck restrictions,
                        RateLimiter rateLimiter,
                        DomainEventPublisher events,
                        Clock clock,
@@ -97,12 +103,15 @@ public class PostService {
         this.posts = posts;
         this.entities = entities;
         this.customAudience = customAudience;
+        this.postMedia = postMedia;
         this.extractor = extractor;
         this.privacy = privacy;
         this.evaluator = evaluator;
         this.visibility = visibility;
         this.accounts = accounts;
         this.reactions = reactions;
+        this.mediaAccess = mediaAccess;
+        this.restrictions = restrictions;
         this.rateLimiter = rateLimiter;
         this.events = events;
         this.clock = clock;
@@ -121,11 +130,24 @@ public class PostService {
     public PostView create(NexoraPrincipal author, CreatePostCommand command) {
         rateLimiter.consumeOrThrow(RateLimitPolicy.POST_CREATE, RateLimiter.userKey(author.userId()));
 
+        // Before anything else, and before the rate limiter's cost is meaningful: an account under a posting
+        // restriction must be refused with a reason and an end time rather than told it is going too fast.
+        // Checked on the write path rather than trusted to a worker having lifted it, so the restriction holds
+        // for exactly as long as the notice said it would.
+        restrictions.requireNotRestricted(author.userId(),
+                com.nexora.moderation.api.RestrictionCheck.Capability.POST);
+
         String body = normaliseBody(command.body());
-        if (body == null || body.isBlank()) {
-            throw NexoraException.validation("body", "REQUIRED", "Write something first.");
+        boolean hasMedia = command.mediaAssetIds() != null && !command.mediaAssetIds().isEmpty();
+
+        // A post needs a body or media, not necessarily both. Requiring text alongside an image would force a
+        // caption onto every photo, and requiring media alongside text would break the plain text post — the
+        // check has to be "something", not "everything".
+        if ((body == null || body.isBlank()) && !hasMedia) {
+            throw NexoraException.validation("body", "REQUIRED", "Write something or add a photo first.");
         }
-        if (com.nexora.platform.text.LinearScanner.codePointLength(body) > limits.postBodyMaxChars()) {
+        if (body != null
+                && com.nexora.platform.text.LinearScanner.codePointLength(body) > limits.postBodyMaxChars()) {
             // Counted in code points, not chars. A body of 5000 emoji is 5000 characters to a user and
             // 10000 to String.length(), and refusing it as "too long" would be wrong.
             throw NexoraException.validation("body", "TOO_LONG",
@@ -158,7 +180,7 @@ public class PostService {
         // The duplication count is logged so the pattern is visible, and the stored hash is what the
         // moderation queue will cluster on when it exists — where a human sees the cluster rather than an
         // innocent user seeing a refusal.
-        Long simhash = com.nexora.platform.text.SimHash.of(body);
+        Long simhash = body == null ? null : com.nexora.platform.text.SimHash.of(body);
         if (simhash != null) {
             long duplicateAuthors = posts.countRecentDuplicatesByOthers(
                     simhash, author.userId(), clock.instant().minus(DUPLICATE_WINDOW));
@@ -172,10 +194,18 @@ public class PostService {
         UUID postId = Uuid7.generate();
         Instant now = clock.instant();
 
+        // Media is claimed before the post row is written so the kind reflects what was actually attached
+        // rather than what was requested. A client sending three asset ids of which one is stale publishes a
+        // two-image post, and calling that a GALLERY when only one image survived would be wrong.
+        List<UUID> attachedMedia = hasMedia
+                ? mediaAccess.attach(author.userId(), com.nexora.media.api.MediaAccess.AttachmentTarget.POST,
+                        postId, command.mediaAssetIds())
+                : List.of();
+
         PostEntity post = PostEntity.publish(
                 postId,
                 author.userId(),
-                PostEntity.Kind.TEXT,
+                kindFor(attachedMedia.size()),
                 body,
                 effective,
                 command.replySettings() == null
@@ -188,6 +218,12 @@ public class PostService {
 
         posts.save(post);
 
+        for (int index = 0; index < attachedMedia.size(); index++) {
+            postMedia.save(new PostMediaEntity(postId, attachedMedia.get(index), index));
+        }
+
+        // extract() already returns an empty extraction for a null or blank body, so a media-only post needs
+        // no special case here.
         PostEntityExtractor.Extraction extraction = extractor.extract(postId, body, author);
         if (!extraction.spans().isEmpty()) {
             entities.saveAll(extraction.spans());
@@ -197,9 +233,10 @@ public class PostService {
             persistCustomAudience(postId, author, command.customAudienceUserIds());
         }
 
-        log.info("Published post {} by {} with audience {} ({} entit(ies), {} mention(s) to notify)",
+        log.info("Published post {} by {} with audience {} ({} entit(ies), {} mention(s) to notify, "
+                        + "{} media asset(s))",
                 postId, author.userId(), effective, extraction.spans().size(),
-                extraction.notifiable().size());
+                extraction.notifiable().size(), attachedMedia.size());
 
         // Appended to the outbox in this transaction, so the post and the intent to fan it out commit
         // together. Fan-out then happens after the drain worker picks the row up, which is why creating a
@@ -399,6 +436,12 @@ public class PostService {
 
         post.softDelete(clock.instant());
         posts.save(post);
+
+        // Release the media so the reaper can collect it. The link rows stay: they are what lets a successful
+        // appeal restore the post with its images in the right order, and a soft delete that destroyed the
+        // ordering would restore a scrambled gallery.
+        mediaAccess.detachAll(com.nexora.media.api.MediaAccess.AttachmentTarget.POST, postId);
+
         log.info("Post {} deleted by {}", postId, author.userId());
     }
 
@@ -466,7 +509,17 @@ public class PostService {
                         .collect(java.util.stream.Collectors.groupingBy(
                                 com.nexora.posts.domain.PostEntityRef::getPostId));
 
+        // Safety labels for the whole page in one query. This path does not go through PostVisibility — it
+        // batches everything the evaluator needs — so the label has to be supplied here too. Forgetting it is
+        // how a removed post stays visible in the feed while 404ing on its own page, which is worse than either
+        // consistent outcome because it looks like a caching bug rather than a moderation one.
+        Map<UUID, com.nexora.privacy.api.ContentLabel> labels = visibility.labelsFor(
+                page.stream().map(PostEntity::getId).toList());
+
         List<PostEntity> allowed = new ArrayList<>(page.size());
+        // Media is resolved after the gate, below, so no signed URL is minted for a post the viewer cannot
+        // see. Minting first and discarding would be cheaper to write and would put a working capability for
+        // a friends-only photo into a response we then filtered — the URL is the leak, not the row.
         for (PostEntity post : page) {
             PrivacyDecision decision = evaluator.evaluateContent(
                     viewer,
@@ -477,6 +530,7 @@ public class PostService {
                     post.getAudience(),
                     customMemberships.contains(post.getId()),
                     post.isDeleted(),
+                    labels.get(post.getId()),
                     ErrorCode.POST_NOT_FOUND);
             if (decision.isAllowed()) {
                 allowed.add(post);
@@ -491,14 +545,69 @@ public class PostService {
                 allowed.stream().map(PostEntity::getId)
                         .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)));
 
+        Map<UUID, List<com.nexora.media.api.MediaView>> mediaByPost = mediaFor(allowed);
+
         List<PostView> visible = new ArrayList<>(allowed.size());
         for (PostEntity post : allowed) {
             visible.add(viewOf(viewer, post,
                     spansByPost.getOrDefault(post.getId(), List.of()),
                     authors.get(post.getAuthorId()),
-                    ownReactions.get(post.getId())));
+                    ownReactions.get(post.getId()),
+                    mediaByPost.getOrDefault(post.getId(), List.of())));
         }
         return List.copyOf(visible);
+    }
+
+    /**
+     * Resolves media for a page of already-gated posts.
+     *
+     * <p>Two queries for the whole page regardless of size: one for the links, one for the assets. The
+     * ordering of {@code posts_media} is preserved, because a gallery's order is authorship rather than
+     * incidental — see {@link PostMediaEntity}.
+     */
+    private Map<UUID, List<com.nexora.media.api.MediaView>> mediaFor(List<PostEntity> gatedPosts) {
+        List<UUID> postIds = gatedPosts.stream()
+                .filter(post -> post.getKind() != PostEntity.Kind.TEXT)
+                .map(PostEntity::getId)
+                .toList();
+        if (postIds.isEmpty()) {
+            return Map.of();
+        }
+
+        List<PostMediaEntity> links = postMedia.findByPostIdIn(postIds);
+        if (links.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<UUID, com.nexora.media.api.MediaView> assetViews = mediaAccess.renderAll(
+                links.stream().map(PostMediaEntity::getMediaAssetId).distinct().toList());
+
+        Map<UUID, List<com.nexora.media.api.MediaView>> byPost = new java.util.LinkedHashMap<>();
+        for (PostMediaEntity link : links) {
+            com.nexora.media.api.MediaView view = assetViews.get(link.getMediaAssetId());
+            if (view == null) {
+                // The asset was deleted between publishing and this read. An absent slot is the right
+                // rendering: an error would take down a post over one missing photo.
+                continue;
+            }
+            byPost.computeIfAbsent(link.getPostId(), key -> new ArrayList<>()).add(view);
+        }
+        return Map.copyOf(byPost);
+    }
+
+    /**
+     * The post kind implied by how much media actually attached.
+     *
+     * <p>Derived rather than accepted from the client, because the client's claim and the outcome can differ —
+     * a stale asset id means the post has fewer images than requested, and a {@code GALLERY} carrying one
+     * photo renders with gallery chrome and no reason for it.
+     */
+    private static PostEntity.Kind kindFor(int attachedMediaCount) {
+        return switch (attachedMediaCount) {
+            case 0 -> PostEntity.Kind.TEXT;
+            case 1 -> PostEntity.Kind.IMAGE;
+            default -> PostEntity.Kind.GALLERY;
+        };
     }
 
     private PostView viewOf(NexoraPrincipal viewer, PostEntity post,
@@ -510,11 +619,13 @@ public class PostService {
                 : reactions.ownReactionsAmong(viewer.userId(),
                         com.nexora.reactions.api.ReactionTarget.POST,
                         java.util.Set.of(post.getId())).get(post.getId());
-        return viewOf(viewer, post, spans, cachedAuthor, ownReaction);
+        return viewOf(viewer, post, spans, cachedAuthor, ownReaction,
+                mediaFor(List.of(post)).getOrDefault(post.getId(), List.of()));
     }
 
     private PostView viewOf(NexoraPrincipal viewer, PostEntity post, List<PostEntityRef> spans,
-                            AccountDirectory.Account cachedAuthor, String ownReaction) {
+                            AccountDirectory.Account cachedAuthor, String ownReaction,
+                            List<com.nexora.media.api.MediaView> media) {
         AccountDirectory.Account author = cachedAuthor != null
                 ? cachedAuthor
                 : accounts.findById(post.getAuthorId()).orElse(null);
@@ -542,6 +653,7 @@ public class PostService {
                                 span.getUrl(),
                                 span.isResolved()))
                         .toList(),
+                media,
                 post.getLocationName(),
                 post.getFeeling(),
                 post.getLanguage(),
@@ -635,6 +747,10 @@ public class PostService {
     /**
      * @param audience  null means "use the author's default post audience"
      * @param customAudienceUserIds only read when {@code audience} resolves to {@code CUSTOM}
+     * @param mediaAssetIds already-uploaded asset ids, in the author's display order. Ids that are stale,
+     *                      deleted or already attached elsewhere are dropped rather than failing the post — a
+     *                      composer retry must not lose the text somebody wrote. An asset belonging to another
+     *                      account is refused, because that is not a stale id
      */
     public record CreatePostCommand(
             String body,
@@ -642,13 +758,15 @@ public class PostService {
             PostEntity.ReplySettings replySettings,
             boolean allowReshare,
             String language,
-            List<UUID> customAudienceUserIds
+            List<UUID> customAudienceUserIds,
+            List<UUID> mediaAssetIds
     ) {
         /** Never prints the body. */
         @Override
         public String toString() {
-            return "CreatePostCommand[audience=%s, replySettings=%s]"
-                    .formatted(audience, replySettings);
+            return "CreatePostCommand[audience=%s, replySettings=%s, media=%d]"
+                    .formatted(audience, replySettings,
+                            mediaAssetIds == null ? 0 : mediaAssetIds.size());
         }
     }
 }

@@ -293,16 +293,40 @@ nexora:
     max-video-seconds: ${NEXORA_MEDIA_MAX_VIDEO_SECONDS:600}
     # SVG is absent deliberately: it is a script container. Any SVG that enters the
     # system is rasterised (THREAT_MODEL.md section 7.11).
+    #
+    # WebP, HEIC and AVIF are also absent, and for a different reason: a stock JDK has
+    # no decoder for them, so ImageProcessor cannot derive a rendition ladder. Listing
+    # them would accept an iPhone HEIC upload, spend the user's data allowance, and then
+    # park the asset in FAILED. Refusing at the ticket is the honest failure. Adding them
+    # is a decoder dependency (imageio-webp / libheif binding), not a code change.
     allowed-image-types:
       - image/jpeg
       - image/png
-      - image/webp
-      - image/heic
-      - image/avif
+    # Declared so the size ceiling and the kind mapping exist, but POST /media/tickets
+    # returns 501 for all three: there is no transcoder, and accepting a video upload to
+    # leave it PROCESSING forever would present a missing feature as a slow one.
     allowed-video-types:
       - video/mp4
       - video/quicktime
       - video/webm
+
+  media:
+    processing:
+      enabled: ${NEXORA_MEDIA_PROCESSING_ENABLED:true}
+      # fixedDelay, so a pass over large images never overlaps the next one.
+      interval-ms: ${NEXORA_MEDIA_PROCESSING_INTERVAL_MS:2000}
+      initial-delay-ms: 8000
+    reaper:
+      # Hourly. An orphan costs storage, not correctness, and a reaper that runs
+      # constantly spends more on listing than it recovers.
+      interval-ms: ${NEXORA_MEDIA_REAPER_INTERVAL_MS:3600000}
+      initial-delay-ms: 120000
+
+  outbox:
+    drain:
+      enabled: ${NEXORA_OUTBOX_DRAIN_ENABLED:true}
+      interval-ms: ${NEXORA_OUTBOX_DRAIN_INTERVAL_MS:1000}
+      initial-delay-ms: 5000
 
   cursor:
     signing-key: ${NEXORA_CURSOR_SIGNING_KEY:CHANGE_ME_local_dev_only_cursor_signing_key_32b}

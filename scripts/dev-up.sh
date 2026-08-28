@@ -67,6 +67,14 @@ done
 say "Starting postgres, redis and minio (postgres:$POSTGRES_PORT redis:$REDIS_PORT)…"
 docker compose -f "$COMPOSE_FILE" up -d postgres redis minio >&2 || exit 1
 
+# minio-init is a one-shot that creates the buckets. It has to be named explicitly:
+# `up -d minio` starts the server and not its initialiser, so the stack comes up
+# looking healthy with no buckets in it. The failure that produces is a 404
+# NoSuchBucket on the first presigned PUT, which reads as a broken media pipeline
+# rather than as missing local setup — and it only appears once somebody uploads.
+say "Creating buckets (minio-init)…"
+docker compose -f "$COMPOSE_FILE" up minio-init >&2 || exit 1
+
 # Wait for the two the backend cannot start without.
 say -n "Waiting for postgres… "
 for _ in $(seq 1 60); do

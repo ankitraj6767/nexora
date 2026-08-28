@@ -13,20 +13,27 @@ that column is not pedantry. Verification counts come from `scripts/verify-all.s
 
 ## Headline
 
-|                                               | Count                                                                                                                                    |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Phase 0 architecture documents                | **20 / 20 built**                                                                                                                        |
-| Backend modules (brief §4 lists 27)           | **13 built**, 14 not started                                                                                                             |
-| HTTP routes                                   | **85**, all authorization-declared, verified at startup                                                                                  |
-| Verified assertions (`scripts/verify-all.sh`) | **507 across 9 suites, 0 failures**                                                                                                      |
-| Flyway migrations / tables                    | **12 / 186**, 0 cross-module foreign keys                                                                                                |
-| Client applications                           | **0 of 4** — every `apps/*` directory is empty                                                                                           |
-| Shared packages                               | **0 of 5** — every `packages/*` directory is empty                                                                                       |
-| CI/CD                                         | **built** — 3 jobs; boots the app against real Postgres/Redis and runs all 9 suites. No test/scan steps, because there is nothing to run |
-| JUnit test suite                              | **not started** — verification is shell-based end-to-end today                                                                           |
+|                                               | Count                                                                                                                                       |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase 0 architecture documents                | **20 / 20 built**                                                                                                                            |
+| Backend modules (brief §4 lists 27)           | **17 built**, 10 not started                                                                                                                 |
+| HTTP routes                                   | **118**, all authorization-declared, verified at startup                                                                                     |
+| Verified assertions (`scripts/verify-all.sh`) | **750 across 12 suites, 0 failures**                                                                                                         |
+| Flyway migrations / tables                    | **14 / 186**, 0 cross-module foreign keys                                                                                                    |
+| Client applications                           | **1 of 4** — `apps/web` covers auth, feed and notifications. `admin`, `mobile`, `creator-studio` empty                                        |
+| Shared packages                               | **2 of 5** — `design-tokens` and `contracts` built; `validation`, `shared-types`, `analytics-events` empty                                    |
+| CI/CD                                         | **built** — build, warnings, shell parse, route drift, end-to-end suites, Playwright. Still no `mvn test` (no JUnit suite) and no scanners     |
+| JUnit test suite                              | **not started** — verification is shell-based end-to-end today                                                                               |
 
-The backend is materially ahead of everything else. There is no user-facing product yet: nothing in
-`apps/` exists, so every verified behaviour below is reachable only over HTTP.
+The backend remains ahead of the clients. `apps/web` exists and is Playwright-tested, but most of what
+the backend can do has no interface yet.
+
+### Modules built since the last revision of this document
+
+`media` (§12), `search` (§21), and `moderation` + `reports` + `appeals` (§28) are now built and
+end-to-end verified. Each is described in its own section below. Three defects found by building them
+are recorded in "Found during implementation", and all three were the same shape: a control that
+existed in the schema and was reachable by no code path.
 
 ## Phase 0 — product foundation (brief §70, §75)
 
@@ -88,14 +95,16 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 | Not interested / hide post / hide author                       | built           | hard filters before ranking; hide-topic is 501, not a silent no-op                                         |
 | Transactional outbox drain                                     | built           | `OutboxDrainWorker`, at-least-once, `SKIP_LOCKED`, bounded retries                                         |
 | Feed seen-markers (`feed_seen_marker`)                         | scaffolded      | table exists; the repetition penalty reads a hardcoded `false` for `seen`                                  |
-| **Image upload / media pipeline**                              | **not started** | brief §12; `media_*` tables exist, no signed-URL route, no worker                                          |
-| **Search**                                                     | **not started** | brief §21                                                                                                  |
+| **Image upload / media pipeline**                              | built           | brief §12. Presigned PUT, pinned length + type, worker, rendition ladder. `smoke-media.sh`, 69 assertions   |
+| **Search**                                                     | built           | brief §21. People, posts, hashtags, autocomplete, recent, trending. `smoke-search.sh`, 73 assertions        |
 | **Notifications (in-app)**                                     | built           | 6 event types → tray, grouping, per-pair budget. `smoke-notifications.sh`, 82 assertions                   |
 | Push notifications                                             | **not started** | no provider; `device_token` and `delivery` tables deliberately left unwritten                              |
 | Notification preferences                                       | **not started** | permission granted, no endpoint; the per-pair budget is the only volume control                            |
 | Security-alert producers                                       | scaffolded      | the category bypasses every gate correctly and **nothing raises one**, so the security tab is always empty |
-| **Reporting**                                                  | **not started** | brief §28; `moderation_*` and `reports_*` tables exist                                                     |
-| **Admin moderation**                                           | **not started** | brief §29                                                                                                  |
+| **Reporting**                                                  | built           | brief §28. 32-reason taxonomy, dedupe, triage, containment. `smoke-moderation.sh`, 101 assertions            |
+| **Moderation review + enforcement**                            | built           | Queue claim via `SKIP_LOCKED`, lock tokens, decision with rule citation, ladder, strikes, appeals            |
+| **Audit logging**                                              | partial         | Enforcement actions write `security_audit_event` with a per-shard hash chain. **No verifier, no archive**    |
+| **Admin moderation UI**                                        | **not started** | brief §29; `apps/admin` is empty. The API it needs exists                                                    |
 | **Messaging**                                                  | **not started** | brief §19; Phase 3                                                                                         |
 | **Settings screens**                                           | **not started** | backend settings exist; no client                                                                          |
 | Account deletion                                               | scaffolded      | brief §58; columns and states exist, no workflow                                                           |
@@ -131,21 +140,40 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
 - **No moderation AI.** No classifier. `SimHash` produces a near-duplicate signal that is logged
   and not acted on.
 - **No payments or monetization.**
-- **No search.**
 - **No analytics collection.** The event schema is a document.
 - **No legal-compliance claim** for India, EU, UK or US.
 - **No scalability claim.** Nothing has been load-tested.
 - **Breached-password checking is a local ~150-entry deny-list**, not a corpus lookup.
 - **Phone/SMS OTP, Google OAuth, Apple Sign In and passkeys are not implemented.** Email only.
+- **No video.** `POST /media/tickets` returns `501` for every video type. There is no transcoder, and
+  accepting the upload to leave the asset in `PROCESSING` forever would present a missing feature as a
+  slow one after the user had already paid for the upload.
+- **No WebP, HEIC or AVIF.** A stock JDK has no decoder, so they are refused at the ticket rather than
+  accepted and failed. An iPhone photo cannot currently be uploaded, which is a real product gap and is
+  a decoder dependency rather than a code change.
+- **The "blurhash" column does not hold a BlurHash.** It holds a 4×3 RGB grid, base64-encoded, prefixed
+  `g4x3:`. A client running a BlurHash decoder over it produces noise. Named in `MediaView` too.
+- **Trending is empty.** `search_trending` has no producer. `GET /search/trending` returns an empty list
+  with a null `computedAt`, so a client can distinguish "not computed yet" from "nothing is trending".
+  Deliberately not backfilled from raw popularity: the highest-volume terms are the permanent ones, so
+  such a list would show the same words daily and look exactly like a working feature.
+- **The audit hash chain is computed and unverified.** No daily verifier, no off-account archive. The
+  append-only trigger is what protects the table today.
+- **No perceptual image matching.** `media_asset.perceptual_hash` is computed and stored and matched
+  against nothing.
 
 ## Next, in priority order
 
-1. **`packages/design-tokens`** then **`apps/web`** — now the largest gap. Nothing built so far is
-   reachable without curl, and the brief's §95 foundation explicitly includes the web app.
-2. Dependency, SAST and container scanning in CI (brief §37, §53) — no scanner is configured.
-3. **`media`** signed-URL upload + worker.
-4. **`search`**, then **`reports`** + **admin moderation**.
-5. Notification follow-ups in `TODO.md`: preferences, a partition-maintenance job (only five months of
+1. **`apps/admin`** — the moderation API is built and has no console. A queue nobody can work is a queue,
+   and this is now the largest gap between capability and product.
+2. **The JUnit suite** (brief §51). Everything is verified end-to-end by shell today, which is real and
+   is not a substitute: there is no unit test of the enforcement ladder, the triage scorer or the
+   evaluator's 360-case matrix, and those are where a subtle wrong answer would hide.
+3. Dependency, SAST and container scanning in CI (brief §37, §53) — no scanner is configured.
+4. **`users`**: notification preferences, follower/following lists, account deletion saga, data export.
+   All P0 in the brief and all currently absent.
+5. **`messaging`** + the realtime gateway (brief §19, Phase 3).
+6. Notification follow-ups in `TODO.md`: preferences, a partition-maintenance job (only five months of
    partitions exist, so inserts fail past the newest), and a producer for `SECURITY_ALERT`.
-6. Feed follow-ups in `TODO.md`: denormalise reaction/comment counts into the timeline row so the
+7. Feed follow-ups in `TODO.md`: denormalise reaction/comment counts into the timeline row so the
    engagement term stops contributing zero; wire `feed_seen_marker`; add the prune and purge workers.

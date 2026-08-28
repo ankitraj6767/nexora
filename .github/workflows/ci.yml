@@ -405,6 +405,14 @@ jobs:
           tail -120 /tmp/boot.log
           exit 1
 
+      - name: The generated contract still matches the running API
+        # packages/contracts commits the OpenAPI document so type generation works offline, which
+        # means the committed copy can go stale. A stale contract is exactly as dangerous as the
+        # hand-written types it replaced: it type-checks perfectly and describes a server that no
+        # longer exists. This is the step that makes staleness a red build instead of a runtime
+        # surprise, and it lives here because this is the job that already has the API booted.
+        run: pnpm --filter @nexora/contracts check
+
       - name: Install Playwright browsers
         # --with-deps pulls the system libraries headless Chromium needs, which are
         # not on the runner image by default.

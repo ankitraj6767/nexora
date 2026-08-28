@@ -44,6 +44,8 @@ public class StartupSafetyValidator implements ApplicationListener<ApplicationRe
             checkAsymmetricJwt(violations);
             checkBootstrapAdminDisabled(violations);
             checkSecureUrls(violations);
+            checkStorageProvider(violations);
+            checkMalwareScannerConfigured(violations);
         }
 
         // Applies in every environment: a weak or absent cursor key makes cursors forgeable, which
@@ -129,6 +131,38 @@ public class StartupSafetyValidator implements ApplicationListener<ApplicationRe
                         violations.add(named.key() + " uses plaintext http. TLS is required.");
                     }
                 });
+    }
+
+    /**
+     * The local filesystem storage provider routes uploaded bytes through the application.
+     *
+     * <p>That is the one thing {@code adr/0004} exists to prevent: a 512 MiB upload occupying a request
+     * thread is a denial-of-service primitive, and origin-served media is a cost incident. The provider is
+     * genuinely useful locally — it lets somebody work on the media pipeline without MinIO — so rather than
+     * deleting it, the environment where it would matter refuses it.
+     */
+    private void checkStorageProvider(List<String> violations) {
+        String provider = properties.storage().provider();
+        if (provider != null && !"s3".equalsIgnoreCase(provider)) {
+            violations.add("nexora.storage.provider is '" + provider
+                    + "'. Only 's3' is permitted outside local and test: any other provider proxies "
+                    + "media bytes through the application, which adr/0004 forbids.");
+        }
+    }
+
+    /**
+     * Media accepted without a scan is media served without a scan.
+     *
+     * <p>{@code noop} is correct locally and is a hole in production. The pipeline <b>fails closed</b> when
+     * a scanner is configured and unreachable, so the dangerous state is not "scanner down" — it is
+     * "scanner never configured", which looks identical to a healthy system.
+     */
+    private void checkMalwareScannerConfigured(List<String> violations) {
+        String scanner = properties.providers().malwareScanner();
+        if (scanner == null || scanner.isBlank() || "noop".equalsIgnoreCase(scanner)) {
+            violations.add("nexora.providers.malware-scanner is 'noop'. Uploaded media would be promoted "
+                    + "to the CDN unscanned. Configure a scanner or do not run this environment.");
+        }
     }
 
     private void checkCursorKey(List<String> violations) {

@@ -45,11 +45,60 @@ public interface PostAccess {
     boolean isMentioned(UUID postId, UUID userId);
 
     /**
+     * The indexable facts about a post, read <b>without</b> a privacy gate.
+     *
+     * <p>Ungated deliberately, and safely, because the caller is the search indexer rather than a viewer.
+     * The index is a candidate set: nothing reaches a person from it until {@code SearchService} has run the
+     * real gate over the candidates. Gating here instead would be gating on behalf of "the indexer", which
+     * is not an account and has no relationships, so every non-public post would be permanently unindexed
+     * and therefore permanently unfindable by the people who <em>are</em> allowed to see it.
+     *
+     * <p>This is the reason {@code PostCreated} carries no body. The event says a post exists; a consumer
+     * that needs the text asks for it here, which means an edited post is re-indexed with what it now says
+     * rather than with what it said when the event was raised.
+     *
+     * @return empty when the post is absent or deleted. A deleted post must be <em>removed</em> from the
+     *         index rather than left in it, so the caller needs to be able to tell those apart from a
+     *         transient failure
+     */
+    Optional<PostSearchSnapshot> searchSnapshot(UUID postId);
+
+    /**
      * @param postId        the resolved post
      * @param authorId      who wrote it. The comment path needs this both to address a notification and to
      *                      let the post author reply regardless of their own reply setting
      * @param replySettings the author's compose-time reply scope
      */
     record PostFacts(UUID postId, UUID authorId, PostEntity.ReplySettings replySettings) {
+    }
+
+    /**
+     * What search needs to index one post.
+     *
+     * @param body        current plain text, which may have been edited since the event
+     * @param audience    current audience, used as an index-side pre-filter only
+     * @param hashtags    the resolved hashtag spans, lower-cased and without the leading {@code #}. Taken
+     *                    from the stored spans rather than re-scanned from the body, so the index agrees
+     *                    with what the post actually links to
+     * @param engagement  reactions + comments, used as a small tie-breaking prior. Not a ranking signal in
+     *                    its own right — see {@code SearchDocumentEntity#popularity}
+     */
+    record PostSearchSnapshot(
+            UUID postId,
+            UUID authorId,
+            String body,
+            String audience,
+            UUID communityId,
+            String language,
+            java.util.List<String> hashtags,
+            int engagement,
+            java.time.Instant createdAt
+    ) {
+        /** Never prints the body: it is user content and this can reach a log line. */
+        @Override
+        public String toString() {
+            return "PostSearchSnapshot[postId=%s, audience=%s, hashtags=%d]"
+                    .formatted(postId, audience, hashtags == null ? 0 : hashtags.size());
+        }
     }
 }

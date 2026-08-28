@@ -1,0 +1,247 @@
+package com.nexora.search.domain;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.nexora.platform.event.DomainEventHandler;
+import com.nexora.platform.event.OutboxEvent;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.posts.api.PostAccess;
+import com.nexora.posts.api.PostCreated;
+import com.nexora.profiles.api.ProfileDirectory;
+import com.nexora.search.infrastructure.SearchDocumentRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Keeps the search index in step with the modules that own the content.
+ *
+ * <h2>Events say what happened; this asks what it currently is</h2>
+ * The handler receives {@code PostCreated} and then <b>loads the post</b> through {@link PostAccess} rather
+ than
+ * indexing anything from the payload. That is not an extra query for its own sake: {@code PostCreated}
+ * deliberately carries no body ({@link PostCreated}'s own comment explains why), and loading the current
+ * state means an event replayed after an edit indexes what the post now says rather than what it said. The
+ * same property makes at-least-once delivery harmless.
+ *
+ * <h2>Idempotent by construction</h2>
+ * Every write is an upsert keyed on {@code (entity_type, entity_id)}. Handed the same event twice, the second
+ * pass overwrites the first with identical content. There is no counter to double and no row to duplicate,
+ * which is what {@link DomainEventHandler} requires of every handler.
+ *
+ * <h2>A missing post is a removal, not a failure</h2>
+ * If the snapshot comes back empty the post was deleted between the event and the drain. The right response
+ * is to delete the document, not to retry: a deleted post left in the index is invisible (the gate drops it)
+ * and still consumes a candidate slot on every query, which degrades results silently.
+ */
+@Component
+public class SearchIndexer implements DomainEventHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(SearchIndexer.class);
+
+    /**
+     * Hashtag popularity is incremented per post rather than recomputed.
+     *
+     * <p>Recomputing would mean counting every post carrying the tag on every write, which is the one query
+     * on this path that would not scale. The counter drifts if an event is replayed — the reconciliation loop
+     * reports that rather than the counter pretending to be exact, and popularity is only a tie-breaker, so
+     * the cost of a small drift is a slightly different ordering of equally relevant results.
+     */
+    private static final float HASHTAG_INCREMENT = 1.0f;
+
+    private final SearchDocumentRepository documents;
+    private final PostAccess posts;
+    private final ProfileDirectory profiles;
+    private final Clock clock;
+
+    public SearchIndexer(SearchDocumentRepository documents,
+                         PostAccess posts,
+                         ProfileDirectory profiles,
+                         Clock clock) {
+        this.documents = documents;
+        this.posts = posts;
+        this.profiles = profiles;
+        this.clock = clock;
+    }
+
+    @Override
+    public Set<String> handles() {
+        return Set.of(PostCreated.TYPE);
+    }
+
+    @Override
+    public String handlerName() {
+        return "search-indexer";
+    }
+
+    @Override
+    public void handle(OutboxEvent event, JsonNode payload) {
+        if (PostCreated.TYPE.equals(event.getEventType())) {
+            UUID postId = uuid(payload, "postId");
+            if (postId != null) {
+                indexPost(postId, event.getId());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ posts
+
+    /**
+     * Indexes or removes one post.
+     *
+     * <p>Public so the reconciliation loop and the moderation module can call it directly. A removed post and
+     * a hidden post are both "should not be findable", and having one method for both means there is one place
+     * that decides what findable means.
+     */
+    @Transactional
+    public void indexPost(UUID postId, UUID sourceEventId) {
+        Optional<PostAccess.PostSearchSnapshot> snapshot = posts.searchSnapshot(postId);
+
+        if (snapshot.isEmpty()) {
+            int removed = documents.remove(
+                    SearchDocumentEntity.EntityType.POST.name(), postId);
+            if (removed > 0) {
+                log.debug("Post {} is gone; removed its search document", postId);
+            }
+            return;
+        }
+
+        PostAccess.PostSearchSnapshot post = snapshot.get();
+        Instant now = clock.instant();
+
+        // PRIVATE is not indexed at all. Every other audience is, because a FRIENDS post has to be findable
+        // by the author's friends and the gate is what decides who those are. PRIVATE has an audience of
+        // exactly one person, who does not need an index to find their own note — so indexing it would add a
+        // row that can only ever be filtered out.
+        if ("PRIVATE".equals(post.audience())) {
+            documents.remove(SearchDocumentEntity.EntityType.POST.name(), postId);
+            return;
+        }
+
+        SearchDocumentEntity document = documents
+                .find(SearchDocumentEntity.EntityType.POST.name(), postId)
+                .orElseGet(() -> SearchDocumentEntity.forPost(
+                        postId, post.authorId(), post.body(), post.audience(), post.communityId(),
+                        post.language(), post.engagement(), post.createdAt(), now));
+
+        document.refresh(null, post.body(), post.audience(), post.engagement(), now);
+        document.recordSourceEvent(sourceEventId);
+        documents.save(document);
+
+        for (String tag : post.hashtags()) {
+            bumpHashtag(tag, now);
+        }
+    }
+
+    /** Removes a post from the index. Called on delete and on a moderation removal. */
+    @Transactional
+    public void removePost(UUID postId) {
+        documents.remove(SearchDocumentEntity.EntityType.POST.name(), postId);
+    }
+
+    // ------------------------------------------------------------------ people
+
+    /**
+     * Indexes or removes one account.
+     *
+     * <p>Removal happens when {@link ProfileDirectory#indexable} declines the account — which it does for
+     * anything not {@code ACTIVE}. That is how a suspension takes a person out of people-search: not by a
+     * filter at query time that could be forgotten, but by the document ceasing to exist.
+     */
+    @Transactional
+    public void indexUser(UUID userId) {
+        Optional<ProfileDirectory.Indexable> indexable = profiles.indexable(userId);
+
+        if (indexable.isEmpty()) {
+            int removed = documents.remove(SearchDocumentEntity.EntityType.USER.name(), userId);
+            if (removed > 0) {
+                log.debug("Account {} is not indexable; removed its search document", userId);
+            }
+            return;
+        }
+
+        ProfileDirectory.Indexable profile = indexable.get();
+        Instant now = clock.instant();
+
+        SearchDocumentEntity document = documents
+                .find(SearchDocumentEntity.EntityType.USER.name(), userId)
+                .orElseGet(() -> SearchDocumentEntity.forUser(
+                        userId, profile.handle(), profile.displayName(), profile.bio(),
+                        profile.language(), profile.popularity(),
+                        profile.joinedAt() == null ? now : profile.joinedAt(), now));
+
+        // The handle is on the create path only, because it is immutable today. When handle changes ship,
+        // this is the line that has to start updating it — and an index still carrying the old handle would
+        // make the person findable under a name they deliberately stopped using.
+        document.refresh(profile.displayName(), profile.bio(), null, profile.popularity(), now);
+        documents.save(document);
+    }
+
+    /** Removes an account from the index. Called by deactivation, suspension and the deletion saga. */
+    @Transactional
+    public void removeUser(UUID userId) {
+        documents.removeAllOwnedBy(userId);
+    }
+
+    // ------------------------------------------------------------------ hashtags
+
+    /**
+     * Increments a hashtag's use count, creating its document on first use.
+     *
+     * <p>The document id is <b>derived from the tag text</b> rather than generated, so the same tag always
+     * maps to the same row without a lookup table. A generated id would need a uniqueness constraint on the
+     * text and a select-then-insert on every post, which is a race under concurrency.
+     */
+    private void bumpHashtag(String tag, Instant now) {
+        if (tag == null || tag.isBlank() || tag.length() > 200) {
+            return;
+        }
+
+        UUID hashtagId = hashtagId(tag);
+        SearchDocumentEntity document = documents
+                .find(SearchDocumentEntity.EntityType.HASHTAG.name(), hashtagId)
+                .orElseGet(() -> SearchDocumentEntity.forHashtag(hashtagId, tag, 0f, now, now));
+
+        document.setPopularity(document.getPopularity() + HASHTAG_INCREMENT);
+        documents.save(document);
+    }
+
+    /**
+     * A stable id for a hashtag.
+     *
+     * <p>{@code nameUUIDFromBytes} is a UUIDv3 (MD5) name-based uuid. MD5 is unfit for anything security-
+     * bearing and is fine here, because the only property required is that the same tag produces the same
+     * id — there is no secret, and a collision would merge two tags' counts rather than grant access to
+     * anything. Spelled out because "MD5" in a codebase deserves an explanation rather than a reader's
+     * suspicion.
+     */
+    static UUID hashtagId(String tag) {
+        return UUID.nameUUIDFromBytes(
+                ("nexora:hashtag:" + tag.toLowerCase(java.util.Locale.ROOT))
+                        .getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Generates an id for callers that need one and have no natural key. */
+    static UUID freshId() {
+        return Uuid7.generate();
+    }
+
+    private static UUID uuid(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(value.asText());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+}

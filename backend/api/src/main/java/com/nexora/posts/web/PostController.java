@@ -61,7 +61,8 @@ public class PostController {
                 request.replySettings(),
                 request.allowReshare() == null || request.allowReshare(),
                 request.language(),
-                request.customAudienceUserIds()));
+                request.customAudienceUserIds(),
+                request.mediaAssetIds()));
     }
 
     /**
@@ -152,25 +153,33 @@ public class PostController {
 
     /**
      * @param body     plain text. Mentions, hashtags and links are extracted server-side into offset spans;
-     *                 clients must not send markup and must not expect any back
+     *                 clients must not send markup and must not expect any back. Optional when
+     *                 {@code mediaAssetIds} is non-empty — a photo does not have to carry a caption, and
+     *                 {@code @NotBlank} here would force one onto every image post
      * @param audience null uses the author's default post audience. The account's standing ceiling narrows
      *                 whatever is chosen
      * @param customAudienceUserIds only read when the effective audience is {@code CUSTOM}. An empty list
      *                 means nobody, and is not widened
+     * @param mediaAssetIds ids from {@code POST /media/tickets}, in display order. Assets need not have
+     *                 finished processing: the post publishes immediately and each slot reports its own status,
+     *                 because making the author wait for a transcode to see their own post is the wrong
+     *                 trade
      */
     public record CreatePostRequest(
-            @NotBlank @Size(max = 5000) String body,
+            @Size(max = 5000) String body,
             Audience audience,
             PostEntity.ReplySettings replySettings,
             Boolean allowReshare,
             @Size(max = 10) String language,
-            List<UUID> customAudienceUserIds
+            List<UUID> customAudienceUserIds,
+            @Size(max = 10) List<UUID> mediaAssetIds
     ) {
         /** Never prints the body. */
         @Override
         public String toString() {
-            return "CreatePostRequest[audience=%s, bodyLength=%d]"
-                    .formatted(audience, body == null ? 0 : body.length());
+            return "CreatePostRequest[audience=%s, bodyLength=%d, media=%d]"
+                    .formatted(audience, body == null ? 0 : body.length(),
+                            mediaAssetIds == null ? 0 : mediaAssetIds.size());
         }
     }
 

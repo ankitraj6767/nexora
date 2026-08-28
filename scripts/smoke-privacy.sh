@@ -88,8 +88,9 @@ JSON
 
   sleep 1
   local otp
-  otp="$(grep -A12 "template : auth.email-verification" "$APP_LOG" 2>/dev/null \
-         | grep -oE 'code = [0-9]{6}' | tail -1 | grep -oE '[0-9]{6}')"
+  # Address-scoped, so a mail sent to another account cannot be picked up here. See
+  # nexora_mail_variable in scripts/lib/nexora-lib.sh for why a grep is not enough.
+  otp="$(nexora_verification_code "$APP_LOG" "$email")"
   if [[ -z "$otp" ]]; then
     echo "    no verification code in $APP_LOG for $handle" >&2
     return 1

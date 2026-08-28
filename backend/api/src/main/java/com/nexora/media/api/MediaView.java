@@ -1,0 +1,55 @@
+package com.nexora.media.api;
+
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * A media asset as a client should render it.
+ *
+ * <p>Contains no storage keys and no bucket names. Clients receive short-lived signed URLs per rendition, so
+ * a leaked response body stops being useful within minutes and re-issuing a URL runs the privacy gate again
+ * — which is what makes a block or an unfriend take effect on media rather than only on the post around it.
+ *
+ * @param status      {@code PENDING} | {@code UPLOADED} | {@code PROCESSING} | {@code READY} |
+ *                    {@code FAILED} | {@code REJECTED}. Surfaced rather than hidden: a client showing a
+ *                    determinate "processing" state is honest, and a spinner that never resolves is not
+ * @param altText     author-supplied description. Null is <b>not</b> substituted with a generated string;
+ *                    a wrong description is worse for a screen-reader user than an acknowledged missing one
+ * @param blurhash    20-byte gradient placeholder, so a slow connection shows shapes rather than grey boxes
+ * @param renditions  available sizes, largest last. Empty until the asset is {@code READY}
+ * @param failureCode stable code when {@code status} is {@code FAILED} or {@code REJECTED}; null otherwise.
+ *                    Distinguishing the two matters to the user: one is retryable and ours, the other is a
+ *                    policy decision and theirs
+ */
+public record MediaView(
+        UUID id,
+        String kind,
+        String status,
+        String contentType,
+        Integer width,
+        Integer height,
+        Integer durationMs,
+        String altText,
+        String blurhash,
+        List<Rendition> renditions,
+        String failureCode
+) {
+
+    /**
+     * One downloadable size.
+     *
+     * @param variant   {@code THUMB} | {@code SMALL} | {@code MEDIUM} | {@code LARGE} | {@code ORIGINAL}
+     * @param url       short-lived signed URL
+     * @param expiresAt when {@code url} stops working. Clients must re-fetch the view rather than caching
+     *                  the URL past this, and the field exists so they can do that without guessing
+     */
+    public record Rendition(
+            String variant,
+            String url,
+            java.time.Instant expiresAt,
+            Integer width,
+            Integer height,
+            Long byteSize
+    ) {
+    }
+}

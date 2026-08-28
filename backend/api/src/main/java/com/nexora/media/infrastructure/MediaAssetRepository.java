@@ -1,0 +1,151 @@
+package com.nexora.media.infrastructure;
+
+import com.nexora.media.domain.MediaAssetEntity;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.QueryHints;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface MediaAssetRepository extends JpaRepository<MediaAssetEntity, UUID> {
+
+    @Query("SELECT a FROM MediaAssetEntity a WHERE a.id = :id AND a.deletedAt IS NULL")
+    Optional<MediaAssetEntity> findLive(@Param("id") UUID id);
+
+    /**
+     * Batch hydration for a post's gallery.
+     *
+     * <p>The single most important query in this repository: without it, rendering a 20-post feed where each
+     * post carries four images is 80 queries. Deleted assets are excluded here rather than filtered by the
+     * caller, so a caller cannot forget.
+     */
+    @Query("SELECT a FROM MediaAssetEntity a WHERE a.id IN :ids AND a.deletedAt IS NULL")
+    List<MediaAssetEntity> findAllLiveByIdIn(@Param("ids") Collection<UUID> ids);
+
+    /**
+     * The processing queue.
+     *
+     * <p>{@code PESSIMISTIC_WRITE} with {@code SKIP_LOCKED} so several worker instances take disjoint
+     * batches. Without the skip, a second instance blocks on the first's rows and adds no throughput while
+     * looking busy — the same reasoning as {@code OutboxDrainWorker}.
+     *
+     * <p>{@code FAILED} is included because a processing failure is retryable: the object is still in the
+     * uploads bucket, and the usual cause is a transient scanner or storage error. {@code REJECTED} is not
+     * included, because that is a decision and re-deciding it on a timer would make policy non-deterministic.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@jakarta.persistence.QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))
+    @Query("""
+            SELECT a FROM MediaAssetEntity a
+            WHERE a.status IN ('UPLOADED', 'PROCESSING', 'FAILED')
+              AND a.deletedAt IS NULL
+              AND a.processingAttempts < :maxAttempts
+            ORDER BY a.createdAt
+            """)
+    List<MediaAssetEntity> claimForProcessing(@Param("maxAttempts") int maxAttempts, Limit limit);
+
+    /**
+     * Assets that exhausted their attempts and are waiting for a person.
+     *
+     * <p>Surfaced through the admin operations view rather than only logged, because "some uploads never
+     * finish" is a report we would otherwise receive from users.
+     */
+    @Query("""
+            SELECT a FROM MediaAssetEntity a
+            WHERE a.status = 'FAILED' AND a.deletedAt IS NULL AND a.processingAttempts >= :maxAttempts
+            ORDER BY a.createdAt DESC
+            """)
+    List<MediaAssetEntity> findExhausted(@Param("maxAttempts") int maxAttempts, Limit limit);
+
+    /**
+     * Assets whose bytes never arrived, or arrived and were never attached to anything.
+     *
+     * <p>Both are the same problem from storage's point of view: an object nothing will ever reference. A
+     * composer that was abandoned halfway is the overwhelmingly common cause, so this is a routine cleanup
+     * rather than an anomaly, and it must not touch anything attached.
+     */
+    @Query("""
+            SELECT a FROM MediaAssetEntity a
+            WHERE a.attachedToId IS NULL
+              AND a.deletedAt IS NULL
+              AND a.createdAt < :before
+            ORDER BY a.createdAt
+            """)
+    List<MediaAssetEntity> findOrphans(@Param("before") Instant before, Limit limit);
+
+    /**
+     * An owner's assets, first page.
+     *
+     * <p>Split from the cursor form because {@code (:before IS NULL OR ...)} sends an untyped null that
+     * PostgreSQL refuses — a 500 on the first page only. {@code PostRepository} carries the same split and
+     * explains it at length; the mistake is easy enough to repeat that it is worth noting at each site.
+     */
+    @Query("""
+            SELECT a FROM MediaAssetEntity a
+            WHERE a.ownerId = :ownerId AND a.deletedAt IS NULL
+            ORDER BY a.createdAt DESC
+            """)
+    List<MediaAssetEntity> findOwnedByFirstPage(@Param("ownerId") UUID ownerId, Limit limit);
+
+    @Query("""
+            SELECT a FROM MediaAssetEntity a
+            WHERE a.ownerId = :ownerId AND a.deletedAt IS NULL AND a.createdAt < :before
+            ORDER BY a.createdAt DESC
+            """)
+    List<MediaAssetEntity> findOwnedByAfter(@Param("ownerId") UUID ownerId,
+                                            @Param("before") Instant before,
+                                            Limit limit);
+
+    /** Dispatches on the cursor so callers do not repeat the branch. */
+    default List<MediaAssetEntity> findOwnedBy(UUID ownerId, Instant before, Limit limit) {
+        return before == null
+                ? findOwnedByFirstPage(ownerId, limit)
+                : findOwnedByAfter(ownerId, before, limit);
+    }
+
+    /**
+     * Assets currently claimed by one piece of content.
+     *
+     * <p>Indexed by {@code media_asset_attachment_idx}. Exists so detaching on delete is a targeted query:
+     * the obvious alternative — scanning every asset and comparing in Java — is correct at ten rows and an
+     * outage at ten million.
+     */
+    @Query("""
+            SELECT a FROM MediaAssetEntity a
+            WHERE a.attachedToType = :type AND a.attachedToId = :targetId AND a.deletedAt IS NULL
+            """)
+    List<MediaAssetEntity> findByAttachment(@Param("type") String attachmentType,
+                                            @Param("targetId") UUID targetId);
+
+    /**
+     * Counts an owner's ready image assets. Backs the profile "Media" tab's count without loading rows.
+     */
+    @Query("""
+            SELECT COUNT(a) FROM MediaAssetEntity a
+            WHERE a.ownerId = :ownerId AND a.deletedAt IS NULL AND a.status = 'READY'
+            """)
+    long countReadyOwnedBy(@Param("ownerId") UUID ownerId);
+
+    /**
+     * Soft-deletes every asset belonging to an owner, for the account-deletion saga.
+     *
+     * <p>A bulk update rather than a load-and-save loop: an account with ten thousand photos would otherwise
+     * be ten thousand entities in the persistence context. The storage objects are removed separately by
+     * prefix, and the saga verifies the prefix is empty afterwards.
+     */
+    @Modifying
+    @Query("UPDATE MediaAssetEntity a SET a.deletedAt = :now WHERE a.ownerId = :ownerId "
+            + "AND a.deletedAt IS NULL")
+    int softDeleteAllOwnedBy(@Param("ownerId") UUID ownerId, @Param("now") Instant now);
+}

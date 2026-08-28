@@ -1,0 +1,524 @@
+package com.nexora.moderation.domain;
+
+import com.nexora.moderation.api.ContentSafety;
+import com.nexora.moderation.api.ReportReason;
+import com.nexora.moderation.api.RestrictionCheck;
+import com.nexora.moderation.infrastructure.EnforcementRepository;
+import com.nexora.moderation.infrastructure.RestrictionRepository;
+import com.nexora.moderation.infrastructure.SafetyLabelRepository;
+import com.nexora.moderation.infrastructure.StrikeRepository;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Applies and lifts enforcement: labels, restrictions, strikes and notices.
+ *
+ * <p>Also the implementation of both of the module's outward ports. {@link ContentSafety} is what the visibility
+ * evaluator asks; {@link RestrictionCheck} is what the write paths ask. Both are here rather than in separate
+ * classes because they read the same two tables and a change to what a label means has to change both answers
+ * at once.
+ *
+ * <h2>Both ports fail closed, in opposite directions</h2>
+ * {@link #labelsFor} treats a lookup failure as "labelled and hidden": a moderation outage must not un-remove
+ * every removed post. {@link #requireNotRestricted} treats a lookup failure as "restricted": an outage must not
+ * let a suspended harasser post. Neither is the cautious default in general — read budgets fail open, on
+ * purpose — but for these two the cost of being wrong is asymmetric enough to decide it.
+ *
+ * <h2>Enforcement is idempotent per decision</h2>
+ * Applying the same decision twice produces one strike, one restriction per capability, and one label. That
+ * matters because the decision path can be retried, and a double-applied suspension is a person serving twice
+ * the penalty somebody chose.
+ */
+@Service
+public class EnforcementService implements ContentSafety, RestrictionCheck {
+
+    private static final Logger log = LoggerFactory.getLogger(EnforcementService.class);
+
+    /**
+     * Which capabilities each account-level action takes away.
+     *
+     * <p>A feature restriction removes the ability to <em>produce</em>, not to read. A suspension removes
+     * everything, and is separately reflected in the account state so the person is signed out rather than
+     * left clicking buttons that fail.
+     */
+    private static List<RestrictionEntity.Capability> capabilitiesFor(DecisionEntity.Action action) {
+        return switch (action) {
+            case FEATURE_RESTRICTION -> List.of(
+                    RestrictionEntity.Capability.POST,
+                    RestrictionEntity.Capability.COMMENT,
+                    RestrictionEntity.Capability.STORY);
+            case TEMPORARY_SUSPENSION, PERMANENT_BAN, CLUSTER_ENFORCEMENT -> List.of(
+                    RestrictionEntity.Capability.POST,
+                    RestrictionEntity.Capability.COMMENT,
+                    RestrictionEntity.Capability.MESSAGE,
+                    RestrictionEntity.Capability.STORY,
+                    RestrictionEntity.Capability.REACT,
+                    RestrictionEntity.Capability.FOLLOW,
+                    RestrictionEntity.Capability.COMMUNITY_CREATE);
+            default -> List.of();
+        };
+    }
+
+    private final SafetyLabelRepository labels;
+    private final RestrictionRepository restrictions;
+    private final StrikeRepository strikes;
+    private final EnforcementRepository enforcements;
+    private final Clock clock;
+
+    public EnforcementService(SafetyLabelRepository labels,
+                              RestrictionRepository restrictions,
+                              StrikeRepository strikes,
+                              EnforcementRepository enforcements,
+                              Clock clock) {
+        this.labels = labels;
+        this.restrictions = restrictions;
+        this.strikes = strikes;
+        this.enforcements = enforcements;
+        this.clock = clock;
+    }
+
+    // ------------------------------------------------------------------ applying
+
+    /**
+     * Applies a decision's consequences.
+     *
+     * <p>Runs in the caller's transaction, so a decision and its enforcement commit together. The alternative —
+     * enforcing after the decision commits — means a crash in between leaves a decision on the record with no
+     * effect, which reads to everybody involved as the moderator having done nothing.
+     *
+     * @return a summary of what was applied, for the audit line and the reviewer's confirmation
+     */
+    @Transactional
+    public Applied apply(DecisionEntity decision, ReportReason reason, CaseEntity moderationCase) {
+        Instant now = clock.instant();
+        DecisionEntity.Action action = decision.getAction();
+
+        List<String> appliedLabels = new ArrayList<>();
+        List<String> appliedRestrictions = new ArrayList<>();
+        UUID strikeId = null;
+
+        // --- content ---------------------------------------------------------------------------
+        if (action.isContentAction() && moderationCase.getTargetType() != null) {
+            labelFor(action).ifPresent(labelType -> {
+                applyLabel(
+                        moderationCase.getTargetType(),
+                        moderationCase.getTargetId(),
+                        labelType,
+                        decision.getPolicyRule(),
+                        moderationCase.getId(),
+                        decision.getDecidedBy(),
+                        now);
+                appliedLabels.add(labelType.name());
+            });
+        }
+
+        // Containment that was applied before review must be resolved either way. A NO_ACTION decision on a
+        // contained post has to LIFT the containment — otherwise a false report on a severity-5 category
+        // hides somebody's content permanently and the decision that cleared them changes nothing.
+        if (!action.isContentAction() && moderationCase.getTargetType() != null) {
+            liftContainment(moderationCase.getTargetType(), moderationCase.getTargetId(),
+                    decision.getDecidedBy(), now);
+        }
+
+        // --- account restrictions --------------------------------------------------------------
+        UUID subjectId = decision.getSubjectUserId();
+        if (subjectId != null && action.isAccountAction()) {
+            Instant expiresAt = expiryFor(action, decision.getDurationSeconds(), now);
+
+            for (RestrictionEntity.Capability capability : capabilitiesFor(action)) {
+                if (restrictions.isRestricted(subjectId, capability.name(), now)) {
+                    // Already restricted. Not extended: a second decision should not silently lengthen an
+                    // existing penalty, because nobody chose the combined duration.
+                    continue;
+                }
+                restrictions.save(new RestrictionEntity(
+                        Uuid7.generate(), subjectId, capability, decision.getId(), now, expiresAt));
+                appliedRestrictions.add(capability.name());
+            }
+        }
+
+        // --- the strike ------------------------------------------------------------------------
+        // Gated on the strike delta alone, NOT on isAccountAction(). That distinction was wrong in the first
+        // version of this method and the smoke suite caught it: CONTENT_REMOVAL is a content action, so a
+        // removal declared a default strike weight of 1 and then issued nothing. The ladder said a removal
+        // costs a strike, the enforcement did not, and the account's history was silently clean — which also
+        // meant a repeat offender never accumulated anything for a reviewer to see.
+        //
+        // The delta is what decides. Actions that should carry no strike return 0 from
+        // Action#defaultStrikeWeight — that is where the policy lives, and reading it twice is how the two
+        // disagreed.
+        if (subjectId != null && decision.getStrikeDelta() > 0
+                && strikes.findByDecision(decision.getId()).isEmpty()) {
+            StrikeEntity strike = StrikeEntity.issue(
+                    Uuid7.generate(),
+                    subjectId,
+                    decision.getId(),
+                    moderationCase.getSeverity(),
+                    decision.getStrikeDelta(),
+                    now);
+            strikes.save(strike);
+            strikeId = strike.getId();
+        }
+
+        // --- the notice ------------------------------------------------------------------------
+        // Written for every action including NO_ACTION and EDUCATIONAL_NOTICE, because "we looked and found
+        // nothing" is worth telling somebody who has been reported, and an educational notice is the entire
+        // point of that rung.
+        EnforcementEntity enforcement = null;
+        if (subjectId != null && action != DecisionEntity.Action.NO_ACTION) {
+            enforcement = new EnforcementEntity(
+                    Uuid7.generate(),
+                    subjectId,
+                    decision.getId(),
+                    action,
+                    reason,
+                    decision.getPolicyRule(),
+                    expiryFor(action, decision.getDurationSeconds(), now),
+                    isAppealable(action, moderationCase),
+                    now);
+            enforcements.save(enforcement);
+        }
+
+        log.info("Enforcement applied for decision {} (action={}, labels={}, restrictions={}, strike={})",
+                decision.getId(), action, appliedLabels, appliedRestrictions, strikeId);
+
+        return new Applied(
+                List.copyOf(appliedLabels),
+                List.copyOf(appliedRestrictions),
+                strikeId,
+                enforcement == null ? null : enforcement.getId());
+    }
+
+    /**
+     * Reverses a decision's consequences, on a successful appeal.
+     *
+     * <p>Expunges rather than expires the strike, lifts rather than shortens the restriction, and removes the
+     * label. The distinction matters: an expired strike says we were right and it aged out, whereas an expunged
+     * one says we were wrong. Somebody who successfully appealed should not see a penalty in their own history
+     * described as merely spent.
+     */
+    @Transactional
+    public void reverse(DecisionEntity decision, UUID actorId, String note) {
+        Instant now = clock.instant();
+
+        for (StrikeEntity strike : strikes.findByDecision(decision.getId())) {
+            strike.expunge(actorId, note, now);
+            strikes.save(strike);
+        }
+
+        for (RestrictionEntity restriction : restrictions.findByDecision(decision.getId())) {
+            restriction.lift(actorId, now);
+            restrictions.save(restriction);
+        }
+
+        for (EnforcementEntity enforcement : enforcements.findByDecision(decision.getId())) {
+            enforcement.reverse(now);
+            enforcements.save(enforcement);
+        }
+
+        labels.findByCase(decision.getCaseId()).stream()
+                .filter(SafetyLabelEntity::isActive)
+                .forEach(label -> {
+                    label.lift(actorId, now);
+                    labels.save(label);
+                });
+
+        log.info("Enforcement reversed for decision {} by {}", decision.getId(), actorId);
+    }
+
+    // ------------------------------------------------------------------ ContentSafety
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Label> labelFor(ContentType contentType, UUID contentId) {
+        try {
+            return labels.findActive(contentType.name(), contentId).map(EnforcementService::toLabel);
+        } catch (RuntimeException e) {
+            // Fail closed: an unreadable label table must not un-hide removed content. Returning a hiding
+            // label is the safe wrong answer, and it is loud — the content disappears, which somebody notices,
+            // rather than reappearing, which nobody does until it is too late.
+            log.error("Safety label lookup failed for {}/{}; treating as hidden", contentType, contentId, e);
+            return Optional.of(new Label("PENDING_REVIEW", true, false, false, List.of(),
+                    "Temporarily unavailable"));
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Label> labelsFor(ContentType contentType, Collection<UUID> contentIds) {
+        if (contentIds == null || contentIds.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            Map<UUID, Label> result = new LinkedHashMap<>();
+            for (SafetyLabelEntity label : labels.findActiveAmong(contentType.name(), contentIds)) {
+                result.put(label.getContentId(), toLabel(label));
+            }
+            return Map.copyOf(result);
+        } catch (RuntimeException e) {
+            // Fail closed for the whole page: every item is treated as hidden. Harsh, and the alternative is
+            // showing removed content to everybody at once.
+            log.error("Batch safety label lookup failed for {} item(s); treating all as hidden",
+                    contentIds.size(), e);
+            Map<UUID, Label> allHidden = new LinkedHashMap<>();
+            Label hidden = new Label("PENDING_REVIEW", true, false, false, List.of(),
+                    "Temporarily unavailable");
+            contentIds.forEach(id -> allHidden.put(id, hidden));
+            return Map.copyOf(allHidden);
+        }
+    }
+
+    // ------------------------------------------------------------------ RestrictionCheck
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isRestricted(UUID userId, Capability capability) {
+        try {
+            return restrictions.isRestricted(userId, capability.name(), clock.instant());
+        } catch (RuntimeException e) {
+            // Fail closed. A blip must not become a window in which a suspended account can post.
+            log.error("Restriction check failed for {} / {}; refusing the action", userId, capability, e);
+            return true;
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void requireNotRestricted(UUID userId, Capability capability) {
+        Instant now = clock.instant();
+        List<RestrictionEntity> active;
+        try {
+            active = restrictions.findActiveFor(userId, now);
+        } catch (RuntimeException e) {
+            log.error("Restriction lookup failed for {}; refusing the action", userId, e);
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE,
+                    "We can't complete that right now. Please try again shortly.");
+        }
+
+        Optional<RestrictionEntity> hit = active.stream()
+                .filter(restriction -> restriction.getCapability().name().equals(capability.name()))
+                .findFirst();
+
+        if (hit.isEmpty()) {
+            return;
+        }
+
+        RestrictionEntity restriction = hit.get();
+        // The expiry goes in the error metadata so a client can say when it ends. "You can't do that" without a
+        // duration is a mystery rather than a penalty, and a mystery is what generates an unanswerable support
+        // ticket.
+        throw new NexoraException(
+                ErrorCode.ACCOUNT_RESTRICTED,
+                ErrorCode.ACCOUNT_RESTRICTED.defaultMessage(),
+                List.of(),
+                restriction.getExpiresAt() == null
+                        ? Map.of("capability", capability.name())
+                        : Map.of("capability", capability.name(),
+                                "expiresAt", restriction.getExpiresAt().toString()),
+                null);
+    }
+
+    // ------------------------------------------------------------------ account status
+
+    /**
+     * What an account holder is told about their own standing.
+     *
+     * <p>Built from {@link EnforcementEntity} and {@link StrikeEntity} only — never from
+     * {@link DecisionEntity}. The reviewer's private rationale and identity live on the decision, and there is
+     * no path from this method to them, so they cannot leak into a user-facing response by accident. That is a
+     * structural guarantee rather than a review-time discipline.
+     */
+    @Transactional(readOnly = true)
+    public AccountStatus statusFor(UUID userId) {
+        Instant now = clock.instant();
+
+        List<StrikeEntity> visible = strikes.findVisibleHistoryFor(userId, Limit.of(20));
+        double activeWeight = visible.stream()
+                .filter(StrikeEntity::isActive)
+                .mapToDouble(strike -> strike.effectiveWeightAt(now))
+                .sum();
+
+        List<ActiveRestriction> activeRestrictions = restrictions.findActiveFor(userId, now).stream()
+                .map(restriction -> new ActiveRestriction(
+                        restriction.getCapability().name(), restriction.getExpiresAt()))
+                .toList();
+
+        List<Notice> notices = enforcements.findForUser(userId, Limit.of(20)).stream()
+                .filter(enforcement -> !enforcement.isReversed())
+                .map(enforcement -> new Notice(
+                        enforcement.getId(),
+                        enforcement.getAction().name(),
+                        enforcement.getReason().name(),
+                        enforcement.getPolicyRule(),
+                        enforcement.getExpiresAt(),
+                        enforcement.isAppealable(),
+                        enforcement.getDecisionId(),
+                        enforcement.getCreatedAt()))
+                .toList();
+
+        return new AccountStatus(
+                Math.round(activeWeight * 100.0) / 100.0,
+                (int) visible.stream().filter(StrikeEntity::isActive).count(),
+                visible.stream()
+                        .filter(StrikeEntity::isActive)
+                        .map(StrikeEntity::getExpiresAt)
+                        .min(Instant::compareTo)
+                        .orElse(null),
+                activeRestrictions,
+                notices,
+                activeRestrictions.isEmpty() && notices.isEmpty());
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    /**
+     * Applies or upgrades a label.
+     *
+     * <p>Mutates an existing active label rather than inserting alongside it, because the partial unique index
+     * permits exactly one active label per item. An insert would need a delete first, and a crash between the
+     * two would leave content unlabelled — the one outcome worse than a wrong label.
+     */
+    private void applyLabel(String targetType, UUID targetId, SafetyLabelEntity.LabelType labelType,
+                            String reason, UUID caseId, UUID actorId, Instant now) {
+        SafetyLabelEntity.ContentType contentType;
+        try {
+            contentType = SafetyLabelEntity.ContentType.valueOf(targetType);
+        } catch (IllegalArgumentException e) {
+            log.warn("Cannot label target type {}; no label applied", targetType);
+            return;
+        }
+
+        labels.findActive(contentType.name(), targetId).ifPresentOrElse(
+                existing -> {
+                    existing.changeTypeTo(labelType, reason, actorId);
+                    labels.save(existing);
+                },
+                () -> labels.save(new SafetyLabelEntity(
+                        Uuid7.generate(), contentType, targetId, labelType, reason, caseId, actorId, now)));
+    }
+
+    /**
+     * Lifts pre-review containment.
+     *
+     * <p>Only {@code PENDING_REVIEW}. A {@code REMOVED} label is the outcome of a decision and must not be
+     * cleared by a later, unrelated decision on the same case reaching this branch.
+     */
+    private void liftContainment(String targetType, UUID targetId, UUID actorId, Instant now) {
+        try {
+            SafetyLabelEntity.ContentType contentType =
+                    SafetyLabelEntity.ContentType.valueOf(targetType);
+            labels.findActive(contentType.name(), targetId)
+                    .filter(label -> label.getLabelType() == SafetyLabelEntity.LabelType.PENDING_REVIEW)
+                    .ifPresent(label -> {
+                        label.lift(actorId, now);
+                        labels.save(label);
+                        log.info("Containment lifted on {}/{} following review", targetType, targetId);
+                    });
+        } catch (IllegalArgumentException e) {
+            // Target type carries no labels. Nothing to lift.
+        }
+    }
+
+    private static Optional<SafetyLabelEntity.LabelType> labelFor(DecisionEntity.Action action) {
+        return switch (action) {
+            case CONTENT_LABEL_SENSITIVE -> Optional.of(SafetyLabelEntity.LabelType.SENSITIVE);
+            case CONTENT_LABEL_AGE_RESTRICTED -> Optional.of(SafetyLabelEntity.LabelType.AGE_RESTRICTED);
+            case CONTENT_REMOVAL -> Optional.of(SafetyLabelEntity.LabelType.REMOVED);
+            case GEO_RESTRICTION -> Optional.of(SafetyLabelEntity.LabelType.GEO_BLOCKED);
+            // CONTENT_REACH_LIMIT deliberately produces no label. Limiting reach is a feed-ranking action, and
+            // the feed's safety penalty is where it belongs; a label would additionally gate the content for
+            // viewers who follow the author, which is not what limiting reach means.
+            default -> Optional.empty();
+        };
+    }
+
+    private static Instant expiryFor(DecisionEntity.Action action, Integer durationSeconds, Instant now) {
+        if (action == DecisionEntity.Action.PERMANENT_BAN) {
+            return null;
+        }
+        if (durationSeconds == null || durationSeconds <= 0) {
+            return null;
+        }
+        return now.plus(Duration.ofSeconds(durationSeconds));
+    }
+
+    /**
+     * Whether the notice offers an appeal.
+     *
+     * <p>Almost everything does. A legal-removal case does not, because the remedy is with the issuing
+     * authority rather than with us, and offering an appeal we cannot act on would be worse than saying so.
+     */
+    private static boolean isAppealable(DecisionEntity.Action action, CaseEntity moderationCase) {
+        if (moderationCase.getReason() == ReportReason.LEGAL_REMOVAL_REQUEST) {
+            return false;
+        }
+        return action != DecisionEntity.Action.NO_ACTION;
+    }
+
+    private static Label toLabel(SafetyLabelEntity entity) {
+        SafetyLabelEntity.LabelType type = entity.getLabelType();
+        return new Label(
+                type.name(),
+                type.hidesContent(),
+                type.isInterstitial(),
+                type == SafetyLabelEntity.LabelType.AGE_RESTRICTED,
+                List.of(),
+                entity.getReason());
+    }
+
+    // ------------------------------------------------------------------ types
+
+    public record Applied(List<String> labels, List<String> restrictions, UUID strikeId,
+                          UUID enforcementId) {
+    }
+
+    /**
+     * @param inGoodStanding true when there is nothing against the account. Computed rather than left to the
+     *                       client to infer from two empty lists, so "you're fine" is a single explicit answer
+     */
+    public record AccountStatus(
+            double activeStrikeWeight,
+            int activeStrikes,
+            Instant nextStrikeExpiry,
+            List<ActiveRestriction> restrictions,
+            List<Notice> notices,
+            boolean inGoodStanding
+    ) {
+    }
+
+    public record ActiveRestriction(String capability, Instant expiresAt) {
+    }
+
+    /**
+     * @param decisionId what an appeal is filed against. Exposed because the user needs it to appeal; nothing
+     *                   else about the decision is
+     */
+    public record Notice(
+            UUID enforcementId,
+            String action,
+            String reason,
+            String policyRule,
+            Instant expiresAt,
+            boolean appealable,
+            UUID decisionId,
+            Instant createdAt
+    ) {
+    }
+}

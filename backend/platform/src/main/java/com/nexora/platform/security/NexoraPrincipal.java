@@ -60,6 +60,55 @@ public record NexoraPrincipal(
         public boolean isDiscoverable() {
             return this == ACTIVE;
         }
+
+        /**
+         * Whether a move to {@code next} is legal.
+         *
+         * <p>The state machine lives on the enum rather than in the service that writes the column, because
+         * more than one module has a reason to move an account: the owner deactivates or deletes, moderation
+         * suspends or bans, and verification activates. If each of those carried its own idea of what is
+         * legal, the illegal transition would be the one nobody wrote down — and the first symptom would be an
+         * account in a state no code expects.
+         *
+         * <p>Same-state is legal. Every caller here is expressing an intent ("be deactivated") rather than a
+         * delta, and refusing the second identical request would turn an idempotent operation into a conflict
+         * for no gain.
+         *
+         * <p>{@link #DELETED} is the only terminal state. Everything else is reachable from everything else
+         * with two deliberate exceptions:
+         * <ul>
+         *   <li>Nothing comes back from {@code DELETED}. The data is gone, so an {@code ACTIVE} row that once
+         *       said {@code DELETED} would be an account with no content, no contact and no credential — which
+         *       is not a restored account, it is a shell wearing somebody's handle.</li>
+         *   <li>{@code PENDING_VERIFICATION} is not re-enterable. Verification is a one-way gate; sending an
+         *       account back through it would be a way to strip an established account of its abilities
+         *       without a moderation decision anybody could appeal.</li>
+         * </ul>
+         *
+         * <p>{@code BANNED -> ACTIVE} <em>is</em> allowed, deliberately. A ban that cannot be reversed makes
+         * the appeal process decorative.
+         */
+        public boolean canTransitionTo(AccountState next) {
+            if (next == null) {
+                return false;
+            }
+            if (next == this) {
+                return true;
+            }
+            if (this == DELETED || next == PENDING_VERIFICATION) {
+                return false;
+            }
+            return switch (this) {
+                case PENDING_VERIFICATION ->
+                    // An unverified account can be activated, banned outright (spam registration), or asked to
+                    // be deleted. It cannot be *deactivated*: there is nothing yet to hide, and the state would
+                    // be indistinguishable from "never finished signing up".
+                        next == ACTIVE || next == SUSPENDED || next == BANNED
+                                || next == DELETION_PENDING || next == DELETED;
+                case ACTIVE, DEACTIVATED, SUSPENDED, BANNED, DELETION_PENDING -> true;
+                case DELETED -> false;
+            };
+        }
     }
 
     /** {@code THREAT_MODEL.md} §7.1. Never a substitute for an authorization check. */

@@ -60,6 +60,29 @@ public class VisibilityEvaluator {
                                            boolean customMember,
                                            boolean deleted,
                                            ErrorCode notFoundCode) {
+        // Delegates with no label. Retained because most call sites have no label to pass and threading a
+        // constant through them would be noise — and because leaving the shorter signature in place means
+        // adding the label stage did not require touching every caller at once, which is how a large change to
+        // the one class that must not be got wrong becomes reviewable.
+        return evaluateContent(viewer, author, relationship, settings, audience, customMember, deleted,
+                null, notFoundCode);
+    }
+
+    /**
+     * Evaluates content visibility, including any safety label on the item.
+     *
+     * @param label the item's active safety label, or null when it has none. Passed in rather than looked up,
+     *              because this class has no repositories on purpose — see the class comment
+     */
+    public PrivacyDecision evaluateContent(NexoraPrincipal viewer,
+                                           AccountDirectory.Account author,
+                                           Relationship relationship,
+                                           PrivacySettings settings,
+                                           Audience audience,
+                                           boolean customMember,
+                                           boolean deleted,
+                                           com.nexora.privacy.api.ContentLabel label,
+                                           ErrorCode notFoundCode) {
         try {
             // ---- 1. deleted ------------------------------------------------------------------
             if (deleted) {
@@ -122,14 +145,39 @@ public class VisibilityEvaluator {
             // returning a denial here would break the feature by making it observable.
 
             // ---- 7. label --------------------------------------------------------------------
-            // Age gate. Safety labels arrive with the moderation module; when they do they belong here,
-            // last, so that a label can add a friction step to content that is otherwise permitted.
-            if (viewer != null && viewer.ageBand().isMinor()
-                    && settings.flag(PrivacySetting.SENSITIVE_CONTENT_FILTER)) {
-                // Placeholder for the label check rather than a pretend one: with no labels in the system
-                // there is nothing to gate on yet, so this deliberately does not deny. Wiring it is
-                // tracked in TODO.md, and doing it here keeps the ordering honest in the meantime.
-                log.trace("Age-gate stage reached for minor viewer; no safety labels exist yet");
+            // Last, deliberately. A label is applied to content that has already passed every ownership and
+            // audience check, so it adds friction or withholding on top of an otherwise-permitted read rather
+            // than replacing the audience decision. Putting it earlier would let a label decide visibility for
+            // content the viewer was never entitled to see anyway, which tells them it exists.
+            if (label != null && !label.isNone()) {
+                if (label.hidesContent()) {
+                    // A removal, or containment pending review. 404 with the resource's own code, so a removed
+                    // post is indistinguishable from one that never existed — otherwise the label becomes a
+                    // way to confirm that content was moderated, which is the author's business and not a
+                    // stranger's.
+                    return PrivacyDecision.denyNotFound(notFoundCode,
+                            PrivacyDecision.Rule.LABEL, "LABEL_HIDES_CONTENT");
+                }
+                if (label.requiresAdult()
+                        && (viewer == null || viewer.isAnonymous() || viewer.ageBand().isMinor())) {
+                    // An anonymous viewer counts as not-an-adult here. We have no basis to believe otherwise,
+                    // and defaulting the unknown case to "adult" would make the gate trivially bypassable by
+                    // signing out.
+                    return PrivacyDecision.denyForbidden(ErrorCode.AGE_RESTRICTED,
+                            PrivacyDecision.Rule.LABEL, "LABEL_AGE_RESTRICTED");
+                }
+                // An interstitial label does NOT deny. The viewer may click through, and the client renders the
+                // warning from the label on the content itself. Denying here would remove the choice the
+                // interstitial exists to offer.
+            }
+
+            // The account-level sensitive-content filter, which is the viewer's own setting rather than a
+            // label on the content. Only meaningful alongside a label, so it is checked in the same stage:
+            // a minor with the filter on is refused interstitial content that an adult would be offered.
+            if (label != null && label.interstitial()
+                    && viewer != null && !viewer.isAnonymous() && viewer.ageBand().isMinor()) {
+                return PrivacyDecision.denyForbidden(ErrorCode.AGE_RESTRICTED,
+                        PrivacyDecision.Rule.LABEL, "SENSITIVE_FILTERED_FOR_MINOR");
             }
 
             return PrivacyDecision.allow();

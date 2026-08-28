@@ -67,4 +67,20 @@ public interface UserRepository extends JpaRepository<UserEntity, UUID> {
             """)
     List<UserEntity> findAbandonedUnverified(@Param("before") java.time.Instant before,
                                              org.springframework.data.domain.Limit limit);
+
+    /**
+     * A keyset page over every account, ordered by id.
+     *
+     * <p>For background reconciliation loops only — see {@code AccountDirectory#pageByIdAfter}. Deliberately
+     * unfiltered by state: a caller walking the table to keep an index in step needs to see a suspended
+     * account so it can <em>remove</em> it, and a query that hid one would leave it in the index forever.
+     * Filtering is therefore the caller's decision, made per use.
+     */
+    @Query("""
+            SELECT u FROM UserEntity u
+             WHERE (:afterId IS NULL OR u.id > :afterId)
+             ORDER BY u.id
+            """)
+    List<UserEntity> pageByIdAfter(@Param("afterId") UUID afterId,
+                                   org.springframework.data.domain.Limit limit);
 }

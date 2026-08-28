@@ -177,7 +177,8 @@ public class AuthController {
         return switch (outcome) {
             case LoginOutcome.Authenticated authenticated ->
                     AuthResponses.LoginResponse.authenticated(
-                            authenticated.session(), authenticated.newDevice());
+                            authenticated.session(), authenticated.newDevice(),
+                            authenticated.reactivated());
             case LoginOutcome.MfaRequired challenge ->
                     AuthResponses.LoginResponse.mfaRequired(
                             challenge.mfaTicket(), challenge.methods(), challenge.expiresAt());
@@ -194,7 +195,7 @@ public class AuthController {
         LoginOutcome.Authenticated authenticated = mfa.completeLogin(
                 request.mfaTicket(), request.code(), ClientContext.from(httpRequest));
         return AuthResponses.LoginResponse.authenticated(
-                authenticated.session(), authenticated.newDevice());
+                authenticated.session(), authenticated.newDevice(), authenticated.reactivated());
     }
 
     @PostMapping("/refresh")

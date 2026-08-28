@@ -5,7 +5,7 @@ import { brand } from '@nexora/design-tokens';
 import { hasSession } from '@/lib/session';
 import { api } from '@/lib/api';
 import { signOut } from '../(auth)/actions';
-import type { MeResponse } from '@/lib/types';
+import type { ProfileView } from '@/lib/types';
 
 export const metadata: Metadata = {
   // Every authenticated surface is noindex. The root layout defaults to indexable for public
@@ -32,9 +32,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     redirect('/login');
   }
 
-  let me: MeResponse;
+  // ProfileView, which is what this endpoint actually returns. It was previously typed as an invented
+  // `MeResponse` with fields the server never sends.
+  let me: ProfileView;
   try {
-    me = await api<MeResponse>('/api/v1/users/me');
+    me = await api<ProfileView>('/api/v1/users/me');
   } catch {
     // The cookie exists but the session is gone — revoked, expired past refresh, or the account was
     // deleted. Sending the user to sign in is the only honest outcome.
@@ -44,7 +46,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const navigation = [
     { href: '/feed', label: 'Home' },
     { href: '/notifications', label: 'Notifications' },
-    { href: `/u/${me.handle}`, label: 'Profile' },
+    // `handle` is optional in the generated type because springdoc cannot infer non-nullability from
+    // a Java record. It is always present in practice, but the Profile link is omitted rather than
+    // pointed at `/u/undefined` if it ever is not — a dead link is worse than a missing one.
+    ...(me.handle ? [{ href: `/u/${me.handle}`, label: 'Profile' }] : []),
   ];
 
   return (

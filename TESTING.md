@@ -27,6 +27,9 @@ PostgreSQL and Redis in containers — no stubs, no mocks.
 | Web app builds                                                 | `pnpm --filter @nexora/web build`                      | passing, 7 routes + middleware, 105 kB shared JS |
 | Web types                                                      | `pnpm --filter @nexora/web typecheck`                  | passing                                          |
 | Browser end to end, desktop + mobile viewport                  | `pnpm --filter @nexora/web test:e2e`                   | passing, **38 tests**                            |
+| API types generated from the API, not transcribed              | `pnpm --filter @nexora/contracts build`                | passing, 70 paths / 60 schemas                   |
+| The committed contract still matches the running API           | `pnpm --filter @nexora/contracts check`                | passing                                          |
+| Formatting                                                     | `pnpm format:check`                                    | passing                                          |
 
 The JUnit suites in [The hard floor](#the-hard-floor) are **not yet written**. The shell
 suites exist because a running system that can be exercised end to end catches a different class
@@ -307,14 +310,59 @@ This is **not** a WCAG audit and must not be read as one. Contrast on rendered t
 comprehensibility and the usability of the whole flow all need manual testing with real assistive
 technology, and that remains open.
 
+### `packages/contracts` — the API's types, generated from the API
+
+`apps/web` used to declare the server's response shapes by hand. One of those declarations was wrong,
+and defect 1 above is what that cost: a type that had been true when written, was no longer true, and
+nothing anywhere could notice.
+
+The package fetches springdoc's document from the running API (70 paths, 60 schemas), commits it so
+generation is reproducible without a backend, and emits types with `openapi-typescript`. Nothing in it
+is hand-written except aliases that rename — and a rename cannot silently disagree with the server,
+because if `LoginResponse` leaves the document the alias stops compiling.
+
+Two details are what make this a fix rather than housekeeping:
+
+**Every generated field is optional.** springdoc cannot infer non-nullability from a Java record, so it
+declines to guess. That is the property worth having: `TokenResponse['accessToken']` is
+`string | undefined`, so code cannot assume a token is present — it has to narrow, in one place
+(`lib/session.ts#toSessionTokens`), and say what happens when it is absent. The missing step in the
+original defect was exactly this one.
+
+**The old bug is now an asserted compile error.** `packages/contracts/src/assertions.ts` is checked by
+`tsc --noEmit`, which is the whole test — a `@ts-expect-error` fails the build if the error it expects
+stops happening. So these hold as regressions, not as comments:
+
+```ts
+// @ts-expect-error LoginResponse has no top-level accessToken — the tokens are nested under `tokens`.
+export type LoginResponseHasNoTopLevelAccessToken = LoginResponse['accessToken'];
+
+// @ts-expect-error accessToken is optional in the contract, so it is not assignable to a required string.
+const _cannotSkipNarrowing: { accessToken: string; refreshToken: string } = {} as TokenResponse;
+```
+
+A committed document can go stale, and a stale contract is exactly as dangerous as a hand-written one —
+it type-checks perfectly and describes a server that no longer exists. `pnpm --filter @nexora/contracts
+check` re-fetches the document and fails on any difference; it runs in the `e2e` job, which already has
+the API booted. Key order is normalised before comparison, because springdoc builds the document from a
+hash map and an unstable ordering would produce failures that mean nothing and teach everyone to ignore
+the check.
+
+Getting the document at all required fixing a real inconsistency in the authorization control, which is
+recorded in `TODO.md`: `EndpointAuthorizationCoverage` exempted framework handlers by declaring package
+and logged a clean startup, while `AuthorizationInterceptor` had no such exemption and returned `403`
+for the same handlers — under a comment claiming springdoc was already covered there. Both now share one
+definition. Coverage is unchanged at 85 declared / 19 anonymous, so nothing of ours was swept in.
+
 ### `.github/workflows/ci.yml`
 
 Four jobs. `static` compiles the backend, fails on any compiler warning, parses every shell
 script, and runs the route-inventory check — no services, so a broken PR fails in under two
 minutes. `verify` boots the application against real PostgreSQL 16 and Redis 7 service containers
 and runs `verify-all.sh`, then asserts the startup authorization-coverage line appeared and that
-the log contains no unhandled exceptions. `e2e` boots the same stack plus the Next.js app and runs
-the Playwright suite in headless Chromium. `frontend` builds `packages/*` and typechecks.
+the log contains no unhandled exceptions. `e2e` boots the same stack plus the Next.js app, asserts the
+committed OpenAPI contract still matches the running API, and runs the Playwright suite in headless
+Chromium. `frontend` builds `packages/*` and typechecks.
 
 `verify` and `e2e` are separate jobs because they check different seams, and defect 1 above is the
 argument for keeping both: the API suites asserted the login response correctly and passed, while

@@ -90,6 +90,17 @@ public record RateLimitPolicy(
             closed("signup.subnet", 10, Duration.ofHours(1));
     public static final RateLimitPolicy PASSWORD_RESET =
             closed("password-reset", 3, Duration.ofHours(1));
+    /**
+     * Re-confirming the current password from inside an authenticated session.
+     *
+     * <p>Separate from {@link #LOGIN_PER_ACCOUNT} because the two protect different things. A login limit
+     * exists to stop credential stuffing from outside; this exists because each attempt costs an Argon2
+     * verify, which makes any endpoint that performs one per call a CPU amplifier for whoever already holds a
+     * session. Sharing the login bucket would also mean a fat-fingered deletion confirmation locked somebody
+     * out of signing in.
+     */
+    public static final RateLimitPolicy PASSWORD_CONFIRM =
+            closed("password.confirm", 5, Duration.ofMinutes(15));
     public static final RateLimitPolicy MFA_VERIFY =
             closed("mfa.verify", 5, Duration.ofMinutes(10));
     public static final RateLimitPolicy OTP_SEND =

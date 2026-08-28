@@ -50,24 +50,6 @@ public class EndpointAuthorizationCoverage implements ApplicationListener<Applic
     private static final Set<String> EXEMPT_PATH_PREFIXES = Set.of(
             "/actuator", "/v3/api-docs", "/swagger-ui", "/error");
 
-    /**
-     * Framework-owned handlers, exempted by <em>declaring package</em> rather than by path.
-     *
-     * <p>Path-based exemption is not sufficient: springdoc's route is configurable
-     * ({@code springdoc.api-docs.path}), and ours is {@code /api/v1/openapi.json}, which no sensible
-     * path allow-list would cover without also risking a real endpoint slipping through. Exempting by
-     * owner is precise — we cannot annotate a class we do not own, and we can be certain that every
-     * handler in {@code com.nexora} is ours to declare.
-     *
-     * <p>These endpoints are not unprotected: springdoc is disabled outright in staging and production
-     * by the profile, and actuator is restricted to a fixed endpoint list and reachable only from
-     * inside the cluster.
-     */
-    private static final Set<String> EXEMPT_HANDLER_PACKAGES = Set.of(
-            "org.springdoc",
-            "org.springframework.boot.actuate",
-            "org.springframework.web");
-
     private final RequestMappingHandlerMapping handlerMapping;
 
     /**
@@ -100,7 +82,7 @@ public class EndpointAuthorizationCoverage implements ApplicationListener<Applic
             Method method = handler.getMethod();
             Class<?> type = handler.getBeanType();
 
-            if (isExempt(route) || isFrameworkOwned(type)) {
+            if (isExempt(route) || FrameworkOwnedHandlers.isFrameworkOwned(type)) {
                 continue;
             }
 
@@ -161,18 +143,6 @@ public class EndpointAuthorizationCoverage implements ApplicationListener<Applic
 
     private static boolean isExempt(String route) {
         return EXEMPT_PATH_PREFIXES.stream().anyMatch(route::contains);
-    }
-
-    /**
-     * True for a handler declared outside {@code com.nexora}.
-     *
-     * <p>Checked against an explicit allow-list of framework packages rather than "not com.nexora", so
-     * that a third-party library contributing an endpoint is a build failure demanding a decision rather
-     * than a silent exemption.
-     */
-    private static boolean isFrameworkOwned(Class<?> handlerType) {
-        String packageName = handlerType.getPackageName();
-        return EXEMPT_HANDLER_PACKAGES.stream().anyMatch(packageName::startsWith);
     }
 
     private static String describe(RequestMappingInfo info) {

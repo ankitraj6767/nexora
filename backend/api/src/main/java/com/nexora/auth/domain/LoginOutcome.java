@@ -13,8 +13,15 @@ import java.util.Set;
  */
 public sealed interface LoginOutcome {
 
-    /** The login completed. */
-    record Authenticated(IssuedSession session, boolean newDevice) implements LoginOutcome {
+    /**
+     * The login completed.
+     *
+     * @param reactivated true when this sign-in brought a deactivated account back. Surfaced rather than
+     *                    silent: a state change to somebody's account that they caused but were not told
+     *                    about is one they will discover later and not understand
+     */
+    record Authenticated(IssuedSession session, boolean newDevice, boolean reactivated)
+            implements LoginOutcome {
     }
 
     /**

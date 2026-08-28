@@ -200,6 +200,8 @@ public class LoginService {
     LoginOutcome.Authenticated completeLogin(AccountDirectory.Account account,
                                              Set<String> authMethods,
                                              ClientContext client) {
+        boolean reactivated = reactivateIfDeactivated(account);
+
         IssuedSession session = tokenIssuer.openSession(account.userId(), authMethods, client);
 
         LoginEventRecorder.RecordedAttempt recorded = loginEvents.record(
@@ -215,9 +217,53 @@ public class LoginService {
                     mailer.sendNewDeviceAlert(address, client, account.locale()));
         }
 
-        log.info("Signed in {} (amr={}, newDevice={})",
-                account.userId(), authMethods, recorded.newDevice());
-        return new LoginOutcome.Authenticated(session, recorded.newDevice());
+        log.info("Signed in {} (amr={}, newDevice={}, reactivated={})",
+                account.userId(), authMethods, recorded.newDevice(), reactivated);
+        return new LoginOutcome.Authenticated(session, recorded.newDevice(), reactivated);
+    }
+
+    /**
+     * Brings a deactivated account back, because signing in is how reactivation works.
+     *
+     * <p>There is no reactivation endpoint, deliberately. A deactivated account is hidden from the product, so
+     * any screen offering a button is a screen the person can only reach by signing in — at which point the
+     * button is a second step that exists to be clicked. Authenticating correctly already proves everything
+     * reactivation could ask for.
+     *
+     * <p>Done here rather than in {@link #login} so that it happens only once every factor has been satisfied.
+     * Reactivating after the password step alone would let somebody holding a stolen password un-hide an account
+     * without ever completing the login.
+     *
+     * <h2>A pending deletion is deliberately <em>not</em> cancelled here</h2>
+     * {@code DELETION_PENDING} is left exactly as it is. Signing in during the grace period does not call the
+     * deletion off, because that request was made deliberately and confirmed with a password, and somebody may
+     * be signing in precisely to retrieve something before it takes effect. Silently reversing it would be the
+     * platform overriding an explicit instruction and — worse — doing so in a way the person might not notice
+     * until they discovered the account still existed.
+     *
+     * <p>So the account signs in read-only, {@code GET /api/v1/users/me/data-requests} tells the client the
+     * deletion date, and cancelling is an explicit {@code DELETE} the person chooses to make.
+     *
+     * <p>Never throws. This runs inside a login that has already succeeded, and an account that authenticated
+     * correctly must not be refused entry because a reactivation write failed. A failure leaves the account
+     * {@code DEACTIVATED}, which every subsequent request will treat correctly.
+     *
+     * @return whether the account was brought back, so the response can say so
+     */
+    private boolean reactivateIfDeactivated(AccountDirectory.Account account) {
+        if (account.state() != NexoraPrincipal.AccountState.DEACTIVATED) {
+            return false;
+        }
+        try {
+            accounts.transitionState(account.userId(), NexoraPrincipal.AccountState.ACTIVE,
+                    "reactivated on sign-in", clock.instant());
+            log.info("Account {} reactivated on sign-in", account.userId());
+            return true;
+        } catch (RuntimeException e) {
+            log.error("Could not reactivate {} on sign-in; the account stays deactivated",
+                    account.userId(), e);
+            return false;
+        }
     }
 
     /** Resolves the account from an email address or a handle. */

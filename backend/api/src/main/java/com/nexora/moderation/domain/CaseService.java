@@ -1,0 +1,456 @@
+package com.nexora.moderation.domain;
+
+import com.nexora.identity.api.AccountDirectory;
+import com.nexora.moderation.infrastructure.CaseRepository;
+import com.nexora.moderation.infrastructure.DecisionRepository;
+import com.nexora.moderation.infrastructure.ReportRepository;
+import com.nexora.moderation.infrastructure.StrikeRepository;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.platform.security.Role;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * The reviewer's side of a case: reading a queue, claiming, releasing, escalating.
+ *
+ * <h2>Claiming is a lock with a token, not a flag</h2>
+ * {@link #claimNext} takes the row with {@code FOR UPDATE SKIP LOCKED} and mints a token the reviewer must
+ * present with their decision. Two properties fall out, and the design needs both:
+ *
+ * <ul>
+ *   <li>Two moderators cannot hold the same case. The skip means the second gets the <em>next</em> case rather
+ *       than blocking and then receiving the one already being worked.</li>
+ *   <li>A reviewer whose lock expired cannot decide from a stale read. Their page loaded twenty minutes ago;
+ *       somebody else may already have decided. With a boolean flag their submission would silently
+ *       overwrite; with a token it is a {@code 409} telling them to reload.</li>
+ * </ul>
+ *
+ * <h2>Wellbeing opt-outs are applied in the SQL predicate</h2>
+ * A reviewer who has opted out of a category never <em>sees</em> a case in it — not a redacted title, not a
+ * count. Filtering after the fetch would mean the row was read, possibly logged, and then dropped, which
+ * defeats the purpose of the opt-out for anybody watching a log or a metric.
+ *
+ * <h2>The review-rate ceiling exists for the reviewer</h2>
+ * {@link #claimNext} refuses past a per-queue hourly ceiling. This is not throughput management: sustained
+ * high-volume review of graphic content causes real harm, and a queue that will always hand over another case
+ * is a queue that lets somebody keep going past the point where they should stop.
+ */
+@Service
+public class CaseService {
+
+    private static final Logger log = LoggerFactory.getLogger(CaseService.class);
+
+    /** Window the review-rate ceiling is measured over. */
+    private static final Duration RATE_WINDOW = Duration.ofHours(1);
+
+    /**
+     * Per-hour decision ceilings, by queue.
+     *
+     * <p>Mirrors {@code moderation_queue.review_rate_ceiling_per_hour} from the seed. Held here rather than
+     * read from the table because the queue row is configuration and this is a control on staff wellbeing — the
+     * same reasoning as {@code ReportReason.isImmediateEscalation}: something that protects a person should not
+     * be adjustable by an insert.
+     */
+    private static int ceilingFor(String queueName) {
+        return switch (queueName) {
+            case "SEV_CRITICAL" -> 10;
+            case "MINOR_SAFETY" -> 15;
+            case "APPEALS" -> 25;
+            case "SEV_HIGH" -> 30;
+            case "IP_LEGAL", "ACCOUNT_SECURITY", "QUALITY_SAMPLE" -> 40;
+            case "LEGAL_ORDERS" -> 20;
+            case "SEV_STANDARD", "COMMUNITY_ESCALATION" -> 60;
+            default -> 150;
+        };
+    }
+
+    private final CaseRepository cases;
+    private final ReportRepository reports;
+    private final DecisionRepository decisions;
+    private final StrikeRepository strikes;
+    private final WellbeingOptOutRepositoryPort optOuts;
+    private final AccountDirectory accounts;
+    private final Clock clock;
+
+    public CaseService(CaseRepository cases,
+                       ReportRepository reports,
+                       DecisionRepository decisions,
+                       StrikeRepository strikes,
+                       WellbeingOptOutRepositoryPort optOuts,
+                       AccountDirectory accounts,
+                       Clock clock) {
+        this.cases = cases;
+        this.reports = reports;
+        this.decisions = decisions;
+        this.strikes = strikes;
+        this.optOuts = optOuts;
+        this.accounts = accounts;
+        this.clock = clock;
+    }
+
+    /** Queue depths and overdue counts, for the operations view. */
+    @Transactional(readOnly = true)
+    public List<QueueSummary> queueSummaries() {
+        Instant now = clock.instant();
+        return cases.queueDepths(now).stream()
+                .map(depth -> new QueueSummary(
+                        depth.getQueueName(),
+                        depth.getDepth(),
+                        depth.getOverdue(),
+                        ceilingFor(depth.getQueueName())))
+                .toList();
+    }
+
+    /**
+     * Reads a queue without claiming anything.
+     *
+     * <p>Separate from claiming because looking and taking are different actions. A combined "peek then claim"
+     * either locks rows for anybody who glances at the queue, or hands out an id that somebody else has taken
+     * by the time it is used.
+     */
+    @Transactional(readOnly = true)
+    public List<CaseSummary> peek(NexoraPrincipal reviewer, String queueName, int limit) {
+        requireQueueAccess(reviewer, queueName);
+        Set<String> excluded = excludedReasonsFor(reviewer);
+
+        return cases.peekQueue(queueName, excluded, Limit.of(Math.max(1, Math.min(limit, 50)))).stream()
+                .map(this::summarise)
+                .toList();
+    }
+
+    /**
+     * Claims the next case in a queue.
+     *
+     * @return empty when the queue holds nothing this reviewer may take
+     * @throws NexoraException {@code FORBIDDEN} when the reviewer's role is below the queue's minimum,
+     *         {@code REVIEW_RATE_EXCEEDED} when they have reviewed too much in the last hour
+     */
+    @Transactional
+    public Optional<ClaimedCase> claimNext(NexoraPrincipal reviewer, String queueName) {
+        requireQueueAccess(reviewer, queueName);
+
+        Instant now = clock.instant();
+        long recentDecisions = decisions.countByReviewerSince(
+                reviewer.userId(), now.minus(RATE_WINDOW));
+        int ceiling = ceilingFor(queueName);
+        if (recentDecisions >= ceiling) {
+            log.info("Reviewer {} has made {} decision(s) in the last hour against a ceiling of {} for {}",
+                    reviewer.userId(), recentDecisions, ceiling, queueName);
+            throw new NexoraException(ErrorCode.REVIEW_RATE_EXCEEDED,
+                    "You've reviewed a lot in the last hour. Take a break — the queue will still be here.");
+        }
+
+        Set<String> excluded = excludedReasonsFor(reviewer);
+        List<CaseEntity> claimed = cases.claimNext(queueName, excluded, Limit.of(1));
+        if (claimed.isEmpty()) {
+            return Optional.empty();
+        }
+
+        CaseEntity moderationCase = claimed.get(0);
+        UUID lockToken = moderationCase.claim(reviewer.userId(), now);
+        cases.save(moderationCase);
+
+        log.info("Case {} claimed by {} from {} (sev={}, score={}, reporters={})",
+                moderationCase.getId(), reviewer.userId(), queueName,
+                moderationCase.getSeverity(), moderationCase.getPriorityScore(),
+                moderationCase.getDistinctReporters());
+
+        return Optional.of(new ClaimedCase(
+                detail(moderationCase, reviewer),
+                lockToken,
+                moderationCase.getLockExpiresAt()));
+    }
+
+    /** Re-reads a case the reviewer already holds, refreshing nothing. */
+    @Transactional(readOnly = true)
+    public CaseDetail read(NexoraPrincipal reviewer, UUID caseId) {
+        CaseEntity moderationCase = cases.findById(caseId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
+        requireQueueAccess(reviewer, moderationCase.getQueueName());
+
+        // A reviewer who has opted out of this category must not reach it by id either. The queue predicate
+        // is not the only way in, and an opt-out that only applied to the queue would be defeated by a link.
+        if (excludedReasonsFor(reviewer).contains(moderationCase.getReason().name())) {
+            throw NexoraException.notFound(ErrorCode.CASE_NOT_FOUND);
+        }
+
+        return detail(moderationCase, reviewer);
+    }
+
+    /**
+     * Releases a claim, returning the case to its queue.
+     *
+     * <p>Requires the reviewer to be the assignee but <b>not</b> the lock token. Releasing is the safe
+     * direction: the worst outcome of an unnecessary release is that somebody else picks the case up, whereas
+     * requiring a token would mean a reviewer with a stale page could not put a case back and it would sit
+     * locked until the reaper ran.
+     */
+    @Transactional
+    public void release(NexoraPrincipal reviewer, UUID caseId) {
+        CaseEntity moderationCase = requireAssigned(reviewer, caseId);
+        moderationCase.release();
+        cases.save(moderationCase);
+        log.info("Case {} released by {}", caseId, reviewer.userId());
+    }
+
+    /**
+     * Escalates a case to a more senior queue.
+     *
+     * <p>Returns it to the queue rather than keeping it assigned. The point of escalating is to get different
+     * eyes on it, and leaving it claimed by the person who escalated would mean it never reaches them.
+     */
+    @Transactional
+    public void escalate(NexoraPrincipal reviewer, UUID caseId, String note) {
+        CaseEntity moderationCase = requireAssigned(reviewer, caseId);
+
+        String target = switch (moderationCase.getQueueName()) {
+            case "SEV_LOW", "SEV_STANDARD", "COMMUNITY_ESCALATION", "LOW_CREDIBILITY" -> "SEV_HIGH";
+            case "SEV_HIGH", "ACCOUNT_SECURITY" -> "SEV_CRITICAL";
+            // Already at the top, or in a specialist queue with nowhere above it. Kept in place rather than
+            // moved somewhere arbitrary: escalating a legal order into the critical queue would put it in
+            // front of people without the permission to action it.
+            default -> moderationCase.getQueueName();
+        };
+        String minimumRole = "SEV_CRITICAL".equals(target) ? "SENIOR_MODERATOR" : "MODERATOR";
+
+        moderationCase.escalate(target, minimumRole);
+        cases.save(moderationCase);
+
+        log.info("Case {} escalated by {} to {} ({})", caseId, reviewer.userId(), target,
+                note == null ? "no note" : "with note");
+    }
+
+    /** Cases this reviewer currently holds. */
+    @Transactional(readOnly = true)
+    public List<CaseSummary> claimedBy(NexoraPrincipal reviewer) {
+        return cases.findClaimedBy(reviewer.userId()).stream().map(this::summarise).toList();
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    /**
+     * Verifies the case is assigned to this reviewer.
+     *
+     * <p>{@code CASE_NOT_ASSIGNED} rather than {@code 404}: unlike content, the existence of a case is not
+     * private from a moderator who can already read the queue it is in, and telling them "this is not yours"
+     * is more useful than pretending it does not exist.
+     */
+    private CaseEntity requireAssigned(NexoraPrincipal reviewer, UUID caseId) {
+        CaseEntity moderationCase = cases.findById(caseId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
+        if (!reviewer.userId().equals(moderationCase.getAssigneeId())) {
+            throw NexoraException.forbidden(ErrorCode.CASE_NOT_ASSIGNED);
+        }
+        return moderationCase;
+    }
+
+    /**
+     * Refuses a queue the reviewer's role is below.
+     *
+     * <p>Checked against the reviewer's actual roles rather than a rank comparison. Rank is deliberately not a
+     * permission-inheritance mechanism in this codebase ({@code Role.rank}'s comment says why), and a queue
+     * whose minimum is {@code SENIOR_MODERATOR} must not admit an {@code ADMIN} who holds no enforcement
+     * permission at all.
+     */
+    private void requireQueueAccess(NexoraPrincipal reviewer, String queueName) {
+        Set<Role> allowed = allowedRolesFor(queueName);
+        boolean permitted = reviewer.roles().stream().anyMatch(allowed::contains);
+        if (!permitted) {
+            log.info("Reviewer {} with roles {} refused access to queue {}",
+                    reviewer.userId(), reviewer.roles(), queueName);
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+    }
+
+    /** Mirrors {@code moderation_queue.allowed_roles} from the seed. */
+    private static Set<Role> allowedRolesFor(String queueName) {
+        return switch (queueName) {
+            case "SEV_CRITICAL", "MINOR_SAFETY", "IP_LEGAL", "QUALITY_SAMPLE" ->
+                    Set.of(Role.SENIOR_MODERATOR, Role.TRUST_SAFETY_ADMIN);
+            case "LEGAL_ORDERS" -> Set.of(Role.TRUST_SAFETY_ADMIN);
+            default -> Set.of(Role.MODERATOR, Role.SENIOR_MODERATOR, Role.TRUST_SAFETY_ADMIN);
+        };
+    }
+
+    /**
+     * Reasons this reviewer has opted out of.
+     *
+     * <p>Always returns at least one element, because an empty {@code NOT IN ()} is a syntax error in SQL and
+     * produces a failing query rather than an unfiltered one. The sentinel is a value no reason can equal.
+     */
+    private Set<String> excludedReasonsFor(NexoraPrincipal reviewer) {
+        Set<String> opted = optOuts.activeCategoriesFor(reviewer.userId(), clock.instant());
+        if (opted.isEmpty()) {
+            return Set.of("__NONE__");
+        }
+        Set<String> withSentinel = new java.util.HashSet<>(opted);
+        withSentinel.add("__NONE__");
+        return withSentinel;
+    }
+
+    private CaseSummary summarise(CaseEntity moderationCase) {
+        Instant now = clock.instant();
+        return new CaseSummary(
+                moderationCase.getId(),
+                moderationCase.getReason().name(),
+                moderationCase.getSeverity(),
+                moderationCase.getQueueName(),
+                moderationCase.getPriorityScore(),
+                moderationCase.getEscalation() == CaseEntity.Escalation.IMMEDIATE,
+                moderationCase.getStatus().name(),
+                moderationCase.getTargetType(),
+                moderationCase.getTargetId(),
+                moderationCase.getDistinctReporters(),
+                moderationCase.getSlaDeadline(),
+                moderationCase.isOverdue(now),
+                moderationCase.getCreatedAt());
+    }
+
+    /**
+     * The full case, with the context a reviewer needs to decide.
+     *
+     * <p>Includes the subject's strike history and prior case count, because a decision without history is a
+     * decision that treats a persistent bad actor identically to a first-time mistake. Does <b>not</b> include
+     * the reporters' identities: knowing who reported changes nothing about whether content breaks a rule, and
+     * it is the piece of information most dangerous to leak.
+     */
+    private CaseDetail detail(CaseEntity moderationCase, NexoraPrincipal reviewer) {
+        Instant now = clock.instant();
+
+        List<ReportEntity> caseReports = reports.findByCase(moderationCase.getId());
+        List<ReportedDetail> details = new ArrayList<>(caseReports.size());
+        for (ReportEntity report : caseReports) {
+            details.add(new ReportedDetail(
+                    report.getReason().name(),
+                    report.getDetail(),
+                    report.isWithdrawn(),
+                    report.getCreatedAt()));
+        }
+
+        UUID subjectId = moderationCase.getSubjectUserId();
+        SubjectContext subject = null;
+        if (subjectId != null) {
+            double activeWeight = strikes.findActiveFor(subjectId).stream()
+                    .mapToDouble(strike -> strike.effectiveWeightAt(now))
+                    .sum();
+            subject = new SubjectContext(
+                    subjectId,
+                    accounts.findById(subjectId).map(AccountDirectory.Account::handle).orElse(null),
+                    Math.round(activeWeight * 100.0) / 100.0,
+                    strikes.findVisibleHistoryFor(subjectId, Limit.of(10)).size(),
+                    cases.findBySubject(subjectId, Limit.of(25)).size(),
+                    (int) reports.countDistinctReportersAgainst(subjectId, now.minus(Duration.ofDays(90))));
+        }
+
+        return new CaseDetail(
+                summarise(moderationCase),
+                moderationCase.getPolicyVersion(),
+                moderationCase.getMinimumRole(),
+                details,
+                subject,
+                reviewer.userId().equals(moderationCase.getAssigneeId()),
+                decisions.findByCase(moderationCase.getId()).stream()
+                        .map(decision -> new PriorDecision(
+                                decision.getId(),
+                                decision.getAction().name(),
+                                decision.getPolicyRule(),
+                                decision.isReversed(),
+                                decision.getCreatedAt()))
+                        .toList());
+    }
+
+    // ------------------------------------------------------------------ types
+
+    public record QueueSummary(String queueName, long depth, long overdue, int hourlyCeiling) {
+    }
+
+    public record CaseSummary(
+            UUID caseId,
+            String reason,
+            int severity,
+            String queueName,
+            int priorityScore,
+            boolean escalated,
+            String status,
+            String targetType,
+            UUID targetId,
+            int distinctReporters,
+            Instant slaDeadline,
+            boolean overdue,
+            Instant createdAt
+    ) {
+    }
+
+    /**
+     * @param lockToken must be presented with a decision. A stale one is a {@code 409}, so a reviewer whose
+     *                  lock expired cannot decide from a page loaded twenty minutes ago
+     */
+    public record ClaimedCase(CaseDetail detail, UUID lockToken, Instant lockExpiresAt) {
+    }
+
+    public record CaseDetail(
+            CaseSummary summary,
+            Integer policyVersion,
+            String minimumRole,
+            List<ReportedDetail> reports,
+            SubjectContext subject,
+            boolean assignedToYou,
+            List<PriorDecision> priorDecisions
+    ) {
+    }
+
+    /** One report's contents. Deliberately carries no reporter id. */
+    public record ReportedDetail(String reason, String detail, boolean withdrawn, Instant createdAt) {
+        /** Never prints the detail. */
+        @Override
+        public String toString() {
+            return "ReportedDetail[reason=%s, withdrawn=%s]".formatted(reason, withdrawn);
+        }
+    }
+
+    /**
+     * @param activeStrikeWeight the decayed total, so a year-old strike weighs less than last week's
+     * @param distinctRecentReporters how many different people have reported this account in 90 days. A
+     *                                pattern many people notice is different from one person's complaint
+     */
+    public record SubjectContext(
+            UUID userId,
+            String handle,
+            double activeStrikeWeight,
+            int visibleStrikes,
+            int priorCases,
+            int distinctRecentReporters
+    ) {
+    }
+
+    public record PriorDecision(UUID decisionId, String action, String policyRule,
+                                boolean reversed, Instant createdAt) {
+    }
+
+    /**
+     * The reviewer wellbeing opt-out lookup.
+     *
+     * <p>A port rather than a repository reference so {@link CaseService} does not need an entity for a table
+     * it only reads a set of strings from — and so the "always include a sentinel" rule that keeps
+     * {@code NOT IN} valid lives in one place.
+     */
+    public interface WellbeingOptOutRepositoryPort {
+
+        /** Categories this reviewer has opted out of, excluding expired opt-outs. */
+        Set<String> activeCategoriesFor(UUID reviewerId, Instant now);
+    }
+}

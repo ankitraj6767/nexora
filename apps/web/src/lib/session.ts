@@ -68,9 +68,43 @@ function baseCookie() {
  */
 const REFRESH_MAX_AGE_SECONDS = 60 * 60 * 24 * 25;
 
+/**
+ * The two values a session needs, both guaranteed present.
+ *
+ * Deliberately stricter than the generated `TokenResponse`, whose fields are all optional because
+ * springdoc cannot infer nullability from a Java record. Keeping this type strict is what forces a
+ * caller to prove it has a real token before a cookie is written, rather than discovering at runtime
+ * that it wrote the string "undefined". Use {@link toSessionTokens} to cross that boundary.
+ */
 export interface SessionTokens {
   accessToken: string;
   refreshToken: string;
+}
+
+/**
+ * Narrows an API token envelope to a usable session, or explains why it cannot.
+ *
+ * This is the one place the optional-to-required step happens, and it exists because the alternative
+ * — trusting the shape — has already failed once. `POST /auth/login` nests its tokens under `tokens`,
+ * a hand-written type said otherwise, and the resulting `undefined` was written into a cookie and
+ * reported as a successful sign-in.
+ *
+ * @returns the narrowed tokens, or `null` when either value is missing
+ */
+export function toSessionTokens(
+  envelope: { accessToken?: string; refreshToken?: string } | undefined,
+): SessionTokens | null {
+  const accessToken = envelope?.accessToken;
+  const refreshToken = envelope?.refreshToken;
+
+  if (typeof accessToken !== 'string' || accessToken === '') {
+    return null;
+  }
+  if (typeof refreshToken !== 'string' || refreshToken === '') {
+    return null;
+  }
+
+  return { accessToken, refreshToken };
 }
 
 /**

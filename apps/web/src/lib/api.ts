@@ -1,4 +1,11 @@
-import { getAccessToken, getRefreshToken, setSession, clearSession } from './session';
+import {
+  getAccessToken,
+  getRefreshToken,
+  setSession,
+  clearSession,
+  toSessionTokens,
+} from './session';
+import type { TokenResponse } from './types';
 
 /**
  * The only place this app talks to the Nexora API.
@@ -112,7 +119,13 @@ async function refreshSession(): Promise<boolean> {
         return false;
       }
 
-      const tokens = (await response.json()) as { accessToken: string; refreshToken: string };
+      // Narrowed rather than asserted. `POST /auth/refresh` returns the flat envelope, but that is a
+      // fact about the server, and asserting it with `as` is how the login response came to be typed
+      // wrongly in the first place.
+      const tokens = toSessionTokens((await response.json()) as TokenResponse);
+      if (!tokens) {
+        return false;
+      }
 
       // The rotation only counts if it was persisted. During a Server Component render Next.js
       // refuses cookie writes, and reporting success there would be a lie with teeth: the server

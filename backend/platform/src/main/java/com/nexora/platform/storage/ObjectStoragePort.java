@@ -77,6 +77,42 @@ public interface ObjectStoragePort {
 
     boolean exists(String bucket, String key);
 
+    /**
+     * Reads an object into memory. <b>Server-side pipeline only.</b>
+     *
+     * <p>This and {@link #putDerived} are the two methods that do move bytes, and their presence needs
+     * justifying against the class comment above. The rule that comment states is that <em>client</em> bytes
+     * never traverse an API pod — a user's 512 MiB upload must not occupy a request thread, and feed media
+     * must not be served from origin. Neither of those is what happens here:
+     *
+     * <ul>
+     *   <li>The caller is the media processing worker, not a request thread. A slow decode delays one
+     *       asset's {@code READY} transition; it does not consume the connection pool.</li>
+     *   <li>The size is already known and already bounded, because completion compared the object against a
+     *       pinned {@code Content-Length} before this can be reached. There is no path by which an
+     *       unbounded object arrives here.</li>
+     *   <li>Nothing on a read path calls either method. Viewers get presigned URLs.</li>
+     * </ul>
+     *
+     * <p>Implementations must refuse an object larger than {@code maxBytes} <em>without</em> buffering it, so
+     * that a mis-recorded size cannot become an out-of-memory error.
+     *
+     * @param maxBytes hard ceiling; exceeding it throws rather than truncating, because a truncated image is
+     *                 a corrupt image and would be indistinguishable from a genuinely broken upload
+     */
+    byte[] getBoundedForProcessing(String bucket, String key, long maxBytes);
+
+    /**
+     * Writes a derived rendition. <b>Server-side pipeline only.</b>
+     *
+     * <p>The bytes here were produced by our own encoder from an already-validated original, so their size
+     * and type are ours rather than a client's. See {@link #getBoundedForProcessing} for the full argument.
+     *
+     * <p>Deliberately not called {@code put}: a general-purpose name would invite a controller to use it,
+     * which is the failure mode the narrow port was built to prevent.
+     */
+    void putDerived(String bucket, String key, byte[] bytes, String contentType);
+
     /** Public CDN URL for an object. Only valid for objects whose content is genuinely public. */
     String publicUrl(String key);
 

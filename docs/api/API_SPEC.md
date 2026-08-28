@@ -134,9 +134,11 @@ here.
 >
 > **Section 2.0 below is generated from the source and is authoritative.** Build clients against it.
 > Where 2.0 and a later section disagree, 2.0 is right and the later section is a design note.
-> Sections covering modules that do not exist yet (`feed`, `messaging`, `notifications`, `search`,
-> `communities`, `stories`, `moderation`, `admin`) are pure target and are marked as such in
-> `docs/product/FEATURE_MATRIX.md`.
+> Sections covering modules that do not exist yet (`messaging`, `communities`, `stories`,
+> `moderation`, `admin`) are pure target and are marked as such in
+> `docs/product/FEATURE_MATRIX.md`. `feed`, `notifications`, `media` and `search` are built — their
+> real routes are in 2.0, and their design sections below may still describe query parameters and
+> response fields that are target rather than current.
 
 ### 2.0 Routes that exist today (generated)
 
@@ -149,107 +151,142 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 `@PermitAnonymous` with a written justification, which is reproduced in the startup log.
 
 <!-- BEGIN GENERATED ROUTES -->
+| Method | Path | Permission |
+| --- | --- | --- |
+| | **`auth`** | |
+| GET | `/api/v1/auth/handle-available` | _anonymous_ |
+| POST | `/api/v1/auth/login` | _anonymous_ |
+| POST | `/api/v1/auth/logout` | `auth:session:revoke:own` |
+| GET | `/api/v1/auth/mfa` | `users:account:read:own` |
+| POST | `/api/v1/auth/mfa` | _anonymous_ |
+| POST | `/api/v1/auth/mfa/recovery-codes` | `auth:mfa:recovery-codes:regenerate:own` |
+| DELETE | `/api/v1/auth/mfa/totp` | `auth:mfa:remove:own` |
+| POST | `/api/v1/auth/mfa/totp` | `auth:mfa:enroll:own` |
+| POST | `/api/v1/auth/mfa/totp/confirm` | `auth:mfa:enroll:own` |
+| POST | `/api/v1/auth/password/change` | `auth:password:change:own` |
+| POST | `/api/v1/auth/password/forgot` | _anonymous_ |
+| POST | `/api/v1/auth/password/reset` | _anonymous_ |
+| POST | `/api/v1/auth/refresh` | _anonymous_ |
+| POST | `/api/v1/auth/register` | _anonymous_ |
+| POST | `/api/v1/auth/resend-verification` | _anonymous_ |
+| GET | `/api/v1/auth/sessions` | `auth:session:list:own` |
+| POST | `/api/v1/auth/sessions/revoke-others` | `auth:session:revoke:own` |
+| DELETE | `/api/v1/auth/sessions/{sessionId}` | `auth:session:revoke:own` |
+| GET | `/api/v1/auth/signins` | `auth:session:list:own` |
+| POST | `/api/v1/auth/step-up` | `auth:stepup:perform` |
+| POST | `/api/v1/auth/verify-email` | _anonymous_ |
+| | **`comments`** | |
+| GET | `/api/v1/comments/controls` | `comments:controls:write:own` |
+| PATCH | `/api/v1/comments/controls` | `comments:controls:write:own` |
+| DELETE | `/api/v1/comments/{commentId}` | `comments:comment:delete:own` |
+| POST | `/api/v1/comments/{commentId}/approve` | `comments:approval:manage:own` |
+| POST | `/api/v1/comments/{commentId}/hide` | `comments:comment:hide:on-own-content` |
+| GET | `/api/v1/posts/{postId}/comments` | _anonymous_ |
+| POST | `/api/v1/posts/{postId}/comments` | `comments:comment:create` |
+| GET | `/api/v1/posts/{postId}/comments/held` | `comments:approval:manage:own` |
+| | **`feed`** | |
+| GET | `/api/v1/feed` | `feed:read:own` |
+| GET | `/api/v1/feed/following` | `feed:read:own` |
+| GET | `/api/v1/feed/friends` | `feed:read:own` |
+| POST | `/api/v1/feed/signals/{signal}` | `feed:signal:write:own` |
+| | **`media`** | |
+| PUT | `/api/v1/media/local-upload` | `media:upload:ticket:create` |
+| POST | `/api/v1/media/tickets` | `media:upload:ticket:create` |
+| DELETE | `/api/v1/media/{assetId}` | `media:asset:delete:own` |
+| GET | `/api/v1/media/{assetId}` | `media:asset:read` |
+| PATCH | `/api/v1/media/{assetId}/alt-text` | `media:alt-text:write:own` |
+| POST | `/api/v1/media/{assetId}/complete` | `media:upload:ticket:create` |
+| | **`moderation`** | |
+| GET | `/api/v1/account-status` | `users:account:read:own` |
+| GET | `/api/v1/appeals` | `appeals:appeal:read:own` |
+| POST | `/api/v1/appeals` | `appeals:appeal:create:own` |
+| GET | `/api/v1/moderation/appeals` | `appeals:appeal:read:any` |
+| POST | `/api/v1/moderation/appeals/{appealId}/assign` | `appeals:appeal:assign` |
+| POST | `/api/v1/moderation/appeals/{appealId}/decision` | `appeals:appeal:decide` |
+| GET | `/api/v1/moderation/cases/mine` | `moderation:case:read` |
+| GET | `/api/v1/moderation/cases/{caseId}` | `moderation:case:read` |
+| POST | `/api/v1/moderation/cases/{caseId}/decision` | `moderation:decision:create` |
+| POST | `/api/v1/moderation/cases/{caseId}/escalate` | `moderation:case:escalate` |
+| POST | `/api/v1/moderation/cases/{caseId}/release` | `moderation:case:release` |
+| GET | `/api/v1/moderation/decisions/awaiting-confirmation` | `moderation:case:read` |
+| POST | `/api/v1/moderation/decisions/{decisionId}/confirm` | `moderation:decision:create:severe` |
+| GET | `/api/v1/moderation/queues` | `moderation:queue:read` |
+| GET | `/api/v1/moderation/queues/{queueName}/cases` | `moderation:queue:read` |
+| POST | `/api/v1/moderation/queues/{queueName}/claim` | `moderation:case:assign:self` |
+| GET | `/api/v1/reports` | `reports:report:read:own` |
+| POST | `/api/v1/reports` | `reports:report:create` |
+| GET | `/api/v1/reports/reasons` | _anonymous_ |
+| DELETE | `/api/v1/reports/{reportId}` | `reports:report:withdraw:own` |
+| | **`notifications`** | |
+| GET | `/api/v1/notifications` | `notifications:read:own` |
+| GET | `/api/v1/notifications/groups/{groupId}` | `notifications:read:own` |
+| POST | `/api/v1/notifications/read-all` | `notifications:write:own` |
+| GET | `/api/v1/notifications/unread-count` | `notifications:read:own` |
+| POST | `/api/v1/notifications/{notificationId}/read` | `notifications:write:own` |
+| | **`platform`** | |
+| GET | `/api/v1/meta/config` | _anonymous_ |
+| GET | `/api/v1/meta/minimum-versions` | _anonymous_ |
+| GET | `/api/v1/meta/reaction-types` | _anonymous_ |
+| GET | `/api/v1/meta/status` | _anonymous_ |
+| | **`posts`** | |
+| POST | `/api/v1/posts` | `posts:post:create` |
+| GET | `/api/v1/posts/by/{authorId}` | _anonymous_ |
+| GET | `/api/v1/posts/mine` | `posts:post:read` |
+| GET | `/api/v1/posts/public` | _anonymous_ |
+| DELETE | `/api/v1/posts/{postId}` | `posts:post:delete:own` |
+| GET | `/api/v1/posts/{postId}` | _anonymous_ |
+| PATCH | `/api/v1/posts/{postId}` | `posts:post:update:own` |
+| PATCH | `/api/v1/posts/{postId}/audience` | `posts:post:audience:write:own` |
+| | **`privacy`** | |
+| GET | `/api/v1/privacy/settings` | `users:privacy:read:own` |
+| PATCH | `/api/v1/privacy/settings` | `users:privacy:write:own` |
+| | **`profiles`** | |
+| GET | `/api/v1/users/me` | `users:account:read:own` |
+| PATCH | `/api/v1/users/me/profile` | `users:profile:write:own` |
+| GET | `/api/v1/users/{handle}` | _anonymous_ |
+| | **`reactions`** | |
+| DELETE | `/api/v1/reactions/{targetType}/{targetId}` | `posts:reaction:write` |
+| GET | `/api/v1/reactions/{targetType}/{targetId}` | _anonymous_ |
+| PUT | `/api/v1/reactions/{targetType}/{targetId}` | `posts:reaction:write` |
+| GET | `/api/v1/reactions/{targetType}/{targetId}/actors` | `posts:post:read` |
+| | **`search`** | |
+| GET | `/api/v1/search` | _anonymous_ |
+| GET | `/api/v1/search/hashtags` | _anonymous_ |
+| GET | `/api/v1/search/posts` | _anonymous_ |
+| DELETE | `/api/v1/search/recent` | `users:search-history:clear:own` |
+| GET | `/api/v1/search/recent` | `users:search-history:read:own` |
+| GET | `/api/v1/search/trending` | _anonymous_ |
+| GET | `/api/v1/search/users` | _anonymous_ |
+| GET | `/api/v1/search/users/suggest` | _anonymous_ |
+| | **`socialgraph`** | |
+| GET | `/api/v1/graph/blocks` | `users:block:read:own` |
+| DELETE | `/api/v1/graph/blocks/{targetId}` | `users:block:write:own` |
+| POST | `/api/v1/graph/blocks/{targetId}` | `users:block:write:own` |
+| DELETE | `/api/v1/graph/close-friends/{targetId}` | `users:closefriends:write:own` |
+| POST | `/api/v1/graph/close-friends/{targetId}` | `users:closefriends:write:own` |
+| GET | `/api/v1/graph/counts/{targetId}` | `users:profile:read:public` |
+| GET | `/api/v1/graph/follow-requests` | `users:follow:write:own` |
+| GET | `/api/v1/graph/follow-requests/count` | `users:follow:write:own` |
+| DELETE | `/api/v1/graph/follow-requests/{followId}` | `users:follow:write:own` |
+| POST | `/api/v1/graph/follow-requests/{followId}/approve` | `users:follow:write:own` |
+| DELETE | `/api/v1/graph/follows/{targetId}` | `users:follow:write:own` |
+| POST | `/api/v1/graph/follows/{targetId}` | `users:follow:write:own` |
+| GET | `/api/v1/graph/friend-requests/incoming` | `users:friend:request:write:own` |
+| GET | `/api/v1/graph/friend-requests/incoming/count` | `users:friend:request:write:own` |
+| GET | `/api/v1/graph/friend-requests/outgoing` | `users:friend:request:write:own` |
+| DELETE | `/api/v1/graph/friend-requests/{requestId}` | `users:friend:request:write:own` |
+| POST | `/api/v1/graph/friend-requests/{requestId}/accept` | `users:friend:request:write:own` |
+| POST | `/api/v1/graph/friend-requests/{requestId}/decline` | `users:friend:request:write:own` |
+| POST | `/api/v1/graph/friend-requests/{targetId}` | `users:friend:request:write:own` |
+| DELETE | `/api/v1/graph/friends/{targetId}` | `users:friend:request:write:own` |
+| GET | `/api/v1/graph/friends/{targetId}` | `users:friendlist:read` |
+| DELETE | `/api/v1/graph/mutes/{targetId}` | `users:mute:write:own` |
+| POST | `/api/v1/graph/mutes/{targetId}` | `users:mute:write:own` |
+| GET | `/api/v1/graph/relationship/{targetId}` | `users:profile:read:public` |
+| DELETE | `/api/v1/graph/restrictions/{targetId}` | `users:restrict:write:own` |
+| POST | `/api/v1/graph/restrictions/{targetId}` | `users:restrict:write:own` |
 
-| Method | Path                                                | Permission                               |
-| ------ | --------------------------------------------------- | ---------------------------------------- |
-|        | **`auth`**                                          |                                          |
-| GET    | `/api/v1/auth/handle-available`                     | _anonymous_                              |
-| POST   | `/api/v1/auth/login`                                | _anonymous_                              |
-| POST   | `/api/v1/auth/logout`                               | `auth:session:revoke:own`                |
-| GET    | `/api/v1/auth/mfa`                                  | `users:account:read:own`                 |
-| POST   | `/api/v1/auth/mfa`                                  | _anonymous_                              |
-| POST   | `/api/v1/auth/mfa/recovery-codes`                   | `auth:mfa:recovery-codes:regenerate:own` |
-| DELETE | `/api/v1/auth/mfa/totp`                             | `auth:mfa:remove:own`                    |
-| POST   | `/api/v1/auth/mfa/totp`                             | `auth:mfa:enroll:own`                    |
-| POST   | `/api/v1/auth/mfa/totp/confirm`                     | `auth:mfa:enroll:own`                    |
-| POST   | `/api/v1/auth/password/change`                      | `auth:password:change:own`               |
-| POST   | `/api/v1/auth/password/forgot`                      | _anonymous_                              |
-| POST   | `/api/v1/auth/password/reset`                       | _anonymous_                              |
-| POST   | `/api/v1/auth/refresh`                              | _anonymous_                              |
-| POST   | `/api/v1/auth/register`                             | _anonymous_                              |
-| POST   | `/api/v1/auth/resend-verification`                  | _anonymous_                              |
-| GET    | `/api/v1/auth/sessions`                             | `auth:session:list:own`                  |
-| POST   | `/api/v1/auth/sessions/revoke-others`               | `auth:session:revoke:own`                |
-| DELETE | `/api/v1/auth/sessions/{sessionId}`                 | `auth:session:revoke:own`                |
-| GET    | `/api/v1/auth/signins`                              | `auth:session:list:own`                  |
-| POST   | `/api/v1/auth/step-up`                              | `auth:stepup:perform`                    |
-| POST   | `/api/v1/auth/verify-email`                         | _anonymous_                              |
-|        | **`comments`**                                      |                                          |
-| GET    | `/api/v1/comments/controls`                         | `comments:controls:write:own`            |
-| PATCH  | `/api/v1/comments/controls`                         | `comments:controls:write:own`            |
-| DELETE | `/api/v1/comments/{commentId}`                      | `comments:comment:delete:own`            |
-| POST   | `/api/v1/comments/{commentId}/approve`              | `comments:approval:manage:own`           |
-| POST   | `/api/v1/comments/{commentId}/hide`                 | `comments:comment:hide:on-own-content`   |
-| GET    | `/api/v1/posts/{postId}/comments`                   | _anonymous_                              |
-| POST   | `/api/v1/posts/{postId}/comments`                   | `comments:comment:create`                |
-| GET    | `/api/v1/posts/{postId}/comments/held`              | `comments:approval:manage:own`           |
-|        | **`feed`**                                          |                                          |
-| GET    | `/api/v1/feed`                                      | `feed:read:own`                          |
-| GET    | `/api/v1/feed/following`                            | `feed:read:own`                          |
-| GET    | `/api/v1/feed/friends`                              | `feed:read:own`                          |
-| POST   | `/api/v1/feed/signals/{signal}`                     | `feed:signal:write:own`                  |
-|        | **`notifications`**                                 |                                          |
-| GET    | `/api/v1/notifications`                             | `notifications:read:own`                 |
-| GET    | `/api/v1/notifications/groups/{groupId}`            | `notifications:read:own`                 |
-| POST   | `/api/v1/notifications/read-all`                    | `notifications:write:own`                |
-| GET    | `/api/v1/notifications/unread-count`                | `notifications:read:own`                 |
-| POST   | `/api/v1/notifications/{notificationId}/read`       | `notifications:write:own`                |
-|        | **`platform`**                                      |                                          |
-| GET    | `/api/v1/meta/config`                               | _anonymous_                              |
-| GET    | `/api/v1/meta/minimum-versions`                     | _anonymous_                              |
-| GET    | `/api/v1/meta/reaction-types`                       | _anonymous_                              |
-| GET    | `/api/v1/meta/status`                               | _anonymous_                              |
-|        | **`posts`**                                         |                                          |
-| POST   | `/api/v1/posts`                                     | `posts:post:create`                      |
-| GET    | `/api/v1/posts/by/{authorId}`                       | _anonymous_                              |
-| GET    | `/api/v1/posts/mine`                                | `posts:post:read`                        |
-| GET    | `/api/v1/posts/public`                              | _anonymous_                              |
-| DELETE | `/api/v1/posts/{postId}`                            | `posts:post:delete:own`                  |
-| GET    | `/api/v1/posts/{postId}`                            | _anonymous_                              |
-| PATCH  | `/api/v1/posts/{postId}`                            | `posts:post:update:own`                  |
-| PATCH  | `/api/v1/posts/{postId}/audience`                   | `posts:post:audience:write:own`          |
-|        | **`privacy`**                                       |                                          |
-| GET    | `/api/v1/privacy/settings`                          | `users:privacy:read:own`                 |
-| PATCH  | `/api/v1/privacy/settings`                          | `users:privacy:write:own`                |
-|        | **`profiles`**                                      |                                          |
-| GET    | `/api/v1/users/me`                                  | `users:account:read:own`                 |
-| PATCH  | `/api/v1/users/me/profile`                          | `users:profile:write:own`                |
-| GET    | `/api/v1/users/{handle}`                            | _anonymous_                              |
-|        | **`reactions`**                                     |                                          |
-| DELETE | `/api/v1/reactions/{targetType}/{targetId}`         | `posts:reaction:write`                   |
-| GET    | `/api/v1/reactions/{targetType}/{targetId}`         | _anonymous_                              |
-| PUT    | `/api/v1/reactions/{targetType}/{targetId}`         | `posts:reaction:write`                   |
-| GET    | `/api/v1/reactions/{targetType}/{targetId}/actors`  | `posts:post:read`                        |
-|        | **`socialgraph`**                                   |                                          |
-| GET    | `/api/v1/graph/blocks`                              | `users:block:read:own`                   |
-| DELETE | `/api/v1/graph/blocks/{targetId}`                   | `users:block:write:own`                  |
-| POST   | `/api/v1/graph/blocks/{targetId}`                   | `users:block:write:own`                  |
-| DELETE | `/api/v1/graph/close-friends/{targetId}`            | `users:closefriends:write:own`           |
-| POST   | `/api/v1/graph/close-friends/{targetId}`            | `users:closefriends:write:own`           |
-| GET    | `/api/v1/graph/counts/{targetId}`                   | `users:profile:read:public`              |
-| GET    | `/api/v1/graph/follow-requests`                     | `users:follow:write:own`                 |
-| GET    | `/api/v1/graph/follow-requests/count`               | `users:follow:write:own`                 |
-| DELETE | `/api/v1/graph/follow-requests/{followId}`          | `users:follow:write:own`                 |
-| POST   | `/api/v1/graph/follow-requests/{followId}/approve`  | `users:follow:write:own`                 |
-| DELETE | `/api/v1/graph/follows/{targetId}`                  | `users:follow:write:own`                 |
-| POST   | `/api/v1/graph/follows/{targetId}`                  | `users:follow:write:own`                 |
-| GET    | `/api/v1/graph/friend-requests/incoming`            | `users:friend:request:write:own`         |
-| GET    | `/api/v1/graph/friend-requests/incoming/count`      | `users:friend:request:write:own`         |
-| GET    | `/api/v1/graph/friend-requests/outgoing`            | `users:friend:request:write:own`         |
-| DELETE | `/api/v1/graph/friend-requests/{requestId}`         | `users:friend:request:write:own`         |
-| POST   | `/api/v1/graph/friend-requests/{requestId}/accept`  | `users:friend:request:write:own`         |
-| POST   | `/api/v1/graph/friend-requests/{requestId}/decline` | `users:friend:request:write:own`         |
-| POST   | `/api/v1/graph/friend-requests/{targetId}`          | `users:friend:request:write:own`         |
-| DELETE | `/api/v1/graph/friends/{targetId}`                  | `users:friend:request:write:own`         |
-| GET    | `/api/v1/graph/friends/{targetId}`                  | `users:friendlist:read`                  |
-| DELETE | `/api/v1/graph/mutes/{targetId}`                    | `users:mute:write:own`                   |
-| POST   | `/api/v1/graph/mutes/{targetId}`                    | `users:mute:write:own`                   |
-| GET    | `/api/v1/graph/relationship/{targetId}`             | `users:profile:read:public`              |
-| DELETE | `/api/v1/graph/restrictions/{targetId}`             | `users:restrict:write:own`               |
-| POST   | `/api/v1/graph/restrictions/{targetId}`             | `users:restrict:write:own`               |
-
-**85 routes.** Regenerate with `scripts/list-routes.sh`.
-
+**119 routes.** Regenerate with `scripts/list-routes.sh`.
 <!-- END GENERATED ROUTES -->
 
 ### 2.1 `/api/v1/auth`

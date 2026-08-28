@@ -1,0 +1,71 @@
+package com.nexora.moderation.infrastructure;
+
+import com.nexora.moderation.domain.DecisionEntity;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+@Repository
+public interface DecisionRepository extends JpaRepository<DecisionEntity, UUID> {
+
+    @Query("SELECT d FROM DecisionEntity d WHERE d.caseId = :caseId ORDER BY d.createdAt DESC")
+    List<DecisionEntity> findByCase(@Param("caseId") UUID caseId);
+
+    /**
+     * The decisions a user may appeal.
+     *
+     * <p>Newest first, and never a reversed one. A reversed decision has nothing left to appeal — it has
+     * already been undone — so offering one would produce an appeal whose only possible outcome is
+     * {@code INVALID}, which wastes the appellant's hope and a reviewer's time.
+     */
+    @Query("""
+            SELECT d FROM DecisionEntity d
+            WHERE d.subjectUserId = :userId AND d.reversedAt IS NULL
+            ORDER BY d.createdAt DESC
+            """)
+    List<DecisionEntity> findAppealableFor(@Param("userId") UUID userId, Limit limit);
+
+    /**
+     * How many decisions a reviewer has made in a window.
+     *
+     * <p>Feeds the review-rate ceiling. The ceiling exists for the reviewer rather than for us: sustained
+     * high-volume moderation of graphic content is harmful, and a queue that will always give somebody another
+     * case will let them keep going.
+     */
+    @Query("""
+            SELECT COUNT(d) FROM DecisionEntity d
+            WHERE d.decidedBy = :reviewerId AND d.createdAt >= :since
+            """)
+    long countByReviewerSince(@Param("reviewerId") UUID reviewerId, @Param("since") Instant since);
+
+    /**
+     * Severe decisions still awaiting a second approver.
+     *
+     * <p>Surfaced rather than only logged, because "a permanent ban has been in force for six hours and nobody
+     * has confirmed it" is invisible from the outside: the ban works, the person is gone, and the control that
+     * was supposed to catch a mistake never ran.
+     */
+    @Query("""
+            SELECT d FROM DecisionEntity d
+            WHERE d.confirmedAt IS NULL
+              AND d.action IN ('PERMANENT_BAN', 'LAW_ENFORCEMENT_REFERRAL')
+              AND d.reversedAt IS NULL
+            ORDER BY d.createdAt
+            """)
+    List<DecisionEntity> findAwaitingConfirmation(Limit limit);
+
+    @Query("""
+            SELECT COUNT(d) FROM DecisionEntity d
+            WHERE d.reversedAt IS NOT NULL AND d.createdAt >= :since
+            """)
+    long countReversedSince(@Param("since") Instant since);
+
+    @Query("SELECT COUNT(d) FROM DecisionEntity d WHERE d.createdAt >= :since")
+    long countSince(@Param("since") Instant since);
+}

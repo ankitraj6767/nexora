@@ -40,10 +40,23 @@
         <bouncycastle.version>1.79</bouncycastle.version>
         <testcontainers.version>1.20.4</testcontainers.version>
         <jackson.version>2.18.2</jackson.version>
+        <!--
+          AWS SDK v2, used for exactly one thing: presigning S3 requests. Pinned rather than
+          ranged because a transitive bump in a signing library changes generated signatures,
+          and "uploads started failing yesterday" is not a debugging session anybody wants.
+        -->
+        <awssdk.version>2.29.45</awssdk.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>${awssdk.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>com.tngtech.archunit</groupId>
                 <artifactId>archunit-junit5</artifactId>

@@ -5,7 +5,7 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-08-27 · Current phase: **1 — Engineering foundation**
+Last updated: 2026-08-28 · Current phase: **2 — Core social MVP**
 
 ---
 
@@ -49,10 +49,30 @@ been **executed and observed to work**, because those are different claims.
   types through the outbox: follow, friend request, friend accepted, reaction, comment, reply and mention;
   plus reaction grouping collapsing many actors onto one row, the per-pair anti-harassment budget dropping
   past the cap, and one user being unable to read or mark another's notifications.
-- `scripts/verify-all.sh` runs all nine suites: **507 assertions, 0 failures**, and is re-runnable.
+- `scripts/smoke-media.sh` passes 69 assertions covering the whole media pipeline against real MinIO: the
+  ticket, the **pin** (the same signed URL is refused for a shorter body and for a different content type,
+  which is the security property `adr/0004` rests on and is invisible to any test that only sends correct
+  bytes), completion comparing storage against what was authorised, the worker reaching `READY`, a signed
+  rendition URL actually serving JPEG bytes, metadata stripped by re-encoding (proved with a `tEXt` chunk
+  that must be absent afterwards), gallery order surviving a round trip, and a stale asset id being dropped
+  rather than failing the post.
+- `scripts/smoke-search.sh` passes 73 assertions covering people, post and hashtag search: that the index
+  is a candidate set and the gate does the work (the **same** index row is invisible to a stranger and
+  visible to a friend), that `PROFILE_SEARCHABILITY` takes effect with **no re-index**, that a block removes
+  both directions, that a `PRIVATE` post is never indexed, that the query log cannot hold query text, and
+  that the reconciliation loop indexes a new account with no event to hang off.
+- `scripts/smoke-moderation.sh` passes 101 assertions covering the whole T&S path: intake refusing a report
+  on invisible content with the same 404 as a missing one, ten reports becoming one case, a withdrawal
+  leaving the case open, containment hiding content before review and carrying no strike, `SKIP_LOCKED`
+  giving two reviewers different cases, a vague policy rule refused, a stale lock token refused, a
+  `MODERATOR` unable to ban, a removal actually 404ing the post through the ordinary read path, the audit
+  row written without the private rationale in it, and an appeal the original decider cannot decide —
+  overturned by somebody else, expunging the strike and restoring the content.
+- `scripts/verify-all.sh` runs all twelve suites: **750 assertions, 0 failures**, and is re-runnable.
 
-**Not started at all:** shared TypeScript packages, web app, admin app, Flutter app, Terraform,
-Kubernetes manifests, CI workflows, the JUnit suite, and seed data.
+**Not started at all:** admin app, Flutter app, Terraform, Kubernetes manifests, the JUnit suite, and seed
+data. `apps/web` exists and covers auth, feed and notifications; `packages/design-tokens` and
+`packages/contracts` exist. `packages/validation`, `shared-types` and `analytics-events` do not.
 
 ## Found during implementation
 
@@ -148,14 +168,76 @@ these is a correctness or honesty problem, not a nice-to-have.
       Added one and formatted the repository. Re-verified afterwards: types clean, 38/38 browser tests
       passing, and the API still boots on the reformatted `application.yml` — 85 endpoints declared,
       19 anonymous, zero binding failures.
-- [ ] **`packages/contracts` does not exist, and the login defect above is what that costs.**
-      `apps/web/src/lib/types.ts` is a hand transcription of the Java records, and it had already drifted
-      from `AuthResponses.LoginResponse` in a way that type-checked cleanly and broke sign-in completely.
-      Types generated from the server's OpenAPI document would have made it a compile error. Until then
-      `setSession` throws rather than writing an absent token, which converts that class of drift from a
-      silent failure into a loud one — a guard, not a fix.
+- [x] **`packages/contracts` now generates the API types from the API.** `apps/web` was hand-writing
+      its view of the server, and one of those hand-written types was wrong in a way nothing could
+      detect. The package fetches springdoc's document (70 paths, 60 schemas), commits it so generation
+      is reproducible offline, and emits types with `openapi-typescript`. `apps/web` consumes the
+      generated `TokenResponse`, `LoginResponse` and `ProfileView`; the invented `MeResponse` is gone —
+      `GET /users/me` returns `ProfileView`, and the old type had fabricated `email`, `emailVerified`,
+      `roles` and `createdAt`.
+
+      Two properties make this a fix rather than a tidy-up. Generated fields are all optional, because
+      springdoc cannot infer non-nullability from a Java record, so `accessToken` is `string | undefined`
+      and code must *prove* it has a token — `lib/session.ts#toSessionTokens` is the single place that
+      narrowing happens. And `packages/contracts/src/assertions.ts` holds `@ts-expect-error` regression
+      tests, so `LoginResponse['accessToken']` failing to compile is now an asserted property: if anyone
+      reintroduces the flat shape, the build breaks. `pnpm --filter @nexora/contracts check` re-fetches
+      the document in CI and fails if the committed copy has drifted, because a stale contract is as
+      dangerous as a hand-written one.
+
+- [x] **Deny-by-default was asserted in one place and contradicted in another.**
+      `EndpointAuthorizationCoverage` exempted framework-owned handlers by declaring package, so the app
+      started cleanly with springdoc registered and logged a clean bill of health.
+      `AuthorizationInterceptor` had no such exemption and denied every handler without a declaration —
+      so the OpenAPI document returned `403`, while a comment in that same method claimed springdoc was
+      already handled there. It is not: springdoc's document endpoint is an ordinary `@RestController`
+      and arrives as a `HandlerMethod`. Both halves now consult one definition,
+      `FrameworkOwnedHandlers`, so they cannot disagree again. Coverage after the change is unchanged at
+      85 endpoints declared / 19 anonymous, so no product endpoint was caught by the exemption.
+- [x] **The visibility evaluator's safety-label stage was inert.** The stage existed, was correctly
+      ordered last, and took a label parameter that nothing ever supplied — so a `CONTENT_REMOVAL`
+      decision wrote its label, reported success, and left the post readable. Fixed by wiring
+      `ContentSafety` through `PostVisibility` (which every read, reaction and comment path already goes
+      through) and through the two batch paths that bypass it, `PostService.project` and
+      `SearchService.gatePosts`.
+
+      Found because `scripts/smoke-moderation.sh` asserts the post `404`s **through the ordinary read
+      path**, not that a `moderation_safety_label` row exists. A row assertion would have passed: the row
+      was right, the ordering was right, and the content was still visible. This is the clearest example
+      so far of why the suites assert observable behaviour rather than state.
+- [x] **A content removal declared a strike and issued none.** `Action.defaultStrikeWeight` returns 1 for
+      `CONTENT_REMOVAL`; `EnforcementService.apply` gated strike issuance on `isAccountAction()`, which a
+      content action is not. The ladder said a removal costs a strike and the enforcement silently
+      disagreed, so a repeat offender accumulated nothing for the next reviewer to see. Now gated on the
+      delta alone — the delta is where the policy lives, and reading it in two places is how they diverged.
+- [x] **A case's severity rose without its queue moving.** A post reported first as spam and then as
+      harassment correctly became severity 4 with a two-hour deadline, and stayed in `SEV_LOW` — a queue
+      worked oldest-first against a two-day SLA. The tightened deadline was guaranteed to breach and bought
+      nothing but a worse statistic. `CaseEntity.addReporter` now re-routes and releases any claim, because
+      a reviewer who took it as low-severity may not hold the permissions the new action needs.
+- [x] **Two `jsonb` columns mapped as `String` broke every insert on their tables.**
+      `moderation_decision.content_refs` and `moderation_appeal.evidence_refs` are `jsonb`; Hibernate sends
+      a `String` to one as `varchar` and PostgreSQL refuses. Since nothing populates either, both mappings
+      were removed with a comment saying what a future writer needs (`@JdbcTypeCode(SqlTypes.JSON)`). The
+      failure took the whole decision path down, which is a lot of blast radius for an unused column.
+- [x] **The same untyped-null cursor defect, twice more.** `(:before IS NULL OR x < :before)` sends an
+      untyped null that PostgreSQL refuses, so the endpoint 500s on the first page and works on every
+      subsequent one. `PostRepository` already carried a documented two-query split for exactly this, and
+      `ReportRepository` and `MediaAssetRepository` were both written with the combined form anyway. Both
+      now split, and both carry the note at the site rather than only in one file.
+- [x] **A Micrometer gauge that registered itself repeatedly and never updated.**
+      `registry.gauge(name, value)` holds a **weak** reference to the number it is given, so calling it once
+      per reconciliation traversal registered a new gauge each pass, every registration after the first was
+      ignored with a warning, and the reported value was whichever boxed `Long` survived collection. Fixed
+      with a held `AtomicLong` and a one-shot registration. The symptom — a gauge that works and then stops
+      moving — is the worst one a reconciliation counter can have.
 - [ ] **No dependency, SAST or container scanning.** Brief §37 and §53 require them. Nothing is
       configured, and CI has no step for it rather than a step that always passes.
+- [ ] **The audit hash chain has no verifier and no off-account archive.** Enforcement actions now write
+      `security_audit_event`, and a failed audit write rolls back the action it was recording — so the trail
+      cannot silently miss an enforcement. But nothing verifies the chain and it is not shipped off-account,
+      so the `BEFORE UPDATE OR DELETE` trigger remains the only real protection. Needs the daily verifier
+      and the hourly Object Lock shipper.
 - [ ] **No push notifications and no email fan-out.** `notifications_device_token` and
       `notifications_delivery` exist in the schema and are deliberately left **unwritten**: there is no
       provider, and filling a delivery table with rows describing sends that never happened would be worse
@@ -237,9 +319,12 @@ these is a correctness or honesty problem, not a nice-to-have.
       write-time refusal — that was tried and was a product bug, because the most-duplicated bodies on a
       social platform are innocent ones ("Happy birthday!"). The right consumer is the moderation queue,
       where a human sees a cluster of accounts rather than an innocent user seeing an error.
-- [ ] **Media on posts.** `posts_media`, `media_asset` and `media_variant` exist in the schema; the
-      `media` module does not. Post kinds are therefore limited to `TEXT` in practice — `IMAGE`,
-      `GALLERY`, `VIDEO` and `GIF` are valid in the schema and unreachable through the API.
+- [x] **Media on posts.** Built. Presigned PUT with a pinned length and content type, completion that
+      compares what storage holds against what was authorised, a worker that probes the header before
+      decoding, scans before decoding, and re-encodes every rendition from pixels — so EXIF, ICC and any
+      trailing archive do not survive. `IMAGE` and `GALLERY` post kinds are derived from what actually
+      attached. **`VIDEO` returns 501** and **WebP/HEIC/AVIF are refused at the ticket**, both because the
+      capability is genuinely absent rather than slow.
 - [ ] **Polls, reposts and quotes.** `posts_poll*` and the `original_post_id` self-reference exist;
       no endpoint creates them.
 - [ ] **Reaction counter reconciliation.** The sharded counters and the content row's own counter are both
@@ -264,9 +349,15 @@ these is a correctness or honesty problem, not a nice-to-have.
       the posts module does not exist. That denies rather than allows, so it is safe — but a custom
       audience currently reaches nobody, and the posts module must supply membership through the batch
       form when it lands.
-- [ ] **Safety labels and age gating.** `VisibilityEvaluator` reaches the label stage and does nothing,
-      because no labels exist in the system yet. The stage is present so the documented ordering stays
-      honest; the check itself arrives with the moderation module.
+- [x] **Safety labels and age gating.** Wired. The stage was inert for one revision — see "Found during
+      implementation" — and now runs for single-post reads through `PostVisibility` and for list surfaces
+      through the batch paths in `PostService.project` and `SearchService.gatePosts`. An author can still
+      read their own removed post, deliberately: you cannot appeal a decision about content you are no
+      longer permitted to see.
+- [ ] **Geo-blocking is declared and not enforced.** `moderation_safety_label.blocked_regions` exists,
+      `ContentSafety.Label.blockedRegions` is always empty, and the evaluator has no region input. A
+      `GEO_RESTRICTION` decision therefore applies a label that hides nothing. Needs the viewer's region
+      threaded into the evaluator, which is a signature change on the one class that must not be got wrong.
 - [ ] **Friend requests.** `socialgraph_friend_request` and `socialgraph_friendship` are in the schema and
       `FriendshipEntity` handles the canonical ordering, but there is no request/accept/decline flow — so
       the `FRIENDS` audience and every `FRIENDS`-level setting are currently unreachable in practice. This
@@ -358,12 +449,29 @@ these is a correctness or honesty problem, not a nice-to-have.
       by `scripts/smoke-privacy.sh`, including that unblocking does **not** restore the follow
 - [ ] Block fan-out across the remaining surfaces (posts, comments, messages, notifications, search) —
       blocked as those modules do not exist yet
-- [ ] Report intake (32 reasons), deterministic triage, queue routing with SLAs
-- [ ] Case claim via `FOR UPDATE SKIP LOCKED` (two reviewers can never hold one case)
-- [ ] Immediate escalation path for child safety and terrorism
-- [ ] Decision form requiring a policy rule citation
-- [ ] Enforcement ladder, strikes with computed decay, appeals with `NotOriginalDecider`
-- [ ] Account status surface (visible strikes, expiry, appeal state)
+- [x] Report intake (32 reasons), deterministic triage, queue routing with SLAs
+- [x] Case claim via `FOR UPDATE SKIP LOCKED` (two reviewers can never hold one case), with a lock
+      **token** that must be presented with the decision — a boolean flag would let a reviewer whose
+      twenty minutes lapsed overwrite a colleague's work from a stale page
+- [x] Immediate escalation path for child safety and terrorism. Triage is **skipped**, not clamped: a
+      heuristic that could lower a child-safety report's priority has no acceptable failure mode
+- [x] Containment before review for immediate-escalation categories, and a `NO_ACTION` decision **lifts**
+      it — otherwise a false report on a severity-5 category hides somebody's content permanently
+- [x] Decision form requiring a specific policy rule citation (a category is refused)
+- [x] Enforcement ladder, strikes with computed decay, appeals with `NotOriginalDecider` enforced in the
+      service twice and by a database `CHECK`
+- [x] Account status surface (visible strikes, expiry, appeal state), built from `moderation_enforcement`
+      and `moderation_strike` only — so the reviewer's private rationale has no path to it
+- [x] Reviewer wellbeing opt-outs honoured **in the claim predicate**, so an opted-out reviewer never
+      sees the case at all
+- [x] Enforcement actions audited in the same transaction, with a failed audit write rolling the action
+      back. **Chain verifier and off-account archive still missing** — see "Found during implementation"
+- [ ] Report intake for comments, messages and stories. `ReportableTargetResolver` resolves `POST` and
+      `PROFILE`; the other types return the same 404 as an unknown id rather than a receipt for a case
+      nobody will see. Each needs its owning module to exist first
+- [ ] Two-person approval enforced on a permanent ban at decision time. Today the ban applies and
+      `moderation_decision.confirmed_at` stays null until somebody confirms, which
+      `findAwaitingConfirmation` surfaces — the control is visible but not blocking
 - [ ] Data export (NDJSON + HTML index + manifest + README of omissions)
 - [ ] Account deletion 9-step saga, idempotent and resumable, with deletion-replay registration
 
@@ -406,7 +514,8 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [ ] Load-test stages S1 and S2, results committed
 - [ ] Google OAuth, Apple Sign In, passkeys
 - [ ] Communities with full moderation tooling
-- [ ] Search beyond people: posts, hashtags, communities, pages, events; autocomplete; trending
+- [x] Search: people, posts, hashtags, autocomplete, recent searches. Communities, pages and events wait
+      on those modules; trending waits on a worker that computes velocity rather than volume
 - [ ] Bookmarks, reposts, quotes, polls, link previews
 - [ ] Group conversations, typing, presence, read receipts, attachments
 - [ ] Invite flows (cold-start mitigation)

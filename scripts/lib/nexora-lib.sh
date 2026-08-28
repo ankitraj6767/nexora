@@ -121,3 +121,88 @@ nexora_redis_describe() {
     printf '%s (docker exec)' "$NEXORA_REDIS_CONTAINER"
   fi
 }
+
+# ---------------------------------------------------------------- mail
+
+# Reads one variable out of the newest `log` provider mail addressed to one recipient.
+#
+#   nexora_mail_variable <log-path> <recipient> <template> <variable>
+#
+# Why this is not a grep
+# ----------------------
+# Every suite used to do this:
+#
+#   grep -A12 "template : auth.email-verification" "$LOG" \
+#     | grep -oE 'code = [0-9]{6}' | tail -1
+#
+# which means "the last verification code anywhere in the log". That is correct only
+# while nothing else in the system sends a verification mail, and it fails in the
+# nastiest possible way when something does: the suite gets a real, well-formed,
+# six-digit code belonging to a different account, and the failure surfaces as
+# OTP_INVALID — which reads as a broken OTP implementation rather than as a broken
+# test harness. It cost exactly that misdiagnosis once already.
+#
+# It also degrades as the log grows: `-A12` assumes the variable stays within twelve
+# lines of the template line, which is a fact about log formatting rather than about
+# anything we mean.
+#
+# So this parses blocks and matches the recipient. A suite asks for *its own* code and
+# cannot be handed somebody else's, which makes concurrent suites and background mail
+# harmless instead of a source of intermittent failure.
+#
+# `grep -a` is used before the parse because a log that has accumulated any non-UTF-8
+# byte is treated as binary by grep, which then prints "Binary file matches" and
+# yields nothing at all.
+nexora_mail_variable() {
+  local log_path="$1" recipient="$2" template="$3" variable="$4"
+
+  [[ -r "$log_path" ]] || return 1
+
+  python3 - "$log_path" "$recipient" "$template" "$variable" <<'PY'
+import sys
+
+log_path, recipient, template, variable = sys.argv[1:5]
+
+# Blocks are delimited by the ---- MAIL (log provider) banner. The sender emits the
+# whole block in one logging call, so a block is never interleaved with other events
+# even under load — but it IS preceded by a timestamped log prefix, so the banner is
+# matched as a substring rather than anchored.
+BANNER = "MAIL (log provider)"
+
+best = None
+current = None
+
+with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+    for line in handle:
+        if BANNER in line:
+            current = {}
+            continue
+        if current is None:
+            continue
+        stripped = line.rstrip("\n")
+        if stripped.startswith("-----"):
+            # End of block. Keep it only if it is the one asked for; later blocks
+            # overwrite earlier ones, so `best` ends up as the newest match.
+            if (current.get("to") == recipient
+                    and current.get("template") == template
+                    and variable in current):
+                best = current
+            current = None
+            continue
+        if ":" in stripped and not stripped.startswith("  "):
+            key, _, value = stripped.partition(":")
+            current[key.strip()] = value.strip()
+        elif stripped.startswith("  ") and "=" in stripped:
+            key, _, value = stripped.strip().partition("=")
+            current[key.strip()] = value.strip()
+
+if best is None:
+    sys.exit(1)
+print(best[variable])
+PY
+}
+
+# The six-digit email verification code for one address. The common case.
+nexora_verification_code() {
+  nexora_mail_variable "$1" "$2" "auth.email-verification" "code"
+}

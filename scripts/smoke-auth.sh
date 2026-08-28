@@ -180,8 +180,9 @@ check "  limiter error code" RATE_LIMITED "$limit_code" "$(body)"
 echo
 echo "email verification"
 sleep 1
-CODE="$(grep -A12 "template : auth.email-verification" "$APP_LOG" 2>/dev/null \
-        | grep -oE 'code = [0-9]{6}' | tail -1 | grep -oE '[0-9]{6}')"
+# Address-scoped, so a mail sent to another account cannot be picked up here. See
+# nexora_mail_variable in scripts/lib/nexora-lib.sh for why a grep is not enough.
+CODE="$(nexora_verification_code "$APP_LOG" "$EMAIL")"
 if [[ -z "$CODE" ]]; then
   echo "  FAIL  could not find a verification code in $APP_LOG"
   fail=$((fail + 1))

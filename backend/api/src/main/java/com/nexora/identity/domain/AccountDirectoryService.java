@@ -195,6 +195,46 @@ public class AccountDirectoryService implements AccountDirectory {
         log.info("Account {} verified and activated", userId);
     }
 
+    /**
+     * The only writer of {@code identity_user.state} outside verification.
+     *
+     * <p>Note that a moderation suspension does <em>not</em> come through here today. {@code moderation}
+     * enforces a suspension with capability restrictions ({@code moderation_restriction}) rather than by moving
+     * the account state, and that is a deliberate choice on its side: a restriction has an expiry the database
+     * enforces, so a temporary suspension ends on its own rather than needing a job to notice. The consequence
+     * is that {@code SUSPENDED} is currently a state nothing sets. It is left legal in the state machine
+     * because the transition is correct if and when moderation wants it, not because something reaches it.
+     */
+    @Override
+    @Transactional
+    public void transitionState(UUID userId, NexoraPrincipal.AccountState newState, String reason,
+                                Instant now) {
+        UserEntity user = users.findById(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+
+        NexoraPrincipal.AccountState current = user.getState();
+        if (current == newState) {
+            // Idempotent. The caller asked for a state, not a delta.
+            return;
+        }
+        if (!current.canTransitionTo(newState)) {
+            // Refused here rather than in the calling module. See AccountDirectory#transitionState.
+            log.warn("Refused account state transition {} -> {} for {} ({})",
+                    current, newState, userId, reason);
+            throw new NexoraException(ErrorCode.CONFLICT,
+                    "That change isn't available for this account right now.");
+        }
+
+        user.changeState(newState, now);
+        users.save(user);
+
+        // The account's abilities just changed. Without this the old state stays authoritative for up to the
+        // principal cache TTL, which for a deactivation is 30 seconds of a deactivated account still posting.
+        principalLoader.invalidate(userId);
+
+        log.info("Account {} moved {} -> {} ({})", userId, current, newState, reason);
+    }
+
     // ------------------------------------------------------------------ lookup
 
     @Override
@@ -229,6 +269,23 @@ public class AccountDirectoryService implements AccountDirectory {
             return List.of();
         }
         return users.findAllByIdIn(userIds).stream()
+                .map(AccountDirectoryService::toAccount)
+                .toList();
+    }
+
+    /**
+     * A keyset page over every account, for background jobs.
+     *
+     * <p>Not exposed on any endpoint and not reachable from one: enumerating the user table is precisely the
+     * capability {@code THREAT_MODEL.md} T-15 exists to deny, so this is a port method used by in-process
+     * jobs only. It is on the directory rather than in each job so there is one place to look when asking
+     * "what can walk the account table".
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public List<Account> pageByIdAfter(UUID afterId, int limit) {
+        return users.pageByIdAfter(afterId, org.springframework.data.domain.Limit.of(Math.max(1, limit)))
+                .stream()
                 .map(AccountDirectoryService::toAccount)
                 .toList();
     }

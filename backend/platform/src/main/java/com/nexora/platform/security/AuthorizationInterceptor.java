@@ -35,7 +35,9 @@ import java.util.Optional;
  *   <li>{@link PermitAnonymous} — allow, and stop.</li>
  *   <li>Authentication — {@code 401} when anonymous.</li>
  *   <li>Account state — a banned or deleted account cannot act. A <em>suspended</em> account can still
- *       read and appeal, so state is checked per-capability rather than as a blanket block.</li>
+ *       read and appeal, so state is checked per-capability rather than as a blanket block, and
+ *       {@link PermitRestrictedState} keeps the few writes that exist <em>because</em> an account is
+ *       restricted reachable.</li>
  *   <li>Staff MFA — a staff role without a second factor in the session is refused.</li>
  *   <li>RBAC — {@link RequiresPermission}.</li>
  *   <li>Step-up recency, when declared.</li>
@@ -96,7 +98,7 @@ public class AuthorizationInterceptor implements HandlerInterceptor {
             throw new NexoraException(ErrorCode.UNAUTHENTICATED);
         }
 
-        checkAccountState(principal, request);
+        checkAccountState(principal, request, handlerMethod);
         checkStaffMfa(principal);
 
         if (requiresPermission != null) {
@@ -115,11 +117,14 @@ public class AuthorizationInterceptor implements HandlerInterceptor {
 
     // ------------------------------------------------------------------ individual checks
 
-    private void checkAccountState(NexoraPrincipal principal, HttpServletRequest request) {
+    private void checkAccountState(NexoraPrincipal principal, HttpServletRequest request,
+                                   HandlerMethod handlerMethod) {
         NexoraPrincipal.AccountState state = principal.accountState();
 
         if (!state.canAuthenticate()) {
             // Banned or deleted. The session should already have been revoked; this is the backstop.
+            // Deliberately not waivable by @PermitRestrictedState: there is no action a deleted account
+            // should be able to take.
             throw new NexoraException(ErrorCode.SESSION_REVOKED);
         }
 
@@ -127,6 +132,16 @@ public class AuthorizationInterceptor implements HandlerInterceptor {
         // (MODERATION_SYSTEM.md §7 rung 8). Only unsafe methods are refused.
         boolean isWrite = !isSafeMethod(request.getMethod());
         if (isWrite && !state.canWrite()) {
+            // Some writes exist *because* the account is restricted — cancelling a pending deletion, filing
+            // an appeal. Without the carve-out those routes exist, grant the permission, and refuse the only
+            // people who need them. See PermitRestrictedState.
+            PermitRestrictedState carveOut = findAnnotation(handlerMethod, PermitRestrictedState.class);
+            if (carveOut != null && Arrays.asList(carveOut.value()).contains(state)) {
+                // Recorded under its own outcome so the metric shows how often the carve-out is used. A
+                // carve-out that never fires is dead; one that fires constantly is a state model that is wrong.
+                record("accountState", "ALLOWED_RESTRICTED_STATE");
+                return;
+            }
             ErrorCode code = state == NexoraPrincipal.AccountState.SUSPENDED
                     ? ErrorCode.ACCOUNT_SUSPENDED
                     : ErrorCode.ACCOUNT_RESTRICTED;

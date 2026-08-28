@@ -1,0 +1,675 @@
+package com.nexora.search.domain;
+
+import com.nexora.identity.api.AccountDirectory;
+import com.nexora.platform.config.NexoraProperties;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.ratelimit.RateLimitPolicy;
+import com.nexora.platform.ratelimit.RateLimiter;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.privacy.api.PrivacyLevel;
+import com.nexora.privacy.api.PrivacySetting;
+import com.nexora.privacy.api.PrivacySettings;
+import com.nexora.privacy.domain.VisibilityEvaluator;
+import com.nexora.search.api.SearchResults;
+import com.nexora.search.infrastructure.QueryLogRepository;
+import com.nexora.search.infrastructure.RecentQueryRepository;
+import com.nexora.search.infrastructure.SearchDocumentRepository;
+import com.nexora.search.infrastructure.TrendingRepository;
+import com.nexora.socialgraph.api.Relationship;
+import com.nexora.socialgraph.api.SocialGraph;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Search.
+ *
+ * <h2>The index is a candidate generator, never an authorization decision</h2>
+ * This is the single most important property of this class, and the one that is easiest to lose. Every query
+ * runs in two stages: the index produces candidates cheaply, then the <b>same</b>
+ * {@link VisibilityEvaluator} that gates every other read runs over them. There is no fast path that trusts
+ * {@code search_document.audience}, because that column is a projection built from events and can be up to
+ * a drain interval behind — so a post whose audience was narrowed a second ago, or an account that was
+ * blocked a second ago, is still in the index with the old value.
+ *
+ * <p>If search ever decided visibility from its own columns it would become the one surface where a privacy
+ * change does not apply, which is exactly the "I made my account private and I'm still in search" complaint.
+ * {@code PRIVACY_MODEL.md} §2.1 requires one evaluator; this module consumes it rather than reimplementing a
+ * cheaper approximation.
+ *
+ * <h2>Over-fetch, then filter</h2>
+ * Because the gate drops rows after the query, asking the index for exactly one page produces a short page
+ * whenever anything is filtered. So each query asks for a multiple of the page size and truncates after
+ * gating. That multiple is a guess about how much is typically hidden, and it is honest about being one:
+ * when the filtered set still comes up short the page is short, rather than the service looping until it
+ * fills — a loop would turn one slow query into an unbounded number of them for a viewer who has blocked a
+ * lot of accounts.
+ *
+ * <h2>Discoverability is applied at query time</h2>
+ * {@code PROFILE_SEARCHABILITY} decides whether an account may be <em>found</em>, and it is checked here
+ * rather than at index time. Indexing only searchable accounts looks equivalent and is not: a person who
+ * turns the setting on would stay unfindable until something re-indexed them, and — much worse — a person
+ * who turns it off would stay findable until the same happened.
+ */
+@Service
+public class SearchService {
+
+    private static final Logger log = LoggerFactory.getLogger(SearchService.class);
+
+    /**
+     * Shortest query we will run.
+     *
+     * <p>One and two-character queries match a large fraction of the index, so they cost the most and mean
+     * the least. Two is also the point below which a prefix match stops narrowing anything: "a" matches
+     * every handle beginning with a.
+     */
+    private static final int MIN_QUERY_LENGTH = 2;
+
+    private static final int MAX_QUERY_LENGTH = 200;
+
+    /**
+     * How many index candidates to fetch per requested result.
+     *
+     * <p>Four. Chosen because the common filtered cases — a blocked account, a non-discoverable profile, a
+     * post whose audience excludes the viewer — remove a minority of matches, and over-fetching by 4x
+     * absorbs that without materially increasing query cost. A larger multiple would mostly waste work on
+     * queries where nothing is filtered, which is most of them.
+     */
+    private static final int CANDIDATE_MULTIPLIER = 4;
+
+    /** Recent searches kept per person. A list nobody scrolls does not need to be longer. */
+    private static final int RECENT_QUERIES_KEPT = 20;
+
+    private final SearchDocumentRepository documents;
+    private final RecentQueryRepository recentQueries;
+    private final QueryLogRepository queryLog;
+    private final TrendingRepository trending;
+    private final PrivacyDecisionService privacy;
+    private final VisibilityEvaluator evaluator;
+    private final AccountDirectory accounts;
+    private final SocialGraph socialGraph;
+    private final com.nexora.moderation.api.ContentSafety contentSafety;
+    private final RateLimiter rateLimiter;
+    private final Clock clock;
+    private final NexoraProperties.Limits limits;
+
+    public SearchService(SearchDocumentRepository documents,
+                         RecentQueryRepository recentQueries,
+                         QueryLogRepository queryLog,
+                         TrendingRepository trending,
+                         PrivacyDecisionService privacy,
+                         VisibilityEvaluator evaluator,
+                         AccountDirectory accounts,
+                         SocialGraph socialGraph,
+                         com.nexora.moderation.api.ContentSafety contentSafety,
+                         RateLimiter rateLimiter,
+                         Clock clock,
+                         NexoraProperties properties) {
+        this.documents = documents;
+        this.recentQueries = recentQueries;
+        this.queryLog = queryLog;
+        this.trending = trending;
+        this.privacy = privacy;
+        this.evaluator = evaluator;
+        this.accounts = accounts;
+        this.socialGraph = socialGraph;
+        this.contentSafety = contentSafety;
+        this.rateLimiter = rateLimiter;
+        this.clock = clock;
+        this.limits = properties.limits();
+    }
+
+    // ------------------------------------------------------------------ people
+
+    /**
+     * Searches people.
+     *
+     * @throws NexoraException {@code VALIDATION_FAILED} for a query below the minimum length,
+     *         {@code RATE_LIMITED} when the search budget is exhausted
+     */
+    @Transactional
+    public SearchResults searchUsers(NexoraPrincipal viewer, String rawQuery, int limit) {
+        String term = normalise(rawQuery);
+        int pageSize = cappedPageSize(limit);
+        long startedAt = System.nanoTime();
+
+        consumeBudget(viewer);
+
+        List<SearchDocumentEntity> candidates = documents.searchUsers(
+                term,
+                likePrefix(term),
+                // The viewer is excluded from their own people-search results. Somebody searching for a
+                // person is not looking for themselves, and their own account is otherwise the top hit for
+                // their own name.
+                viewerIdOrNull(viewer),
+                pageSize * CANDIDATE_MULTIPLIER);
+
+        List<SearchResults.Hit> hits = gateUsers(viewer, candidates, pageSize + 1, term);
+        SearchResults results = page(hits, pageSize);
+
+        recordQuery(viewer, term, "USERS", results.results().size(), startedAt);
+        return results;
+    }
+
+    /**
+     * Handle autocomplete.
+     *
+     * <p>Separate from {@link #searchUsers} because the contract differs: it runs on every keystroke, so it
+     * must be cheap and must never surprise. Prefix only — a fuzzy match that replaces what somebody is
+     * halfway through typing is worse than no suggestion.
+     *
+     * <p>Not recorded in the recent-search list. An autocomplete fires on every keystroke, so recording it
+     * would fill somebody's history with every prefix of every word they typed.
+     */
+    @Transactional(readOnly = true)
+    public SearchResults suggestUsers(NexoraPrincipal viewer, String rawQuery, int limit) {
+        String term = normalise(rawQuery);
+        int pageSize = Math.min(cappedPageSize(limit), 10);
+
+        consumeBudget(viewer);
+
+        List<SearchDocumentEntity> candidates = documents.suggestHandles(
+                likePrefix(term), viewerIdOrNull(viewer), pageSize * CANDIDATE_MULTIPLIER);
+
+        return page(gateUsers(viewer, candidates, pageSize + 1, term), pageSize);
+    }
+
+    // ------------------------------------------------------------------ posts
+
+    /**
+     * Searches posts.
+     *
+     * <p>Anonymous callers are permitted: a shared search link should work without an account. They simply
+     * satisfy no relationship, so the gate reduces their results to public posts — the same evaluator, not a
+     * separate public-only query.
+     */
+    @Transactional
+    public SearchResults searchPosts(NexoraPrincipal viewer, String rawQuery, int limit) {
+        String term = normalise(rawQuery);
+        int pageSize = cappedPageSize(limit);
+        long startedAt = System.nanoTime();
+
+        consumeBudget(viewer);
+
+        List<SearchDocumentEntity> candidates = documents.searchPosts(
+                term, viewerIdOrNull(viewer), pageSize * CANDIDATE_MULTIPLIER);
+
+        List<SearchResults.Hit> hits = gatePosts(viewer, candidates, pageSize + 1, term);
+        SearchResults results = page(hits, pageSize);
+
+        recordQuery(viewer, term, "POSTS", results.results().size(), startedAt);
+        return results;
+    }
+
+    // ------------------------------------------------------------------ hashtags
+
+    /**
+     * Searches hashtags by prefix.
+     *
+     * <p>No privacy gate, and that is correct rather than an omission: a hashtag is a word somebody chose in
+     * order to be discoverable, and the document holds only the tag and a use count. It carries no author and
+     * no body, so there is nothing about any individual to withhold. The <em>posts</em> behind a tag are
+     * gated when they are fetched.
+     */
+    @Transactional(readOnly = true)
+    public SearchResults searchHashtags(NexoraPrincipal viewer, String rawQuery, int limit) {
+        String term = normalise(rawQuery).replace("#", "");
+        int pageSize = cappedPageSize(limit);
+
+        consumeBudget(viewer);
+
+        List<SearchResults.Hit> hits = documents.searchHashtags(likePrefix(term), pageSize + 1).stream()
+                .map(document -> new SearchResults.Hit(
+                        SearchDocumentEntity.EntityType.HASHTAG.name(),
+                        document.getEntityId(),
+                        null,
+                        document.getTitle(),
+                        null,
+                        List.of(term),
+                        false,
+                        (long) document.getPopularity()))
+                .toList();
+
+        return page(hits, pageSize);
+    }
+
+    // ------------------------------------------------------------------ combined
+
+    /**
+     * One query across people, posts and hashtags.
+     *
+     * <p>Interleaved rather than concatenated: people first, then hashtags, then posts. That order is a
+     * product judgement and not a ranking artefact — somebody typing a name almost always wants the person,
+     * and burying a person under twenty posts that mention them is the most common way a combined search box
+     * feels wrong.
+     *
+     * <p>Each section is separately gated by its own path, so the combined surface cannot become a way to see
+     * something the type-specific surface would withhold.
+     */
+    @Transactional
+    public SearchResults searchAll(NexoraPrincipal viewer, String rawQuery, int limit) {
+        String term = normalise(rawQuery);
+        int pageSize = cappedPageSize(limit);
+        long startedAt = System.nanoTime();
+
+        // One budget consumption for the whole combined query rather than one per section. Charging three
+        // times for a single user action would make the anti-scraping limit fire at a third of its
+        // documented rate, which is the sort of thing that gets a limiter raised until it stops working.
+        consumeBudget(viewer);
+
+        int perSection = Math.max(2, pageSize / 2);
+
+        List<SearchResults.Hit> combined = new ArrayList<>(pageSize + 1);
+        combined.addAll(gateUsers(viewer,
+                documents.searchUsers(term, likePrefix(term), viewerIdOrNull(viewer),
+                        perSection * CANDIDATE_MULTIPLIER),
+                perSection, term));
+        combined.addAll(documents.searchHashtags(likePrefix(term.replace("#", "")), 3).stream()
+                .map(document -> new SearchResults.Hit(
+                        SearchDocumentEntity.EntityType.HASHTAG.name(),
+                        document.getEntityId(), null, document.getTitle(), null,
+                        List.of(term), false, (long) document.getPopularity()))
+                .toList());
+        combined.addAll(gatePosts(viewer,
+                documents.searchPosts(term, viewerIdOrNull(viewer),
+                        perSection * CANDIDATE_MULTIPLIER),
+                pageSize + 1 - combined.size(), term));
+
+        SearchResults results = page(combined, pageSize);
+        recordQuery(viewer, term, "ALL", results.results().size(), startedAt);
+        return results;
+    }
+
+    // ------------------------------------------------------------------ recent / trending
+
+    /** The caller's own recent searches, newest first. */
+    @Transactional(readOnly = true)
+    public List<Recent> recentQueries(NexoraPrincipal viewer) {
+        return recentQueries.findRecent(viewer.userId(), Limit.of(RECENT_QUERIES_KEPT)).stream()
+                .map(row -> new Recent(row.getQuery(), row.getSearchedAt()))
+                .toList();
+    }
+
+    /** Clears the caller's search history. */
+    @Transactional
+    public int clearRecentQueries(NexoraPrincipal viewer) {
+        int removed = recentQueries.clearForUser(viewer.userId());
+        log.info("Cleared {} recent search(es) for {}", removed, viewer.userId());
+        return removed;
+    }
+
+    /**
+     * Trending terms.
+     *
+     * <p>Returns an empty list, not fabricated content, until {@code TrendingWorker} has run. A trending list
+     * populated from raw popularity would look identical to a real one and would be wrong in a specific way:
+     * a term that is always popular is not trending, and presenting it as such makes the surface useless
+     * while appearing to work.
+     */
+    @Transactional(readOnly = true)
+    public Trending trending(String countryCode, int limit) {
+        List<TrendingEntity> rows = countryCode == null || countryCode.isBlank()
+                ? trending.findGlobal(Limit.of(cappedPageSize(limit)))
+                : trending.findForCountry(countryCode.toUpperCase(Locale.ROOT),
+                        Limit.of(cappedPageSize(limit)));
+
+        return new Trending(
+                rows.stream()
+                        .map(row -> new TrendingTerm(row.getTerm(), row.getVolume(), row.getComputedAt()))
+                        .toList(),
+                rows.isEmpty() ? trending.lastComputedAt().orElse(null) : rows.get(0).getComputedAt());
+    }
+
+    // ------------------------------------------------------------------ gating
+
+    /**
+     * Applies the profile gate and the searchability setting to user candidates.
+     *
+     * <p>Fixed query count regardless of candidate count: one account batch, one settings batch, one
+     * relationship batch. Calling the gate per candidate would be four queries each, which for a 4x
+     * over-fetched page of twenty is 320 queries for one search.
+     */
+    private List<SearchResults.Hit> gateUsers(NexoraPrincipal viewer,
+                                              List<SearchDocumentEntity> candidates,
+                                              int wanted,
+                                              String term) {
+        if (candidates.isEmpty() || wanted <= 0) {
+            return List.of();
+        }
+
+        Set<UUID> userIds = candidates.stream()
+                .map(SearchDocumentEntity::getEntityId)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+
+        Map<UUID, AccountDirectory.Account> resolved = accounts.findAllById(userIds).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        AccountDirectory.Account::userId, account -> account));
+        Map<UUID, PrivacySettings> settings = privacy.settingsOf(userIds);
+        Map<UUID, Relationship> relationships =
+                socialGraph.relationships(viewerIdOrNullUuid(viewer), userIds);
+
+        List<SearchResults.Hit> hits = new ArrayList<>(Math.min(wanted, candidates.size()));
+        for (SearchDocumentEntity document : candidates) {
+            if (hits.size() >= wanted) {
+                break;
+            }
+
+            UUID userId = document.getEntityId();
+            AccountDirectory.Account account = resolved.get(userId);
+            if (account == null) {
+                // In the index, absent from identity. A deleted account whose document has not been reaped —
+                // skip it and let the reconciliation loop remove the row.
+                log.debug("Search candidate {} has no account; skipping", userId);
+                continue;
+            }
+
+            PrivacySettings userSettings =
+                    settings.getOrDefault(userId, PrivacySettings.failClosed(userId));
+            Relationship relationship = relationships.get(userId);
+
+            PrivacyDecision gate = evaluator.evaluateProfile(viewer, account, relationship, userSettings);
+            if (gate.isDenied()) {
+                continue;
+            }
+
+            // Then searchability, which is a *second and different* question from visibility. An account can
+            // be publicly viewable by anyone who has its link and still decline to be findable by name, and
+            // conflating the two would remove that choice.
+            PrivacyLevel searchability = userSettings.level(PrivacySetting.PROFILE_SEARCHABILITY);
+            boolean isSelf = relationship != null && relationship.self();
+            if (!isSelf && !searchability.satisfiedBy(relationship)) {
+                continue;
+            }
+
+            hits.add(new SearchResults.Hit(
+                    SearchDocumentEntity.EntityType.USER.name(),
+                    userId,
+                    account.handle(),
+                    account.displayName(),
+                    // The bio is used as the snippet, and it comes from the *index* rather than from the
+                    // profile. That is safe because ProfileDirectory only ever indexes searchable fields —
+                    // location, workplace and education are absent from the index by construction, so there
+                    // is no field-gate to apply here and none to forget.
+                    document.getBody(),
+                    List.of(term),
+                    false,
+                    (long) document.getPopularity()));
+        }
+        return hits;
+    }
+
+    /**
+     * Applies the content gate to post candidates.
+     *
+     * <p>Reuses {@link VisibilityEvaluator#evaluateContent} with {@code customMember = false}. That denies
+     * rather than allows, so a {@code CUSTOM}-audience post is never returned by search even to somebody on
+     * its list. Under-inclusive and safe, and stated rather than hidden: resolving custom membership would
+     * mean a per-post lookup into {@code posts}' own table from this module, which the boundary rules
+     * forbid — and a {@code CUSTOM} post is by definition addressed to specific people rather than offered
+     * for discovery.
+     */
+    private List<SearchResults.Hit> gatePosts(NexoraPrincipal viewer,
+                                              List<SearchDocumentEntity> candidates,
+                                              int wanted,
+                                              String term) {
+        if (candidates.isEmpty() || wanted <= 0) {
+            return List.of();
+        }
+
+        Set<UUID> authorIds = candidates.stream()
+                .map(SearchDocumentEntity::getOwnerId)
+                .filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+
+        Map<UUID, AccountDirectory.Account> authors = accounts.findAllById(authorIds).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        AccountDirectory.Account::userId, account -> account));
+        Map<UUID, PrivacySettings> settings = privacy.settingsOf(authorIds);
+        Map<UUID, Relationship> relationships =
+                socialGraph.relationships(viewerIdOrNullUuid(viewer), authorIds);
+
+        // Safety labels for the candidate set. A removed post lingers in the index until the indexer catches
+        // up, and search must not be the surface where it is still findable — that is the same "the index is a
+        // candidate set, not an authorization decision" property applied to moderation rather than to privacy.
+        Map<UUID, com.nexora.moderation.api.ContentSafety.Label> labels = contentSafety.labelsFor(
+                com.nexora.moderation.api.ContentSafety.ContentType.POST,
+                candidates.stream().map(SearchDocumentEntity::getEntityId).toList());
+
+        List<SearchResults.Hit> hits = new ArrayList<>(Math.min(wanted, candidates.size()));
+        for (SearchDocumentEntity document : candidates) {
+            if (hits.size() >= wanted) {
+                break;
+            }
+
+            UUID authorId = document.getOwnerId();
+            AccountDirectory.Account author = authors.get(authorId);
+            if (author == null) {
+                continue;
+            }
+
+            com.nexora.privacy.api.Audience audience = parseAudience(document.getAudience());
+            if (audience == null) {
+                continue;
+            }
+
+            com.nexora.moderation.api.ContentSafety.Label label = labels.get(document.getEntityId());
+            PrivacyDecision gate = evaluator.evaluateContent(
+                    viewer,
+                    author,
+                    relationships.get(authorId),
+                    settings.getOrDefault(authorId, PrivacySettings.failClosed(authorId)),
+                    audience,
+                    false,
+                    false,
+                    label == null ? null : new com.nexora.privacy.api.ContentLabel(
+                            label.hidesContent(), label.requiresAdult(), label.interstitial()),
+                    ErrorCode.POST_NOT_FOUND);
+            if (gate.isDenied()) {
+                continue;
+            }
+
+            hits.add(new SearchResults.Hit(
+                    SearchDocumentEntity.EntityType.POST.name(),
+                    document.getEntityId(),
+                    author.handle(),
+                    null,
+                    snippet(document.getBody()),
+                    List.of(term),
+                    false,
+                    (long) document.getPopularity()));
+        }
+        return hits;
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    /**
+     * Trims a page to size and reports whether more exists.
+     *
+     * <p>{@code hasMore} comes from having asked for one more than the page size, so it is a fact rather than
+     * an estimate — which is why there is no total count on {@link SearchResults}.
+     */
+    private static SearchResults page(List<SearchResults.Hit> hits, int pageSize) {
+        boolean hasMore = hits.size() > pageSize;
+        List<SearchResults.Hit> trimmed = hasMore ? hits.subList(0, pageSize) : hits;
+        return SearchResults.of(trimmed, hasMore, null);
+    }
+
+    /**
+     * Normalises and validates the query.
+     *
+     * <p>Lower-cased and whitespace-collapsed. Deliberately not stripped of punctuation or accents: a query
+     * is what the person typed, and rewriting it means the results answer a different question. Length is
+     * counted in code points, so a query of emoji is not mistaken for one four times longer.
+     */
+    private static String normalise(String raw) {
+        if (raw == null) {
+            throw NexoraException.validation("q", "REQUIRED", "Type something to search for.");
+        }
+        String term = raw.strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        int length = com.nexora.platform.text.LinearScanner.codePointLength(term);
+        if (length < MIN_QUERY_LENGTH) {
+            throw NexoraException.validation("q", "TOO_SHORT",
+                    "Search needs at least %d characters.".formatted(MIN_QUERY_LENGTH));
+        }
+        if (length > MAX_QUERY_LENGTH) {
+            throw NexoraException.validation("q", "TOO_LONG",
+                    "That search is too long.");
+        }
+        return term;
+    }
+
+    /**
+     * Builds a {@code LIKE} prefix pattern, escaping the wildcards.
+     *
+     * <p>Without the escaping a query of {@code %} matches everything and a query of {@code _} matches every
+     * two-character handle — not an injection, since the value is still bound as a parameter, but a way to
+     * make the index return its entire contents for a one-character query.
+     */
+    private static String likePrefix(String term) {
+        return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+    }
+
+    /**
+     * A short excerpt.
+     *
+     * <p>Cut at a word boundary rather than mid-word, and not centred on the match. Centring would be nicer
+     * and needs the match offset, which {@code ts_rank} does not give us; {@code ts_headline} does and costs
+     * a re-parse of every returned document. A leading excerpt is the honest cheap version.
+     */
+    private static String snippet(String body) {
+        if (body == null) {
+            return null;
+        }
+        String collapsed = body.strip().replaceAll("\\s+", " ");
+        if (collapsed.length() <= 160) {
+            return collapsed;
+        }
+        int cut = collapsed.lastIndexOf(' ', 160);
+        return collapsed.substring(0, cut < 80 ? 160 : cut) + "…";
+    }
+
+    private int cappedPageSize(int requested) {
+        if (requested <= 0) {
+            return limits.pageSizeDefault();
+        }
+        return Math.min(requested, limits.pageSizeMax());
+    }
+
+    /**
+     * Consumes the search read budget.
+     *
+     * <p>{@link RateLimitPolicy#SEARCH} fails <b>open</b>, which is right for this call site: search is the
+     * highest-leverage scraping surface, and it is also the surface where denying everything because Redis is
+     * down turns a cache incident into "the product is broken". The abuse this bounds is bounded and
+     * detectable after the fact; the outage would not be.
+     *
+     * <p>Anonymous callers share one bucket. That is coarse and intentional — an anonymous caller has no
+     * identity to charge, and the alternative (per-IP only) is defeated by any proxy pool.
+     */
+    private void consumeBudget(NexoraPrincipal viewer) {
+        rateLimiter.consumeOrThrow(RateLimitPolicy.SEARCH,
+                viewer == null || viewer.isAnonymous()
+                        ? RateLimiter.accountKey("anonymous")
+                        : RateLimiter.userKey(viewer.userId()));
+    }
+
+    /**
+     * Records the query: in the person's own history, and in the aggregate log.
+     *
+     * <p>Two different things with two different privacy properties. The history is theirs, holds plaintext
+     * and is deletable by them. The log is ours, is not scoped to anybody, and therefore holds a hash and a
+     * length — enough to find queries that return nothing, and not enough to reconstruct what one person
+     * searched for.
+     *
+     * <p>Anonymous searches are logged in aggregate and never recorded as history, because there is nobody to
+     * show it to.
+     */
+    private void recordQuery(NexoraPrincipal viewer, String term, String searchType,
+                             int resultCount, long startedAtNanos) {
+        int latencyMs = (int) ((System.nanoTime() - startedAtNanos) / 1_000_000L);
+
+        try {
+            queryLog.save(QueryLogEntity.of(term, searchType, resultCount, latencyMs, clock.instant()));
+        } catch (RuntimeException e) {
+            // Analytics must never fail a search. A person looking for their friend does not care that we
+            // could not write a metric.
+            log.debug("Could not write the search query log: {}", e.toString());
+        }
+
+        if (viewer == null || viewer.isAnonymous()) {
+            return;
+        }
+
+        try {
+            Instant now = clock.instant();
+            RecentQueryEntity.Key key = new RecentQueryEntity.Key(viewer.userId(), term);
+            RecentQueryEntity existing = recentQueries.findById(key).orElse(null);
+            if (existing == null) {
+                recentQueries.save(new RecentQueryEntity(viewer.userId(), term, now));
+                recentQueries.pruneToNewest(viewer.userId().toString(), RECENT_QUERIES_KEPT);
+            } else {
+                existing.touch(now);
+                recentQueries.save(existing);
+            }
+        } catch (RuntimeException e) {
+            log.debug("Could not record a recent search: {}", e.toString());
+        }
+    }
+
+    private static String viewerIdOrNull(NexoraPrincipal viewer) {
+        UUID id = viewerIdOrNullUuid(viewer);
+        return id == null ? null : id.toString();
+    }
+
+    private static UUID viewerIdOrNullUuid(NexoraPrincipal viewer) {
+        return viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+    }
+
+    private static com.nexora.privacy.api.Audience parseAudience(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return com.nexora.privacy.api.Audience.valueOf(value);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------ view types
+
+    public record Recent(String query, Instant searchedAt) {
+        /** Never prints the query. */
+        @Override
+        public String toString() {
+            return "Recent[length=%d, at=%s]".formatted(query == null ? 0 : query.length(), searchedAt);
+        }
+    }
+
+    /**
+     * @param computedAt when the trending set was last computed, or null if it never has been. Surfaced so a
+     *                   client can say "not available yet" instead of rendering an empty list as "nothing is
+     *                   trending", which are different claims
+     */
+    public record Trending(List<TrendingTerm> terms, Instant computedAt) {
+    }
+
+    public record TrendingTerm(String term, int volume, Instant computedAt) {
+    }
+}

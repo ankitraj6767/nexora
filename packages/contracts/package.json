@@ -1,0 +1,21 @@
+{
+  "name": "@nexora/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript types generated from the API's own OpenAPI document. Never hand-edited.",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "openapi-typescript openapi.json --output src/generated/openapi.d.ts --immutable --root-types",
+    "build": "pnpm generate && tsc -p tsconfig.json --noEmit",
+    "sync": "node scripts/sync-openapi.mjs",
+    "check": "node scripts/sync-openapi.mjs --check",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.7.3"
+  }
+}

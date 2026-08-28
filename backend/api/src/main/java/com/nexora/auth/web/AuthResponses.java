@@ -71,16 +71,24 @@ public final class AuthResponses {
             String status,
             TokenResponse tokens,
             MfaChallengeResponse mfa,
-            boolean newDevice
+            boolean newDevice,
+            boolean reactivated
     ) {
-        public static LoginResponse authenticated(IssuedSession session, boolean newDevice) {
-            return new LoginResponse("AUTHENTICATED", TokenResponse.of(session), null, newDevice);
+        /**
+         * @param reactivated true when this sign-in brought a deactivated account back, so the client can say
+         *                    "welcome back, your account is active again" rather than letting somebody discover
+         *                    the change later and wonder who made it
+         */
+        public static LoginResponse authenticated(IssuedSession session, boolean newDevice,
+                                                  boolean reactivated) {
+            return new LoginResponse("AUTHENTICATED", TokenResponse.of(session), null,
+                    newDevice, reactivated);
         }
 
         public static LoginResponse mfaRequired(String ticket, java.util.Set<String> methods,
                                                Instant expiresAt) {
             return new LoginResponse("MFA_REQUIRED", null,
-                    new MfaChallengeResponse(ticket, List.copyOf(methods), expiresAt), false);
+                    new MfaChallengeResponse(ticket, List.copyOf(methods), expiresAt), false, false);
         }
     }
 

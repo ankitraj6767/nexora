@@ -220,6 +220,8 @@ Covers `identity`, `profiles`, `socialgraph`, and the user's own privacy setting
 | `users:friendlist:read`              | Read a user's friends list                                   | `NotBlockedBy`, `PrivacySettingPermits(friends_list.visibility)`                                      |          |
 | `users:followinglist:read`           | Read a user's following list                                 | `NotBlockedBy`, `PrivacySettingPermits(following_list.visibility)`                                    |          |
 | `users:discovery:contacts`           | Contact discovery by hashed contact                          | `IsSelf`, `HasVerifiedContactOfType`, `DiscoveryRateWithinBudget`                                     | A        |
+| `users:search-history:read:own`      | Read own recent searches                                     | `IsSelf`                                                                                              |          |
+| `users:search-history:clear:own`     | Erase own recent searches                                    | `IsSelf`                                                                                              |          |
 | `users:notification-prefs:write:own` | Change notification preferences                              | `IsSelf`                                                                                              |          |
 | `users:pii:read:case`                | Read a user's email/phone/IP in the context of a case        | `CaseAssignedToActor`, `CaseEvidenceWindow`, `StepUpRecent(15m)`, `AuditRequired`                     | A, SU, J |
 | `users:handle:read:history`          | See prior handles of an account (staff, impersonation cases) | `CaseAssignedToActor`, `AuditRequired`                                                                | A, J     |
@@ -577,6 +579,8 @@ with zero factors; the request is rejected unless a stronger factor is already e
 | `users:friendlist:read`              | ✅  | ✅  | ✅  | ❌  | ➖  | ➖   | ➖  | ❌  | ❌  | ❌  | ➖  | ❌  |
 | `users:followinglist:read`           | ✅  | ✅  | ✅  | ❌  | ➖  | ➖   | ➖  | ❌  | ❌  | ❌  | ➖  | ❌  |
 | `users:discovery:contacts`           | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
+| `users:search-history:read:own`      | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
+| `users:search-history:clear:own`     | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
 | `users:notification-prefs:write:own` | ✅  | ✅  | ✅  | ✅  | ✅  | ✅   | ✅  | ✅  | ✅  | ✅  | ❌  | ❌  |
 | `users:pii:read:case`                | ❌  | ❌  | ❌  | ➖  | ➖  | ➖   | ✅  | ❌  | ❌  | ➖  | ➖  | ❌  |
 | `users:handle:read:history`          | ❌  | ❌  | ❌  | ➖  | ➖  | ✅   | ✅  | ❌  | ❌  | ✅  | ➖  | ❌  |

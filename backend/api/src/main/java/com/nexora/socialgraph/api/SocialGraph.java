@@ -92,4 +92,18 @@ public interface SocialGraph {
     record Counts(long followers, long following, long friends) {
         public static final Counts ZERO = new Counts(0, 0, 0);
     }
+
+    /**
+     * One entry in a graph list.
+     *
+     * <p>Declared on this port, but the <b>gated</b> reads that produce it are on
+     * {@link com.nexora.socialgraph.domain.GraphListService} rather than here. This interface is consumed by
+     * {@code privacy}, which means nothing on it can depend on {@code privacy} in return without inverting a
+     * dependency the visibility gate already relies on. The record lives here so both sides can name it.
+     *
+     * @param since when the edge was created. Real context — "following since 2019" — and what a cursor for the
+     *              next page would be built from
+     */
+    record GraphMember(UUID userId, String handle, String displayName, java.time.Instant since) {
+    }
 }

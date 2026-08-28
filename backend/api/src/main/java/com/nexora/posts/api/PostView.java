@@ -17,6 +17,10 @@ import java.util.UUID;
  * @param canReply   whether this viewer may reply, computed from the author's reply settings rather than
  *                   guessed, so a disabled control is never shown where the action would fail
  * @param viewerReaction the viewer's own reaction key, or null
+ * @param media      attached media in the author's chosen order, carrying short-lived signed URLs. An asset
+ *                   still processing appears here with a non-{@code READY} status and no renditions, because a
+ *                   client showing "processing" is honest and one omitting the slot makes the post appear to
+ *                   have lost an image
  */
 public record PostView(
         UUID id,
@@ -29,6 +33,7 @@ public record PostView(
         String replySettings,
         boolean allowReshare,
         List<EntitySpan> entities,
+        List<com.nexora.media.api.MediaView> media,
         String locationName,
         String feeling,
         String language,

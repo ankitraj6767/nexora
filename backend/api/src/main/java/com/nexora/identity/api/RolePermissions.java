@@ -127,6 +127,9 @@ public final class RolePermissions {
                 Permission.MEDIA_ALT_TEXT_WRITE_OWN,
                 Permission.MEDIA_ASSET_DELETE_OWN,
 
+                Permission.USERS_SEARCH_HISTORY_READ_OWN,
+                Permission.USERS_SEARCH_HISTORY_CLEAR_OWN,
+
                 Permission.MESSAGING_CONVERSATION_CREATE,
                 Permission.MESSAGING_CONVERSATION_READ_MEMBER,
                 Permission.MESSAGING_CONVERSATION_LIST_OWN,

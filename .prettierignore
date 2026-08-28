@@ -26,6 +26,14 @@ test-results/
 # formatter and the generator disagree, and the generator wins on the next build.
 packages/design-tokens/dist/
 
+# Emitted by openapi-typescript from the API's own OpenAPI document.
+packages/contracts/src/generated/
+
+# Written by packages/contracts/scripts/sync-openapi.mjs in a canonical form (sorted keys, so that a
+# springdoc reordering is not a diff). The sync script is the authority on this file's formatting;
+# letting Prettier also have an opinion is how `contracts check` starts failing for no reason.
+packages/contracts/openapi.json
+
 # Flutter and Gradle output.
 apps/mobile/.dart_tool/
 apps/mobile/build/

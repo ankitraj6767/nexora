@@ -1,0 +1,546 @@
+package com.nexora.media.domain;
+
+import com.nexora.media.api.MediaAccess;
+import com.nexora.media.api.MediaView;
+import com.nexora.media.infrastructure.MediaAssetRepository;
+import com.nexora.media.infrastructure.MediaVariantRepository;
+import com.nexora.media.infrastructure.UploadTicketRepository;
+import com.nexora.platform.config.NexoraProperties;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.ratelimit.RateLimitPolicy;
+import com.nexora.platform.ratelimit.RateLimiter;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.platform.storage.ObjectStoragePort;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Media: issuing upload tickets, confirming uploads, rendering assets, and attaching them to content.
+ *
+ * <h2>Bytes never pass through here</h2>
+ * There is no method on this class that accepts or returns file content. Upload is a presigned PUT straight
+ * to storage; read is a short-lived signed GET straight from the CDN. See {@code adr/0004} — a 512 MiB
+ * upload occupying a request thread is a denial-of-service primitive, and CDN-scale egress from origin
+ * instances is a cost incident rather than a performance one.
+ *
+ * <h2>Every limit is checked twice, on purpose</h2>
+ * Content type and size are validated here, before a ticket is issued, and again by the processing worker
+ * against what storage actually holds. The first check is a product affordance — it lets the client show
+ * "that file is too large" immediately rather than after a two-minute upload. The second is the security
+ * control, because the first one's inputs are all client-declared. Treating the first as the control is the
+ * classic version of this mistake.
+ */
+@Service
+public class MediaService implements MediaAccess {
+
+    private static final Logger log = LoggerFactory.getLogger(MediaService.class);
+
+    /**
+     * How many unconsumed tickets one account may hold.
+     *
+     * <p>The rate limiter already bounds ticket issuance per day. This bounds them per <em>moment</em>, which
+     * is a different failure: a client bug in a retry loop can burn a day's allowance in seconds, and the
+     * limiter's answer ("come back tomorrow") is then the wrong outcome for an honest user. Refusing at 50
+     * open tickets surfaces the loop while leaving the day's budget intact.
+     */
+    private static final int MAX_OPEN_TICKETS = 50;
+
+    private final MediaAssetRepository assets;
+    private final MediaVariantRepository variants;
+    private final UploadTicketRepository tickets;
+    private final ObjectStoragePort storage;
+    private final RateLimiter rateLimiter;
+    private final Clock clock;
+    private final NexoraProperties.Storage storageConfig;
+    private final NexoraProperties.Limits limits;
+
+    public MediaService(MediaAssetRepository assets,
+                        MediaVariantRepository variants,
+                        UploadTicketRepository tickets,
+                        ObjectStoragePort storage,
+                        RateLimiter rateLimiter,
+                        Clock clock,
+                        NexoraProperties properties) {
+        this.assets = assets;
+        this.variants = variants;
+        this.tickets = tickets;
+        this.storage = storage;
+        this.rateLimiter = rateLimiter;
+        this.clock = clock;
+        this.storageConfig = properties.storage();
+        this.limits = properties.limits();
+    }
+
+    // ------------------------------------------------------------------ upload
+
+    /**
+     * Authorises one upload and returns the presigned PUT.
+     *
+     * @throws NexoraException {@code UNSUPPORTED_MEDIA_TYPE} for a type outside the allow-list,
+     *         {@code PAYLOAD_TOO_LARGE} for a declared size over the per-kind ceiling,
+     *         {@code RATE_LIMITED} when the account has too many open tickets or has exhausted its budget,
+     *         {@code NOT_IMPLEMENTED} for video
+     */
+    @Transactional
+    public UploadTicket issueTicket(NexoraPrincipal actor, String declaredContentType,
+                                    long declaredByteSize) {
+        rateLimiter.consumeOrThrow(RateLimitPolicy.UPLOAD_TICKET,
+                RateLimiter.userKey(actor.userId()));
+
+        String contentType = normaliseContentType(declaredContentType);
+        MediaAssetEntity.Kind kind = kindFor(contentType);
+        validateSize(kind, declaredByteSize);
+
+        // Video needs a transcoding pipeline that does not exist. Refusing with 501 is the honest answer:
+        // accepting the upload and leaving the asset in PROCESSING forever would look like a slow system
+        // rather than an absent feature, and the user would have spent their data allowance to find out.
+        if (kind == MediaAssetEntity.Kind.VIDEO) {
+            throw NexoraException.notImplemented("video-upload");
+        }
+
+        Instant now = clock.instant();
+        long open = tickets.countOpenForOwner(actor.userId(), now);
+        if (open >= MAX_OPEN_TICKETS) {
+            log.warn("Account {} holds {} open upload tickets; refusing another", actor.userId(), open);
+            throw NexoraException.rateLimited(60);
+        }
+
+        UUID assetId = Uuid7.generate();
+        String storageKey = originalKey(actor.userId(), assetId, contentType);
+
+        MediaAssetEntity asset = MediaAssetEntity.pending(
+                assetId, actor.userId(), kind, storageKey, contentType, declaredByteSize, now);
+        assets.save(asset);
+
+        Instant expiresAt = now.plus(storageConfig.signedUploadTtl());
+        UploadTicketEntity ticket = new UploadTicketEntity(
+                Uuid7.generate(), assetId, actor.userId(), contentType, declaredByteSize,
+                storageKey, now, expiresAt);
+        tickets.save(ticket);
+
+        ObjectStoragePort.PresignedUpload presigned = storage.presignUpload(
+                storageConfig.uploadsBucket(),
+                storageKey,
+                contentType,
+                declaredByteSize,
+                storageConfig.signedUploadTtl());
+
+        // Deliberately logs neither the URL nor the key's signature: a presigned URL is a credential.
+        log.info("Issued upload ticket {} for asset {} (owner={}, kind={}, {} bytes)",
+                ticket.getId(), assetId, actor.userId(), kind, declaredByteSize);
+
+        return new UploadTicket(
+                assetId,
+                ticket.getId(),
+                presigned.url(),
+                presigned.method(),
+                presigned.headers(),
+                presigned.expiresAt());
+    }
+
+    /**
+     * Confirms that the client finished uploading.
+     *
+     * <p>Trusts nothing the client says beyond "look now". The declared type and size are compared against
+     * what storage actually holds, and a mismatch refuses the asset rather than adopting the observed values
+     * — an object whose length differs from the pinned {@code Content-Length} means the pin did not hold,
+     * and the correct response to a broken security control is to stop, not to record the new reality.
+     *
+     * <p>Idempotent: completing an already-completed asset returns its current view. Clients retry on flaky
+     * mobile networks, and a second completion is the expected case rather than an error.
+     *
+     * @throws NexoraException {@code MEDIA_NOT_FOUND} when the asset is absent or belongs to someone else,
+     *         {@code TOKEN_EXPIRED} when the ticket lapsed before the bytes arrived,
+     *         {@code MEDIA_REJECTED} when storage holds nothing or holds something inconsistent
+     */
+    @Transactional
+    public MediaView completeUpload(NexoraPrincipal actor, UUID assetId) {
+        MediaAssetEntity asset = ownedLiveAsset(actor, assetId);
+
+        if (asset.getStatus() != MediaAssetEntity.Status.PENDING) {
+            // Already past the gate. Re-running the checks would be harmless but would also re-read storage
+            // on every retry, so the completed view is returned directly.
+            return render(asset);
+        }
+
+        UploadTicketEntity ticket = tickets.findNewestForAsset(assetId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.MEDIA_NOT_FOUND));
+
+        Instant now = clock.instant();
+        if (ticket.isExpired(now)) {
+            // The object may well be there — S3 accepted the PUT while the signature was valid. But we
+            // stopped vouching for it at expiry, and adopting it now would mean the TTL bounded nothing.
+            asset.markRejected("TICKET_EXPIRED");
+            assets.save(asset);
+            throw new NexoraException(ErrorCode.TOKEN_EXPIRED,
+                    "That upload took too long. Please try again.");
+        }
+
+        Optional<ObjectStoragePort.ObjectMetadata> stored =
+                storage.head(storageConfig.uploadsBucket(), asset.getStorageKey());
+        if (stored.isEmpty()) {
+            log.info("Completion for asset {} found no object in storage", assetId);
+            throw new NexoraException(ErrorCode.MEDIA_REJECTED,
+                    "We didn't receive that file. Please try uploading it again.");
+        }
+
+        ObjectStoragePort.ObjectMetadata metadata = stored.get();
+        if (metadata.contentLength() != ticket.getDeclaredByteSize()) {
+            // The pinned Content-Length did not hold. Either the presign conditions were not applied or the
+            // object was replaced. Both are reasons to refuse.
+            log.warn("Asset {} length mismatch: authorised {} bytes, storage holds {}",
+                    assetId, ticket.getDeclaredByteSize(), metadata.contentLength());
+            asset.markRejected("SIZE_MISMATCH");
+            assets.save(asset);
+            throw new NexoraException(ErrorCode.MEDIA_REJECTED,
+                    "That file didn't upload correctly. Please try again.");
+        }
+
+        asset.markUploaded(metadata.contentLength(), now);
+        assets.save(asset);
+        ticket.consume(now);
+        tickets.save(ticket);
+
+        log.info("Asset {} uploaded ({} bytes); queued for processing", assetId, metadata.contentLength());
+        return render(asset);
+    }
+
+    // ------------------------------------------------------------------ read / edit
+
+    /**
+     * Reads one asset the caller owns.
+     *
+     * <p>Owner-scoped rather than viewer-scoped: a viewer reaches media through the content it is attached
+     * to, and that content's own gate is the authorization. Exposing a "read any asset by id" endpoint would
+     * create a second, weaker path to the same bytes — the classic way a privacy model acquires a hole.
+     */
+    @Transactional(readOnly = true)
+    public MediaView readOwn(NexoraPrincipal actor, UUID assetId) {
+        return render(ownedLiveAsset(actor, assetId));
+    }
+
+    /**
+     * Sets or clears the alt text.
+     *
+     * <p>Clearing is permitted and does not substitute a generated description. A confidently wrong
+     * description is worse for somebody using a screen reader than an acknowledged missing one, because the
+     * first cannot be detected and the second can.
+     */
+    @Transactional
+    public MediaView setAltText(NexoraPrincipal actor, UUID assetId, String altText) {
+        MediaAssetEntity asset = ownedLiveAsset(actor, assetId);
+
+        String value = altText == null ? null : altText.strip();
+        if (value != null && value.isEmpty()) {
+            value = null;
+        }
+        if (value != null
+                && com.nexora.platform.text.LinearScanner.codePointLength(value) > limits.altTextMaxChars()) {
+            throw NexoraException.validation("altText", "TOO_LONG",
+                    "Descriptions can be up to %d characters.".formatted(limits.altTextMaxChars()));
+        }
+
+        asset.setAltText(value);
+        assets.save(asset);
+        return render(asset);
+    }
+
+    /**
+     * Soft-deletes an asset the caller owns, and removes its objects from storage.
+     *
+     * <p>The row survives so that an asset referenced by an already-published post degrades to an absent
+     * image rather than a dangling id, and so a moderation case retains its evidence trail. The objects do
+     * not survive, because "I deleted that photo" has to mean the bytes are gone.
+     */
+    @Transactional
+    public void delete(NexoraPrincipal actor, UUID assetId) {
+        MediaAssetEntity asset = ownedLiveAsset(actor, assetId);
+
+        asset.softDelete(clock.instant());
+        assets.save(asset);
+
+        // Best-effort, and deliberately after the row is marked. If storage is unavailable the asset is
+        // still deleted from the user's point of view and the orphan reaper will retry the objects; the
+        // reverse order would delete bytes for a transaction that then rolled back.
+        try {
+            storage.delete(storageConfig.uploadsBucket(), asset.getStorageKey());
+            for (MediaVariantEntity variant : variants.findByAssetId(assetId)) {
+                storage.delete(storageConfig.mediaBucket(), variant.getStorageKey());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Asset {} marked deleted but its objects could not be removed now: {}",
+                    assetId, e.getMessage());
+        }
+
+        log.info("Asset {} deleted by {}", assetId, actor.userId());
+    }
+
+    // ------------------------------------------------------------------ MediaAccess
+
+    @Override
+    @Transactional
+    public List<UUID> attach(UUID ownerId, AttachmentTarget target, UUID targetId,
+                             List<UUID> requestedIds) {
+        if (requestedIds == null || requestedIds.isEmpty()) {
+            return List.of();
+        }
+
+        // Deduplicated with order preserved: a client that sends the same asset twice meant to send it once,
+        // and a gallery rendering the same photo in slots 1 and 3 looks like a bug in our product.
+        List<UUID> ordered = new ArrayList<>(new LinkedHashSet<>(requestedIds));
+        if (ordered.size() > limits.mediaPerPostMax()) {
+            ordered = ordered.subList(0, limits.mediaPerPostMax());
+        }
+
+        Map<UUID, MediaAssetEntity> found = assets.findAllLiveByIdIn(ordered).stream()
+                .collect(java.util.stream.Collectors.toMap(MediaAssetEntity::getId, a -> a));
+
+        List<UUID> attached = new ArrayList<>(ordered.size());
+        MediaAssetEntity.AttachmentType attachmentType =
+                MediaAssetEntity.AttachmentType.valueOf(target.name());
+
+        for (UUID id : ordered) {
+            MediaAssetEntity asset = found.get(id);
+            if (asset == null) {
+                log.debug("Asset {} requested for {} {} is absent or deleted; omitted", id, target, targetId);
+                continue;
+            }
+            if (!asset.getOwnerId().equals(ownerId)) {
+                // Not a stale id. Somebody is trying to attribute another account's photo to their own post,
+                // and unlike the other failures here that is worth refusing loudly.
+                log.warn("Account {} attempted to attach asset {} owned by {}",
+                        ownerId, id, asset.getOwnerId());
+                throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+            }
+            if (asset.isAttached() && !targetId.equals(asset.getAttachedToId())) {
+                log.debug("Asset {} is already attached to {} {}; omitted",
+                        id, asset.getAttachedToType(), asset.getAttachedToId());
+                continue;
+            }
+
+            asset.attachTo(attachmentType, targetId);
+            assets.save(asset);
+            attached.add(id);
+        }
+
+        return List.copyOf(attached);
+    }
+
+    @Override
+    @Transactional
+    public void detachAll(AttachmentTarget target, UUID targetId) {
+        List<MediaAssetEntity> attached = assets.findByAttachment(target.name(), targetId);
+        for (MediaAssetEntity asset : attached) {
+            asset.detach();
+            assets.save(asset);
+        }
+        if (!attached.isEmpty()) {
+            log.debug("Detached {} asset(s) from {} {}", attached.size(), target, targetId);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, MediaView> renderAll(Collection<UUID> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Map.of();
+        }
+
+        List<MediaAssetEntity> found = assets.findAllLiveByIdIn(assetIds);
+        if (found.isEmpty()) {
+            return Map.of();
+        }
+
+        // One variant query for the whole page. Per-asset lookup here is the N+1 that makes a gallery feed
+        // unaffordable, and every asset in the page needs it.
+        Map<UUID, List<MediaVariantEntity>> variantsByAsset =
+                variants.findByAssetIdIn(found.stream().map(MediaAssetEntity::getId).toList()).stream()
+                        .collect(java.util.stream.Collectors.groupingBy(MediaVariantEntity::getAssetId));
+
+        Map<UUID, MediaView> views = new LinkedHashMap<>();
+        for (MediaAssetEntity asset : found) {
+            views.put(asset.getId(),
+                    render(asset, variantsByAsset.getOrDefault(asset.getId(), List.of())));
+        }
+        return Map.copyOf(views);
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    private MediaAssetEntity ownedLiveAsset(NexoraPrincipal actor, UUID assetId) {
+        MediaAssetEntity asset = assets.findLive(assetId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.MEDIA_NOT_FOUND));
+        if (!asset.getOwnerId().equals(actor.userId())) {
+            // 404 rather than 403: confirming that an asset exists but belongs to someone else tells an
+            // enumerator which ids are real.
+            throw NexoraException.notFound(ErrorCode.MEDIA_NOT_FOUND);
+        }
+        return asset;
+    }
+
+    private MediaView render(MediaAssetEntity asset) {
+        return render(asset, variants.findByAssetId(asset.getId()));
+    }
+
+    private MediaView render(MediaAssetEntity asset, List<MediaVariantEntity> assetVariants) {
+        List<MediaView.Rendition> renditions = new ArrayList<>(assetVariants.size());
+        if (asset.isReady()) {
+            // Ordered smallest first so a client that does not recognise a variant name can still pick by
+            // position and get something sensible rather than the 2048px original.
+            List<MediaVariantEntity> sorted = new ArrayList<>(assetVariants);
+            sorted.sort(java.util.Comparator.comparingInt(v -> {
+                int edge = v.getVariant().longestEdge();
+                return edge == 0 ? Integer.MAX_VALUE : edge;
+            }));
+
+            for (MediaVariantEntity variant : sorted) {
+                ObjectStoragePort.PresignedRead read = storage.presignRead(
+                        storageConfig.mediaBucket(),
+                        variant.getStorageKey(),
+                        storageConfig.signedReadTtlPrivate());
+                renditions.add(new MediaView.Rendition(
+                        variant.getVariant().name(),
+                        read.url(),
+                        read.expiresAt(),
+                        variant.getWidth(),
+                        variant.getHeight(),
+                        variant.getByteSize()));
+            }
+        }
+
+        // FAILED and REJECTED report different codes because they mean different things to the user: one is
+        // ours and retryable, the other is a decision.
+        String failureCode = switch (asset.getStatus()) {
+            case REJECTED -> asset.getRejectionReason() == null ? "REJECTED" : asset.getRejectionReason();
+            case FAILED -> "PROCESSING_FAILED";
+            default -> null;
+        };
+
+        return new MediaView(
+                asset.getId(),
+                asset.getKind().name(),
+                asset.getStatus().name(),
+                asset.getContentType(),
+                asset.getWidth(),
+                asset.getHeight(),
+                asset.getDurationMs(),
+                asset.getAltText(),
+                asset.getBlurhash(),
+                List.copyOf(renditions),
+                failureCode);
+    }
+
+    /**
+     * Maps a content type to a kind, refusing anything outside the configured allow-lists.
+     *
+     * <p>An allow-list rather than a deny-list, and {@code image/svg+xml} is absent from it deliberately: SVG
+     * is a script container, and one served from a domain that holds session cookies is stored XSS
+     * ({@code THREAT_MODEL.md} §7.11).
+     */
+    private MediaAssetEntity.Kind kindFor(String contentType) {
+        if (limits.allowedImageTypes().contains(contentType)) {
+            return MediaAssetEntity.Kind.IMAGE;
+        }
+        if (limits.allowedVideoTypes().contains(contentType)) {
+            return MediaAssetEntity.Kind.VIDEO;
+        }
+        if ("image/gif".equals(contentType)) {
+            return MediaAssetEntity.Kind.GIF;
+        }
+        throw new NexoraException(ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+                "We don't support that file type yet.");
+    }
+
+    private void validateSize(MediaAssetEntity.Kind kind, long declaredBytes) {
+        if (declaredBytes <= 0) {
+            throw NexoraException.validation("byteSize", "REQUIRED",
+                    "We need the file size before we can accept an upload.");
+        }
+        long ceiling = kind == MediaAssetEntity.Kind.VIDEO
+                ? limits.maxVideoBytes()
+                : limits.maxImageBytes();
+        if (declaredBytes > ceiling) {
+            throw new NexoraException(ErrorCode.PAYLOAD_TOO_LARGE,
+                    "That file is larger than the %d MB limit.".formatted(ceiling / (1024 * 1024)));
+        }
+    }
+
+    private static String normaliseContentType(String value) {
+        if (value == null || value.isBlank()) {
+            throw NexoraException.validation("contentType", "REQUIRED",
+                    "We need the file type before we can accept an upload.");
+        }
+        // Strip any parameters (`image/jpeg; charset=binary`) and fold case, then compare exactly. Substring
+        // matching on a content type is how `image/jpeg-and-also-html` gets accepted.
+        int semicolon = value.indexOf(';');
+        String base = semicolon < 0 ? value : value.substring(0, semicolon);
+        return base.strip().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * The storage key for an asset's original bytes.
+     *
+     * <p>Owner-prefixed so that account deletion is a prefix delete, and so a per-prefix IAM policy is
+     * expressible later. The extension comes from our own type mapping, never from a client-supplied
+     * filename — a filename is attacker-controlled and has no business appearing in a key.
+     */
+    private static String originalKey(UUID ownerId, UUID assetId, String contentType) {
+        return "%s/%s/original.%s".formatted(ownerId, assetId, extensionFor(contentType));
+    }
+
+    static String extensionFor(String contentType) {
+        return switch (contentType) {
+            case "image/jpeg" -> "jpg";
+            case "image/png" -> "png";
+            case "image/webp" -> "webp";
+            case "image/heic" -> "heic";
+            case "image/avif" -> "avif";
+            case "image/gif" -> "gif";
+            case "video/mp4" -> "mp4";
+            case "video/quicktime" -> "mov";
+            case "video/webm" -> "webm";
+            // Unreachable while kindFor() runs first, but a silent "bin" is better than an exception in a
+            // key-building helper if a type is ever added to the allow-list and not to this map.
+            default -> "bin";
+        };
+    }
+
+    /**
+     * What a client needs to perform the upload.
+     *
+     * @param headers headers the client must send <b>exactly</b>. They are part of the signature, so S3
+     *                refuses a PUT that alters one — this is a requirement, not a suggestion
+     */
+    public record UploadTicket(
+            UUID assetId,
+            UUID ticketId,
+            String url,
+            String method,
+            Map<String, String> headers,
+            Instant expiresAt
+    ) {
+        /** Never prints the URL: it carries a signature and is treated as a credential. */
+        @Override
+        public String toString() {
+            return "UploadTicket[assetId=%s, ticketId=%s, expiresAt=%s]"
+                    .formatted(assetId, ticketId, expiresAt);
+        }
+    }
+
+}

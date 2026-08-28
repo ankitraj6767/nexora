@@ -57,6 +57,15 @@ public class NotificationService {
     private final NotificationRepository notifications;
     private final NotificationGroupStore groups;
     private final PairBudgetStore budgets;
+    /**
+     * The recipient's preferences.
+     *
+     * <p>Declared as {@link com.nexora.notifications.api.NotificationPreferenceCheck}, whose interface lives in
+     * this module and whose implementation lives in {@code users}. That inversion keeps the dependency arrow
+     * pointing at this module rather than away from it, which is what lets {@code notifications} be extracted
+     * without taking a preference store with it.
+     */
+    private final com.nexora.notifications.api.NotificationPreferenceCheck preferenceCheck;
     private final SocialGraph socialGraph;
     private final NexoraProperties.Limits limits;
     private final Clock clock;
@@ -64,12 +73,14 @@ public class NotificationService {
     public NotificationService(NotificationRepository notifications,
                               NotificationGroupStore groups,
                               PairBudgetStore budgets,
+                              com.nexora.notifications.api.NotificationPreferenceCheck preferenceCheck,
                               SocialGraph socialGraph,
                               NexoraProperties properties,
                               Clock clock) {
         this.notifications = notifications;
         this.groups = groups;
         this.budgets = budgets;
+        this.preferenceCheck = preferenceCheck;
         this.socialGraph = socialGraph;
         this.limits = properties.limits();
         this.clock = clock;
@@ -126,7 +137,24 @@ public class NotificationService {
             return Optional.empty();
         }
 
-        // 3. Critical categories bypass the budget entirely.
+        // 3. The recipient's own preference.
+        //
+        // After the block and the duplicate check, before the budget. That ordering is not incidental:
+        //
+        //   - after the block, because a blocked actor must not learn anything from the response, and a
+        //     preference lookup is a read the block should have already short-circuited;
+        //   - before the budget, because a category the recipient has turned off must not CONSUME their
+        //     per-pair budget. Spending it on a notification nobody will see would let an actor exhaust a
+        //     target's budget through a muted category and thereby suppress the categories they do want.
+        //
+        // Critical categories are exempt inside the check itself, without reading anything, so a database
+        // failure cannot suppress a security alert.
+        if (!preferenceCheck.allowsInApp(recipientId, command.category())) {
+            log.debug("Suppressed {} to {}: recipient's preference", command.category(), recipientId);
+            return Optional.empty();
+        }
+
+        // 4. Critical categories bypass the budget entirely.
         if (!command.category().isCritical() && actorId != null
                 && !budgets.tryConsume(actorId, recipientId, now)) {
             log.info("Suppressed {} from {} to {}: per-pair budget exhausted",
@@ -134,7 +162,7 @@ public class NotificationService {
             return Optional.empty();
         }
 
-        // 4. Grouping. A groupable category collapses many actors onto one row.
+        // 5. Grouping. A groupable category collapses many actors onto one row.
         UUID groupId = null;
         if (command.category().isGroupable() && actorId != null && command.targetId() != null) {
             var result = groups.record(recipientId, command.category(), command.targetType(),

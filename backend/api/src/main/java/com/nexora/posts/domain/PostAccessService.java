@@ -62,4 +62,38 @@ public class PostAccessService implements PostAccess {
                 .anyMatch(span -> span.getKind() == PostEntityRef.Kind.MENTION
                         && userId.equals(span.getTargetUserId()));
     }
+
+    /**
+     * The indexable facts about a post.
+     *
+     * <p>Notice what is absent: any call to {@link PostVisibility}. That is the one method on this class
+     * that does not gate, and the reason is in {@link PostAccess#searchSnapshot}'s contract — the indexer is
+     * not a viewer, so gating here would leave every non-public post unindexed and therefore unfindable even
+     * by the people entitled to see it. The gate runs later, per viewer, over the candidates the index
+     * returns.
+     *
+     * <p>Uses {@code findLive}, so a soft-deleted post yields empty. The caller treats that as "remove from
+     * the index" rather than as a failure, which is what keeps deleted posts from occupying candidate slots
+     * forever.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<PostSearchSnapshot> searchSnapshot(UUID postId) {
+        return posts.findLive(postId).map(post -> new PostSearchSnapshot(
+                post.getId(),
+                post.getAuthorId(),
+                post.getBody(),
+                post.getAudience().name(),
+                post.getCommunityId(),
+                post.getLanguage(),
+                entities.findByPostId(postId).stream()
+                        .filter(span -> span.getKind() == PostEntityRef.Kind.HASHTAG)
+                        .map(PostEntityRef::getHashtag)
+                        .filter(java.util.Objects::nonNull)
+                        .map(tag -> tag.toLowerCase(java.util.Locale.ROOT))
+                        .distinct()
+                        .toList(),
+                post.getReactionCount() + post.getCommentCount(),
+                post.getCreatedAt()));
+    }
 }
