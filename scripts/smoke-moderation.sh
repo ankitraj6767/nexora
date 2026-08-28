@@ -384,11 +384,46 @@ echo
 
 if [[ -n "$MOD_READY" ]]; then
   echo "claim and decide"
-  code="$(request POST "/api/v1/moderation/queues/SEV_HIGH/claim" '' "$T_MOD")"
-  if [[ "$code" == "200" ]]; then
+
+  # Claim until the queue hands us OUR case.
+  #
+  # Everything below this point asserts on the post THIS suite created and the standing of
+  # THIS suite's author, so it is only correct when the claimed case is the one this suite
+  # filed. The queue is shared, ordered oldest-first, and this database is long-lived:
+  # cases from earlier runs of this suite — and from any other suite that files a
+  # severity-4 report — sit OPEN in SEV_HIGH and are older than ours, so they are handed
+  # out first.
+  #
+  # Taking whatever arrived happened to work on a fresh database and stopped working the
+  # moment there was history: the failure was eight cascading assertions claiming the
+  # author had no strike and could not see their own removed post, because the removal had
+  # been applied to a different account's content entirely. Nothing about the product was
+  # wrong, and nothing in the output said so.
+  #
+  # Unwanted cases are held rather than released inside the loop. Releasing would return
+  # the case to OPEN and the next claim would hand back the same oldest row forever;
+  # holding them makes SKIP_LOCKED pass over them. They are released once ours is in hand.
+  CLAIMED_CASE=""
+  LOCK_TOKEN=""
+  HELD_CASES=()
+  for _ in $(seq 1 15); do
+    code="$(request POST "/api/v1/moderation/queues/SEV_HIGH/claim" '' "$T_MOD")"
+    [[ "$code" == "200" ]] || break
+    candidate="$(json detail.summary.caseId <<<"$(body)")"
+    [[ -n "$candidate" ]] || break
+    if [[ "$candidate" == "$CASE_ID" ]]; then
+      CLAIMED_CASE="$candidate"
+      LOCK_TOKEN="$(json lockToken <<<"$(body)")"
+      break
+    fi
+    HELD_CASES+=("$candidate")
+  done
+
+  if [[ -n "$CLAIMED_CASE" ]]; then
     ok "moderator claimed a case"
-    CLAIMED_CASE="$(json detail.summary.caseId <<<"$(body)")"
-    LOCK_TOKEN="$(json lockToken <<<"$(body)")"
+    printf '        (claimed %s; own case %s; skipped %d)\n' \
+        "$CLAIMED_CASE" "$CASE_ID" "${#HELD_CASES[@]}"
+    check "  the claimed case is this suite's own" "$CASE_ID" "$CLAIMED_CASE"
     [[ -n "$LOCK_TOKEN" ]] && ok "  a lock token was issued" || bad "  no lock token"
     check "  assigned to the claimer" "True" "$(json detail.assignedToYou <<<"$(body)")"
 
@@ -408,9 +443,19 @@ sys.exit(0 if 'reporterId' not in blob else 1)" < /tmp/nexora-mod-body.json \
       [[ "$OTHER" != "$CLAIMED_CASE" ]] \
         && ok "  a second reviewer got a different case (SKIP_LOCKED)" \
         || bad "  two reviewers hold the SAME case"
+      # Put it back, so this suite does not leave a case assigned to a reviewer that the
+      # next run will then have to skip past.
+      request POST "/api/v1/moderation/cases/$OTHER/release" '' "$T_SENIOR" >/dev/null
     else
       ok "  the queue had nothing else to hand out ($code2)"
     fi
+
+    # Release the older cases held while looking for ours, now that ours is in hand.
+    # Leaving them assigned would make every future run skip further, and would hide a real
+    # queue backlog behind a growing set of cases parked on a test moderator.
+    for held in "${HELD_CASES[@]:-}"; do
+      [[ -n "$held" ]] && request POST "/api/v1/moderation/cases/$held/release" '' "$T_MOD" >/dev/null
+    done
 
     # --- the refusals -----------------------------------------------------
     code="$(request POST "/api/v1/moderation/cases/$CLAIMED_CASE/decision" \
@@ -583,7 +628,18 @@ sys.exit(0 if 'Duplicate promotional text' not in blob else 1)" < /tmp/nexora-mo
     check "  including the note written for them" \
         "Original text; the duplicates copied them." "$(json 0.outcomeNote <<<"$(body)")"
   else
-    ok "the SEV_HIGH queue had nothing to claim ($code); decision path not exercised"
+    # Distinguish the two reasons, because they mean different things. An empty queue is a
+    # fixture problem in this suite; a queue that never handed us our own case within the
+    # bound means something else is holding it, and silently reporting "nothing to claim"
+    # would hide that.
+    if [[ "${#HELD_CASES[@]}" -gt 0 ]]; then
+      bad "claimed ${#HELD_CASES[@]} case(s) from SEV_HIGH but never our own ($CASE_ID)"
+      for held in "${HELD_CASES[@]:-}"; do
+        [[ -n "$held" ]] && request POST "/api/v1/moderation/cases/$held/release" '' "$T_MOD" >/dev/null
+      done
+    else
+      ok "the SEV_HIGH queue had nothing to claim ($code); decision path not exercised"
+    fi
   fi
   echo
 fi

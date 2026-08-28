@@ -1,6 +1,7 @@
 package com.nexora.moderation.domain;
 
 import com.nexora.identity.api.AccountDirectory;
+import com.nexora.messaging.api.MessageAccess;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.posts.api.PostAccess;
 import com.nexora.privacy.api.PrivacyDecisionService;
@@ -30,10 +31,14 @@ import java.util.UUID;
  * drift. Here the intake logic is single and the only per-type knowledge is this switch.
  *
  * <h2>Unimplemented types return empty rather than throwing</h2>
- * A report on a message or a story resolves to nothing today because those modules do not exist. The caller
- * turns that into the same {@code 404} as a missing post, which is honest: from the reporter's side, reporting
- * something we cannot resolve did not work, and pretending otherwise would give them a receipt for a case
+ * A report on a comment or a story resolves to nothing today because those types have no resolver here yet. The
+ * caller turns that into the same {@code 404} as a missing post, which is honest: from the reporter's side,
+ * reporting something we cannot resolve did not work, and pretending otherwise would give them a receipt for a case
  * nobody will ever see.
+ *
+ * <p>{@code POST}, {@code PROFILE} and {@code MESSAGE} resolve. A message report additionally causes
+ * {@code ReportService} to open a fixed evidence window, which is the only path by which message content reaches
+ * staff.
  */
 @Component
 public class ReportableTargetResolver {
@@ -41,13 +46,16 @@ public class ReportableTargetResolver {
     private static final Logger log = LoggerFactory.getLogger(ReportableTargetResolver.class);
 
     private final PostAccess posts;
+    private final MessageAccess messages;
     private final AccountDirectory accounts;
     private final PrivacyDecisionService privacy;
 
     public ReportableTargetResolver(PostAccess posts,
+                                    MessageAccess messages,
                                     AccountDirectory accounts,
                                     PrivacyDecisionService privacy) {
         this.posts = posts;
+        this.messages = messages;
         this.accounts = accounts;
         this.privacy = privacy;
     }
@@ -67,7 +75,8 @@ public class ReportableTargetResolver {
         return switch (type) {
             case "POST" -> resolvePost(reporter, targetId);
             case "PROFILE", "USER" -> resolveProfile(reporter, targetId);
-            case "COMMENT", "MESSAGE", "STORY", "SHORT_VIDEO", "COMMUNITY", "PAGE" -> {
+            case "MESSAGE" -> resolveMessage(reporter, targetId);
+            case "COMMENT", "STORY", "SHORT_VIDEO", "COMMUNITY", "PAGE" -> {
                 // Reachable: a client can send any of these. Empty rather than an exception, so the caller's
                 // 404 is the same one an unknown post id produces and nothing distinguishes "not supported"
                 // from "not there".
@@ -93,6 +102,41 @@ public class ReportableTargetResolver {
                             // boundary for very little. The score is honest without it — see TriageScorer.
                             0L,
                             false);
+                });
+    }
+
+    /**
+     * Resolves a reported message, through the reporter's own conversation membership.
+     *
+     * <p>Membership is the gate, so a message in a conversation the reporter is not part of is indistinguishable
+     * from one that does not exist — the report endpoint must not become a way to confirm that two people talk.
+     *
+     * <p>Note what this does <b>not</b> do: it does not read the message body, and it does not open the evidence
+     * window. Resolution answers "may this person report this, and who is it about". The window is opened by
+     * {@code ReportService} once the report is accepted, because opening one is a write and this method runs on
+     * paths that must not have side effects.
+     *
+     * <p>Impressions are zero and meaningfully so: a direct message has no reach. {@code TriageScorer} treats zero
+     * as no signal rather than as low reach, which is the correct reading — a message's severity comes from its
+     * content and the relationship, not from an audience it never had. A group message does have bystanders, which
+     * is why {@code group} is carried on {@code MessageFacts} even though the scorer does not use it yet.
+     */
+    private Optional<Target> resolveMessage(NexoraPrincipal reporter, UUID messageId) {
+        return messages.resolveForReader(reporter, messageId)
+                .map(facts -> {
+                    AccountDirectory.Account sender =
+                            accounts.findById(facts.senderId()).orElse(null);
+                    return new Target(
+                            "MESSAGE",
+                            messageId,
+                            facts.senderId(),
+                            sender != null && isMinor(sender),
+                            0L,
+                            // In a one-to-one conversation the reporter is by definition the person the message was
+                            // sent to, so a harassment report here is always first-person. That materially raises
+                            // triage priority, and correctly: somebody reporting messages sent to them is living
+                            // with it, unlike a bystander reporting a public post.
+                            !facts.group());
                 });
     }
 

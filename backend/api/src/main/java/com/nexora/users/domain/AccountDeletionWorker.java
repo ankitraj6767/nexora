@@ -58,6 +58,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * the horizon and the retention list are all visible from {@code GET /api/v1/users/me/data-requests} throughout the
  * grace period. Recorded in {@code TODO.md}.
  */
+/*
+ * The kill switch is the @ConditionalOnProperty below and nothing else. Setting
+ * nexora.users.deletion.enabled=false means this bean is never created, so its schedules never
+ * register. An earlier revision additionally checked an `enabled` field at the top of each scheduled
+ * method; the field did not exist and the class did not compile. Do not reintroduce the check — a
+ * second switch that can disagree with the first is worse than one, and on this path "disagree" means
+ * either deleting accounts an operator has paused or silently never deleting any.
+ */
 @Component
 @ConditionalOnProperty(name = "nexora.users.deletion.enabled", matchIfMissing = true)
 public class AccountDeletionWorker {
@@ -130,9 +138,6 @@ public class AccountDeletionWorker {
      */
     @Scheduled(fixedDelayString = "${nexora.workers.deletion-interval:PT5M}")
     public void runDueDeletions() {
-        if (!enabled) {
-            return;
-        }
         registerGauges();
 
         Instant now = clock.instant();
@@ -153,9 +158,6 @@ public class AccountDeletionWorker {
      */
     @Scheduled(fixedDelayString = "${nexora.workers.deletion-resume-interval:PT15M}")
     public void resumeStalled() {
-        if (!enabled) {
-            return;
-        }
         registerGauges();
 
         Instant cutoff = clock.instant().minus(STALLED_AFTER);

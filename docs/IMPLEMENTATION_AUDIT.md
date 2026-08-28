@@ -16,8 +16,8 @@ that column is not pedantry. Verification counts come from `scripts/verify-all.s
 |                                               | Count                                                                                                                                       |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Phase 0 architecture documents                | **20 / 20 built**                                                                                                                            |
-| Backend modules (brief §4 lists 27)           | **17 built**, 10 not started                                                                                                                 |
-| HTTP routes                                   | **118**, all authorization-declared, verified at startup                                                                                     |
+| Backend modules (brief §4 lists 27)           | **16 built**, 11 not started                                                                                                                 |
+| HTTP routes                                   | **128**, all authorization-declared, verified at startup                                                                                     |
 | Verified assertions (`scripts/verify-all.sh`) | **750 across 12 suites, 0 failures**                                                                                                         |
 | Flyway migrations / tables                    | **14 / 186**, 0 cross-module foreign keys                                                                                                    |
 | Client applications                           | **1 of 4** — `apps/web` covers auth, feed and notifications. `admin`, `mobile`, `creator-studio` empty                                        |
@@ -55,10 +55,10 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 
 | Item                       | Status          | Note                                                                                                                                                            |
 | -------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Monorepo                   | built           | pnpm workspace; every `apps/*` and `packages/*` directory is empty                                                                                              |
-| PostgreSQL + migrations    | built           | 12 Flyway migrations, 186 tables, applied at boot                                                                                                               |
+| Monorepo                   | built           | pnpm workspace; `apps/web`, `packages/design-tokens` and `packages/contracts` populated, the other six directories empty                                          |
+| PostgreSQL + migrations    | built           | 14 Flyway migrations, 186 tables, applied at boot                                                                                                               |
 | Redis                      | built           | cache, rate limits, sessions; documented fail-open/fail-closed per limiter                                                                                      |
-| Spring Boot backend        | built           | 5 Maven modules, 180 Java files                                                                                                                                 |
+| Spring Boot backend        | built           | 5 Maven modules, 314 Java files (`platform` 60, `api` 252, `realtime` 1, `workers` 1)                                                                             |
 | Authentication             | built           | see §6 below                                                                                                                                                    |
 | RBAC                       | built           | deny-by-default enforced at **startup**, not only by test                                                                                                       |
 | Error system               | built           | `ErrorCode` catalogue, request-correlated, no stack traces to clients                                                                                           |

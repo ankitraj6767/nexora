@@ -1,5 +1,6 @@
 package com.nexora.moderation.domain;
 
+import com.nexora.messaging.api.MessageAccess;
 import com.nexora.moderation.api.ReportReason;
 import com.nexora.moderation.infrastructure.CaseRepository;
 import com.nexora.moderation.infrastructure.ReportRepository;
@@ -69,6 +70,7 @@ public class ReportService {
     private final PolicyCatalogue policies;
     private final TriageScorer scorer;
     private final ReportableTargetResolver targets;
+    private final MessageAccess messages;
     private final RateLimiter rateLimiter;
     private final Clock clock;
 
@@ -78,6 +80,7 @@ public class ReportService {
                          PolicyCatalogue policies,
                          TriageScorer scorer,
                          ReportableTargetResolver targets,
+                         MessageAccess messages,
                          RateLimiter rateLimiter,
                          Clock clock) {
         this.reports = reports;
@@ -86,6 +89,7 @@ public class ReportService {
         this.policies = policies;
         this.scorer = scorer;
         this.targets = targets;
+        this.messages = messages;
         this.rateLimiter = rateLimiter;
         this.clock = clock;
     }
@@ -149,6 +153,22 @@ public class ReportService {
                 command.sourceSurface(),
                 now);
         reports.save(report);
+
+        // A reported message needs an evidence window, or the reviewer opens the case and sees a message id and
+        // nothing else. Opened here rather than in the resolver because it is a write and resolution must stay
+        // side-effect free, and after the report exists so a rollback cannot leave a window with no report.
+        //
+        // This is the ONLY path by which message content becomes visible to staff. The window's bounds are fixed
+        // by messaging at this moment and cannot be widened afterwards — see MessageAccess.evidenceFor.
+        if ("MESSAGE".equals(target.type())) {
+            messages.openEvidenceWindow(reporter, target.id(), reason.name(),
+                            normaliseDetail(command.detail()))
+                    .ifPresentOrElse(
+                            windowId -> log.info("Report {} on message {} carries evidence window {}",
+                                    report.getId(), target.id(), windowId),
+                            () -> log.warn("Report {} on message {} has no evidence window; the reviewer "
+                                    + "will see metadata only", report.getId(), target.id()));
+        }
 
         // Rescore with the real reporter count now that the report exists. The initial score used a count of
         // one, and the eighth reporter on a case should move it up rather than being invisible until somebody

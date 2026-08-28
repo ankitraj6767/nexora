@@ -39,6 +39,27 @@ public enum NotificationCategory {
     MENTION,
 
     /**
+     * A message in a conversation the recipient is part of.
+     *
+     * <p>Produced only for <b>deliverable</b> messages. A message sitting in a pending message request raises no
+     * event at all, so this category cannot be produced for one — which is what makes the request queue silent. If
+     * that ever changes, the filtering must stay in {@code messaging} rather than move here.
+     *
+     * <p>Groupable: twenty messages in one group chat are one fact about one conversation, and a notification per
+     * message is how people come to turn messaging notifications off entirely.
+     */
+    MESSAGE,
+
+    /**
+     * A first-contact message request the recipient accepted was released.
+     *
+     * <p>Goes to the <b>requester</b>, telling them their messages went through — one notification for the whole
+     * backlog, not one per message. Deliberately has no counterpart for a decline: declining is silent, and a
+     * "declined" notification would turn it into a signal to retry from a new account.
+     */
+    MESSAGE_REQUEST_ACCEPTED,
+
+    /**
      * Security-relevant, and never suppressed.
      *
      * <p>Exempt from the per-pair budget and from preference filtering. A user who has muted every
@@ -66,8 +87,12 @@ public enum NotificationCategory {
      * <p>Reactions group because fifty of them are one fact about one post. A friend request does not, because
      * each is a separate decision the recipient has to make and collapsing them would hide requests behind a
      * count.
+     *
+     * <p>{@code MESSAGE} groups on the conversation, so an active group chat is one row rather than one per message.
+     * Note this makes the grouping key the conversation and not the message — which is correct, and is why
+     * {@code messaging} passes the conversation id as the notification's target rather than the message id.
      */
     public boolean isGroupable() {
-        return this == REACTION;
+        return this == REACTION || this == MESSAGE;
     }
 }

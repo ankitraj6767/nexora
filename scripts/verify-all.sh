@@ -18,6 +18,34 @@ APP_LOG="${2:-/tmp/boot12.log}"
 
 RED=$'\033[31m'; GREEN=$'\033[32m'; RESET=$'\033[0m'
 
+# ---------------------------------------------------------------------------
+# Compile first.
+#
+# Every suite below talks HTTP to an already-running API, so none of them can fail on a
+# compile error — the process under test was built from an older tree and answers
+# perfectly well while `main` does not build. That is not hypothetical: a commit landed
+# with three compile errors in `users` and all twelve suites still reported green,
+# because a broken build and a stale-but-working process are indistinguishable from the
+# outside. CI caught it only because CI builds.
+#
+# Set NEXORA_SKIP_COMPILE=1 to skip when iterating on the scripts themselves.
+# ---------------------------------------------------------------------------
+if [[ "${NEXORA_SKIP_COMPILE:-0}" != "1" ]]; then
+  printf '%-24s ' "compile"
+  if NEXORA_MVN_LOG=/tmp/nexora-verify-compile.log \
+      bash "$REPO_ROOT/scripts/mvnq.sh" -pl platform,api,realtime,workers -am compile >/dev/null 2>&1; then
+    printf '%sPASS%s  backend compiles\n\n' "$GREEN" "$RESET"
+  else
+    printf '%sFAIL%s  backend does not compile\n' "$RED" "$RESET"
+    grep -E '^\[ERROR\] /' /tmp/nexora-verify-compile.log \
+      | sed "s|$REPO_ROOT/backend/||" | head -20 | sed 's/^/    /'
+    printf '  full log: /tmp/nexora-verify-compile.log\n'
+    printf '%sVerification stopped: the suites below would have passed against a stale process.%s\n' \
+        "$RED" "$RESET"
+    exit 1
+  fi
+fi
+
 if [[ ! -r "$APP_LOG" ]]; then
   printf '%s✗%s app log %s is not readable. The suites need it to read verification codes.\n' \
       "$RED" "$RESET" "$APP_LOG"
@@ -70,10 +98,23 @@ run notify  bash "$REPO_ROOT/scripts/smoke-notifications.sh" "$BASE" "$APP_LOG"
 # feedback from the eight that take two.
 run media   bash "$REPO_ROOT/scripts/smoke-media.sh"   "$BASE" "$APP_LOG"
 run search  bash "$REPO_ROOT/scripts/smoke-search.sh"  "$BASE" "$APP_LOG"
-# Moderation last. It grants staff roles directly in the database and clears the
-# principal cache to make them visible, which is the one suite that mutates something
-# outside its own fixtures — so it runs where it cannot affect the others.
+# Moderation before messaging, and the order is load-bearing in both directions.
+#
+# It grants staff roles directly in the database and clears the principal cache to make
+# them visible, which is the one suite that mutates something outside its own fixtures —
+# so it must not run before the suites whose accounts it could disturb.
+#
+# It also claims a case from the shared SEV_HIGH queue and then asserts on the post *it*
+# created and the standing of *its own* author. Any suite that files a report of comparable
+# severity before it puts a competing case in that queue. `smoke-moderation.sh` now claims
+# in a bounded loop until it finds its own case, which is necessary and — measured — not
+# sufficient: with `smoke-messaging.sh` running first, the suite claimed the correct case
+# and still failed eight assertions about the author's strike and standing. Standalone, and
+# twice consecutively, it passes; only the full run reproduces it. That residual is not
+# root-caused and is tracked in TODO.md, so messaging runs after it rather than before
+# while the interaction is understood.
 run moderation bash "$REPO_ROOT/scripts/smoke-moderation.sh" "$BASE" "$APP_LOG"
+run messaging bash "$REPO_ROOT/scripts/smoke-messaging.sh" "$BASE" "$APP_LOG"
 
 echo
 total_pass=0

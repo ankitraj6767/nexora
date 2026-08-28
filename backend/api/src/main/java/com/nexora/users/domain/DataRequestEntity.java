@@ -206,8 +206,33 @@ public class DataRequestEntity {
 
     public void markFailed(String reason) {
         this.status = Status.REJECTED.name();
-        this.failureReason = reason == null ? null
-                : reason.length() > 500 ? reason.substring(0, 500) : reason;
+        this.failureReason = truncateReason(reason);
+    }
+
+    /**
+     * Records that an attempt failed, <b>without</b> moving the request to a terminal state.
+     *
+     * <p>Distinct from {@link #markFailed} and the distinction is the whole point. {@code markFailed} sets
+     * {@link Status#REJECTED}, which is terminal and means "we are not doing this". A participant that could
+     * not reach object storage has not caused a refusal — it has caused a retry. Using {@code markFailed}
+     * here would abandon a deletion the person has asked for and is entitled to, and it would do so
+     * silently, because a {@code REJECTED} row drops out of both the due queue and the stalled queue.
+     *
+     * <p>So the status is deliberately left at {@code IN_PROGRESS}: the request stays visible to
+     * {@code findStalledDeletions}, the {@code nexora_deletion_stalled} gauge counts it, and the reason is
+     * available to the person through {@code GET /api/v1/users/me/data-requests} and to support. The only
+     * state this changes is the explanation.
+     */
+    public void recordAttemptFailure(String reason) {
+        this.failureReason = truncateReason(reason);
+    }
+
+    /** Matches the column's 500-character bound, so a long stack-derived reason cannot fail the write. */
+    private static String truncateReason(String reason) {
+        if (reason == null) {
+            return null;
+        }
+        return reason.length() > 500 ? reason.substring(0, 500) : reason;
     }
 
     // ------------------------------------------------------------------ queries

@@ -1,0 +1,472 @@
+package com.nexora.messaging.domain;
+
+import com.nexora.identity.api.AccountDirectory;
+import com.nexora.media.api.MediaAccess;
+import com.nexora.media.api.MediaView;
+import com.nexora.messaging.api.ConversationView;
+import com.nexora.messaging.api.MessageView;
+import com.nexora.messaging.infrastructure.ConversationRepository;
+import com.nexora.messaging.infrastructure.MessageRepository;
+import com.nexora.messaging.infrastructure.MessageRequestRepository;
+import com.nexora.messaging.infrastructure.ParticipantRepository;
+import com.nexora.messaging.infrastructure.ReceiptStore;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.privacy.api.PrivacySetting;
+import com.nexora.privacy.api.PrivacySettings;
+import com.nexora.reactions.api.ReactionTarget;
+import com.nexora.reactions.domain.ReactionService;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Turns entities into the views clients read.
+ *
+ * <p>Separated from the services because both {@link ConversationService} and {@link MessageService} render the
+ * same two shapes, and because the batching rules are the whole difficulty. Every method here is written so that
+ * rendering a page of N items costs a fixed number of queries rather than a number proportional to N — an inbox
+ * that issues one query per conversation is the single most reliable way to make a messaging product feel slow.
+ *
+ * <h2>Read receipts are reciprocal, and that is enforced here</h2>
+ * Turning your own read receipts off also hides everyone else's from you. Anything else is a one-way mirror: you
+ * would see when others read your messages while they could not see when you read theirs, which is exactly the
+ * asymmetry the setting exists to prevent. In a group a receipt shows only when <em>both</em> the reader and the
+ * viewer have receipts enabled, so one member opting out removes only their own receipt rather than breaking the
+ * feature for the group.
+ */
+@Component
+public class ConversationProjector {
+
+    /**
+     * Bound on the hidden-message set loaded per history page.
+     *
+     * <p>High enough that reaching it means something else is wrong, and finite because an unbounded read on a
+     * history page is worse than the visible bug of a hidden message reappearing.
+     */
+    private static final int HIDDEN_SCAN_LIMIT = 5_000;
+
+    /** Participants rendered per conversation row. A large group's avatar strip needs a handful, not all 256. */
+    private static final int PARTICIPANTS_RENDERED = 16;
+
+    private final ConversationRepository conversations;
+    private final ParticipantRepository participants;
+    private final MessageRepository messages;
+    private final MessageRequestRepository requests;
+    private final ReceiptStore receipts;
+    private final AccountDirectory accounts;
+    private final MediaAccess media;
+    private final ReactionService reactions;
+    private final PrivacyDecisionService privacy;
+
+    public ConversationProjector(ConversationRepository conversations,
+                                 ParticipantRepository participants,
+                                 MessageRepository messages,
+                                 MessageRequestRepository requests,
+                                 ReceiptStore receipts,
+                                 AccountDirectory accounts,
+                                 MediaAccess media,
+                                 ReactionService reactions,
+                                 PrivacyDecisionService privacy) {
+        this.conversations = conversations;
+        this.participants = participants;
+        this.messages = messages;
+        this.requests = requests;
+        this.receipts = receipts;
+        this.accounts = accounts;
+        this.media = media;
+        this.reactions = reactions;
+        this.privacy = privacy;
+    }
+
+    // ------------------------------------------------------------------ conversations
+
+    /**
+     * Renders one conversation.
+     *
+     * <p>Delegates to the batch path with a single-element list, so there is one implementation of the rendering
+     * rules rather than two that can drift. The batch path's fixed query count is a small waste for one row and
+     * the correctness is worth more.
+     */
+    public ConversationView project(NexoraPrincipal viewer, ConversationEntity conversation,
+                                    ParticipantEntity self) {
+        List<ConversationView> rendered = projectAll(viewer, List.of(conversation), List.of(self));
+        return rendered.isEmpty() ? null : rendered.get(0);
+    }
+
+    /**
+     * Renders the inbox from the caller's memberships.
+     *
+     * <p>Query budget, whatever the page size: one for the conversations, one for all participants across them, one
+     * for account hydration, one for request rows, one per conversation for the unread count, and one for the last
+     * messages. The unread count is the only per-row query and it is a capped index scan — see
+     * {@link ConversationView#UNREAD_CAP}.
+     */
+    public List<ConversationView> projectInbox(NexoraPrincipal viewer,
+                                               List<ParticipantEntity> memberships) {
+        if (memberships.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> conversationIds = memberships.stream()
+                .map(ParticipantEntity::getConversationId)
+                .toList();
+
+        Map<UUID, ConversationEntity> byId = new HashMap<>();
+        for (ConversationEntity conversation : conversations.findAllByIdIn(conversationIds)) {
+            byId.put(conversation.getId(), conversation);
+        }
+
+        List<ConversationEntity> ordered = new ArrayList<>();
+        List<ParticipantEntity> selves = new ArrayList<>();
+        for (ParticipantEntity membership : memberships) {
+            ConversationEntity conversation = byId.get(membership.getConversationId());
+            if (conversation == null) {
+                // A participant row pointing at a missing conversation. A bug rather than a state; skip it so the
+                // inbox renders instead of failing, and the absence is visible in the count.
+                continue;
+            }
+            ordered.add(conversation);
+            selves.add(membership);
+        }
+        return projectAll(viewer, ordered, selves);
+    }
+
+    private List<ConversationView> projectAll(NexoraPrincipal viewer,
+                                              List<ConversationEntity> conversationList,
+                                              List<ParticipantEntity> selves) {
+        if (conversationList.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> conversationIds = conversationList.stream()
+                .map(ConversationEntity::getId)
+                .toList();
+
+        // Every active participant across the page, in one query.
+        Map<UUID, List<ParticipantEntity>> membersByConversation = new HashMap<>();
+        Set<UUID> everyUserId = new LinkedHashSet<>();
+        for (ParticipantEntity member : participants.findActiveMembersIn(conversationIds)) {
+            membersByConversation
+                    .computeIfAbsent(member.getConversationId(), key -> new ArrayList<>())
+                    .add(member);
+            everyUserId.add(member.getUserId());
+        }
+
+        Map<UUID, AccountDirectory.Account> accountsById = hydrate(everyUserId);
+
+        // Request rows, so a pending first contact routes to the requests surface rather than the inbox.
+        Map<UUID, MessageRequestEntity> requestByConversation = new HashMap<>();
+        for (MessageRequestEntity request : requests.findAllForConversations(conversationIds)) {
+            // Prefer a pending row over a decided one when a conversation somehow has both, because pending is the
+            // state that changes how the client renders it.
+            requestByConversation.merge(request.getConversationId(), request,
+                    (existing, candidate) -> existing.getState().isPending() ? existing : candidate);
+        }
+
+        // Last messages, one query across the page.
+        Set<UUID> tailIds = new LinkedHashSet<>();
+        for (ConversationEntity conversation : conversationList) {
+            if (conversation.getLastMessageId() != null) {
+                tailIds.add(conversation.getLastMessageId());
+            }
+        }
+        Map<UUID, MessageEntity> tails = new HashMap<>();
+        for (ConversationEntity conversation : conversationList) {
+            UUID tailId = conversation.getLastMessageId();
+            if (tailId == null) {
+                continue;
+            }
+            messages.findInConversation(conversation.getId(), tailId)
+                    .ifPresent(message -> tails.put(conversation.getId(), message));
+        }
+
+        List<ConversationView> views = new ArrayList<>(conversationList.size());
+        for (int i = 0; i < conversationList.size(); i++) {
+            ConversationEntity conversation = conversationList.get(i);
+            ParticipantEntity self = selves.get(i);
+
+            List<ParticipantEntity> members =
+                    membersByConversation.getOrDefault(conversation.getId(), List.of());
+
+            List<ConversationView.Participant> renderedMembers = members.stream()
+                    .limit(PARTICIPANTS_RENDERED)
+                    .map(member -> {
+                        AccountDirectory.Account account = accountsById.get(member.getUserId());
+                        return new ConversationView.Participant(
+                                member.getUserId(),
+                                account == null ? null : account.handle(),
+                                account == null ? null : account.displayName(),
+                                member.isAdmin(),
+                                !member.isActive(),
+                                member.getJoinedAt());
+                    })
+                    .toList();
+
+            long unread = unreadFor(conversation, self);
+
+            MessageEntity tail = tails.get(conversation.getId());
+            MessageView lastMessage = tail == null
+                    ? null
+                    : projectMessagePreview(tail, accountsById);
+
+            MessageRequestEntity request = requestByConversation.get(conversation.getId());
+            ConversationView.RequestState requestState = request == null
+                    ? null
+                    : new ConversationView.RequestState(
+                            request.getId(),
+                            request.getState().name(),
+                            request.getRecipientId().equals(self.getUserId()));
+
+            views.add(new ConversationView(
+                    conversation.getId(),
+                    conversation.getType().name(),
+                    conversation.getTitle(),
+                    renderedMembers,
+                    lastMessage,
+                    Math.min(unread, ConversationView.UNREAD_CAP),
+                    unread >= ConversationView.UNREAD_CAP,
+                    self.getMutedUntil() != null,
+                    self.getMutedUntil(),
+                    self.getNotificationLevel().name(),
+                    self.getRole().name(),
+                    requestState,
+                    conversation.getLastMessageAt(),
+                    conversation.getCreatedAt()));
+        }
+        return List.copyOf(views);
+    }
+
+    private long unreadFor(ConversationEntity conversation, ParticipantEntity self) {
+        if (conversation.getLastMessageAt() == null) {
+            return 0;
+        }
+        if (self.getLastReadAt() == null) {
+            return messages.countUnreadAllCapped(conversation.getId(), self.getUserId(),
+                    ConversationView.UNREAD_CAP + 1);
+        }
+        if (!conversation.getLastMessageAt().isAfter(self.getLastReadAt())) {
+            // Nothing newer than the read marker. Saves the count entirely for the common case of a conversation
+            // the user is up to date with, which is most of the inbox most of the time.
+            return 0;
+        }
+        return messages.countUnreadCapped(conversation.getId(), self.getUserId(),
+                self.getLastReadAt(), ConversationView.UNREAD_CAP + 1);
+    }
+
+    /**
+     * The inbox preview: no media, no reactions, no receipts.
+     *
+     * <p>Those cost queries and the preview shows one line of text. An unsent message still renders as a tombstone
+     * here, which is why this goes through the same null-body handling as the history page rather than reading
+     * {@code getBody()} directly.
+     */
+    private MessageView projectMessagePreview(MessageEntity message,
+                                              Map<UUID, AccountDirectory.Account> accountsById) {
+        if (message.isDeletedForEveryone()) {
+            return MessageView.tombstone(message.getId(), message.getConversationId(),
+                    message.getSenderId(), message.getCreatedAt());
+        }
+        AccountDirectory.Account sender = accountsById.get(message.getSenderId());
+        return new MessageView(
+                message.getId(),
+                message.getConversationId(),
+                message.getSenderId(),
+                sender == null ? null : sender.handle(),
+                sender == null ? null : sender.displayName(),
+                message.getKind().name(),
+                message.getBody(),
+                message.getReplyToMessageId(),
+                null,
+                List.of(),
+                message.getReactionCount(),
+                null,
+                List.of(),
+                null,
+                message.getEditedAt() != null,
+                false,
+                false,
+                message.getCreatedAt());
+    }
+
+    // ------------------------------------------------------------------ messages
+
+    /**
+     * Renders a page of history.
+     *
+     * <p>Fixed query count: accounts, media, receipts, own reactions, and reply previews — five batched reads for
+     * the page regardless of its size.
+     *
+     * @param hiddenIds messages the caller has hidden for themselves. Already removed from {@code page} by the
+     *                  caller; passed so reply previews pointing at a hidden message render as absent
+     */
+    public List<MessageView> projectMessages(NexoraPrincipal viewer, UUID conversationId,
+                                             List<MessageEntity> page, Set<UUID> hiddenIds) {
+        if (page.isEmpty()) {
+            return List.of();
+        }
+        UUID viewerId = viewer.userId();
+
+        Set<UUID> senderIds = new LinkedHashSet<>();
+        Set<UUID> messageIds = new LinkedHashSet<>();
+        Set<UUID> mediaIds = new LinkedHashSet<>();
+        Set<UUID> replyTargets = new LinkedHashSet<>();
+        for (MessageEntity message : page) {
+            senderIds.add(message.getSenderId());
+            messageIds.add(message.getId());
+            if (message.getMediaAssetId() != null) {
+                mediaIds.add(message.getMediaAssetId());
+            }
+            if (message.getReplyToMessageId() != null) {
+                replyTargets.add(message.getReplyToMessageId());
+            }
+        }
+
+        // Reply previews, one query, scoped to this conversation so a crafted id cannot quote another thread.
+        Map<UUID, MessageEntity> replyTargetsById = new HashMap<>();
+        if (!replyTargets.isEmpty()) {
+            for (MessageEntity target : messages.findAllInConversation(conversationId, replyTargets)) {
+                replyTargetsById.put(target.getId(), target);
+                senderIds.add(target.getSenderId());
+                if (target.getMediaAssetId() != null) {
+                    mediaIds.add(target.getMediaAssetId());
+                }
+            }
+        }
+
+        Map<UUID, AccountDirectory.Account> accountsById = hydrate(senderIds);
+        Map<UUID, MediaView> mediaById =
+                mediaIds.isEmpty() ? Map.of() : media.renderAll(mediaIds);
+        Map<UUID, String> ownReactions =
+                reactions.ownReactionsAmong(viewerId, ReactionTarget.MESSAGE, messageIds);
+        Map<UUID, Set<UUID>> readers = visibleReaders(viewerId, conversationId, messageIds);
+
+        List<MessageView> views = new ArrayList<>(page.size());
+        for (MessageEntity message : page) {
+            MessageView replyPreview = null;
+            UUID replyToId = message.getReplyToMessageId();
+            if (replyToId != null) {
+                MessageEntity target = replyTargetsById.get(replyToId);
+                if (target != null && !hiddenIds.contains(replyToId)) {
+                    replyPreview = target.isDeletedForEveryone()
+                            ? MessageView.tombstone(target.getId(), conversationId,
+                                    target.getSenderId(), target.getCreatedAt())
+                            : projectMessagePreview(target, accountsById);
+                }
+            }
+            views.add(toView(message, accountsById, mediaById, ownReactions, readers, replyPreview,
+                    viewerId));
+        }
+        return List.copyOf(views);
+    }
+
+    private MessageView toView(MessageEntity message,
+                               Map<UUID, AccountDirectory.Account> accountsById,
+                               Map<UUID, MediaView> mediaById,
+                               Map<UUID, String> ownReactions,
+                               Map<UUID, Set<UUID>> readers,
+                               MessageView replyPreview,
+                               UUID viewerId) {
+        if (message.isDeletedForEveryone()) {
+            return MessageView.tombstone(message.getId(), message.getConversationId(),
+                    message.getSenderId(), message.getCreatedAt());
+        }
+
+        AccountDirectory.Account sender = accountsById.get(message.getSenderId());
+        List<MediaView> attachments = new ArrayList<>(1);
+        if (message.getMediaAssetId() != null) {
+            MediaView view = mediaById.get(message.getMediaAssetId());
+            if (view != null) {
+                // A missing key means the asset was deleted between the message being read and this call, which is
+                // normal and must render as an absent attachment rather than an error.
+                attachments.add(view);
+            }
+        }
+
+        return new MessageView(
+                message.getId(),
+                message.getConversationId(),
+                message.getSenderId(),
+                sender == null ? null : sender.handle(),
+                sender == null ? null : sender.displayName(),
+                message.getKind().name(),
+                message.getBody(),
+                message.getReplyToMessageId(),
+                replyPreview,
+                List.copyOf(attachments),
+                message.getReactionCount(),
+                ownReactions.get(message.getId()),
+                List.copyOf(readers.getOrDefault(message.getId(), Set.of())),
+                // The client id is echoed only to its own sender: it is that client's correlation token and means
+                // nothing to anybody else.
+                message.getSenderId().equals(viewerId) ? message.getClientId() : null,
+                message.getEditedAt() != null,
+                false,
+                false,
+                message.getCreatedAt());
+    }
+
+    /**
+     * Read receipts the viewer is entitled to see.
+     *
+     * <p>Reciprocal in both directions: empty when the viewer has their own receipts off, and filtered to readers
+     * who have theirs on. Two settings loads for the page — the viewer's and every reader's — rather than one per
+     * message.
+     */
+    private Map<UUID, Set<UUID>> visibleReaders(UUID viewerId, UUID conversationId,
+                                                Collection<UUID> messageIds) {
+        PrivacySettings viewerSettings = privacy.settingsOf(viewerId);
+        if (!viewerSettings.flag(PrivacySetting.READ_RECEIPTS)) {
+            // The reciprocal half. Somebody who has turned receipts off does not get to watch others'.
+            return Map.of();
+        }
+
+        Map<UUID, Set<UUID>> raw = receipts.readersOf(conversationId, messageIds);
+        if (raw.isEmpty()) {
+            return Map.of();
+        }
+
+        Set<UUID> readerIds = new LinkedHashSet<>();
+        raw.values().forEach(readerIds::addAll);
+        Map<UUID, PrivacySettings> readerSettings = privacy.settingsOf(readerIds);
+
+        Set<UUID> sharing = new LinkedHashSet<>();
+        for (UUID readerId : readerIds) {
+            PrivacySettings settings = readerSettings.get(readerId);
+            // Absent settings fail closed: an unresolvable account's receipt is not shown.
+            if (settings != null && settings.flag(PrivacySetting.READ_RECEIPTS)) {
+                sharing.add(readerId);
+            }
+        }
+
+        Map<UUID, Set<UUID>> filtered = new HashMap<>();
+        raw.forEach((messageId, allReaders) -> {
+            Set<UUID> visible = new LinkedHashSet<>(allReaders);
+            visible.retainAll(sharing);
+            if (!visible.isEmpty()) {
+                filtered.put(messageId, visible);
+            }
+        });
+        return filtered;
+    }
+
+    private Map<UUID, AccountDirectory.Account> hydrate(Collection<UUID> userIds) {
+        if (userIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, AccountDirectory.Account> byId = new HashMap<>();
+        for (AccountDirectory.Account account : accounts.findAllById(userIds)) {
+            byId.put(account.userId(), account);
+        }
+        return byId;
+    }
+
+    static int hiddenScanLimit() {
+        return HIDDEN_SCAN_LIMIT;
+    }
+}

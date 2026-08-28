@@ -196,6 +196,36 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET | `/api/v1/media/{assetId}` | `media:asset:read` |
 | PATCH | `/api/v1/media/{assetId}/alt-text` | `media:alt-text:write:own` |
 | POST | `/api/v1/media/{assetId}/complete` | `media:upload:ticket:create` |
+| | **`messaging`** | |
+| GET | `/api/v1/conversations` | `messaging:conversation:list:own` |
+| POST | `/api/v1/conversations/direct` | `messaging:conversation:create` |
+| POST | `/api/v1/conversations/group` | `messaging:conversation:create` |
+| GET | `/api/v1/conversations/unread-count` | `messaging:conversation:list:own` |
+| GET | `/api/v1/conversations/{conversationId}` | `messaging:conversation:read:member` |
+| PATCH | `/api/v1/conversations/{conversationId}` | `messaging:group:manage:admin` |
+| POST | `/api/v1/conversations/{conversationId}/leave` | `messaging:conversation:leave:member` |
+| POST | `/api/v1/conversations/{conversationId}/members` | `messaging:group:manage:admin` |
+| DELETE | `/api/v1/conversations/{conversationId}/members/{memberId}` | `messaging:group:manage:admin` |
+| POST | `/api/v1/conversations/{conversationId}/members/{memberId}/promote` | `messaging:group:manage:admin` |
+| GET | `/api/v1/conversations/{conversationId}/messages` | `messaging:message:read:member` |
+| POST | `/api/v1/conversations/{conversationId}/messages` | `messaging:message:send:member` |
+| DELETE | `/api/v1/conversations/{conversationId}/messages/{messageId}` | `messaging:message:delete:own` |
+| PATCH | `/api/v1/conversations/{conversationId}/messages/{messageId}` | `messaging:message:delete:own` |
+| POST | `/api/v1/conversations/{conversationId}/messages/{messageId}/delivered` | `messaging:receipt:write:own` |
+| POST | `/api/v1/conversations/{conversationId}/messages/{messageId}/hide` | `messaging:message:delete:for-self` |
+| PATCH | `/api/v1/conversations/{conversationId}/mute` | `messaging:conversation:mute:member` |
+| PATCH | `/api/v1/conversations/{conversationId}/notification-level` | `messaging:conversation:mute:member` |
+| POST | `/api/v1/conversations/{conversationId}/read` | `messaging:receipt:write:own` |
+| DELETE | `/api/v1/conversations/{conversationId}/typing` | `messaging:typing:write:own` |
+| GET | `/api/v1/conversations/{conversationId}/typing` | `messaging:message:read:member` |
+| POST | `/api/v1/conversations/{conversationId}/typing` | `messaging:typing:write:own` |
+| GET | `/api/v1/message-requests` | `messaging:request:manage:own` |
+| GET | `/api/v1/message-requests/count` | `messaging:request:manage:own` |
+| POST | `/api/v1/message-requests/{requestId}/accept` | `messaging:request:manage:own` |
+| POST | `/api/v1/message-requests/{requestId}/decline` | `messaging:request:manage:own` |
+| DELETE | `/api/v1/presence` | `messaging:typing:write:own` |
+| POST | `/api/v1/presence/heartbeat` | `messaging:typing:write:own` |
+| POST | `/api/v1/presence/query` | `messaging:conversation:list:own` |
 | | **`moderation`** | |
 | GET | `/api/v1/account-status` | `users:account:read:own` |
 | GET | `/api/v1/appeals` | `appeals:appeal:read:own` |
@@ -269,6 +299,8 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET | `/api/v1/graph/follow-requests/count` | `users:follow:write:own` |
 | DELETE | `/api/v1/graph/follow-requests/{followId}` | `users:follow:write:own` |
 | POST | `/api/v1/graph/follow-requests/{followId}/approve` | `users:follow:write:own` |
+| GET | `/api/v1/graph/followers/{targetId}` | `users:followerslist:read` |
+| GET | `/api/v1/graph/following/{targetId}` | `users:followinglist:read` |
 | DELETE | `/api/v1/graph/follows/{targetId}` | `users:follow:write:own` |
 | POST | `/api/v1/graph/follows/{targetId}` | `users:follow:write:own` |
 | GET | `/api/v1/graph/friend-requests/incoming` | `users:friend:request:write:own` |
@@ -285,8 +317,16 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET | `/api/v1/graph/relationship/{targetId}` | `users:profile:read:public` |
 | DELETE | `/api/v1/graph/restrictions/{targetId}` | `users:restrict:write:own` |
 | POST | `/api/v1/graph/restrictions/{targetId}` | `users:restrict:write:own` |
+| | **`users`** | |
+| GET | `/api/v1/users/me/data-requests` | `users:account:read:own` |
+| POST | `/api/v1/users/me/deactivate` | `users:account:deactivate:own` |
+| DELETE | `/api/v1/users/me/deletion` | `users:account:delete:own` |
+| POST | `/api/v1/users/me/deletion` | `users:account:delete:own` |
+| POST | `/api/v1/users/me/export` | `users:account:export:own` |
+| GET | `/api/v1/users/me/notification-preferences` | `users:account:read:own` |
+| PATCH | `/api/v1/users/me/notification-preferences` | `users:notification-prefs:write:own` |
 
-**119 routes.** Regenerate with `scripts/list-routes.sh`.
+**157 routes.** Regenerate with `scripts/list-routes.sh`.
 <!-- END GENERATED ROUTES -->
 
 ### 2.1 `/api/v1/auth`

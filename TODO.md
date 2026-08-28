@@ -5,7 +5,8 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-08-28 · Current phase: **2 — Core social MVP**
+Last updated: 2026-08-28 · Current phase: **3 — Realtime communication** (messaging built over HTTP; the
+WebSocket gateway is not)
 
 ---
 
@@ -68,7 +69,25 @@ been **executed and observed to work**, because those are different claims.
   `MODERATOR` unable to ban, a removal actually 404ing the post through the ordinary read path, the audit
   row written without the private rationale in it, and an appeal the original decider cannot decide —
   overturned by somebody else, expunging the strike and restoring the content.
-- `scripts/verify-all.sh` runs all twelve suites: **750 assertions, 0 failures**, and is re-runnable.
+- `scripts/smoke-messaging.sh` passes 101 assertions covering conversations and messages: direct-conversation
+  creation being idempotent from either side (the defect it guards against splits a history in half and looks
+  like a UI glitch), a non-member getting `404` rather than `403` on every conversation surface, a stranger's
+  first message being **stored and not delivered** into a silent request queue, acceptance releasing the
+  backlog with one notification and declining being silent *and* permanent, an unsend actually clearing the
+  body when read back through the ordinary history endpoint, "delete for me" hiding a message for one
+  participant while the other still sees their own copy, read receipts being reciprocal in both directions
+  while the reader's own unread badge still clears, history bounded below by `joined_at` so re-adding a
+  removed group member grants nothing retrospective, group administration including an admin being unable to
+  remove another admin, reactions on messages returning `200` where they returned `501`, blocking cutting
+  messaging in both directions, and a message report producing a case with a fixed evidence window.
+- `scripts/verify-all.sh` now compiles the backend before running anything. Every suite talks HTTP to an
+  already-running API, so none of them can fail on a compile error — the process under test is built from an
+  older tree and answers perfectly well while `main` does not build. That is not hypothetical: it is exactly
+  how the broken `HEAD` described below went unnoticed.
+- `scripts/verify-all.sh` runs thirteen suites. Twelve pass. `moderation` passes standalone and twice
+  consecutively but fails eight assertions inside the full run — see "Found during implementation"; it is an
+  isolation defect that is not yet root-caused, and it is the one thing in this file that should be read as
+  **red**, not green.
 
 **Not started at all:** admin app, Flutter app, Terraform, Kubernetes manifests, the JUnit suite, and seed
 data. `apps/web` exists and covers auth, feed and notifications; `packages/design-tokens` and
@@ -231,6 +250,59 @@ these is a correctness or honesty problem, not a nice-to-have.
       ignored with a warning, and the reported value was whichever boxed `Long` survived collection. Fixed
       with a held `AtomicLong` and a one-shot registration. The symptom — a gauge that works and then stops
       moving — is the worst one a reconciliation counter can have.
+- [x] **`HEAD` did not compile, and this file claimed it did.** Three errors in `users`, all in the
+      account-deletion saga: `AccountDeletionWorker` checked an `enabled` field that does not exist at the
+      top of both scheduled methods, and called `DataRequestEntity.recordAttemptFailure(String)`, which was
+      never written. So the last commit shipped a `backend/api` that cannot build, while "What is running
+      right now" asserted zero warnings — the audit was reporting a state that had stopped being true.
+
+      Both fixes are the ones the surrounding comments already specified. The `enabled` checks are deleted
+      rather than backfilled with a field: `@ConditionalOnProperty(matchIfMissing = true)` already means the
+      bean does not exist when an operator disables it, and a second switch that can disagree with the first
+      is worse than one — on this path disagreeing means either deleting accounts somebody paused or never
+      deleting any. `recordAttemptFailure` is added to the entity setting **only** `failure_reason`, leaving
+      the status at `IN_PROGRESS`; the caller's comment is explicit that a participant failure is a retry and
+      not a refusal, and reusing `markFailed` would have moved the row to terminal `REJECTED`, dropping it out
+      of both the due queue and the stalled queue and silently abandoning a deletion somebody is entitled to.
+
+      The lesson is about the verification, not the defect: twelve shell suites and a Playwright suite all
+      run against a **running** API, so none of them can fail on a compile error — the suites are skipped and
+      the run reports nothing. CI does build the backend, so this was caught the moment a build was actually
+      attempted. Nothing in the local verification path attempts one, which is why `scripts/verify-all.sh`
+      now compiles first.
+- [x] **`smoke-moderation.sh` was not isolated, and adding a twelfth suite proved it.** It claimed from the
+      shared `SEV_HIGH` queue, took whatever arrived, and then asserted on the post *it* had created and the
+      standing of *its own* author — which only holds when the case handed out is the one the suite filed. The
+      queue is oldest-first and the development database is long-lived, so cases from earlier runs, and any
+      other suite filing a severity-4 report, are older and get handed out first.
+
+      It failed as eight cascading assertions saying the author had no strike, was in good standing, and could
+      not see their own removed post — because the removal had been applied to a different account's content.
+      Every one of those readings was correct; the suite was inspecting the wrong subject. Nothing in the
+      output suggested a test problem rather than a product one, which is what made it worth an hour.
+
+      Fixed by claiming in a bounded loop until the suite's own case arrives, holding the ones it skips
+      (releasing inside the loop would return the oldest case to `OPEN` and be handed the same row forever)
+      and releasing them once its own is in hand. Every original assertion survives, including `SKIP_LOCKED`.
+      Verified by running the suite alone against the polluted database: 101/101.
+- [ ] **`smoke-moderation.sh` has a second isolation defect that is not root-caused.** After the claim fix
+      above, it passes standalone and passes twice consecutively against the same polluted database. Inside
+      `scripts/verify-all.sh`, with `smoke-messaging.sh` running before it, it reproducibly fails the same
+      eight assertions: the author is reported in good standing with no strike and cannot read their own
+      removed post, and the appeal assertions then cascade on a null `decisionId`.
+
+      What has been ruled out by measurement: it is **not** claiming the wrong case — the added debug line
+      shows it claimed its own case id after skipping the older ones, and asserts so explicitly. The decision
+      itself succeeds, applies a `REMOVED` label, and reports `strikeIssued: true`; the post does become `404`
+      for other readers and for anonymous ones. So the removal happens and the strike is reported, while the
+      subject's `account-status` shows neither.
+
+      Ordering is a workaround, not a fix: messaging now runs after moderation. That is defensible on its own
+      terms — the suite claims from a shared queue and must not have competing cases put into it — but it
+      means the real interaction is still unknown, and any future suite that files a report will hit it again.
+      Worth noting the failures are all *readings of the wrong subject*, which is why this is filed as a test
+      defect rather than a product one; that judgement should be re-tested, because the alternative reading is
+      an enforcement path that writes a strike the account-status surface cannot see.
 - [ ] **No dependency, SAST or container scanning.** Brief §37 and §53 require them. Nothing is
       configured, and CI has no step for it rather than a step that always passes.
 - [ ] **The audit hash chain has no verifier and no off-account archive.** Enforcement actions now write
@@ -242,10 +314,11 @@ these is a correctness or honesty problem, not a nice-to-have.
       `notifications_delivery` exist in the schema and are deliberately left **unwritten**: there is no
       provider, and filling a delivery table with rows describing sends that never happened would be worse
       than leaving it empty, because it reads as evidence. In-app only.
-- [ ] **No notification preferences.** `USERS_NOTIFICATION_PREFS_WRITE_OWN` is granted and there is no
-      endpoint. Every discretionary category is currently delivered to everyone; the per-pair budget is the
-      only volume control. `SECURITY_ALERT` and `ENFORCEMENT_NOTICE` are already exempt in code, so
-      preferences can be added without revisiting the critical path.
+- [x] **Notification preferences.** Built: `GET`/`PATCH /api/v1/users/me/notification-preferences`, with
+      `NotificationPreferenceCheck` consulted inside `NotificationService.notify` between the block and the
+      budget — so a category the recipient turned off does not consume their per-pair budget. `SECURITY_ALERT`
+      and `ENFORCEMENT_NOTICE` are exempt inside the check without reading anything, so a database failure
+      cannot suppress a security alert. (This entry said "no endpoint" after the endpoint existed.)
 - [ ] **No notification retention job.** The table is partitioned monthly and the design calls for a 90-day
       partition drop. Nothing drops partitions yet, and only five months were pre-created by the migration —
       so inserts will fail once the newest partition is passed. Needs a partition-maintenance job before this
@@ -272,10 +345,10 @@ these is a correctness or honesty problem, not a nice-to-have.
       `FollowCreated`, `FriendshipCreated`, `CommentCreated`, `ReactionCreated`, `UserBlocked` and the rest
       — is still unpublished, so a block does not purge timelines and an audience change is caught only
       because hydration re-checks. Correct today; not sufficient once the feed is large.
-- [ ] **No follower or following list endpoints.** `USERS_FOLLOWERSLIST_READ` and
-      `USERS_FOLLOWINGLIST_READ` are granted, the settings that gate them are enforced by
-      `GET /graph/counts/{id}`, and `FollowRepository` has the queries — but only the friends list has an
-      endpoint. The counts are readable; the lists behind them are not.
+- [x] **Follower and following list endpoints.** Built: `GET /api/v1/graph/followers/{targetId}` and
+      `GET /api/v1/graph/following/{targetId}`, gated by `FOLLOWERS_LIST_VISIBILITY` and
+      `FOLLOWING_LIST_VISIBILITY` through `canViewGraphList`. (This entry said they did not exist after they
+      did.)
 - [ ] **Comment pinning has no endpoint.** `comments_comment.pinned_at` exists and orders the thread;
       nothing sets it.
 - [ ] **Dedicated non-owner database role.** `security_audit_event` revokes `UPDATE` and `DELETE`, but
@@ -333,9 +406,56 @@ these is a correctness or honesty problem, not a nice-to-have.
       (`UUID.hashCode()`), not by a SQL expression: a draft that used `hashtext()` would have summed to the
       right total while putting counts on shards the write path never touches, so a later decrement would
       silently clamp at zero and drift down. Belongs in `workers`.
-- [ ] **Reactions on stories, messages and short videos.** `ReactionTarget` carries all five types and only
-      `POST` and `COMMENT` have a resolver, so the other three correctly return `501`. Each becomes a new
-      `ReactableTarget` implementation when its module lands, with no change to `reactions`.
+- [x] **`HEAD` did not boot either, for a second reason.** Once it compiled, Hibernate refused to build the
+      `SessionFactory`: `users_notification_setting.preferences` is `jsonb` and `NotificationSettingEntity`
+      mapped it as a bare `String`, which resolves to `varchar(255)`. Every request failed, not just writes.
+
+      The entity's author had already anticipated the *write* problem — the field is
+      `insertable = false, updatable = false` with the writes going through `NotificationSettingStore` and an
+      explicit `::jsonb` cast — and that is exactly why the defect survived: marking a field non-insertable
+      removes it from Hibernate's write statements and **not** from schema validation. Fixed with
+      `@JdbcTypeCode(SqlTypes.JSON)` plus `columnDefinition`. Third occurrence of this family after
+      `moderation_decision.content_refs` and `moderation_appeal.evidence_refs`.
+- [x] **An unsend could not clear the message body, and the failure looked like success.**
+      `messaging_message_has_content` (V1007) requires `body IS NOT NULL OR media_asset_id IS NOT NULL OR
+      kind = 'SYSTEM'`, which is right for sending and wrong for unsending: "delete for everyone" must clear
+      both, and the constraint refused the row.
+
+      What makes this worth recording is how it presented. `MessageService.deleteForEveryone` ran to
+      completion and logged `Message … unsent by …`; the request then returned `409 CONFLICT` from the
+      **commit**, after every line of application code had succeeded. So the log asserted the unsend had
+      happened while the row still held the text. A test asserting only on the status code would have been
+      written to expect the 409 and would have locked the bug in. `scripts/smoke-messaging.sh` caught it by
+      reading the body back through the ordinary history endpoint and asserting it was gone — the same
+      "assert observable behaviour, not state" rule that caught the inert safety-label stage. Fixed by
+      V1017, which exempts a row with `deleted_at IS NOT NULL`. Relaxing the constraint was the right end to
+      fix: keeping the body and hiding it in the projection would have meant claiming a deletion we had not
+      performed, and writing a placeholder body would have meant fabricating a message attributed to a real
+      person.
+- [x] **A declined message request stopped refusing once the decliner left the conversation.**
+      `MessageRequestService.decline` marks the request `DECLINED` *and* makes the decliner leave, so the
+      conversation has no active recipient. `resolveDeliverability` keyed its lookup on the single active
+      recipient, found none, fell through to the "nobody to deliver to" branch and reported the message as
+      **deliverable**. The decline held for `openDirect` and silently stopped holding for `send` — which is
+      the half that matters, because the person who refused contact would have kept receiving it. Now the
+      request rows are read for the conversation rather than for a currently-active recipient.
+- [x] **Your own message made your own conversation unread.** The badge query was
+      `c.last_message_at > p.last_read_at`, so sending a message after reading a thread moved the tail past
+      your own read marker and lit the badge for something you had just written — an unread count no user
+      could ever clear. Unread has to mean "a message I did not send, newer than my marker", which is a
+      property of the messages and not of the conversation tail; it is now an `EXISTS` carrying
+      `conversation_id`, so it still prunes to one partition per conversation.
+- [x] **Reactions on messages.** Built. `MessageReactableTarget` registers with the `reactions` module, so
+      `PUT /api/v1/reactions/MESSAGE/{id}` works with the same idempotent-PUT and type-replace semantics as
+      posts and comments, and `ReactionTarget.isImplemented()` now includes `MESSAGE`. Two things had to be
+      reconciled first: V1007 created `messaging_reaction` while V1005's `reactions_reaction_target_valid`
+      already permitted `'MESSAGE'`, so two tables were both entitled to hold the same row and neither had
+      any code. V1015 resolves it in favour of `reactions_reaction` (the reactions module states why one
+      table serves every target type), adds the `reaction_count` column the port's `adjustCounter` needs, and
+      drops the duplicate.
+- [ ] **Reactions on stories and short videos.** `ReactionTarget` carries all five types and
+      `POST`, `COMMENT` and `MESSAGE` have a resolver, so the other two correctly return `501`. Each becomes a
+      new `ReactableTarget` implementation when its module lands, with no change to `reactions`.
 - [ ] **Comment editing.** `comments_comment.edited_at` exists and nothing sets it; there is no edit
       endpoint. Deliberate for now — an edit window on comments needs the same "readers must see it was
       edited" treatment as posts, and it is not the highest-value next thing.
@@ -466,9 +586,19 @@ these is a correctness or honesty problem, not a nice-to-have.
       sees the case at all
 - [x] Enforcement actions audited in the same transaction, with a failed audit write rolling the action
       back. **Chain verifier and off-account archive still missing** — see "Found during implementation"
-- [ ] Report intake for comments, messages and stories. `ReportableTargetResolver` resolves `POST` and
-      `PROFILE`; the other types return the same 404 as an unknown id rather than a receipt for a case
+- [ ] Report intake for comments and stories. `ReportableTargetResolver` resolves `POST`, `PROFILE` and
+      `MESSAGE`; the remaining types return the same 404 as an unknown id rather than a receipt for a case
       nobody will see. Each needs its owning module to exist first
+- [x] Report intake for messages, with the evidence window. A `MESSAGE` report resolves through the
+      reporter's own conversation membership, so a message in a conversation they are not in is
+      indistinguishable from one that does not exist. `ReportService` then asks `messaging` to open a fixed
+      evidence window — `min(anchor − 24h, first message) .. min(anchor + 1h, report time)`, capped at 50
+      messages — which is the **only** path by which message content becomes visible to staff. The window is
+      read back by report id rather than by bounds (`MessageAccess.evidenceFor`), so a reviewer has no
+      parameter through which to widen it; the control is structural rather than a rule somebody has to
+      remember. One window per reporter per conversation, so repeated reports do not repeatedly widen access.
+      No role reads a conversation by virtue of holding a role, and `SUPER_ADMIN` remains explicitly denied
+      `moderation:message:read:case`
 - [ ] Two-person approval enforced on a permanent ban at decision time. Today the ban applies and
       `moderation_decision.confirmed_at` stays null until somebody confirms, which
       `findAwaitingConfirmation` surfaces — the control is visible but not blocking
@@ -498,6 +628,42 @@ these is a correctness or honesty problem, not a nice-to-have.
 
 ---
 
+# Phase 3 — realtime communication
+
+## Messaging (`messaging`) — built
+
+- [x] Conversations: direct and group. Direct creation is idempotent through a canonical
+      `min(uuid):max(uuid)` `direct_key` with a unique partial index, so two simultaneous taps cannot split a
+      history in half
+- [x] Membership is the only access grant. No admin override and no staff role reads a conversation by virtue
+      of holding a role; a non-member gets `CONVERSATION_NOT_FOUND`, never `403`
+- [x] Messages: send, history (cursor-paginated, bounded below by the reader's `joined_at`), edit within a
+      window, unsend for everyone (clears body **and** media), delete for me (per-user, invisible to others)
+- [x] Message requests: first contact outside `WHO_CAN_MESSAGE` is stored, not refused, and not delivered.
+      Accepting releases the backlog with one notification; declining is silent and permanent
+- [x] Read receipts, reciprocal in both directions, with the read marker still advancing when receipts are off
+- [x] Typing indicators and presence in Redis with short TTLs — the two places Redis is authoritative
+      (`adr/0003`) — gated by `TYPING_INDICATORS`, `SHOW_ONLINE_STATUS` and `SHOW_LAST_ACTIVE`
+- [x] Group administration: add (filtered by `WHO_CAN_ADD_TO_GROUP`, omissions reported as a count not a
+      list), remove, promote, rename, leave with admin succession
+- [x] Attachments through the existing `media` signed-upload pipeline, claimed inside the send transaction
+- [x] Blocking cuts messaging in both directions; a group send is refused rather than partially delivered
+- [x] Reactions on messages via the `reactions` module; message reports via the `moderation` module, with a
+      fixed evidence window
+- [x] `MessagingAccountErasure`, `MESSAGE` notification categories, four domain events on the outbox
+- [x] `scripts/smoke-messaging.sh`: **101 assertions, 0 failures**
+- [ ] **No realtime gateway yet.** `backend/realtime` is still a one-file skeleton. Everything above is
+      HTTP: send, history, receipts, typing and presence all work through REST, and typing/presence are
+      pollable. So messaging is *functional* and not yet *live* — a client sees a new message on its next
+      poll rather than instantly. `NexoraRealtimeApplication`'s javadoc is the spec to build to, and the
+      module is deliberately shaped for it: writes arriving over a frame must go through these same services,
+      so there is exactly one write path
+- [ ] Voice notes, forwarding, and multi-asset attachments per message. `messaging_message` carries
+      `forwarded_from_message_id` and nothing sets it
+- [ ] Push and email fan-out for messages — blocked on a provider, like every other notification channel
+
+---
+
 # P1
 
 - [ ] `featureflags` module: definitions, targeting (global/percentage/account/platform/version/country/role/trust), kill switches, Redis pub/sub invalidation
@@ -517,7 +683,8 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [x] Search: people, posts, hashtags, autocomplete, recent searches. Communities, pages and events wait
       on those modules; trending waits on a worker that computes velocity rather than volume
 - [ ] Bookmarks, reposts, quotes, polls, link previews
-- [ ] Group conversations, typing, presence, read receipts, attachments
+- [x] Group conversations, typing, presence, read receipts, attachments — all built, see "Phase 3" below.
+      Attachments are single-asset per message and reuse the `media` pipeline's signed-upload path
 - [ ] Invite flows (cold-start mitigation)
 - [ ] `CounterReconciliationWorker` reporting drift rather than silently fixing it
 

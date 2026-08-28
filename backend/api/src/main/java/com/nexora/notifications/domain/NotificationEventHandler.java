@@ -2,6 +2,7 @@ package com.nexora.notifications.domain;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nexora.comments.api.CommentCreated;
+import com.nexora.messaging.api.MessagingEvents;
 import com.nexora.notifications.api.NotificationCategory;
 import com.nexora.platform.event.DomainEventHandler;
 import com.nexora.platform.event.OutboxEvent;
@@ -48,6 +49,16 @@ public class NotificationEventHandler implements DomainEventHandler {
     private static final String TARGET_POST = "POST";
     private static final String TARGET_COMMENT = "COMMENT";
     private static final String TARGET_USER = "USER";
+    private static final String TARGET_CONVERSATION = "CONVERSATION";
+
+    /**
+     * Recipients notified for one message.
+     *
+     * <p>Bounds a group send: a 256-person group would otherwise turn one message into 255 notification writes inside
+     * one drain pass. The cap is above any realistic active group and exists so a pathological one cannot stall the
+     * outbox — the drain worker's batch would be held open by a single event.
+     */
+    private static final int MAX_MESSAGE_RECIPIENTS_NOTIFIED = 64;
 
     /**
      * Mentions honoured per post or comment.
@@ -73,7 +84,9 @@ public class NotificationEventHandler implements DomainEventHandler {
                 ReactionCreated.TYPE,
                 GraphEvents.FollowCreated.TYPE,
                 GraphEvents.FriendRequestCreated.TYPE,
-                GraphEvents.FriendshipCreated.TYPE);
+                GraphEvents.FriendshipCreated.TYPE,
+                MessagingEvents.MessageSent.TYPE,
+                MessagingEvents.MessageRequestAccepted.TYPE);
     }
 
     @Override
@@ -85,6 +98,8 @@ public class NotificationEventHandler implements DomainEventHandler {
             case GraphEvents.FollowCreated.TYPE -> onFollowCreated(payload);
             case GraphEvents.FriendRequestCreated.TYPE -> onFriendRequestCreated(payload);
             case GraphEvents.FriendshipCreated.TYPE -> onFriendshipCreated(payload);
+            case MessagingEvents.MessageSent.TYPE -> onMessageSent(payload);
+            case MessagingEvents.MessageRequestAccepted.TYPE -> onMessageRequestAccepted(payload);
             default -> log.warn("NotificationEventHandler received an unregistered type {}",
                     event.getEventType());
         }
@@ -168,6 +183,58 @@ public class NotificationEventHandler implements DomainEventHandler {
         safely(() -> notifications.notify(NotificationService.Notify.of(
                 ownerId, NotificationCategory.REACTION, actorId,
                 targetType == null ? TARGET_POST : targetType, targetId)));
+    }
+
+    // ------------------------------------------------------------------ messaging
+
+    /**
+     * A message notification per recipient.
+     *
+     * <p>The target is the <b>conversation</b>, not the message. That is what makes grouping work: twenty messages in
+     * one group chat collapse onto one row, because {@code NotificationService} groups by
+     * (recipient, category, target) and the target is stable across the conversation. Using the message id would
+     * make every message its own group of one, which is the behaviour that gets messaging notifications switched
+     * off.
+     *
+     * <p>{@code recipientIds} is resolved by {@code messaging} at publish time rather than re-derived here, so a
+     * member who left between the send and the drain is not notified about a conversation they are no longer in.
+     * The event carries no body — see {@link MessagingEvents} — so this cannot leak message content into a
+     * notification row that outlives an unsend.
+     *
+     * <p>A message in a <em>pending</em> message request produces no event at all, so there is nothing to filter
+     * here. That filtering deliberately lives in {@code messaging}: putting it here would mean the next consumer of
+     * {@code MessageSent} has to remember it.
+     */
+    private void onMessageSent(JsonNode payload) {
+        UUID conversationId = uuid(payload, "conversationId");
+        UUID senderId = uuid(payload, "senderId");
+        if (conversationId == null || senderId == null) {
+            return;
+        }
+
+        for (UUID recipientId : uuids(payload, "recipientIds", MAX_MESSAGE_RECIPIENTS_NOTIFIED)) {
+            safely(() -> notifications.notify(NotificationService.Notify.of(
+                    recipientId, NotificationCategory.MESSAGE, senderId,
+                    TARGET_CONVERSATION, conversationId)));
+        }
+    }
+
+    /**
+     * Tells the requester their message request was accepted.
+     *
+     * <p>One notification, addressed to the requester — the inverse direction from every other category here, where
+     * the actor causes and somebody else is told. There is deliberately no counterpart for a decline.
+     */
+    private void onMessageRequestAccepted(JsonNode payload) {
+        UUID requesterId = uuid(payload, "requesterId");
+        UUID recipientId = uuid(payload, "recipientId");
+        UUID conversationId = uuid(payload, "conversationId");
+        if (requesterId == null || recipientId == null || conversationId == null) {
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.of(
+                requesterId, NotificationCategory.MESSAGE_REQUEST_ACCEPTED, recipientId,
+                TARGET_CONVERSATION, conversationId)));
     }
 
     // ------------------------------------------------------------------ graph

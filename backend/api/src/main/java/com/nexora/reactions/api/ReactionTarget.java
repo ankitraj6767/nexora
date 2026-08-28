@@ -34,11 +34,16 @@ public enum ReactionTarget {
     /**
      * Whether this target type is reachable through the API today.
      *
-     * <p>{@code STORY}, {@code MESSAGE} and {@code SHORT_VIDEO} are valid in the schema and have no owning
-     * module yet. Returning {@code 501} for them is more honest than accepting a reaction to a thing that
-     * cannot exist, and it means the enum does not have to be edited when those modules land.
+     * <p>{@code STORY} and {@code SHORT_VIDEO} are valid in the schema and have no owning module yet. Returning
+     * {@code 501} for them is more honest than accepting a reaction to a thing that cannot exist.
+     *
+     * <p>This list must agree with the set of registered {@code ReactableTarget} beans, and the agreement is not
+     * automatic — {@code ReactionService.resolverFor} throws {@code NOT_IMPLEMENTED} on a missing bean regardless
+     * of what this says. A value marked implemented here with no bean produces a {@code 501} that claims to be
+     * supported, so the two are changed together: {@code MESSAGE} moved into this list in the same change that
+     * added {@code MessageReactableTarget}.
      */
     public boolean isImplemented() {
-        return this == POST || this == COMMENT;
+        return this == POST || this == COMMENT || this == MESSAGE;
     }
 }
