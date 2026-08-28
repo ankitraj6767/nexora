@@ -13,24 +13,24 @@ scrape_configs:
     static_configs:
       # host.docker.internal so a backend running on the host is scraped, which is
       # how most backend development actually happens.
-      - targets: ["host.docker.internal:8080"]
+      - targets: ['host.docker.internal:8080']
         labels:
           service: nexora-api
 
   - job_name: nexora-realtime
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ["host.docker.internal:8081"]
+      - targets: ['host.docker.internal:8081']
         labels:
           service: nexora-realtime
 
   - job_name: nexora-workers
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ["host.docker.internal:8082"]
+      - targets: ['host.docker.internal:8082']
         labels:
           service: nexora-workers
 
   - job_name: prometheus
     static_configs:
-      - targets: ["localhost:9090"]
+      - targets: ['localhost:9090']

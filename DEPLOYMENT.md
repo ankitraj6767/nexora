@@ -6,13 +6,13 @@ Backups: [`docs/operations/DISASTER_RECOVERY.md`](docs/operations/DISASTER_RECOV
 
 ## Environments
 
-| Environment | Trigger | Data | Secrets |
-| --- | --- | --- | --- |
-| `local` | Manual | Synthetic seeds | `.env` from `.env.example` |
-| `test` | Every CI run | Ephemeral, generated | Fixtures |
-| `preview` | PRs touching `apps/web` | Staging (synthetic) | Injected, read-only |
-| `staging` | Merge to `main` | **Synthetic only** | Secrets Manager `/nexora/staging/*` |
-| `production` | Manual approval on a tag | Real | Secrets Manager `/nexora/production/*` |
+| Environment  | Trigger                  | Data                 | Secrets                                |
+| ------------ | ------------------------ | -------------------- | -------------------------------------- |
+| `local`      | Manual                   | Synthetic seeds      | `.env` from `.env.example`             |
+| `test`       | Every CI run             | Ephemeral, generated | Fixtures                               |
+| `preview`    | PRs touching `apps/web`  | Staging (synthetic)  | Injected, read-only                    |
+| `staging`    | Merge to `main`          | **Synthetic only**   | Secrets Manager `/nexora/staging/*`    |
+| `production` | Manual approval on a tag | Real                 | Secrets Manager `/nexora/production/*` |
 
 Staging and production never share a database — separate accounts, VPCs and KMS keys. Production reads
 no `.env` file at all, and the application **refuses to start** if one is present, if any secret still
@@ -41,25 +41,25 @@ tag ──► MANUAL APPROVAL (not the author)
 
 ## Rollback
 
-| Situation | Action | Time |
-| --- | --- | --- |
-| **Bad feature** | Flip the feature flag. **This is the primary mechanism** — risky changes ship dark | < 30 s |
-| Bad code | Redeploy the previous image tag (immutable, retained 90 days) | < 5 min |
-| Bad additive migration | Roll back the application; the schema change is harmless | < 5 min |
-| Destructive migration | Should be impossible — the three-release rule prevents it. Otherwise PITR | ≤ 90 min |
-| Automatic | Error-rate alarm during the watch window reverts the task definition | < 3 min |
+| Situation              | Action                                                                             | Time     |
+| ---------------------- | ---------------------------------------------------------------------------------- | -------- |
+| **Bad feature**        | Flip the feature flag. **This is the primary mechanism** — risky changes ship dark | < 30 s   |
+| Bad code               | Redeploy the previous image tag (immutable, retained 90 days)                      | < 5 min  |
+| Bad additive migration | Roll back the application; the schema change is harmless                           | < 5 min  |
+| Destructive migration  | Should be impossible — the three-release rule prevents it. Otherwise PITR          | ≤ 90 min |
+| Automatic              | Error-rate alarm during the watch window reverts the task definition               | < 3 min  |
 
 **Rollback is always available because migrations are backward compatible.** That is the entire reason
 for the migration rules in [`DATABASE.md`](DATABASE.md).
 
 ## Per-service notes
 
-| Service | Strategy | Why it differs |
-| --- | --- | --- |
-| `nexora-api` | Rolling 25 %, minimum healthy 100 % | Readiness requires migrations at head. 30 s `preStop` + 30 s deregistration delay so in-flight requests finish |
-| `nexora-realtime` | Rolling, one task, **120 s drain** | On `SIGTERM` it stops accepting connections, sends `SERVER_RESTARTING` and closes `1012` so clients reconnect with backoff rather than all at once. Scheduled off-peak |
-| `nexora-workers` | Rolling, drain in-flight jobs | Jobs are idempotent, so a killed job retries safely |
-| `nexora-web` / `admin` | Atomic or rolling | Assets are content-hashed and immutable, so an old client keeps loading its own chunks |
+| Service                | Strategy                            | Why it differs                                                                                                                                                         |
+| ---------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nexora-api`           | Rolling 25 %, minimum healthy 100 % | Readiness requires migrations at head. 30 s `preStop` + 30 s deregistration delay so in-flight requests finish                                                         |
+| `nexora-realtime`      | Rolling, one task, **120 s drain**  | On `SIGTERM` it stops accepting connections, sends `SERVER_RESTARTING` and closes `1012` so clients reconnect with backoff rather than all at once. Scheduled off-peak |
+| `nexora-workers`       | Rolling, drain in-flight jobs       | Jobs are idempotent, so a killed job retries safely                                                                                                                    |
+| `nexora-web` / `admin` | Atomic or rolling                   | Assets are content-hashed and immutable, so an old client keeps loading its own chunks                                                                                 |
 
 ## Discipline
 

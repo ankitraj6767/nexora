@@ -1,0 +1,122 @@
+import Link from 'next/link';
+import { redirect } from 'next/navigation';
+import type { Metadata } from 'next';
+import { brand } from '@nexora/design-tokens';
+import { hasSession } from '@/lib/session';
+import { api } from '@/lib/api';
+import { signOut } from '../(auth)/actions';
+import type { MeResponse } from '@/lib/types';
+
+export const metadata: Metadata = {
+  // Every authenticated surface is noindex. The root layout defaults to indexable for public
+  // profiles, so this segment has to opt out explicitly — brief §83: private content must never
+  // leak through SEO.
+  robots: { index: false, follow: false },
+};
+
+/**
+ * The signed-in shell.
+ *
+ * Two columns at `lg`, one below it. Brief §42 describes a three-column desktop layout with a right
+ * rail of suggestions and trending; that rail is absent because recommendations and trending do not
+ * exist as endpoints. An empty or placeholder-filled rail would be decoration pretending to be a
+ * feature, so the feed takes the space instead.
+ *
+ * The gate is here rather than in middleware because middleware cannot cheaply verify a token — it
+ * would only check that a cookie is present, which is not the same thing. This layout asks the API
+ * who the viewer is, so an expired or revoked session redirects rather than rendering a shell
+ * around failing requests.
+ */
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
+  if (!(await hasSession())) {
+    redirect('/login');
+  }
+
+  let me: MeResponse;
+  try {
+    me = await api<MeResponse>('/api/v1/users/me');
+  } catch {
+    // The cookie exists but the session is gone — revoked, expired past refresh, or the account was
+    // deleted. Sending the user to sign in is the only honest outcome.
+    redirect('/login');
+  }
+
+  const navigation = [
+    { href: '/feed', label: 'Home' },
+    { href: '/notifications', label: 'Notifications' },
+    { href: `/u/${me.handle}`, label: 'Profile' },
+  ];
+
+  return (
+    <div className="min-h-screen bg-background">
+      <header className="sticky top-0 z-header h-header border-b border-border bg-surface/95 backdrop-blur">
+        <div className="mx-auto flex h-full max-w-content items-center gap-16 px-16">
+          <Link href="/feed" className="nx-focusable rounded-md text-lg font-bold text-text">
+            {brand.name}
+          </Link>
+
+          <nav aria-label="Main" className="ml-auto flex items-center gap-4">
+            {navigation.map((item) => (
+              <Link key={item.href} href={item.href} className="nx-btn-ghost px-12">
+                {item.label}
+              </Link>
+            ))}
+
+            {/*
+              Sign-out is a form POST, not a link. A GET that mutates state can be triggered by a
+              prefetch or an image tag, and "signed out by visiting a page" is a real bug class.
+            */}
+            <form action={signOut}>
+              <button type="submit" className="nx-btn-ghost px-12">
+                Sign out
+              </button>
+            </form>
+          </nav>
+        </div>
+      </header>
+
+      <div className="mx-auto flex max-w-content gap-24 px-16 py-24">
+        {/*
+          Desktop rail. Hidden below lg rather than collapsed into a hamburger: with three
+          destinations, a drawer adds a tap to reach anything and hides the whole information
+          architecture behind an icon.
+        */}
+        <aside className="hidden w-rail shrink-0 lg:block" aria-label="Sections">
+          <nav className="sticky top-[calc(theme(height.header)+24px)] space-y-2">
+            {navigation.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className="nx-focusable flex min-h-tap items-center rounded-md px-12 text-sm font-medium text-text transition-colors duration-fast hover:bg-surface-hover"
+              >
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+        </aside>
+
+        {/* tabIndex={-1}: a <main> is not focusable by default, so the skip link would scroll
+            without moving focus. See the note in (auth)/layout.tsx. */}
+        <main id="main" tabIndex={-1} className="mx-auto w-full max-w-feed">
+          {children}
+        </main>
+      </div>
+
+      {/* Mobile bottom navigation. Brief §41. */}
+      <nav
+        aria-label="Main"
+        className="sticky bottom-0 z-header flex h-nav items-center justify-around border-t border-border bg-surface lg:hidden"
+      >
+        {navigation.map((item) => (
+          <Link
+            key={item.href}
+            href={item.href}
+            className="nx-focusable flex min-h-tap flex-1 items-center justify-center rounded-md text-xs font-medium text-text-muted"
+          >
+            {item.label}
+          </Link>
+        ))}
+      </nav>
+    </div>
+  );
+}

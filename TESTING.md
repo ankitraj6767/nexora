@@ -8,27 +8,36 @@ Most of this document describes the intended suite. This section describes what 
 **run and observed to pass**, so the two are never confused. Everything below runs against real
 PostgreSQL and Redis in containers — no stubs, no mocks.
 
-| Check | Command | Status |
-| --- | --- | --- |
-| `platform` and `api` compile clean | `scripts/mvnq.sh -pl api -am compile` | passing, zero warnings |
-| All 12 Flyway migrations apply | boot the API; Flyway runs at startup | passing, 186 tables |
-| Hibernate validates every entity against the migrated schema | `spring.jpa.hibernate.ddl-auto=validate` at boot | passing |
-| Deny-by-default endpoint coverage | enforced at startup by `EndpointAuthorizationCoverage` | passing, 85 endpoints declared / 19 anonymous |
-| Schema invariants | `scripts/verify-schema.sh` | passing |
-| Auth flow end to end | `scripts/smoke-auth.sh` | passing, 48 assertions |
-| Privacy and visibility end to end | `scripts/smoke-privacy.sh` | passing, 49 assertions |
-| Post audiences end to end | `scripts/smoke-posts.sh` | passing, 61 assertions |
-| Reactions and comments end to end | `scripts/smoke-social.sh` | passing, 78 assertions |
-| Friend requests, follow approval, block list | `scripts/smoke-friends.sh` | passing, 128 assertions |
-| Route inventory in `API_SPEC.md` matches the source | `scripts/verify-routes.sh` | passing, 85 routes |
-| Feed: outbox → drain → fan-out → ranked read | `scripts/smoke-feed.sh` | passing, 61 assertions |
-| Notifications: 6 event types → tray, grouping, per-pair budget | `scripts/smoke-notifications.sh` | passing, 82 assertions |
-| **All of the above** | `scripts/verify-all.sh` | passing, **507 assertions** |
+| Check                                                          | Command                                                | Status                                           |
+| -------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------ |
+| `platform` and `api` compile clean                             | `scripts/mvnq.sh -pl api -am compile`                  | passing, zero warnings                           |
+| All 12 Flyway migrations apply                                 | boot the API; Flyway runs at startup                   | passing, 186 tables                              |
+| Hibernate validates every entity against the migrated schema   | `spring.jpa.hibernate.ddl-auto=validate` at boot       | passing                                          |
+| Deny-by-default endpoint coverage                              | enforced at startup by `EndpointAuthorizationCoverage` | passing, 85 endpoints declared / 19 anonymous    |
+| Schema invariants                                              | `scripts/verify-schema.sh`                             | passing                                          |
+| Auth flow end to end                                           | `scripts/smoke-auth.sh`                                | passing, 48 assertions                           |
+| Privacy and visibility end to end                              | `scripts/smoke-privacy.sh`                             | passing, 49 assertions                           |
+| Post audiences end to end                                      | `scripts/smoke-posts.sh`                               | passing, 61 assertions                           |
+| Reactions and comments end to end                              | `scripts/smoke-social.sh`                              | passing, 78 assertions                           |
+| Friend requests, follow approval, block list                   | `scripts/smoke-friends.sh`                             | passing, 128 assertions                          |
+| Route inventory in `API_SPEC.md` matches the source            | `scripts/verify-routes.sh`                             | passing, 85 routes                               |
+| Feed: outbox → drain → fan-out → ranked read                   | `scripts/smoke-feed.sh`                                | passing, 61 assertions                           |
+| Notifications: 6 event types → tray, grouping, per-pair budget | `scripts/smoke-notifications.sh`                       | passing, 82 assertions                           |
+| **All of the above**                                           | `scripts/verify-all.sh`                                | passing, **507 assertions**                      |
+| Web app builds                                                 | `pnpm --filter @nexora/web build`                      | passing, 7 routes + middleware, 105 kB shared JS |
+| Web types                                                      | `pnpm --filter @nexora/web typecheck`                  | passing                                          |
+| Browser end to end, desktop + mobile viewport                  | `pnpm --filter @nexora/web test:e2e`                   | passing, **38 tests**                            |
 
 The JUnit suites in [The hard floor](#the-hard-floor) are **not yet written**. The shell
 suites exist because a running system that can be exercised end to end catches a different class
 of defect than a unit test, and it catches it earlier — both of the bugs described below were found
 this way and would have passed any reasonable unit test.
+
+The Playwright suite makes the same argument one layer up. The nine shell suites drive the API
+directly and all passed while sign-in was completely broken in a browser, because the fault was in
+how the client read the login response rather than in what the server sent. A suite that never opens
+a browser cannot see that, and the five defects listed under
+[`apps/web/e2e`](#appswebe2e--playwright-38-tests-0-failures) are all of that shape.
 
 ### `scripts/verify-schema.sh`
 
@@ -96,7 +105,7 @@ The assertions are chosen to catch the failures that look like successes:
    interface, which cannot express that state.
 
 Note what the smoke test caught here that a mock-based test could not: the bug was in the
-*framework's* behaviour at a boundary, not in our logic. A test that stubbed the repository would have
+_framework's_ behaviour at a boundary, not in our logic. A test that stubbed the repository would have
 returned whatever the author assumed and passed.
 
 ### `scripts/smoke-posts.sh`
@@ -112,7 +121,7 @@ reply settings are computed server-side; and that blocking retroactively hides a
 
 4. **`? IS NULL` in a JPQL cursor predicate returns 500 on PostgreSQL.** The natural single query,
    `AND (:before IS NULL OR p.createdAt < :before)`, makes the driver send an untyped null and the
-   server answers *"could not determine data type of parameter"*. Every **first page** — the most
+   server answers _"could not determine data type of parameter"_. Every **first page** — the most
    common request in the product — was a 500. Split into first-page and next-page queries, which is
    also the better plan.
 5. **The near-duplicate check was gating post creation.** It refused a post whose normalised text had
@@ -130,7 +139,7 @@ would have passed forever and shipped the bug. Determinism caught it; isolation 
 ### `scripts/smoke-social.sh`
 
 Reactions and comments, 78 assertions. Proves that `PUT` on a reaction is genuinely idempotent (reacting
-twice with the same type is `200`, not `409`), that changing type *moves* the count rather than adding to
+twice with the same type is `200`, not `409`), that changing type _moves_ the count rather than adding to
 it, that the sharded counters and the post's own counter agree, and that the three comment gates — the
 post's visibility, its reply scope, and the author's standing controls — are enforced independently.
 
@@ -172,7 +181,7 @@ The assertions that carry weight:
   anybody, so the suite asserts a cancelled request can be re-sent immediately, while a declined one
   cannot.
 - **A reciprocal send completes the friendship** rather than creating a mirrored second request. Both
-  trays are asserted empty afterwards, and the response carries the *original* request's id.
+  trays are asserted empty afterwards, and the response carries the _original_ request's id.
 - **Accepting a request addressed to somebody else is `404`, not `403`** — a `403` would confirm the id
   exists, which is enough to learn that two other people are talking to each other.
 - **Unfriending drops close-friend grants.** `addCloseFriend` refuses to add a non-friend, so a grant
@@ -182,7 +191,7 @@ The assertions that carry weight:
 **Two real defects found by running it**, both of the "control you can enter but not exit" kind:
 
 `RelationshipResponse.blocked` could never be `true`. The `canViewProfile` gate runs before the
-relationship is loaded and denies a blocked pair *in either direction*, so the endpoint returned `404`
+relationship is loaded and denies a blocked pair _in either direction_, so the endpoint returned `404`
 long before it could report a block. The field was permanently `false`, and a client written against it
 would have shown "not blocked" for every account the caller had blocked. The field is gone.
 
@@ -221,14 +230,95 @@ The generator also fails when any handler carries neither `@RequiresPermission` 
 `EndpointAuthorizationCoverage` enforces at boot. The two are independent and agree: 76 routes from
 source, 76 declared at startup.
 
+### `apps/web`, verified against the real API
+
+`pnpm --filter @nexora/web build` succeeds: 7 routes, 105 kB shared JS, and the signed-out landing
+page adds only 179 B of its own — brief §84 asks that an unauthenticated page not carry the whole
+application bundle, and it does not.
+
+Integration was checked by running both processes and walking the real path, not by asserting the
+build output:
+
+| Check                                                  | Result                                                                                        |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| Landing page renders server-side                       | `200`, copy present                                                                           |
+| `/login` renders                                       | `200`                                                                                         |
+| `/feed` while signed out                               | `307` → `/login`, from the server-side gate                                                   |
+| A post created through the API appears in the web feed | rendered HTML contained the body, author display name, handle and the `Public` audience badge |
+
+That last row is the one that matters: it exercises browser → Next.js server → httpOnly session
+cookie → Spring API → PostgreSQL → outbox → drain worker → fan-out → feed read → rendered HTML.
+Nothing in the page is fixture data.
+
+### `apps/web/e2e` — Playwright, 38 tests, 0 failures
+
+Three specs (`accessibility`, `auth`, `feed`) run against the real API in a real browser, across a
+desktop viewport and a Pixel 7 viewport. `38 passed (54.5s)`.
+
+No mocking. A mocked E2E verifies that components render a fixture, which was never the part in
+doubt; the interesting failures live in the seams — a cookie that is not stored, a field the server
+nests one level deeper, a redirect that resolves somewhere else. The suite runs `pnpm build && pnpm
+start`, not `next dev`, so the bundle under test is the one that would ship.
+
+**Five real defects, found only by running the browser.** Every one of them passed the API suites,
+because every one of them is a browser-or-contract fault rather than a backend fault:
+
+1. **`login` returns its tokens nested; the web app read them flat.** `POST /auth/verify-email`
+   returns `{accessToken, …}`, but `POST /auth/login` returns `{status, tokens: {accessToken, …},
+newDevice}`. The hand-written client type declared the flat shape, so `accessToken` was
+   `undefined`, an empty cookie was written, sign-in reported success, and `/feed` bounced straight
+   back to `/login`. Nothing logged an error. This is the drift `packages/contracts` exists to
+   prevent, and it is why `setSession` now throws on an absent token instead of writing `""`.
+2. **`secure: process.env.NODE_ENV === 'production'` was compiled to `secure: true`.** `next build`
+   replaces `process.env.NODE_ENV` with a literal, so the module-level constant was frozen at build
+   time and the runtime environment was ignored entirely — the built output contained `secure:!0`
+   with no branch left in it. A conditional the bundler has already decided is not a conditional.
+   Now read per request from `NEXORA_COOKIE_SECURE`, defaulting to secure.
+3. **Refresh could not write cookies during a render, and burned the token anyway.** Next.js only
+   permits `cookies().set()` in a Server Action or Route Handler. During a page render the refresh
+   call had already succeeded — so the server had rotated the family — and the new pair was then
+   discarded because it could not be persisted. The browser kept a spent refresh token and every
+   later request failed, recoverable only by clearing cookies by hand. Refresh moved to
+   `middleware.ts`, which runs before the render and owns the response.
+4. **`revalidatePath` fired before the post existed.** Fan-out happens in the outbox drain worker
+   about a second after `POST /posts` returns, so revalidating immediately re-rendered a feed that
+   did not contain the new post — and nothing revalidated again. The post stayed invisible until the
+   user happened to reload, which reads exactly like the post was lost. The action now waits for the
+   post to appear, bounded, before revalidating.
+5. **Tab order made sign-in impossible without a pointer.** The "Forgot?" link sat between the
+   identifier and password inputs in DOM order, so Tab from the identifier landed on the link and
+   Enter navigated away mid-sign-in. Caught by the keyboard test, which is the entire reason that
+   test exists.
+
+Two of the accessibility findings were the _tests_ being wrong about correct markup, which is worth
+recording because both mistakes are easy to repeat:
+
+- `page.locator('body').click()` before `Tab` sets the sequential-focus starting point to the clicked
+  element. Every clickable region sits after the skip link, so Tab moved _past_ it and the assertion
+  failed against a page that was fine.
+- The skip link cannot be reached by tabbing forward on `/login` or `/register` at all, because those
+  pages autofocus their first field — correctly, on a screen whose only purpose is that one form. The
+  assertion moved to the landing page, which is where a skip link earns its keep.
+
+One product fix did come out of that: `<main id="main">` had no `tabIndex={-1}`, so following the
+skip link scrolled without moving focus, leaving a screen-reader user exactly where they started.
+
+This is **not** a WCAG audit and must not be read as one. Contrast on rendered text, screen-reader
+comprehensibility and the usability of the whole flow all need manual testing with real assistive
+technology, and that remains open.
+
 ### `.github/workflows/ci.yml`
 
-Three jobs. `static` compiles the backend, fails on any compiler warning, parses every shell
+Four jobs. `static` compiles the backend, fails on any compiler warning, parses every shell
 script, and runs the route-inventory check — no services, so a broken PR fails in under two
 minutes. `verify` boots the application against real PostgreSQL 16 and Redis 7 service containers
 and runs `verify-all.sh`, then asserts the startup authorization-coverage line appeared and that
-the log contains no unhandled exceptions. `frontend` builds `packages/*` and skips itself while
-none exist.
+the log contains no unhandled exceptions. `e2e` boots the same stack plus the Next.js app and runs
+the Playwright suite in headless Chromium. `frontend` builds `packages/*` and typechecks.
+
+`verify` and `e2e` are separate jobs because they check different seams, and defect 1 above is the
+argument for keeping both: the API suites asserted the login response correctly and passed, while
+sign-in was completely broken in a browser.
 
 There is deliberately **no `mvn test` step**, because there is no JUnit suite. A step that ran zero
 tests and reported green would be worse than no step at all: the badge would imply coverage that
@@ -258,7 +348,7 @@ scripts/smoke-friends.sh                             # friend requests, follow a
 scripts/smoke-feed.sh                                # the whole feed pipeline, 61 assertions
 scripts/smoke-notifications.sh                       # notifications end to end, 82 assertions
 scripts/verify-routes.sh                             # API_SPEC.md route block matches the source
-scripts/verify-all.sh                                # all five suites, one summary
+scripts/verify-all.sh                                # all nine suites, one summary
 scripts/mvnq.sh -pl api -am compile                  # quiet Maven: prints only warnings and the verdict
 
 # Backend
@@ -269,11 +359,17 @@ cd backend
 ./mvnw test -Dtest='*AuthorizationTest,*MatrixTest'  # the hard floor
 ./mvnw -pl api test -Dtest=PostVisibilityAuthorizationTest
 
-# Web
-pnpm --filter @nexora/web test                       # Vitest unit + component
-pnpm --filter @nexora/web test:a11y                  # axe per component
-pnpm --filter @nexora/web test:e2e                   # Playwright
-pnpm --filter @nexora/web test:e2e -- --grep @critical
+# Web — the Playwright suite is real and runs today. Needs the API already running,
+# because Playwright cannot usefully own a Maven process that needs a migrated database first:
+#   scripts/dev-up.sh
+#   cd backend/api && mvn spring-boot:run 2>&1 | tee /tmp/nexora-api.log
+pnpm --filter @nexora/web test:e2e                   # Playwright, 38 tests, chromium + Pixel 7
+pnpm --filter @nexora/web test:e2e -- --project=chromium
+pnpm --filter @nexora/web typecheck                  # tsc --noEmit
+
+# Not written yet — listed as intent, not as available commands:
+#   pnpm --filter @nexora/web test                   # Vitest unit + component
+#   pnpm --filter @nexora/web test:a11y              # axe per component
 
 # Mobile
 cd apps/mobile
@@ -295,23 +391,23 @@ pnpm verify && cd backend && ./mvnw verify && cd .. && pnpm lint && pnpm typeche
 These fail the build regardless of coverage numbers, and are **never** skipped, quarantined or
 `@Disabled`. Weakening one is treated as a security incident, not a maintenance task.
 
-| Suite | Asserts |
-| --- | --- |
-| `EndpointAuthorizationCoverageTest` | Every controller method declares `@PermitAnonymous` or an authorization annotation. **Also checked at application startup**, so an undeclared endpoint cannot boot |
-| `PostVisibilityAuthorizationTest` | 6 audience values × 10 viewer relationships × 6 author account states. Enumerates the enums, so adding a value fails until handled |
-| `PrivacyDecisionServiceMatrixTest` | Every privacy setting × every relationship, exhaustive |
-| `VisibilityEvaluatorOrderingTest` | The evaluation order is deleted → block → state → audience → setting → mute/restrict → label, proven by the denial reason when several rules would deny |
-| `VisibilityEvaluatorFailClosedTest` | An exception inside the evaluator denies, never allows |
-| `BlockSemanticsMatrixTest` | Every surface, from both the blocker's and the blocked party's side |
-| `NotFoundIndistinguishabilityTest` | Status, body **and p95 timing** identical for private and absent |
-| `CaseBoundMessageAccessTest` | Each of the nine DM-access conditions independently blocks; `SUPER_ADMIN` is denied |
-| `RoleDenyInvariantTest` | The T&S ladder's permissions have an empty intersection with `billing:*`, secrets, and staff management |
-| `AuditCoverageForPrivilegedReadsTest` | Every privileged action writes a `security_audit_event` |
-| `ModuleBoundaryArchTest` | Module imports, no cross-module JPA relations, no cycles |
-| `SchemaOwnershipTest` | No foreign key crosses a module prefix, checked against the real migrated schema |
-| `QueryCountAssertion` | A 20-item feed page executes ≤ 6 queries |
-| `GuardDeclarationMatchesDocsTest` | Annotations match `docs/security/RBAC_MATRIX.md`. Doc drift is a build failure |
-| Copy checks | No text implying end-to-end encryption or AI moderation |
+| Suite                                 | Asserts                                                                                                                                                            |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `EndpointAuthorizationCoverageTest`   | Every controller method declares `@PermitAnonymous` or an authorization annotation. **Also checked at application startup**, so an undeclared endpoint cannot boot |
+| `PostVisibilityAuthorizationTest`     | 6 audience values × 10 viewer relationships × 6 author account states. Enumerates the enums, so adding a value fails until handled                                 |
+| `PrivacyDecisionServiceMatrixTest`    | Every privacy setting × every relationship, exhaustive                                                                                                             |
+| `VisibilityEvaluatorOrderingTest`     | The evaluation order is deleted → block → state → audience → setting → mute/restrict → label, proven by the denial reason when several rules would deny            |
+| `VisibilityEvaluatorFailClosedTest`   | An exception inside the evaluator denies, never allows                                                                                                             |
+| `BlockSemanticsMatrixTest`            | Every surface, from both the blocker's and the blocked party's side                                                                                                |
+| `NotFoundIndistinguishabilityTest`    | Status, body **and p95 timing** identical for private and absent                                                                                                   |
+| `CaseBoundMessageAccessTest`          | Each of the nine DM-access conditions independently blocks; `SUPER_ADMIN` is denied                                                                                |
+| `RoleDenyInvariantTest`               | The T&S ladder's permissions have an empty intersection with `billing:*`, secrets, and staff management                                                            |
+| `AuditCoverageForPrivilegedReadsTest` | Every privileged action writes a `security_audit_event`                                                                                                            |
+| `ModuleBoundaryArchTest`              | Module imports, no cross-module JPA relations, no cycles                                                                                                           |
+| `SchemaOwnershipTest`                 | No foreign key crosses a module prefix, checked against the real migrated schema                                                                                   |
+| `QueryCountAssertion`                 | A 20-item feed page executes ≤ 6 queries                                                                                                                           |
+| `GuardDeclarationMatchesDocsTest`     | Annotations match `docs/security/RBAC_MATRIX.md`. Doc drift is a build failure                                                                                     |
+| Copy checks                           | No text implying end-to-end encryption or AI moderation                                                                                                            |
 
 ## Coverage
 
@@ -358,4 +454,4 @@ Six stages in [`docs/testing/TEST_STRATEGY.md`](docs/testing/TEST_STRATEGY.md) �
 produced them.
 
 Until a stage has a committed result we do not claim that level of capacity. The honest statement is
-*"designed to scale; benchmarked to [the highest completed stage]."*
+_"designed to scale; benchmarked to [the highest completed stage]."_

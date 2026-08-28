@@ -1,19 +1,19 @@
 # Nexora — Personas
 
 > Eight personas. Seven users, one staff. Each exists to answer a concrete design question:
-> *"what does this change do for P3?"* Names are fictional; the device and bandwidth realities are
+> _"what does this change do for P3?"_ Names are fictional; the device and bandwidth realities are
 > drawn from the target-market device mix in `PRD.md` §4.
 
 ---
 
 ## P1 — Priya Nandkumar · everyday social user
 
-| | |
-| --- | --- |
-| Age / location | 31 · Nashik, Maharashtra (tier-2) |
-| Device | Redmi Note 12, Android 14, 6 GiB RAM, 128 GiB (roughly 9 GiB free) |
-| Network | Jio 4G, 1.5 GB/day, drops to 2G-equivalent on her commute. Home Wi-Fi in the evening |
-| Languages | Marathi (first), Hindi, English. Types in Roman script mixing all three |
+|                |                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------ |
+| Age / location | 31 · Nashik, Maharashtra (tier-2)                                                    |
+| Device         | Redmi Note 12, Android 14, 6 GiB RAM, 128 GiB (roughly 9 GiB free)                   |
+| Network        | Jio 4G, 1.5 GB/day, drops to 2G-equivalent on her commute. Home Wi-Fi in the evening |
+| Languages      | Marathi (first), Hindi, English. Types in Roman script mixing all three              |
 
 **Goals.** Keep up with school friends who moved away. Share photos of her daughter with family
 without the whole internet seeing them. Follow two cooking creators. Stay in a neighbourhood group.
@@ -41,12 +41,12 @@ reason uploads are queued and resumable, and the reason the privacy screen is on
 
 ## P2 — Rehan Qureshi · young short-video creator
 
-| | |
-| --- | --- |
-| Age / location | 22 · Lucknow |
-| Device | iPhone 13 (bought secondhand) + a Realme as a backup for testing |
-| Network | 5G in the city, unlimited plan. Uploads from home Wi-Fi |
-| Languages | Hindi, English |
+|                |                                                                  |
+| -------------- | ---------------------------------------------------------------- |
+| Age / location | 22 · Lucknow                                                     |
+| Device         | iPhone 13 (bought secondhand) + a Realme as a backup for testing |
+| Network        | 5G in the city, unlimited plan. Uploads from home Wi-Fi          |
+| Languages      | Hindi, English                                                   |
 
 **Goals.** Build an audience for 30-second comedy clips. Understand which clip worked and why.
 Reply to comments quickly. Not lose reach because a platform decided to sell it back to him.
@@ -74,13 +74,13 @@ opt-in surface rather than the home feed.
 
 ## P3 — Meenakshi Iyer · volunteer community moderator
 
-| | |
-| --- | --- |
-| Age / location | 44 · Coimbatore |
-| Device | Samsung Galaxy A54 + a Windows laptop for moderation work |
-| Network | Fibre at home |
-| Languages | Tamil, English |
-| Role | Owner of a 12 000-member community for amateur birdwatchers. Not a Nexora employee |
+|                |                                                                                    |
+| -------------- | ---------------------------------------------------------------------------------- |
+| Age / location | 44 · Coimbatore                                                                    |
+| Device         | Samsung Galaxy A54 + a Windows laptop for moderation work                          |
+| Network        | Fibre at home                                                                      |
+| Languages      | Tamil, English                                                                     |
+| Role           | Owner of a 12 000-member community for amateur birdwatchers. Not a Nexora employee |
 
 **Goals.** Keep the community on-topic without spending her evening on it. Stop bot link-spam. Handle
 a member dispute without escalating to strangers. Know that when something is genuinely serious,
@@ -113,13 +113,13 @@ the subject.
 
 ## P4 — Sanjay Bhatt · small business owner
 
-| | |
-| --- | --- |
-| Age / location | 38 · Ahmedabad |
-| Device | OnePlus Nord, Android 13 |
-| Network | 4G, business Wi-Fi at the shop |
-| Languages | Gujarati, Hindi, English |
-| Business | A furniture workshop, 6 employees |
+|                |                                   |
+| -------------- | --------------------------------- |
+| Age / location | 38 · Ahmedabad                    |
+| Device         | OnePlus Nord, Android 13          |
+| Network        | 4G, business Wi-Fi at the shop    |
+| Languages      | Gujarati, Hindi, English          |
+| Business       | A furniture workshop, 6 employees |
 
 **Goals.** A findable presence for the workshop. Post finished pieces. Answer enquiries in DMs. Know
 which post brought people in. Keep his personal account separate from the business without two logins.
@@ -148,13 +148,13 @@ why public pages are server-rendered and indexable.
 
 ## P5 — Ananya Rao · professional networker
 
-| | |
-| --- | --- |
-| Age / location | 29 · Bengaluru |
-| Device | Pixel 8, MacBook for work |
-| Network | Fast everywhere |
-| Languages | Kannada, Hindi, English |
-| Work | Product designer at a mid-size company |
+|                |                                        |
+| -------------- | -------------------------------------- |
+| Age / location | 29 · Bengaluru                         |
+| Device         | Pixel 8, MacBook for work              |
+| Network        | Fast everywhere                        |
+| Languages      | Kannada, Hindi, English                |
+| Work           | Product designer at a mid-size company |
 
 **Goals.** Follow people in her field without befriending them. Share work publicly while keeping
 personal life to friends. Join two design communities. Be findable by recruiters, but not by
@@ -185,13 +185,13 @@ why the audience selector is in the composer rather than buried in settings, and
 
 ## P6 — Vikram Desai · privacy-cautious returning user
 
-| | |
-| --- | --- |
-| Age / location | 52 · Pune |
-| Device | iPhone SE (2022), small screen |
-| Network | Home broadband, cellular data used sparingly |
-| Languages | Marathi, English |
-| History | Left Facebook in 2021 after a data-sharing story. Rejoining social media reluctantly because his college group moved to Nexora |
+|                |                                                                                                                                |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Age / location | 52 · Pune                                                                                                                      |
+| Device         | iPhone SE (2022), small screen                                                                                                 |
+| Network        | Home broadband, cellular data used sparingly                                                                                   |
+| Languages      | Marathi, English                                                                                                               |
+| History        | Left Facebook in 2021 after a data-sharing story. Rejoining social media reluctantly because his college group moved to Nexora |
 
 **Goals.** Stay in one group. Share nothing publicly. Understand exactly who can see what before
 posting anything. Be able to leave and take his data with him.
@@ -209,7 +209,7 @@ audit of his own actions.
 
 **Key metric he moves.** Trust — measured by privacy-screen engagement without abandonment, export
 completion rate, and the deactivation-instead-of-deletion rate (people choosing the lighter option
-because it was offered honestly is a *good* outcome).
+because it was offered honestly is a _good_ outcome).
 
 **Accessibility.** Text at 1.3× on a small screen. Layouts must survive large text without clipping
 or horizontal scroll.
@@ -222,12 +222,12 @@ prominently as the lighter alternative, and why the export README lists what is 
 
 ## P7 — Aditya Kulkarni · new adult account, just turned 18
 
-| | |
-| --- | --- |
-| Age / location | 18 · Nagpur, first-year student |
-| Device | Redmi 12C, 4 GiB RAM — the low end of our support matrix |
-| Network | Campus Wi-Fi (congested), 1 GB/day mobile |
-| Languages | Marathi, Hindi, English |
+|                |                                                          |
+| -------------- | -------------------------------------------------------- |
+| Age / location | 18 · Nagpur, first-year student                          |
+| Device         | Redmi 12C, 4 GiB RAM — the low end of our support matrix |
+| Network        | Campus Wi-Fi (congested), 1 GB/day mobile                |
+| Languages      | Marathi, Hindi, English                                  |
 
 **Goals.** Find his classmates. Join college and gaming communities. Post freely without a parent
 seeing it. Not get scammed.
@@ -256,16 +256,16 @@ performance test matrix.
 
 ## P8 — Nikhil Sharma · Trust & Safety moderator (staff)
 
-| | |
-| --- | --- |
-| Age / location | 27 · Hyderabad, Nexora T&S team |
-| Device | Company laptop, 27" monitor, two windows side by side |
-| Role | `MODERATOR`, working toward `SENIOR_MODERATOR`. Opted out of `GRAPHIC_VIOLENCE` and `CHILD_SAFETY` |
-| Languages | Hindi, English, reads Marathi |
-| Shift | 8 hours, roughly 140 cases/day across `SEV_HIGH` and `SEV_STANDARD` |
+|                |                                                                                                    |
+| -------------- | -------------------------------------------------------------------------------------------------- |
+| Age / location | 27 · Hyderabad, Nexora T&S team                                                                    |
+| Device         | Company laptop, 27" monitor, two windows side by side                                              |
+| Role           | `MODERATOR`, working toward `SENIOR_MODERATOR`. Opted out of `GRAPHIC_VIOLENCE` and `CHILD_SAFETY` |
+| Languages      | Hindi, English, reads Marathi                                                                      |
+| Shift          | 8 hours, roughly 140 cases/day across `SEV_HIGH` and `SEV_STANDARD`                                |
 
 **Goals.** Make correct, consistent decisions. Not see graphic content he opted out of. Understand
-*why* a case is at the top of his queue. Have the context he needs and nothing he does not.
+_why_ a case is at the top of his queue. Have the context he needs and nothing he does not.
 
 **Frustrations.** Tools that show a decontextualised sentence and demand a judgement. Opaque priority
 scores. Media that autoplays before he can brace. Throughput targets that punish careful review.
@@ -295,22 +295,22 @@ why he can read his own audit trail.
 
 ## Coverage check
 
-| Dimension | Covered by |
-| --- | --- |
-| Low-end Android (4 GiB) | P7 |
-| Mid-range Android (6 GiB) | P1, P4 |
-| iOS | P2, P6 |
-| Desktop-primary | P3, P5, P8 |
-| Metered / intermittent data | P1, P4, P7 |
-| Multilingual, mixed script | P1, P3, P4, P7 |
-| Friendship-first | P1, P6, P7 |
-| Following-first | P2, P5 |
-| Community-first | P3, P7 |
-| Business identity | P4 |
-| Privacy-maximalist | P6 |
-| Creator supply | P2 |
-| Staff | P8 |
-| Large text / low vision | P1, P4, P6 |
-| Reduced motion | P5 |
-| Keyboard-only | P3, P8 |
-| Screen reader | **Not represented by a primary persona.** Treated as a hard requirement across every screen rather than a persona's preference, because designing for a persona risks scoping it to their surfaces. See `SCREEN_INVENTORY.md` state requirements and the release accessibility gate |
+| Dimension                   | Covered by                                                                                                                                                                                                                                                                          |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Low-end Android (4 GiB)     | P7                                                                                                                                                                                                                                                                                  |
+| Mid-range Android (6 GiB)   | P1, P4                                                                                                                                                                                                                                                                              |
+| iOS                         | P2, P6                                                                                                                                                                                                                                                                              |
+| Desktop-primary             | P3, P5, P8                                                                                                                                                                                                                                                                          |
+| Metered / intermittent data | P1, P4, P7                                                                                                                                                                                                                                                                          |
+| Multilingual, mixed script  | P1, P3, P4, P7                                                                                                                                                                                                                                                                      |
+| Friendship-first            | P1, P6, P7                                                                                                                                                                                                                                                                          |
+| Following-first             | P2, P5                                                                                                                                                                                                                                                                              |
+| Community-first             | P3, P7                                                                                                                                                                                                                                                                              |
+| Business identity           | P4                                                                                                                                                                                                                                                                                  |
+| Privacy-maximalist          | P6                                                                                                                                                                                                                                                                                  |
+| Creator supply              | P2                                                                                                                                                                                                                                                                                  |
+| Staff                       | P8                                                                                                                                                                                                                                                                                  |
+| Large text / low vision     | P1, P4, P6                                                                                                                                                                                                                                                                          |
+| Reduced motion              | P5                                                                                                                                                                                                                                                                                  |
+| Keyboard-only               | P3, P8                                                                                                                                                                                                                                                                              |
+| Screen reader               | **Not represented by a primary persona.** Treated as a hard requirement across every screen rather than a persona's preference, because designing for a persona risks scoping it to their surfaces. See `SCREEN_INVENTORY.md` state requirements and the release accessibility gate |

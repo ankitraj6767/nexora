@@ -41,9 +41,9 @@ spring:
       pool-name: nexora-primary
 
   jpa:
-    open-in-view: false          # An open EntityManager in the view layer hides N+1s.
+    open-in-view: false # An open EntityManager in the view layer hides N+1s.
     hibernate:
-      ddl-auto: validate         # Flyway owns the schema. Hibernate never alters it.
+      ddl-auto: validate # Flyway owns the schema. Hibernate never alters it.
     properties:
       hibernate:
         jdbc:
@@ -378,7 +378,7 @@ spring:
   jpa:
     properties:
       hibernate:
-        generate_statistics: true   # QueryCountAssertion needs this.
+        generate_statistics: true # QueryCountAssertion needs this.
 
 logging:
   level:

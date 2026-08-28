@@ -9,10 +9,10 @@
 ADR 0001 chose a modular monolith. Taken literally, that means one process. But three workloads in
 this system have genuinely incompatible operational shapes:
 
-| Workload | Shape |
-| --- | --- |
-| HTTP API | Thousands of short requests/s, latency-sensitive, scale on request rate, restart freely |
-| WebSocket | Tens of thousands of mostly-idle long-lived connections, memory-bound, **restarts are user-visible** (every client reconnects) |
+| Workload        | Shape                                                                                                                                |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| HTTP API        | Thousands of short requests/s, latency-sensitive, scale on request rate, restart freely                                              |
+| WebSocket       | Tens of thousands of mostly-idle long-lived connections, memory-bound, **restarts are user-visible** (every client reconnects)       |
 | Background work | ffmpeg needs 2 CPU and 1 GiB for two minutes; fan-out is a database write loop; both are throughput-oriented and latency-insensitive |
 
 Running all three in one process means: an API deploy drops every WebSocket connection; an ffmpeg
@@ -23,11 +23,11 @@ signals from one metric.
 
 **Three deployables, one codebase, one database, one set of domain modules.**
 
-| Deployable | Maven module | Entry point | Serves | Scales on |
-| --- | --- | --- | --- | --- |
-| `nexora-api` | `backend/api` | `NexoraApiApplication` | `/api/v1/**` | Request rate, p95 latency |
-| `nexora-realtime` | `backend/realtime` | `NexoraRealtimeApplication` | `/ws` only | Concurrent connections |
-| `nexora-workers` | `backend/workers` | `NexoraWorkersApplication` | actuator only | Queue depth, media backlog |
+| Deployable        | Maven module       | Entry point                 | Serves        | Scales on                  |
+| ----------------- | ------------------ | --------------------------- | ------------- | -------------------------- |
+| `nexora-api`      | `backend/api`      | `NexoraApiApplication`      | `/api/v1/**`  | Request rate, p95 latency  |
+| `nexora-realtime` | `backend/realtime` | `NexoraRealtimeApplication` | `/ws` only    | Concurrent connections     |
+| `nexora-workers`  | `backend/workers`  | `NexoraWorkersApplication`  | actuator only | Queue depth, media backlog |
 
 All three depend on `backend/platform` and on the module JARs. This is **not** a microservice split:
 
@@ -43,12 +43,12 @@ MVC layer and the filter chain, `realtime` enables the WebSocket handler and Red
 
 ## Alternatives considered
 
-| Alternative | Why rejected |
-| --- | --- |
-| One process for everything | An API deploy disconnects every WebSocket client. An ffmpeg burst adds seconds to feed p99. One autoscaling metric cannot serve three drivers |
-| Separate repositories/services per workload | Reintroduces everything ADR 0001 rejected — duplicated domain code or a shared library with its own versioning problem, plus a network hop for what is currently a method call |
-| Workers as a scheduled task inside the API, with a leader election | Simpler to deploy, but ffmpeg CPU still lands on request-serving instances, and the leader instance behaves differently from its peers, which is a debugging trap |
-| Workers as Lambda functions | ffmpeg exceeds practical Lambda limits for our video sizes, and PostgreSQL connection management from a fan-out of concurrent invocations needs a proxy anyway |
+| Alternative                                                           | Why rejected                                                                                                                                                                                                                                                                                                                |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One process for everything                                            | An API deploy disconnects every WebSocket client. An ffmpeg burst adds seconds to feed p99. One autoscaling metric cannot serve three drivers                                                                                                                                                                               |
+| Separate repositories/services per workload                           | Reintroduces everything ADR 0001 rejected — duplicated domain code or a shared library with its own versioning problem, plus a network hop for what is currently a method call                                                                                                                                              |
+| Workers as a scheduled task inside the API, with a leader election    | Simpler to deploy, but ffmpeg CPU still lands on request-serving instances, and the leader instance behaves differently from its peers, which is a debugging trap                                                                                                                                                           |
+| Workers as Lambda functions                                           | ffmpeg exceeds practical Lambda limits for our video sizes, and PostgreSQL connection management from a fan-out of concurrent invocations needs a proxy anyway                                                                                                                                                              |
 | Realtime on a managed service (API Gateway WebSocket / Ably / Pusher) | Genuinely reduces operational load. Rejected because our subscription authorization is deeply tied to the privacy evaluator and the social graph — pushing that to an external service means either replicating the graph there or a callback per subscription. Reconsider if connection counts make self-hosting expensive |
 
 ## Consequences

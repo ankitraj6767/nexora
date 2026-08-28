@@ -33,6 +33,7 @@ investigate** when a credential may be exposed.
 `logger`.
 
 **Do:**
+
 1. Deploy within 30 minutes → roll back to the previous task definition. Do not debug first.
 2. One task failing → drain it; ECS replaces it.
 3. Errors concentrated in one module → flip that module's kill switch (`flags:killswitch:write`) and
@@ -59,6 +60,7 @@ Never "fix" this by pointing liveness at nothing.
 `max_connections` · whether it is one AZ or all.
 
 **Do:**
+
 1. Multi-AZ failover in progress → it completes in 60–120 s. Post to the status page, do not restart
    pods (a restart storm makes reconnection slower).
 2. Not a failover → check for a security-group or credential-rotation change in the last hour.
@@ -103,7 +105,7 @@ signup and password reset fail closed with `429`** · idempotency-required write
 `IDEMPOTENCY_UNAVAILABLE`.
 
 **Do:** confirm the fail-closed behaviour is actually happening (`nexora_ratelimit_fail_mode_total`)
-— if security limiters are failing *open*, that is a far more serious problem than the outage.
+— if security limiters are failing _open_, that is a far more serious problem than the outage.
 Watch database load, which will rise. Post an honest status note: sign-in may be temporarily
 unavailable. Do not "fix" it by disabling the limiters.
 
@@ -114,6 +116,7 @@ unavailable. Do not "fix" it by disabling the limiters.
 **SEV1 candidate. Treat as a possible active cover-up until proven otherwise.**
 
 **Do:**
+
 1. **Preserve first.** Snapshot the database. Export the affected audit range to the incident bucket.
    Do not run any repair.
 2. Page Security and the exec sponsor. This is not a normal engineering incident.
@@ -130,7 +133,7 @@ unavailable. Do not "fix" it by disabling the limiters.
 ## RB-08 — Audit write failure
 
 **Means:** a privileged action rolled back because its audit event could not be written. That is the
-designed behaviour (`AuditRequired` is a post-condition), so the alert is about *why* the write failed.
+designed behaviour (`AuditRequired` is a post-condition), so the alert is about _why_ the write failed.
 
 **Check:** database writability · the `security_audit_event` partition for the current month exists ·
 a grant change on the table · disk.
@@ -166,7 +169,7 @@ Mandatory 30-minute break for the reviewer afterwards.
 
 **Do:** confirm the pattern (distinct accounts, high failure ratio, few source ASNs). Add a
 time-boxed ASN entry via `security:blocklist:write` (30-day max, expiry mandatory). Raise the WAF
-rate rule for `/auth/login`. Identify any account that *succeeded* from that ASN — those are
+rate rule for `/auth/login`. Identify any account that _succeeded_ from that ASN — those are
 compromised: revoke sessions, force a reset, notify. Do not mass-lock accounts; that hands the
 attacker a denial-of-service.
 
@@ -247,16 +250,16 @@ failures, escalate to SEV2 — we are operating without a recent restore point.
 
 ## RB-19 to RB-26 — Backup and DR monitoring
 
-| ID | Alert | Action |
-| --- | --- | --- |
-| RB-19 | PITR window shorter than 35 days | Check the retention setting; someone reduced it. Restore the Terraform value |
-| RB-20 | Cross-region monthly copy missing | Trigger manually; check the multi-region KMS key grant |
-| RB-21 | Cross-account vault copy failed twice | SEV2. This is the ransomware protection; without it a compromised production account can destroy every backup |
-| RB-22 | Snapshot storage growth above 20 % month over month | Usually an unpruned manual snapshot set. Review and prune with retention in mind |
-| RB-23 | Audit archive batch not sealed in 2 h | Check `AuditArchiveWorker`; the archive is the ground truth for RB-07, so a gap is serious |
-| RB-24 | Object Lock retention changed | **Page.** Compliance mode should make this impossible — a change means a policy or account boundary was altered |
-| RB-25 | KMS key deletion scheduled | **Page immediately, cancel it.** A deleted key silently destroys every backup encrypted with it. There is no recovery |
-| RB-26 | Last restore drill older than 100 days | Schedule it. At 120 days it pages, because an untested backup is a hypothesis |
+| ID    | Alert                                               | Action                                                                                                                |
+| ----- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| RB-19 | PITR window shorter than 35 days                    | Check the retention setting; someone reduced it. Restore the Terraform value                                          |
+| RB-20 | Cross-region monthly copy missing                   | Trigger manually; check the multi-region KMS key grant                                                                |
+| RB-21 | Cross-account vault copy failed twice               | SEV2. This is the ransomware protection; without it a compromised production account can destroy every backup         |
+| RB-22 | Snapshot storage growth above 20 % month over month | Usually an unpruned manual snapshot set. Review and prune with retention in mind                                      |
+| RB-23 | Audit archive batch not sealed in 2 h               | Check `AuditArchiveWorker`; the archive is the ground truth for RB-07, so a gap is serious                            |
+| RB-24 | Object Lock retention changed                       | **Page.** Compliance mode should make this impossible — a change means a policy or account boundary was altered       |
+| RB-25 | KMS key deletion scheduled                          | **Page immediately, cancel it.** A deleted key silently destroys every backup encrypted with it. There is no recovery |
+| RB-26 | Last restore drill older than 100 days              | Schedule it. At 120 days it pages, because an untested backup is a hypothesis                                         |
 
 ---
 
@@ -295,7 +298,7 @@ is what makes this a degradation rather than an outage.
 
 ## RB-30 — Read-only mode (deliberate)
 
-Sometimes the right move is to *choose* degradation.
+Sometimes the right move is to _choose_ degradation.
 
 ```
 1. flags:killswitch:write on `writes.enabled` = false

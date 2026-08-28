@@ -60,15 +60,15 @@ rotation.
 
 ## Alternatives considered
 
-| Alternative | Why rejected |
-| --- | --- |
-| `bigserial` | Leaks counts and ordering, enables enumeration, and requires a rewrite for any future shard split |
-| UUIDv4 | Random insert distribution causes index fragmentation and write amplification; no natural sort |
-| ULID (Crockford base32 text) | Same ordering benefits, but stored as text it is 26 bytes and loses PostgreSQL's native `uuid` type and its index efficiency. UUIDv7 is ULID's ordering with `uuid` storage |
-| Snowflake ids (`bigint`) | Compact and ordered, but needs worker-id coordination and still leaks approximate volume through the sequence component |
-| Hashids / obfuscated sequential ids | Obscurity over a sequential id. Reversible, and the underlying enumeration remains |
-| `gen_random_uuid()` in the database | UUIDv4 semantics, plus the entity has no id before insert, which breaks the single-transaction outbox pattern |
-| Keyset pagination with a plain `(createdAt, id)` cursor | Correct on performance but replayable across principals; signing it costs one HMAC and closes a real scraping vector |
+| Alternative                                             | Why rejected                                                                                                                                                                |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bigserial`                                             | Leaks counts and ordering, enables enumeration, and requires a rewrite for any future shard split                                                                           |
+| UUIDv4                                                  | Random insert distribution causes index fragmentation and write amplification; no natural sort                                                                              |
+| ULID (Crockford base32 text)                            | Same ordering benefits, but stored as text it is 26 bytes and loses PostgreSQL's native `uuid` type and its index efficiency. UUIDv7 is ULID's ordering with `uuid` storage |
+| Snowflake ids (`bigint`)                                | Compact and ordered, but needs worker-id coordination and still leaks approximate volume through the sequence component                                                     |
+| Hashids / obfuscated sequential ids                     | Obscurity over a sequential id. Reversible, and the underlying enumeration remains                                                                                          |
+| `gen_random_uuid()` in the database                     | UUIDv4 semantics, plus the entity has no id before insert, which breaks the single-transaction outbox pattern                                                               |
+| Keyset pagination with a plain `(createdAt, id)` cursor | Correct on performance but replayable across principals; signing it costs one HMAC and closes a real scraping vector                                                        |
 
 ## Consequences
 

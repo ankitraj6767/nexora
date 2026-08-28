@@ -51,38 +51,38 @@ change to `/api/v1` is not allowed at all (§API changes below).
 
 ## Backend code
 
-| Rule | Why |
-| --- | --- |
-| Package shape is `com.nexora.<module>/{api,domain,infrastructure,web}` | Boundaries are enforced by ArchUnit, not convention |
-| Import only `com.nexora.<other>.api..` from another module | Extraction readiness (`adr/0001`) |
-| No JPA relationship and no foreign key crosses a module | Same |
-| Controllers never touch repositories | `web` → `domain` → `infrastructure`, enforced by `LayerArchTest` |
-| Records for DTOs, entities for persistence, never the same type | A JPA entity crossing an `api` boundary leaks lazy loading and mutability |
-| Every controller method declares `@PermitAnonymous` or `@RequiresPermission`/`@RequiresGuard` | Missing declarations **fail application startup** |
-| Guards are pure predicates — no writes, no events | `GuardPurityArchTest` |
-| `@Transactional` boundaries are explicit and as narrow as correctness allows | Long transactions exhaust the connection pool |
-| State change + `outbox.append(event)` in **one** transaction | The correctness foundation (`adr/0008`) |
-| Inject `Clock`; never call `Instant.now()` directly | Deterministic tests |
-| `SecureRandom` for anything security-relevant; never `java.util.Random` | `SecureRandomArchTest` |
-| No regex on user input outside `platform.text.BoundedRegex` | ReDoS (`THREAT_MODEL.md` T-20) |
-| Outbound fetches of user-supplied URLs go through `SafeHttpClient` | SSRF (T-11) |
-| No `System.out`, no `printStackTrace` | `NoConsoleOutputArchTest` |
-| No field named `role`, `roles`, `permissions`, `isStaff`, `verified`, `strikeCount` on a `*Request` | Privilege escalation (T-05) |
+| Rule                                                                                                | Why                                                                       |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Package shape is `com.nexora.<module>/{api,domain,infrastructure,web}`                              | Boundaries are enforced by ArchUnit, not convention                       |
+| Import only `com.nexora.<other>.api..` from another module                                          | Extraction readiness (`adr/0001`)                                         |
+| No JPA relationship and no foreign key crosses a module                                             | Same                                                                      |
+| Controllers never touch repositories                                                                | `web` → `domain` → `infrastructure`, enforced by `LayerArchTest`          |
+| Records for DTOs, entities for persistence, never the same type                                     | A JPA entity crossing an `api` boundary leaks lazy loading and mutability |
+| Every controller method declares `@PermitAnonymous` or `@RequiresPermission`/`@RequiresGuard`       | Missing declarations **fail application startup**                         |
+| Guards are pure predicates — no writes, no events                                                   | `GuardPurityArchTest`                                                     |
+| `@Transactional` boundaries are explicit and as narrow as correctness allows                        | Long transactions exhaust the connection pool                             |
+| State change + `outbox.append(event)` in **one** transaction                                        | The correctness foundation (`adr/0008`)                                   |
+| Inject `Clock`; never call `Instant.now()` directly                                                 | Deterministic tests                                                       |
+| `SecureRandom` for anything security-relevant; never `java.util.Random`                             | `SecureRandomArchTest`                                                    |
+| No regex on user input outside `platform.text.BoundedRegex`                                         | ReDoS (`THREAT_MODEL.md` T-20)                                            |
+| Outbound fetches of user-supplied URLs go through `SafeHttpClient`                                  | SSRF (T-11)                                                               |
+| No `System.out`, no `printStackTrace`                                                               | `NoConsoleOutputArchTest`                                                 |
+| No field named `role`, `roles`, `permissions`, `isStaff`, `verified`, `strikeCount` on a `*Request` | Privilege escalation (T-05)                                               |
 
 ## Frontend and mobile
 
-| Rule | Why |
-| --- | --- |
-| No `any`, no `@ts-ignore`, no `!` non-null assertion without a comment justifying it | Types are the contract |
-| No `dangerouslySetInnerHTML` — an ESLint **error** with no allowlist | Stored XSS (T-12) |
-| Every screen implements its required states from `SCREEN_INVENTORY.md` | `PRD.md` P7 |
-| Every interactive element is keyboard reachable with a visible focus ring | Accessibility is a release gate |
-| Every interactive element has an accessible label | Same |
-| Honour `prefers-reduced-motion` | Same |
-| Images request the variant matching their slot | Data cost on a metered connection is a product concern |
-| Optimistic updates only for safe operations, always with rollback | Never optimistically show a security-critical change as done |
-| Brand values come from `@nexora/design-tokens`, never hardcoded | Rebranding must be a token change |
-| Copy lives in locale files, never inline | i18n from the first commit |
+| Rule                                                                                 | Why                                                          |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| No `any`, no `@ts-ignore`, no `!` non-null assertion without a comment justifying it | Types are the contract                                       |
+| No `dangerouslySetInnerHTML` — an ESLint **error** with no allowlist                 | Stored XSS (T-12)                                            |
+| Every screen implements its required states from `SCREEN_INVENTORY.md`               | `PRD.md` P7                                                  |
+| Every interactive element is keyboard reachable with a visible focus ring            | Accessibility is a release gate                              |
+| Every interactive element has an accessible label                                    | Same                                                         |
+| Honour `prefers-reduced-motion`                                                      | Same                                                         |
+| Images request the variant matching their slot                                       | Data cost on a metered connection is a product concern       |
+| Optimistic updates only for safe operations, always with rollback                    | Never optimistically show a security-critical change as done |
+| Brand values come from `@nexora/design-tokens`, never hardcoded                      | Rebranding must be a token change                            |
+| Copy lives in locale files, never inline                                             | i18n from the first commit                                   |
 
 ## Database changes
 
@@ -100,27 +100,27 @@ Full rules: [`DATABASE.md`](DATABASE.md). The short version:
 
 `/api/v1` is **additive-only**. `oasdiff` runs in CI and fails on any breaking change.
 
-| Allowed | Not allowed |
-| --- | --- |
-| New endpoint | Removing an endpoint |
-| New optional request field | New required request field |
-| New response field | Removing or renaming a response field |
-| New enum value in a **response** | New enum value in a **request** |
-| Relaxing validation | Tightening validation |
+| Allowed                          | Not allowed                           |
+| -------------------------------- | ------------------------------------- |
+| New endpoint                     | Removing an endpoint                  |
+| New optional request field       | New required request field            |
+| New response field               | Removing or renaming a response field |
+| New enum value in a **response** | New enum value in a **request**       |
+| Relaxing validation              | Tightening validation                 |
 
 A shipped mobile app must keep working. Users do not upgrade on your schedule.
 
 ## Tests
 
-| Change | Minimum tests |
-| --- | --- |
-| Bug fix | A test that **fails without the fix** |
-| New endpoint | Happy path, unauthenticated, unauthorized, validation failure, not-found, rate-limited |
-| New authorization rule | Guard truth table (allow / deny-forbidden / deny-not-found) + endpoint test |
-| New audience or privacy enum value | The matrix test extension — it will not compile until you add it |
-| New domain event | Consumer idempotency test + golden schema fixture |
-| New UI screen | Component tests for **every** required state + an accessibility assertion |
-| New critical journey | An E2E test added to `TEST_STRATEGY.md` §10 |
+| Change                             | Minimum tests                                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------------- |
+| Bug fix                            | A test that **fails without the fix**                                                  |
+| New endpoint                       | Happy path, unauthenticated, unauthorized, validation failure, not-found, rate-limited |
+| New authorization rule             | Guard truth table (allow / deny-forbidden / deny-not-found) + endpoint test            |
+| New audience or privacy enum value | The matrix test extension — it will not compile until you add it                       |
+| New domain event                   | Consumer idempotency test + golden schema fixture                                      |
+| New UI screen                      | Component tests for **every** required state + an accessibility assertion              |
+| New critical journey               | An E2E test added to `TEST_STRATEGY.md` §10                                            |
 
 No `@Disabled`, `.skip` or `.only` on `main`. A quarantined test needs a ticket, an owner and a 7-day
 deadline listed in `TODO.md`.
@@ -152,8 +152,8 @@ Two approvals for anything touching `platform.security`, `privacy`, `moderation`
 migration. One otherwise. `CODEOWNERS` routes security, privacy and locale files to the people who own
 those risks.
 
-Reviewers should ask: *does this hold when the caller is hostile? when the dependency is down? when
-the user is blocked? on a 4 GiB phone on 2G? at 200 % text scale?*
+Reviewers should ask: _does this hold when the caller is hostile? when the dependency is down? when
+the user is blocked? on a 4 GiB phone on 2G? at 200 % text scale?_
 
 Disagree openly, decide with evidence, and record durable decisions as an ADR rather than a comment
 thread that disappears.

@@ -1,0 +1,109 @@
+/*
+ * The generated token stylesheet comes first so the custom properties exist before any Tailwind
+ * utility resolves one. Tailwind's colour utilities compile to var() references, so the order is
+ * load-bearing rather than cosmetic — utilities before tokens would resolve to nothing.
+ */
+@import '@nexora/design-tokens/css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /*
+   * Tailwind's preflight resets the heading font, which undoes what tokens.css set. Restoring it
+   * here in `base` rather than in tokens.css keeps the cascade order explicit.
+   */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: theme('fontFamily.display');
+    font-weight: theme('fontWeight.semibold');
+  }
+
+  /*
+   * Fluid but bounded. Long single-word strings — a URL in a post body, a 40-character handle —
+   * otherwise force horizontal scroll on the whole page at mobile widths.
+   */
+  body {
+    overflow-wrap: break-word;
+  }
+}
+
+@layer components {
+  /*
+   * A card. Defined once because the feed, the profile and the notification tray must agree; three
+   * hand-assembled versions is how one of them ends up with a different radius.
+   *
+   * A hairline border rather than a shadow at rest. Brief §79 warns against overusing cards, and a
+   * shadow on every feed item at scroll density reads as visual noise.
+   */
+  .nx-card {
+    @apply rounded-lg border border-border bg-surface;
+  }
+
+  /*
+   * A focus ring that survives inside a clipped container.
+   *
+   * `overflow: hidden` on an ancestor clips a real `outline`, which silently removes the focus
+   * indicator from anything inside a rounded card. A box-shadow ring is not clipped.
+   */
+  .nx-focusable {
+    @apply outline-none focus-visible:shadow-focus;
+  }
+
+  .nx-btn {
+    @apply nx-focusable inline-flex min-h-tap items-center justify-center gap-8 rounded-md
+      px-16 text-sm font-medium transition-colors duration-fast ease-standard
+      disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .nx-btn-primary {
+    @apply nx-btn bg-accent text-text-on-accent hover:bg-accent-hover;
+  }
+
+  .nx-btn-secondary {
+    @apply nx-btn border border-border bg-surface text-text hover:bg-surface-hover;
+  }
+
+  .nx-btn-ghost {
+    @apply nx-btn text-text-muted hover:bg-surface-hover hover:text-text;
+  }
+
+  .nx-btn-danger {
+    @apply nx-btn bg-danger text-text-on-accent hover:bg-danger-hover;
+  }
+
+  .nx-input {
+    @apply nx-focusable w-full rounded-md border border-border bg-surface px-12 py-8
+      text-base text-text placeholder:text-text-subtle
+      focus-visible:border-border-strong;
+  }
+
+  .nx-label {
+    @apply mb-4 block text-sm font-medium text-text;
+  }
+
+  /*
+   * Skeleton. A sweep rather than an opacity pulse: a pulse reads as "broken", a sweep reads as
+   * "loading". Hidden entirely under prefers-reduced-motion, where a static block is correct.
+   */
+  .nx-skeleton {
+    @apply relative overflow-hidden rounded-md bg-surface-sunken;
+  }
+
+  .nx-skeleton::after {
+    @apply absolute inset-0 -translate-x-full animate-shimmer;
+    content: '';
+    background-image: linear-gradient(90deg, transparent, var(--nx-surface-hover), transparent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .nx-skeleton::after {
+      display: none;
+    }
+  }
+}

@@ -13,7 +13,6 @@ Last updated: 2026-08-27 · Current phase: **1 — Engineering foundation**
 
 <!-- Keep this section honest. A checked box means the code exists; this section means it has been run. -->
 
-
 A checked box below means the code exists and compiles. This section records what has additionally
 been **executed and observed to work**, because those are different claims.
 
@@ -61,7 +60,7 @@ Work that did not exist in the original plan, discovered by building and running
 these is a correctness or honesty problem, not a nice-to-have.
 
 - [x] **`RelationshipResponse.blocked` could never be true.** Fixed by deleting the field. The
-      `canViewProfile` gate rejects a blocked pair in *either* direction and returns `404`, so the
+      `canViewProfile` gate rejects a blocked pair in _either_ direction and returns `404`, so the
       relationship endpoint could not be reached while a block existed. The field was permanently
       `false`, and a client rendering "Blocked" from it would have shown "not blocked" for every account
       the caller had blocked.
@@ -110,7 +109,7 @@ these is a correctness or honesty problem, not a nice-to-have.
       Resilience needs a transaction boundary, not an exception handler.
 - [x] **`save()` on an assigned composite id returns a different instance.** Grouped notifications came back
       with a null `groupId` because the code called `save(entity)` and then mutated `entity` — but with an
-      assigned `@IdClass` and no `@Version`, Spring Data takes the `merge` path and returns a *different*
+      assigned `@IdClass` and no `@Version`, Spring Data takes the `merge` path and returns a _different_
       managed object, so the mutation landed on a detached copy and was discarded. The group is now set before
       the save, and the returned instance is the one used.
 - [x] **Placeholders inside a CASE branch are not inferable.** Both notification upserts failed with
@@ -133,6 +132,28 @@ these is a correctness or honesty problem, not a nice-to-have.
       `scripts/bootstrap.sh`, `scripts/verify.sh`, `backend/api/mvnw` or empty workspaces — none of which
       exist. Repointed at what exists; removed the ones with no subject. `backend:test` is gone rather
       than repointed, for the same reason CI has no test step.
+- [x] **The web app had no automated test, and running one found five real defects.** `apps/web/e2e`
+      is now a Playwright suite of 38 tests (chromium + a Pixel 7 viewport) against the real API, wired
+      into CI as the `e2e` job. Every defect it found had passed all nine API suites, because each was a
+      browser-or-contract fault: `POST /auth/login` returns its tokens nested under `tokens` while the
+      client type declared them flat, so sign-in wrote an empty cookie and silently bounced off `/feed`;
+      `secure: NODE_ENV === 'production'` was constant-folded by `next build` into `secure: true`,
+      making the flag unconditional in every built output; token refresh during a Server Component render
+      could not write cookies but had already spent the refresh token, permanently breaking the session;
+      `revalidatePath` fired before the outbox drain had fanned a new post out, so a composed post never
+      appeared; and the "Forgot?" link sat between the two sign-in inputs in DOM order, making the form
+      impossible to complete with a keyboard. Details in `TESTING.md`.
+- [x] **`pnpm format:check` failed on 63 files, so the CI format step was red before any change.**
+      There was no `.prettierignore`, so the check also covered `pnpm-lock.yaml` and generated output.
+      Added one and formatted the repository. Re-verified afterwards: types clean, 38/38 browser tests
+      passing, and the API still boots on the reformatted `application.yml` — 85 endpoints declared,
+      19 anonymous, zero binding failures.
+- [ ] **`packages/contracts` does not exist, and the login defect above is what that costs.**
+      `apps/web/src/lib/types.ts` is a hand transcription of the Java records, and it had already drifted
+      from `AuthResponses.LoginResponse` in a way that type-checked cleanly and broke sign-in completely.
+      Types generated from the server's OpenAPI document would have made it a compile error. Until then
+      `setSession` throws rather than writing an absent token, which converts that class of drift from a
+      silent failure into a loud one — a guard, not a fix.
 - [ ] **No dependency, SAST or container scanning.** Brief §37 and §53 require them. Nothing is
       configured, and CI has no step for it rather than a step that always passes.
 - [ ] **No push notifications and no email fan-out.** `notifications_device_token` and

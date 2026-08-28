@@ -34,7 +34,8 @@
     "verify": "bash scripts/verify-all.sh",
     "verify:schema": "bash scripts/verify-schema.sh",
     "verify:routes": "bash scripts/verify-routes.sh",
-    "routes": "bash scripts/list-routes.sh"
+    "routes": "bash scripts/list-routes.sh",
+    "test:e2e": "pnpm --filter @nexora/web test:e2e"
   },
   "devDependencies": {
     "prettier": "3.4.2",

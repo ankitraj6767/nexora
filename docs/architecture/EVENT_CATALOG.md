@@ -48,16 +48,16 @@ Wire form (what the outbox row's `payload` column holds, and what a Kafka value 
 
 ### 1.1 Delivery contract
 
-| Property | Value |
-| --- | --- |
-| Ordering | Per `aggregateId`. No global ordering, and consumers must not assume any |
-| Delivery | **At-least-once.** Every consumer is idempotent |
-| Idempotency | `platform_consumed_event (consumer_name, event_id)` unique. A consumer records the pair in the same transaction as its side effect; a duplicate is a no-op |
-| Retry | 5 attempts, exponential backoff with jitter (1 s → 2 s → 8 s → 30 s → 120 s), then dead-letter |
-| Dead letter | `platform_dead_letter_event` with the last error, alerting on any row |
+| Property           | Value                                                                                                                                                                                                    |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ordering           | Per `aggregateId`. No global ordering, and consumers must not assume any                                                                                                                                 |
+| Delivery           | **At-least-once.** Every consumer is idempotent                                                                                                                                                          |
+| Idempotency        | `platform_consumed_event (consumer_name, event_id)` unique. A consumer records the pair in the same transaction as its side effect; a duplicate is a no-op                                               |
+| Retry              | 5 attempts, exponential backoff with jitter (1 s → 2 s → 8 s → 30 s → 120 s), then dead-letter                                                                                                           |
+| Dead letter        | `platform_dead_letter_event` with the last error, alerting on any row                                                                                                                                    |
 | Payload discipline | Events carry **identifiers and immutable facts**, never mutable projections. A consumer that needs current state reloads the aggregate by id and re-authorizes. This is what makes a replayed event safe |
-| Versioning | Additive changes bump nothing. Any removal or semantic change bumps `schemaVersion` and the old version stays supported for two releases. `EventSchemaCompatibilityTest` keeps golden fixtures |
-| No PII in payloads | No emails, phones, message bodies, or post text. Identifiers only, plus non-identifying facts (`mediaCount`, `hasLinks`). Enforced by `EventPayloadPiiTest` against a field-name deny-list |
+| Versioning         | Additive changes bump nothing. Any removal or semantic change bumps `schemaVersion` and the old version stays supported for two releases. `EventSchemaCompatibilityTest` keeps golden fixtures           |
+| No PII in payloads | No emails, phones, message bodies, or post text. Identifiers only, plus non-identifying facts (`mediaCount`, `hasLinks`). Enforced by `EventPayloadPiiTest` against a field-name deny-list               |
 
 ---
 
@@ -67,149 +67,149 @@ Legend for **Consumers**: the module that reacts. `∅` = recorded for audit/ana
 
 ### 2.1 `identity`
 
-| Event | Emitted when | Key data | Consumers |
-| --- | --- | --- | --- |
-| `UserRegistered` | An account row is created | `userId`, `registrationMethod`, `clusterId`, `ageBand`, `region` | `users` (create onboarding state), `privacy` (seed settings), `profiles` (seed profile), `socialgraph` (seed counters), `notifications` (welcome), `analytics`, `security` |
-| `UserVerified` | Email or phone becomes verified | `userId`, `channel`, `verifiedAt` | `security` (trust level), `notifications`, `recommendations` (becomes eligible), `analytics` |
-| `UserContactChanged` | Email/phone changed | `userId`, `channel` | `notifications` (dual-channel notice), `search`, `security` |
-| `UserHandleChanged` | Handle changed | `userId`, `previousHandle`, `newHandle` | `search`, `profiles`, `analytics` |
-| `UserRoleGranted` / `UserRoleRevoked` | Role change | `userId`, `role`, `grantedBy` | `auth` (invalidate the principal cache), `security` (audit), `admin` |
-| `UserStateChanged` | `ACTIVE`/`DEACTIVATED`/`SUSPENDED`/`BANNED`/`DELETION_PENDING`/`DELETED` | `userId`, `previousState`, `newState`, `reason` | `feed`, `search`, `recommendations`, `messaging`, `notifications`, `sessions` via `auth` |
-| `UserAgeBandChanged` | Birthday crosses a band, or a correction | `userId`, `previousBand`, `newBand` | `privacy` (apply/keep protective defaults), `moderation`, `recommendations` |
-| `UserDeletionRequested` | Deletion requested | `userId`, `requestId`, `graceEndsAt` | `auth` (revoke everything), `notifications` (kill push), `privacy` (start the saga) |
-| `UserDeleted` | Deletion saga completed | `userId`, `pseudonymId`, `requestId` | every module with a purge step; `security` (audit) |
+| Event                                 | Emitted when                                                             | Key data                                                         | Consumers                                                                                                                                                                  |
+| ------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UserRegistered`                      | An account row is created                                                | `userId`, `registrationMethod`, `clusterId`, `ageBand`, `region` | `users` (create onboarding state), `privacy` (seed settings), `profiles` (seed profile), `socialgraph` (seed counters), `notifications` (welcome), `analytics`, `security` |
+| `UserVerified`                        | Email or phone becomes verified                                          | `userId`, `channel`, `verifiedAt`                                | `security` (trust level), `notifications`, `recommendations` (becomes eligible), `analytics`                                                                               |
+| `UserContactChanged`                  | Email/phone changed                                                      | `userId`, `channel`                                              | `notifications` (dual-channel notice), `search`, `security`                                                                                                                |
+| `UserHandleChanged`                   | Handle changed                                                           | `userId`, `previousHandle`, `newHandle`                          | `search`, `profiles`, `analytics`                                                                                                                                          |
+| `UserRoleGranted` / `UserRoleRevoked` | Role change                                                              | `userId`, `role`, `grantedBy`                                    | `auth` (invalidate the principal cache), `security` (audit), `admin`                                                                                                       |
+| `UserStateChanged`                    | `ACTIVE`/`DEACTIVATED`/`SUSPENDED`/`BANNED`/`DELETION_PENDING`/`DELETED` | `userId`, `previousState`, `newState`, `reason`                  | `feed`, `search`, `recommendations`, `messaging`, `notifications`, `sessions` via `auth`                                                                                   |
+| `UserAgeBandChanged`                  | Birthday crosses a band, or a correction                                 | `userId`, `previousBand`, `newBand`                              | `privacy` (apply/keep protective defaults), `moderation`, `recommendations`                                                                                                |
+| `UserDeletionRequested`               | Deletion requested                                                       | `userId`, `requestId`, `graceEndsAt`                             | `auth` (revoke everything), `notifications` (kill push), `privacy` (start the saga)                                                                                        |
+| `UserDeleted`                         | Deletion saga completed                                                  | `userId`, `pseudonymId`, `requestId`                             | every module with a purge step; `security` (audit)                                                                                                                         |
 
 ### 2.2 `auth`
 
-| Event | Emitted when | Key data | Consumers |
-| --- | --- | --- | --- |
-| `SessionCreated` | Successful login | `userId`, `sessionId`, `deviceId`, `platform`, `amr`, `isNewDevice` | `notifications` (new-device alert), `security` (login event), `analytics` |
-| `SessionRevoked` | Logout, remote revoke, or forced | `userId`, `sessionId`, `reason` | `messaging`/`realtime` (close sockets), `security` |
-| `AllSessionsRevoked` | Password change, MFA change, takeover response | `userId`, `reason` | same |
-| `LoginFailed` | Failed attempt | `userId?`, `reason`, `ipHash` | `security` (throttle + detection) |
-| `RefreshTokenReuseDetected` | A used refresh token was replayed | `userId`, `familyId` | `security` (revoke family, alert), `notifications` |
-| `PasswordChanged` | Password changed or reset | `userId`, `via` | `notifications`, `security` |
-| `MfaEnrolled` / `MfaRemoved` | Second-factor change | `userId`, `factorType` | `notifications`, `security` |
+| Event                        | Emitted when                                   | Key data                                                            | Consumers                                                                 |
+| ---------------------------- | ---------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `SessionCreated`             | Successful login                               | `userId`, `sessionId`, `deviceId`, `platform`, `amr`, `isNewDevice` | `notifications` (new-device alert), `security` (login event), `analytics` |
+| `SessionRevoked`             | Logout, remote revoke, or forced               | `userId`, `sessionId`, `reason`                                     | `messaging`/`realtime` (close sockets), `security`                        |
+| `AllSessionsRevoked`         | Password change, MFA change, takeover response | `userId`, `reason`                                                  | same                                                                      |
+| `LoginFailed`                | Failed attempt                                 | `userId?`, `reason`, `ipHash`                                       | `security` (throttle + detection)                                         |
+| `RefreshTokenReuseDetected`  | A used refresh token was replayed              | `userId`, `familyId`                                                | `security` (revoke family, alert), `notifications`                        |
+| `PasswordChanged`            | Password changed or reset                      | `userId`, `via`                                                     | `notifications`, `security`                                               |
+| `MfaEnrolled` / `MfaRemoved` | Second-factor change                           | `userId`, `factorType`                                              | `notifications`, `security`                                               |
 
 ### 2.3 `socialgraph`
 
-| Event | Emitted when | Key data | Consumers |
-| --- | --- | --- | --- |
-| `FollowCreated` | Follow becomes active | `followerId`, `followeeId`, `viaApproval` | `feed` (backfill the follower's timeline), `notifications`, `recommendations`, `socialgraph` (counters), `analytics` |
-| `FollowRemoved` | Unfollow | `followerId`, `followeeId` | `feed` (prune), `recommendations`, counters |
-| `FollowRequested` | Follow needs approval | `followerId`, `followeeId` | `notifications` |
-| `FriendRequestCreated` | Request sent | `requesterId`, `addresseeId` | `notifications`, `analytics` |
-| `FriendRequestDeclined` / `FriendRequestCancelled` | Terminal, no acceptance | `requesterId`, `addresseeId` | `∅` (audit) |
-| `FriendshipCreated` | Request accepted | `userAId`, `userBId` | `feed`, `notifications`, `recommendations`, counters, `analytics` |
-| `FriendshipRemoved` | Unfriend | `userAId`, `userBId` | `feed`, `recommendations`, counters |
-| `CloseFriendAdded` / `CloseFriendRemoved` | Close-friends list edited | `ownerId`, `targetId` | `feed` (re-evaluate `CLOSE_FRIENDS` audience visibility) |
-| `UserBlocked` | Block created | `blockerId`, `blockedId` | **`feed`, `search`, `recommendations`, `messaging`, `notifications`, `socialgraph` (destroy follow + friendship edges), `stories`, `communities`** — the widest fan-out in the system, by design |
-| `UserUnblocked` | Block removed | `blockerId`, `blockedId` | same set (re-enable surfaces; edges are **not** restored) |
-| `UserMuted` / `UserUnmuted` | Mute toggled | `muterId`, `mutedId` | `feed`, `notifications` |
-| `UserRestricted` / `UserUnrestricted` | Restrict toggled | `ownerId`, `targetId` | `comments`, `messaging`, `notifications` |
+| Event                                              | Emitted when              | Key data                                  | Consumers                                                                                                                                                                                        |
+| -------------------------------------------------- | ------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `FollowCreated`                                    | Follow becomes active     | `followerId`, `followeeId`, `viaApproval` | `feed` (backfill the follower's timeline), `notifications`, `recommendations`, `socialgraph` (counters), `analytics`                                                                             |
+| `FollowRemoved`                                    | Unfollow                  | `followerId`, `followeeId`                | `feed` (prune), `recommendations`, counters                                                                                                                                                      |
+| `FollowRequested`                                  | Follow needs approval     | `followerId`, `followeeId`                | `notifications`                                                                                                                                                                                  |
+| `FriendRequestCreated`                             | Request sent              | `requesterId`, `addresseeId`              | `notifications`, `analytics`                                                                                                                                                                     |
+| `FriendRequestDeclined` / `FriendRequestCancelled` | Terminal, no acceptance   | `requesterId`, `addresseeId`              | `∅` (audit)                                                                                                                                                                                      |
+| `FriendshipCreated`                                | Request accepted          | `userAId`, `userBId`                      | `feed`, `notifications`, `recommendations`, counters, `analytics`                                                                                                                                |
+| `FriendshipRemoved`                                | Unfriend                  | `userAId`, `userBId`                      | `feed`, `recommendations`, counters                                                                                                                                                              |
+| `CloseFriendAdded` / `CloseFriendRemoved`          | Close-friends list edited | `ownerId`, `targetId`                     | `feed` (re-evaluate `CLOSE_FRIENDS` audience visibility)                                                                                                                                         |
+| `UserBlocked`                                      | Block created             | `blockerId`, `blockedId`                  | **`feed`, `search`, `recommendations`, `messaging`, `notifications`, `socialgraph` (destroy follow + friendship edges), `stories`, `communities`** — the widest fan-out in the system, by design |
+| `UserUnblocked`                                    | Block removed             | `blockerId`, `blockedId`                  | same set (re-enable surfaces; edges are **not** restored)                                                                                                                                        |
+| `UserMuted` / `UserUnmuted`                        | Mute toggled              | `muterId`, `mutedId`                      | `feed`, `notifications`                                                                                                                                                                          |
+| `UserRestricted` / `UserUnrestricted`              | Restrict toggled          | `ownerId`, `targetId`                     | `comments`, `messaging`, `notifications`                                                                                                                                                         |
 
 ### 2.4 `posts`, `media`, `comments`, `reactions`
 
-| Event | Emitted when | Key data | Consumers |
-| --- | --- | --- | --- |
-| `PostCreated` | Post published | `postId`, `authorId`, `audience`, `kind`, `communityId?`, `mediaCount`, `hasLinks`, `mentionedUserIds`, `hashtags` | `feed` (fan-out), `search`, `notifications` (mentions/tags), `moderation` (heuristics), `analytics`, `recommendations` |
-| `PostUpdated` | Body or entities edited | `postId`, `authorId`, `editedAt` | `search`, `moderation` (re-snapshot), `feed` (invalidate cache) |
-| `PostAudienceChanged` | Audience changed | `postId`, `previousAudience`, `newAudience` | `feed` (re-fan-out or prune), `search` |
-| `PostDeleted` | Deleted by the author | `postId`, `authorId`, `deletedAt` | `feed`, `search`, `notifications` (retract), `analytics` |
-| `PostReposted` | Repost or quote | `repostId`, `originalPostId`, `actorId`, `withQuote` | `feed`, `notifications`, counters, `analytics` |
-| `PostBookmarked` | Saved | `postId`, `actorId` | `analytics` (private; **never** notifies the author) |
-| `PollVoted` | Vote cast | `pollId`, `optionId`, `actorId` | counters, `analytics` |
-| `MediaUploadTicketIssued` | Presign issued | `mediaId`, `ownerId`, `declaredType`, `declaredBytes` | `security` (abuse tracking) |
-| `MediaUploaded` | Client confirmed the PUT | `mediaId`, `ownerId` | **media worker** (validate + transcode) |
-| `MediaReady` | Variants produced and published | `mediaId`, `ownerId`, `variants[]`, `width`, `height`, `durationMs?` | `posts`/`stories`/`shortvideo`/`messaging` (publish anything waiting), `analytics` |
-| `MediaRejected` | Validation, bomb guard, or malware scan failed | `mediaId`, `ownerId`, `reasonCode` | `notifications` (tell the uploader), `security`, `moderation` |
-| `MediaProcessingFailed` | Transient pipeline failure after retries | `mediaId`, `ownerId`, `attempts` | `notifications`, on-call alert |
-| `CommentCreated` | Comment or reply posted | `commentId`, `postId`, `authorId`, `parentCommentId?`, `mentionedUserIds` | `notifications`, `search`, `moderation`, counters, `feed` (conversation signal), `analytics` |
-| `CommentDeleted` | Deleted by author or post author | `commentId`, `postId`, `deletedBy` | counters, `search`, `notifications` (retract) |
-| `CommentHeldForReview` | Held by the post author's controls | `commentId`, `postId` | `notifications` (tell the post author) |
-| `ReactionCreated` | Reaction added or changed | `targetType`, `targetId`, `actorId`, `reactionType`, `previousType?` | `notifications` (aggregated), counters, `feed` (engagement signal), `analytics` |
-| `ReactionRemoved` | Reaction removed | `targetType`, `targetId`, `actorId` | counters, `notifications` (debounce/retract) |
+| Event                     | Emitted when                                   | Key data                                                                                                           | Consumers                                                                                                              |
+| ------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `PostCreated`             | Post published                                 | `postId`, `authorId`, `audience`, `kind`, `communityId?`, `mediaCount`, `hasLinks`, `mentionedUserIds`, `hashtags` | `feed` (fan-out), `search`, `notifications` (mentions/tags), `moderation` (heuristics), `analytics`, `recommendations` |
+| `PostUpdated`             | Body or entities edited                        | `postId`, `authorId`, `editedAt`                                                                                   | `search`, `moderation` (re-snapshot), `feed` (invalidate cache)                                                        |
+| `PostAudienceChanged`     | Audience changed                               | `postId`, `previousAudience`, `newAudience`                                                                        | `feed` (re-fan-out or prune), `search`                                                                                 |
+| `PostDeleted`             | Deleted by the author                          | `postId`, `authorId`, `deletedAt`                                                                                  | `feed`, `search`, `notifications` (retract), `analytics`                                                               |
+| `PostReposted`            | Repost or quote                                | `repostId`, `originalPostId`, `actorId`, `withQuote`                                                               | `feed`, `notifications`, counters, `analytics`                                                                         |
+| `PostBookmarked`          | Saved                                          | `postId`, `actorId`                                                                                                | `analytics` (private; **never** notifies the author)                                                                   |
+| `PollVoted`               | Vote cast                                      | `pollId`, `optionId`, `actorId`                                                                                    | counters, `analytics`                                                                                                  |
+| `MediaUploadTicketIssued` | Presign issued                                 | `mediaId`, `ownerId`, `declaredType`, `declaredBytes`                                                              | `security` (abuse tracking)                                                                                            |
+| `MediaUploaded`           | Client confirmed the PUT                       | `mediaId`, `ownerId`                                                                                               | **media worker** (validate + transcode)                                                                                |
+| `MediaReady`              | Variants produced and published                | `mediaId`, `ownerId`, `variants[]`, `width`, `height`, `durationMs?`                                               | `posts`/`stories`/`shortvideo`/`messaging` (publish anything waiting), `analytics`                                     |
+| `MediaRejected`           | Validation, bomb guard, or malware scan failed | `mediaId`, `ownerId`, `reasonCode`                                                                                 | `notifications` (tell the uploader), `security`, `moderation`                                                          |
+| `MediaProcessingFailed`   | Transient pipeline failure after retries       | `mediaId`, `ownerId`, `attempts`                                                                                   | `notifications`, on-call alert                                                                                         |
+| `CommentCreated`          | Comment or reply posted                        | `commentId`, `postId`, `authorId`, `parentCommentId?`, `mentionedUserIds`                                          | `notifications`, `search`, `moderation`, counters, `feed` (conversation signal), `analytics`                           |
+| `CommentDeleted`          | Deleted by author or post author               | `commentId`, `postId`, `deletedBy`                                                                                 | counters, `search`, `notifications` (retract)                                                                          |
+| `CommentHeldForReview`    | Held by the post author's controls             | `commentId`, `postId`                                                                                              | `notifications` (tell the post author)                                                                                 |
+| `ReactionCreated`         | Reaction added or changed                      | `targetType`, `targetId`, `actorId`, `reactionType`, `previousType?`                                               | `notifications` (aggregated), counters, `feed` (engagement signal), `analytics`                                        |
+| `ReactionRemoved`         | Reaction removed                               | `targetType`, `targetId`, `actorId`                                                                                | counters, `notifications` (debounce/retract)                                                                           |
 
 ### 2.5 `stories`, `shortvideo`
 
-| Event | Key data | Consumers |
-| --- | --- | --- |
-| `StoryCreated` | `storyId`, `authorId`, `audience`, `expiresAt` | `feed` (story tray), `notifications` (close friends only), `analytics` |
-| `StoryViewed` | `storyId`, `viewerId`, `completed` | `stories` (viewer list), `analytics`, `recommendations` |
-| `StoryExpired` | `storyId`, `authorId` | `feed` (drop from tray), `media` (archive) |
-| `StoryReplied` | `storyId`, `authorId`, `responderId` | `messaging` (creates/uses a conversation), `notifications` |
-| `ShortVideoPublished` | `itemId`, `authorId`, `durationMs`, `hashtags` | `recommendations`, `search`, `feed`, `analytics` |
-| `ShortVideoWatched` | `itemId`, `viewerId`, `watchedMs`, `completionRatio`, `replayCount` | `recommendations` (the core training signal later), `analytics` |
+| Event                 | Key data                                                            | Consumers                                                              |
+| --------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `StoryCreated`        | `storyId`, `authorId`, `audience`, `expiresAt`                      | `feed` (story tray), `notifications` (close friends only), `analytics` |
+| `StoryViewed`         | `storyId`, `viewerId`, `completed`                                  | `stories` (viewer list), `analytics`, `recommendations`                |
+| `StoryExpired`        | `storyId`, `authorId`                                               | `feed` (drop from tray), `media` (archive)                             |
+| `StoryReplied`        | `storyId`, `authorId`, `responderId`                                | `messaging` (creates/uses a conversation), `notifications`             |
+| `ShortVideoPublished` | `itemId`, `authorId`, `durationMs`, `hashtags`                      | `recommendations`, `search`, `feed`, `analytics`                       |
+| `ShortVideoWatched`   | `itemId`, `viewerId`, `watchedMs`, `completionRatio`, `replayCount` | `recommendations` (the core training signal later), `analytics`        |
 
 ### 2.6 `messaging`, `notifications`
 
-| Event | Key data | Consumers |
-| --- | --- | --- |
-| `ConversationCreated` | `conversationId`, `type`, `participantIds`, `createdBy`, `routedToRequests` | `notifications`, `analytics` |
-| `MessageSent` | `messageId`, `conversationId`, `senderId`, `hasAttachment`, `bodyLength` (**never the body**) | `realtime` (fan-out), `notifications` (push, if not in requests), `analytics`, unread counters |
-| `MessageDelivered` | `messageId`, `recipientId` | `realtime` (status update to the sender) |
-| `MessageRead` | `messageId`, `conversationId`, `readerId` | `realtime`, unread counters |
-| `MessageDeleted` | `messageId`, `conversationId`, `scope` (`SELF`/`EVERYONE`) | `realtime`, counters |
-| `ConversationReported` | `conversationId`, `reporterId`, `anchorMessageId`, `evidenceFrom`, `evidenceTo` | `moderation` (opens the only case type that can expose message content) |
-| `NotificationCreated` | `notificationId`, `recipientId`, `category`, `actorId?`, `targetRef` | `realtime` (badge), dispatch worker |
-| `NotificationGrouped` | `groupId`, `recipientId`, `category`, `actorCount` | `realtime` |
-| `NotificationDelivered` / `NotificationFailed` | `notificationId`, `channel`, `providerRef?`, `error?` | `analytics`, retry scheduler |
-| `NotificationOpened` | `notificationId`, `recipientId` | `analytics` (CTR) |
+| Event                                          | Key data                                                                                      | Consumers                                                                                      |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `ConversationCreated`                          | `conversationId`, `type`, `participantIds`, `createdBy`, `routedToRequests`                   | `notifications`, `analytics`                                                                   |
+| `MessageSent`                                  | `messageId`, `conversationId`, `senderId`, `hasAttachment`, `bodyLength` (**never the body**) | `realtime` (fan-out), `notifications` (push, if not in requests), `analytics`, unread counters |
+| `MessageDelivered`                             | `messageId`, `recipientId`                                                                    | `realtime` (status update to the sender)                                                       |
+| `MessageRead`                                  | `messageId`, `conversationId`, `readerId`                                                     | `realtime`, unread counters                                                                    |
+| `MessageDeleted`                               | `messageId`, `conversationId`, `scope` (`SELF`/`EVERYONE`)                                    | `realtime`, counters                                                                           |
+| `ConversationReported`                         | `conversationId`, `reporterId`, `anchorMessageId`, `evidenceFrom`, `evidenceTo`               | `moderation` (opens the only case type that can expose message content)                        |
+| `NotificationCreated`                          | `notificationId`, `recipientId`, `category`, `actorId?`, `targetRef`                          | `realtime` (badge), dispatch worker                                                            |
+| `NotificationGrouped`                          | `groupId`, `recipientId`, `category`, `actorCount`                                            | `realtime`                                                                                     |
+| `NotificationDelivered` / `NotificationFailed` | `notificationId`, `channel`, `providerRef?`, `error?`                                         | `analytics`, retry scheduler                                                                   |
+| `NotificationOpened`                           | `notificationId`, `recipientId`                                                               | `analytics` (CTR)                                                                              |
 
 ### 2.7 `communities`, `pages`, `events`
 
-| Event | Key data | Consumers |
-| --- | --- | --- |
-| `CommunityCreated` | `communityId`, `ownerId`, `visibility` | `search`, `recommendations`, `analytics` |
-| `CommunityUpdated` | `communityId`, `changedFields` | `search`, `recommendations` |
-| `CommunityMemberJoined` | `communityId`, `userId`, `viaInvite`, `viaApproval` | `feed` (include community posts), `notifications`, counters, `recommendations` |
-| `CommunityMemberLeft` / `CommunityMemberRemoved` | `communityId`, `userId`, `removedBy?` | `feed` (prune), counters |
-| `CommunityJoinRequested` | `communityId`, `userId` | `notifications` (moderators) |
-| `CommunityRoleAssigned` | `communityId`, `userId`, `role` | `notifications`, `security` (audit) |
-| `CommunityPostRemoved` | `communityId`, `postId`, `removedBy`, `reason` | `feed`, `notifications` (author), `communities_moderation_log` |
-| `CommunityQuarantined` | `communityId`, `caseId` | `search`, `recommendations`, `feed`, `notifications` |
-| `PageCreated` / `PageUpdated` | `pageId`, `ownerUserId`, `category` | `search`, `analytics` |
-| `PageRoleAssigned` | `pageId`, `userId`, `role` | `notifications`, `security` |
-| `PageFollowed` / `PageUnfollowed` | `pageId`, `userId` | `feed`, counters, `recommendations` |
-| `EventCreated` | `eventId`, `hostId`, `startsAt`, `visibility`, `communityId?` | `search`, `notifications` (invitees), `recommendations` |
-| `EventUpdated` / `EventCancelled` | `eventId`, `changedFields` / `reason` | `notifications` (attendees) |
-| `EventRsvpChanged` | `eventId`, `userId`, `status` | counters, `notifications` (host), reminder scheduler |
-| `EventReminderDue` | `eventId`, `userId`, `leadMinutes` | `notifications` |
+| Event                                            | Key data                                                      | Consumers                                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `CommunityCreated`                               | `communityId`, `ownerId`, `visibility`                        | `search`, `recommendations`, `analytics`                                       |
+| `CommunityUpdated`                               | `communityId`, `changedFields`                                | `search`, `recommendations`                                                    |
+| `CommunityMemberJoined`                          | `communityId`, `userId`, `viaInvite`, `viaApproval`           | `feed` (include community posts), `notifications`, counters, `recommendations` |
+| `CommunityMemberLeft` / `CommunityMemberRemoved` | `communityId`, `userId`, `removedBy?`                         | `feed` (prune), counters                                                       |
+| `CommunityJoinRequested`                         | `communityId`, `userId`                                       | `notifications` (moderators)                                                   |
+| `CommunityRoleAssigned`                          | `communityId`, `userId`, `role`                               | `notifications`, `security` (audit)                                            |
+| `CommunityPostRemoved`                           | `communityId`, `postId`, `removedBy`, `reason`                | `feed`, `notifications` (author), `communities_moderation_log`                 |
+| `CommunityQuarantined`                           | `communityId`, `caseId`                                       | `search`, `recommendations`, `feed`, `notifications`                           |
+| `PageCreated` / `PageUpdated`                    | `pageId`, `ownerUserId`, `category`                           | `search`, `analytics`                                                          |
+| `PageRoleAssigned`                               | `pageId`, `userId`, `role`                                    | `notifications`, `security`                                                    |
+| `PageFollowed` / `PageUnfollowed`                | `pageId`, `userId`                                            | `feed`, counters, `recommendations`                                            |
+| `EventCreated`                                   | `eventId`, `hostId`, `startsAt`, `visibility`, `communityId?` | `search`, `notifications` (invitees), `recommendations`                        |
+| `EventUpdated` / `EventCancelled`                | `eventId`, `changedFields` / `reason`                         | `notifications` (attendees)                                                    |
+| `EventRsvpChanged`                               | `eventId`, `userId`, `status`                                 | counters, `notifications` (host), reminder scheduler                           |
+| `EventReminderDue`                               | `eventId`, `userId`, `leadMinutes`                            | `notifications`                                                                |
 
 ### 2.8 `moderation`, `security`, `privacy`
 
-| Event | Key data | Consumers |
-| --- | --- | --- |
-| `ReportCreated` | `reportId`, `caseId`, `reporterId`, `reason`, `targetType`, `targetId` | `moderation` (triage), `analytics`, `security` |
-| `ModerationCaseCreated` | `caseId`, `reason`, `severity`, `queue`, `priorityScore`, `escalationFlag` | queue metrics, paging for immediate-escalation categories |
-| `ModerationCaseAssigned` / `ModerationCaseReleased` | `caseId`, `assigneeId`, `lockExpiresAt` | metrics, `security` (audit) |
-| `ModerationCaseEscalated` | `caseId`, `fromQueue`, `toQueue`, `by` | paging, metrics |
-| `ModerationDecisionMade` | `caseId`, `decisionId`, `action`, `policyVersion`, `subjectUserId`, `contentRefs[]`, `strikeDelta` | `moderation` (enforcement), `notifications`, `analytics`, `security` |
-| `ModerationActionApplied` | `enforcementId`, `subjectUserId`, `action`, `expiresAt?`, `capability?` | `feed`, `search`, `recommendations`, `posts`, `messaging`, `auth`, `notifications` |
-| `ModerationActionExpired` | `enforcementId`, `subjectUserId`, `action` | same set (restore) |
-| `ModerationActionReversed` | `enforcementId`, `appealId`, `subjectUserId` | same set (restore), `notifications` (correction notice), quality metrics |
-| `ContentRemoved` | `contentType`, `contentId`, `authorId`, `caseId` | `feed`, `search`, `recommendations`, `media` |
-| `SafetyLabelApplied` / `SafetyLabelRemoved` | `contentType`, `contentId`, `labelType` | `feed`, `search`, read paths |
-| `StrikeIssued` / `StrikeExpired` / `StrikeExpunged` | `strikeId`, `userId`, `severity`, `weight` | `security` (trust level), `notifications`, `recommendations` |
-| `AppealCreated` | `appealId`, `decisionId`, `appellantId` | `moderation` (appeal queue), metrics |
-| `AppealDecided` | `appealId`, `outcome`, `decidedBy` | `moderation` (reversal), `notifications`, quality metrics |
-| `TrustLevelChanged` | `userId`, `previousLevel`, `newLevel` | `platform.ratelimit`, `recommendations`, `messaging`, `posts` |
-| `RiskSignalRaised` | `signalType`, `subjectRef`, `score`, `detector` | `moderation` (may open a case), `security` (alert) |
-| `AuditEventRecorded` | `auditEventId`, `actorId`, `action`, `targetRef` | archive worker, anomaly detector. **Note: the audit row is written synchronously in the action's transaction; this event only triggers archiving and detection** |
-| `PrivacySettingsChanged` | `userId`, `changedKeys[]` | `search` (visibility flags), `recommendations` (eligibility), `feed`, `realtime` (re-evaluate open presence subscriptions) |
-| `ConsentDecisionRecorded` | `userId?`, `deviceId?`, `purpose`, `decision`, `consentVersion`, `region` | `analytics` (gate), `recommendations` |
-| `DataExportRequested` / `DataExportCompleted` | `requestId`, `userId`, `manifestHash?` | export worker, `notifications` |
-| `DataDeletionStepCompleted` | `requestId`, `userId`, `step`, `retentionExceptions[]` | saga orchestrator, `notifications` (progress) |
+| Event                                               | Key data                                                                                           | Consumers                                                                                                                                                        |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ReportCreated`                                     | `reportId`, `caseId`, `reporterId`, `reason`, `targetType`, `targetId`                             | `moderation` (triage), `analytics`, `security`                                                                                                                   |
+| `ModerationCaseCreated`                             | `caseId`, `reason`, `severity`, `queue`, `priorityScore`, `escalationFlag`                         | queue metrics, paging for immediate-escalation categories                                                                                                        |
+| `ModerationCaseAssigned` / `ModerationCaseReleased` | `caseId`, `assigneeId`, `lockExpiresAt`                                                            | metrics, `security` (audit)                                                                                                                                      |
+| `ModerationCaseEscalated`                           | `caseId`, `fromQueue`, `toQueue`, `by`                                                             | paging, metrics                                                                                                                                                  |
+| `ModerationDecisionMade`                            | `caseId`, `decisionId`, `action`, `policyVersion`, `subjectUserId`, `contentRefs[]`, `strikeDelta` | `moderation` (enforcement), `notifications`, `analytics`, `security`                                                                                             |
+| `ModerationActionApplied`                           | `enforcementId`, `subjectUserId`, `action`, `expiresAt?`, `capability?`                            | `feed`, `search`, `recommendations`, `posts`, `messaging`, `auth`, `notifications`                                                                               |
+| `ModerationActionExpired`                           | `enforcementId`, `subjectUserId`, `action`                                                         | same set (restore)                                                                                                                                               |
+| `ModerationActionReversed`                          | `enforcementId`, `appealId`, `subjectUserId`                                                       | same set (restore), `notifications` (correction notice), quality metrics                                                                                         |
+| `ContentRemoved`                                    | `contentType`, `contentId`, `authorId`, `caseId`                                                   | `feed`, `search`, `recommendations`, `media`                                                                                                                     |
+| `SafetyLabelApplied` / `SafetyLabelRemoved`         | `contentType`, `contentId`, `labelType`                                                            | `feed`, `search`, read paths                                                                                                                                     |
+| `StrikeIssued` / `StrikeExpired` / `StrikeExpunged` | `strikeId`, `userId`, `severity`, `weight`                                                         | `security` (trust level), `notifications`, `recommendations`                                                                                                     |
+| `AppealCreated`                                     | `appealId`, `decisionId`, `appellantId`                                                            | `moderation` (appeal queue), metrics                                                                                                                             |
+| `AppealDecided`                                     | `appealId`, `outcome`, `decidedBy`                                                                 | `moderation` (reversal), `notifications`, quality metrics                                                                                                        |
+| `TrustLevelChanged`                                 | `userId`, `previousLevel`, `newLevel`                                                              | `platform.ratelimit`, `recommendations`, `messaging`, `posts`                                                                                                    |
+| `RiskSignalRaised`                                  | `signalType`, `subjectRef`, `score`, `detector`                                                    | `moderation` (may open a case), `security` (alert)                                                                                                               |
+| `AuditEventRecorded`                                | `auditEventId`, `actorId`, `action`, `targetRef`                                                   | archive worker, anomaly detector. **Note: the audit row is written synchronously in the action's transaction; this event only triggers archiving and detection** |
+| `PrivacySettingsChanged`                            | `userId`, `changedKeys[]`                                                                          | `search` (visibility flags), `recommendations` (eligibility), `feed`, `realtime` (re-evaluate open presence subscriptions)                                       |
+| `ConsentDecisionRecorded`                           | `userId?`, `deviceId?`, `purpose`, `decision`, `consentVersion`, `region`                          | `analytics` (gate), `recommendations`                                                                                                                            |
+| `DataExportRequested` / `DataExportCompleted`       | `requestId`, `userId`, `manifestHash?`                                                             | export worker, `notifications`                                                                                                                                   |
+| `DataDeletionStepCompleted`                         | `requestId`, `userId`, `step`, `retentionExceptions[]`                                             | saga orchestrator, `notifications` (progress)                                                                                                                    |
 
 ### 2.9 `featureflags`, `analytics`
 
-| Event | Key data | Consumers |
-| --- | --- | --- |
-| `FeatureFlagChanged` | `flagKey`, `before`, `after`, `actorId` | every pod (cache invalidation via Redis pub/sub), `security` (audit) |
-| `KillSwitchFlipped` | `flagKey`, `enabled`, `incidentRef` | every pod, on-call page |
-| `RuntimeConfigChanged` | `configKey`, `before`, `after` | every pod, `security` |
-| `AnalyticsEventIngested` | internal, not published | — |
-| `DailyMetricsComputed` | `date`, `metricCount` | admin dashboard cache warm |
+| Event                    | Key data                                | Consumers                                                            |
+| ------------------------ | --------------------------------------- | -------------------------------------------------------------------- |
+| `FeatureFlagChanged`     | `flagKey`, `before`, `after`, `actorId` | every pod (cache invalidation via Redis pub/sub), `security` (audit) |
+| `KillSwitchFlipped`      | `flagKey`, `enabled`, `incidentRef`     | every pod, on-call page                                              |
+| `RuntimeConfigChanged`   | `configKey`, `before`, `after`          | every pod, `security`                                                |
+| `AnalyticsEventIngested` | internal, not published                 | —                                                                    |
+| `DailyMetricsComputed`   | `date`, `metricCount`                   | admin dashboard cache warm                                           |
 
 ---
 
@@ -241,13 +241,13 @@ walks the full subscriber list rather than spot-checking.
 
 ## 4. Anti-patterns, explicitly banned
 
-| Anti-pattern | Why it is banned | Instead |
-| --- | --- | --- |
-| Event carries a full entity snapshot | Goes stale, grows without bound, and leaks fields the consumer should not see | Carry ids and immutable facts; reload and re-authorize |
-| Event carries PII (email, phone, message body, post text) | Events land in logs, DLQs, and Kafka retention. `EventPayloadPiiTest` fails the build | Carry ids; the consumer fetches what it is authorized to fetch |
-| Consumer assumes exactly-once | Delivery is at-least-once | Record `(consumer, eventId)` and no-op on a duplicate |
-| Consumer assumes cross-aggregate ordering | There is none | Make handlers commutative, or key the work by aggregate |
-| Publishing outside a transaction | The event can exist without the state change, or vice versa | Always `outbox.append(...)` inside the same `@Transactional` |
-| Event as a request ("SendEmailCommand") | Events are facts, not instructions; a replay would re-send | Name it in the past tense; the consumer decides what to do |
-| Chained event cascades more than 3 deep | Undebuggable, and a cycle risk | Flatten. `EventDepthTest` asserts a maximum causal depth of 3 via `correlationId` chains in integration tests |
-| Consumer calling back into the publishing module synchronously | Reintroduces the coupling the event was meant to break | Build a read model, or accept the sync `api` call and drop the event |
+| Anti-pattern                                                   | Why it is banned                                                                      | Instead                                                                                                       |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Event carries a full entity snapshot                           | Goes stale, grows without bound, and leaks fields the consumer should not see         | Carry ids and immutable facts; reload and re-authorize                                                        |
+| Event carries PII (email, phone, message body, post text)      | Events land in logs, DLQs, and Kafka retention. `EventPayloadPiiTest` fails the build | Carry ids; the consumer fetches what it is authorized to fetch                                                |
+| Consumer assumes exactly-once                                  | Delivery is at-least-once                                                             | Record `(consumer, eventId)` and no-op on a duplicate                                                         |
+| Consumer assumes cross-aggregate ordering                      | There is none                                                                         | Make handlers commutative, or key the work by aggregate                                                       |
+| Publishing outside a transaction                               | The event can exist without the state change, or vice versa                           | Always `outbox.append(...)` inside the same `@Transactional`                                                  |
+| Event as a request ("SendEmailCommand")                        | Events are facts, not instructions; a replay would re-send                            | Name it in the past tense; the consumer decides what to do                                                    |
+| Chained event cascades more than 3 deep                        | Undebuggable, and a cycle risk                                                        | Flatten. `EventDepthTest` asserts a maximum causal depth of 3 via `correlationId` chains in integration tests |
+| Consumer calling back into the publishing module synchronously | Reintroduces the coupling the event was meant to break                                | Build a read model, or accept the sync `api` call and drop the event                                          |

@@ -8,22 +8,22 @@ somebody deciding what to work on next, so it distinguishes three things that ar
   This is the dangerous category: it looks finished from the database and is invisible to a user.
 - **Not started** — nothing exists.
 
-The three defects fixed on the last pass were all *scaffolded* things mistaken for built ones, so
+The three defects fixed on the last pass were all _scaffolded_ things mistaken for built ones, so
 that column is not pedantry. Verification counts come from `scripts/verify-all.sh`.
 
 ## Headline
 
-| | Count |
-| --- | --- |
-| Phase 0 architecture documents | **20 / 20 built** |
-| Backend modules (brief §4 lists 27) | **13 built**, 14 not started |
-| HTTP routes | **85**, all authorization-declared, verified at startup |
-| Verified assertions (`scripts/verify-all.sh`) | **507 across 9 suites, 0 failures** |
-| Flyway migrations / tables | **12 / 186**, 0 cross-module foreign keys |
-| Client applications | **0 of 4** — every `apps/*` directory is empty |
-| Shared packages | **0 of 5** — every `packages/*` directory is empty |
-| CI/CD | **built** — 3 jobs; boots the app against real Postgres/Redis and runs all 9 suites. No test/scan steps, because there is nothing to run |
-| JUnit test suite | **not started** — verification is shell-based end-to-end today |
+|                                               | Count                                                                                                                                    |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase 0 architecture documents                | **20 / 20 built**                                                                                                                        |
+| Backend modules (brief §4 lists 27)           | **13 built**, 14 not started                                                                                                             |
+| HTTP routes                                   | **85**, all authorization-declared, verified at startup                                                                                  |
+| Verified assertions (`scripts/verify-all.sh`) | **507 across 9 suites, 0 failures**                                                                                                      |
+| Flyway migrations / tables                    | **12 / 186**, 0 cross-module foreign keys                                                                                                |
+| Client applications                           | **0 of 4** — every `apps/*` directory is empty                                                                                           |
+| Shared packages                               | **0 of 5** — every `packages/*` directory is empty                                                                                       |
+| CI/CD                                         | **built** — 3 jobs; boots the app against real Postgres/Redis and runs all 9 suites. No test/scan steps, because there is nothing to run |
+| JUnit test suite                              | **not started** — verification is shell-based end-to-end today                                                                           |
 
 The backend is materially ahead of everything else. There is no user-facing product yet: nothing in
 `apps/` exists, so every verified behaviour below is reachable only over HTTP.
@@ -32,95 +32,95 @@ The backend is materially ahead of everything else. There is no user-facing prod
 
 All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–0012.
 
-| Document | Status |
-| --- | --- |
-| `PRD.md`, `PERSONAS.md`, `USER_FLOWS.md`, `FEATURE_MATRIX.md` | built |
-| `SYSTEM_ARCHITECTURE.md`, `MODULE_BOUNDARIES.md`, `SCALING_STRATEGY.md` | built |
-| `database/ERD.md` | built |
-| `api/API_SPEC.md` | built; route inventory generated and drift-checked |
-| `security/THREAT_MODEL.md`, `RBAC_MATRIX.md`, `PRIVACY_MODEL.md` | built |
-| `moderation/MODERATION_SYSTEM.md` | built (design only; no module) |
-| `operations/OBSERVABILITY.md`, `DISASTER_RECOVERY.md`, `DEPLOYMENT.md` | built (design only) |
-| `analytics/EVENT_SCHEMA.md` | built (design only; no collector) |
-| `testing/TEST_STRATEGY.md`, `ROADMAP.md`, `TODO.md` | built |
+| Document                                                                | Status                                             |
+| ----------------------------------------------------------------------- | -------------------------------------------------- |
+| `PRD.md`, `PERSONAS.md`, `USER_FLOWS.md`, `FEATURE_MATRIX.md`           | built                                              |
+| `SYSTEM_ARCHITECTURE.md`, `MODULE_BOUNDARIES.md`, `SCALING_STRATEGY.md` | built                                              |
+| `database/ERD.md`                                                       | built                                              |
+| `api/API_SPEC.md`                                                       | built; route inventory generated and drift-checked |
+| `security/THREAT_MODEL.md`, `RBAC_MATRIX.md`, `PRIVACY_MODEL.md`        | built                                              |
+| `moderation/MODERATION_SYSTEM.md`                                       | built (design only; no module)                     |
+| `operations/OBSERVABILITY.md`, `DISASTER_RECOVERY.md`, `DEPLOYMENT.md`  | built (design only)                                |
+| `analytics/EVENT_SCHEMA.md`                                             | built (design only; no collector)                  |
+| `testing/TEST_STRATEGY.md`, `ROADMAP.md`, `TODO.md`                     | built                                              |
 
 ## Phase 1 — engineering foundation (brief §95)
 
-| Item | Status | Note |
-| --- | --- | --- |
-| Monorepo | built | pnpm workspace; every `apps/*` and `packages/*` directory is empty |
-| PostgreSQL + migrations | built | 12 Flyway migrations, 186 tables, applied at boot |
-| Redis | built | cache, rate limits, sessions; documented fail-open/fail-closed per limiter |
-| Spring Boot backend | built | 5 Maven modules, 180 Java files |
-| Authentication | built | see §6 below |
-| RBAC | built | deny-by-default enforced at **startup**, not only by test |
-| Error system | built | `ErrorCode` catalogue, request-correlated, no stack traces to clients |
-| Logging | built | structured access log, per-request correlation id |
-| Metrics | partial | `/actuator/prometheus` exposed; no dashboards, no alerts |
-| Object storage abstraction | scaffolded | MinIO runs locally; no signed-URL endpoint, no worker |
-| Docker | partial | local compose for Postgres/Redis/MinIO; no application image |
-| **CI/CD** | built | `ci.yml`: build + warnings + shell parse + route drift, then end-to-end against real services. No `mvn test` (no JUnit suite) and no scanners (none configured) |
-| **Flutter project** | **not started** | |
-| **Next.js web** | **not started** | |
-| **Next.js admin** | **not started** | |
-| **`packages/*`** | **not started** | design-tokens, shared-types, validation, contracts, analytics-events |
-| **`database/seeds`** | **not started** | brief §67 |
-| **Terraform / Kubernetes** | **not started** | brief §5; justified to defer until there is something to deploy |
+| Item                       | Status          | Note                                                                                                                                                            |
+| -------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Monorepo                   | built           | pnpm workspace; every `apps/*` and `packages/*` directory is empty                                                                                              |
+| PostgreSQL + migrations    | built           | 12 Flyway migrations, 186 tables, applied at boot                                                                                                               |
+| Redis                      | built           | cache, rate limits, sessions; documented fail-open/fail-closed per limiter                                                                                      |
+| Spring Boot backend        | built           | 5 Maven modules, 180 Java files                                                                                                                                 |
+| Authentication             | built           | see §6 below                                                                                                                                                    |
+| RBAC                       | built           | deny-by-default enforced at **startup**, not only by test                                                                                                       |
+| Error system               | built           | `ErrorCode` catalogue, request-correlated, no stack traces to clients                                                                                           |
+| Logging                    | built           | structured access log, per-request correlation id                                                                                                               |
+| Metrics                    | partial         | `/actuator/prometheus` exposed; no dashboards, no alerts                                                                                                        |
+| Object storage abstraction | scaffolded      | MinIO runs locally; no signed-URL endpoint, no worker                                                                                                           |
+| Docker                     | partial         | local compose for Postgres/Redis/MinIO; no application image                                                                                                    |
+| **CI/CD**                  | built           | `ci.yml`: build + warnings + shell parse + route drift, then end-to-end against real services. No `mvn test` (no JUnit suite) and no scanners (none configured) |
+| **Flutter project**        | **not started** |                                                                                                                                                                 |
+| **Next.js web**            | **not started** |                                                                                                                                                                 |
+| **Next.js admin**          | **not started** |                                                                                                                                                                 |
+| **`packages/*`**           | **not started** | design-tokens, shared-types, validation, contracts, analytics-events                                                                                            |
+| **`database/seeds`**       | **not started** | brief §67                                                                                                                                                       |
+| **Terraform / Kubernetes** | **not started** | brief §5; justified to defer until there is something to deploy                                                                                                 |
 
 ## Phase 2 — core social MVP (brief §96, §72)
 
-| Feature | Status | Verified by |
-| --- | --- | --- |
-| Signup / login / refresh / logout | built | `smoke-auth.sh`, 48 assertions |
-| MFA (TOTP + recovery codes) | built | `smoke-auth.sh` |
-| Password reset, change, session revocation | built | `smoke-auth.sh` |
-| Profiles | built | `smoke-privacy.sh` |
-| Privacy settings + visibility evaluator | built | `smoke-privacy.sh`, 49 assertions |
-| Follows, follow approval | built | `smoke-friends.sh` |
-| Friend requests, friendships, unfriend | built | `smoke-friends.sh`, 128 assertions |
-| Block / unblock / block list / mute / restrict / close friends | built | `smoke-friends.sh` |
-| Posts, all six audiences, ceiling, mentions | built | `smoke-posts.sh`, 61 assertions |
-| Reactions (sharded counters) | built | `smoke-social.sh`, 78 assertions |
-| Comments, replies, controls, approval queue | built | `smoke-social.sh` |
-| **Onboarding flow** | **not started** | needs a client to exist |
-| **Home feed** | built | ranked, hybrid fan-out. `smoke-feed.sh`, 61 assertions |
-| Following / friends feeds | built | strictly chronological, never reordered |
-| Not interested / hide post / hide author | built | hard filters before ranking; hide-topic is 501, not a silent no-op |
-| Transactional outbox drain | built | `OutboxDrainWorker`, at-least-once, `SKIP_LOCKED`, bounded retries |
-| Feed seen-markers (`feed_seen_marker`) | scaffolded | table exists; the repetition penalty reads a hardcoded `false` for `seen` |
-| **Image upload / media pipeline** | **not started** | brief §12; `media_*` tables exist, no signed-URL route, no worker |
-| **Search** | **not started** | brief §21 |
-| **Notifications (in-app)** | built | 6 event types → tray, grouping, per-pair budget. `smoke-notifications.sh`, 82 assertions |
-| Push notifications | **not started** | no provider; `device_token` and `delivery` tables deliberately left unwritten |
-| Notification preferences | **not started** | permission granted, no endpoint; the per-pair budget is the only volume control |
-| Security-alert producers | scaffolded | the category bypasses every gate correctly and **nothing raises one**, so the security tab is always empty |
-| **Reporting** | **not started** | brief §28; `moderation_*` and `reports_*` tables exist |
-| **Admin moderation** | **not started** | brief §29 |
-| **Messaging** | **not started** | brief §19; Phase 3 |
-| **Settings screens** | **not started** | backend settings exist; no client |
-| Account deletion | scaffolded | brief §58; columns and states exist, no workflow |
+| Feature                                                        | Status          | Verified by                                                                                                |
+| -------------------------------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- |
+| Signup / login / refresh / logout                              | built           | `smoke-auth.sh`, 48 assertions                                                                             |
+| MFA (TOTP + recovery codes)                                    | built           | `smoke-auth.sh`                                                                                            |
+| Password reset, change, session revocation                     | built           | `smoke-auth.sh`                                                                                            |
+| Profiles                                                       | built           | `smoke-privacy.sh`                                                                                         |
+| Privacy settings + visibility evaluator                        | built           | `smoke-privacy.sh`, 49 assertions                                                                          |
+| Follows, follow approval                                       | built           | `smoke-friends.sh`                                                                                         |
+| Friend requests, friendships, unfriend                         | built           | `smoke-friends.sh`, 128 assertions                                                                         |
+| Block / unblock / block list / mute / restrict / close friends | built           | `smoke-friends.sh`                                                                                         |
+| Posts, all six audiences, ceiling, mentions                    | built           | `smoke-posts.sh`, 61 assertions                                                                            |
+| Reactions (sharded counters)                                   | built           | `smoke-social.sh`, 78 assertions                                                                           |
+| Comments, replies, controls, approval queue                    | built           | `smoke-social.sh`                                                                                          |
+| **Onboarding flow**                                            | **not started** | needs a client to exist                                                                                    |
+| **Home feed**                                                  | built           | ranked, hybrid fan-out. `smoke-feed.sh`, 61 assertions                                                     |
+| Following / friends feeds                                      | built           | strictly chronological, never reordered                                                                    |
+| Not interested / hide post / hide author                       | built           | hard filters before ranking; hide-topic is 501, not a silent no-op                                         |
+| Transactional outbox drain                                     | built           | `OutboxDrainWorker`, at-least-once, `SKIP_LOCKED`, bounded retries                                         |
+| Feed seen-markers (`feed_seen_marker`)                         | scaffolded      | table exists; the repetition penalty reads a hardcoded `false` for `seen`                                  |
+| **Image upload / media pipeline**                              | **not started** | brief §12; `media_*` tables exist, no signed-URL route, no worker                                          |
+| **Search**                                                     | **not started** | brief §21                                                                                                  |
+| **Notifications (in-app)**                                     | built           | 6 event types → tray, grouping, per-pair budget. `smoke-notifications.sh`, 82 assertions                   |
+| Push notifications                                             | **not started** | no provider; `device_token` and `delivery` tables deliberately left unwritten                              |
+| Notification preferences                                       | **not started** | permission granted, no endpoint; the per-pair budget is the only volume control                            |
+| Security-alert producers                                       | scaffolded      | the category bypasses every gate correctly and **nothing raises one**, so the security tab is always empty |
+| **Reporting**                                                  | **not started** | brief §28; `moderation_*` and `reports_*` tables exist                                                     |
+| **Admin moderation**                                           | **not started** | brief §29                                                                                                  |
+| **Messaging**                                                  | **not started** | brief §19; Phase 3                                                                                         |
+| **Settings screens**                                           | **not started** | backend settings exist; no client                                                                          |
+| Account deletion                                               | scaffolded      | brief §58; columns and states exist, no workflow                                                           |
 
 ## Cross-cutting requirements
 
-| Requirement | Status |
-| --- | --- |
-| §26 privacy enforced server-side, never UI-only | **built** — one evaluator, asserted to be the only one |
-| §27 blocking applied consistently | built for profiles, posts, comments, reactions, graph. Not yet applicable to search/messaging/recommendations because those do not exist |
-| §30 RBAC least privilege + audit | built; audit append-only enforced by trigger (grant layer **not** in force — see `TODO.md`) |
-| §35 rate limiting | built, per-policy fail-open/fail-closed, configurable |
-| §36 anti-spam / risk scoring | partial — follow churn, signup velocity, SimHash duplicate signal. No composite risk score |
-| §37 security baseline | built for the API surface; no SAST, dependency or container scanning (needs CI) |
-| §38 API design, §39 cursor pagination | built; keyset everywhere, no offsets |
-| §34 domain events | built for 6 types — `posts.PostCreated`, `comments.CommentCreated`, `reactions.ReactionCreated`, `socialgraph.{FollowCreated,FriendRequestCreated,FriendshipCreated}` — with 2 consumers (feed fan-out, notifications). Append, drain, dispatch, bounded retry, exhaustion. `UserBlocked`, `PostDeleted` and the rest are still unpublished |
-| §40 design system | design tokens specified in docs; `packages/design-tokens` is empty |
-| §44 UX states, §45 offline, §80–82 interactions | not started (no client) |
-| §46 analytics | schema documented; no collector, no events emitted |
-| §49 observability | partial — metrics endpoint only |
-| §51 testing | end-to-end shell suites built and passing; **no JUnit, no Playwright, no Flutter tests, no load tests** |
-| §54 feature flags | scaffolded — table exists, nothing reads it |
-| §56 i18n | not started |
-| §59 backup / DR | documented, not implemented |
-| §73 scale targets | **no load test has been run.** No claim about concurrent users is supported by evidence |
+| Requirement                                     | Status                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| §26 privacy enforced server-side, never UI-only | **built** — one evaluator, asserted to be the only one                                                                                                                                                                                                                                                                                      |
+| §27 blocking applied consistently               | built for profiles, posts, comments, reactions, graph. Not yet applicable to search/messaging/recommendations because those do not exist                                                                                                                                                                                                    |
+| §30 RBAC least privilege + audit                | built; audit append-only enforced by trigger (grant layer **not** in force — see `TODO.md`)                                                                                                                                                                                                                                                 |
+| §35 rate limiting                               | built, per-policy fail-open/fail-closed, configurable                                                                                                                                                                                                                                                                                       |
+| §36 anti-spam / risk scoring                    | partial — follow churn, signup velocity, SimHash duplicate signal. No composite risk score                                                                                                                                                                                                                                                  |
+| §37 security baseline                           | built for the API surface; no SAST, dependency or container scanning (needs CI)                                                                                                                                                                                                                                                             |
+| §38 API design, §39 cursor pagination           | built; keyset everywhere, no offsets                                                                                                                                                                                                                                                                                                        |
+| §34 domain events                               | built for 6 types — `posts.PostCreated`, `comments.CommentCreated`, `reactions.ReactionCreated`, `socialgraph.{FollowCreated,FriendRequestCreated,FriendshipCreated}` — with 2 consumers (feed fan-out, notifications). Append, drain, dispatch, bounded retry, exhaustion. `UserBlocked`, `PostDeleted` and the rest are still unpublished |
+| §40 design system                               | design tokens specified in docs; `packages/design-tokens` is empty                                                                                                                                                                                                                                                                          |
+| §44 UX states, §45 offline, §80–82 interactions | not started (no client)                                                                                                                                                                                                                                                                                                                     |
+| §46 analytics                                   | schema documented; no collector, no events emitted                                                                                                                                                                                                                                                                                          |
+| §49 observability                               | partial — metrics endpoint only                                                                                                                                                                                                                                                                                                             |
+| §51 testing                                     | end-to-end shell suites built and passing; **no JUnit, no Playwright, no Flutter tests, no load tests**                                                                                                                                                                                                                                     |
+| §54 feature flags                               | scaffolded — table exists, nothing reads it                                                                                                                                                                                                                                                                                                 |
+| §56 i18n                                        | not started                                                                                                                                                                                                                                                                                                                                 |
+| §59 backup / DR                                 | documented, not implemented                                                                                                                                                                                                                                                                                                                 |
+| §73 scale targets                               | **no load test has been run.** No claim about concurrent users is supported by evidence                                                                                                                                                                                                                                                     |
 
 ## What is deliberately not claimed
 

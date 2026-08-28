@@ -49,13 +49,13 @@ almost everything reads `Planned`.
 
 Things we **do not** claim, and will not until they are true:
 
-| Claim | Reality |
-| --- | --- |
+| Claim                          | Reality                                                                                                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | End-to-end encrypted messaging | **Not implemented.** Transport and at-rest encryption only. CI fails on copy implying otherwise. [Why, and what it would take](docs/security/PRIVACY_MODEL.md#messaging) |
-| AI-powered moderation | **No classifier in production.** Deterministic heuristics plus human review. [Capability statement](docs/moderation/MODERATION_SYSTEM.md#capability-statement) |
-| Verified age | Self-declared, with protective defaults for 13–17 and stated limits |
-| Legal compliance | 18 items require counsel. [Legal review list](docs/security/PRIVACY_MODEL.md#legal-review) |
-| Supports N million users | No capacity claim until load-test stages have committed results. [Test plan](docs/testing/TEST_STRATEGY.md#11-load-tests) |
+| AI-powered moderation          | **No classifier in production.** Deterministic heuristics plus human review. [Capability statement](docs/moderation/MODERATION_SYSTEM.md#capability-statement)           |
+| Verified age                   | Self-declared, with protective defaults for 13–17 and stated limits                                                                                                      |
+| Legal compliance               | 18 items require counsel. [Legal review list](docs/security/PRIVACY_MODEL.md#legal-review)                                                                               |
+| Supports N million users       | No capacity claim until load-test stages have committed results. [Test plan](docs/testing/TEST_STRATEGY.md#11-load-tests)                                                |
 
 ## Quick start
 
@@ -112,17 +112,17 @@ endpoint missing its declaration **fails application startup**.
 
 ## Documentation
 
-| Area | Documents |
-| --- | --- |
-| **Start here** | [Canonical decisions](docs/architecture/CANONICAL_DECISIONS.md) — the single source of truth for names, enums, conventions. Change it first, then propagate |
-| Product | [PRD](docs/product/PRD.md) · [Personas](docs/product/PERSONAS.md) · [User flows](docs/product/USER_FLOWS.md) · [Feature matrix](docs/product/FEATURE_MATRIX.md) · [Information architecture](docs/product/INFORMATION_ARCHITECTURE.md) · [Screen inventory](docs/product/SCREEN_INVENTORY.md) |
-| Architecture | [System architecture](docs/architecture/SYSTEM_ARCHITECTURE.md) · [Module boundaries](docs/architecture/MODULE_BOUNDARIES.md) · [Scaling strategy](docs/architecture/SCALING_STRATEGY.md) · [Event catalogue](docs/architecture/EVENT_CATALOG.md) · [12 ADRs](docs/architecture/adr/README.md) |
-| Data & API | [ERD and index rationale](docs/database/ERD.md) · [API specification](docs/api/API_SPEC.md) |
-| Security & privacy | [Threat model](docs/security/THREAT_MODEL.md) · [RBAC matrix](docs/security/RBAC_MATRIX.md) · [Privacy model](docs/security/PRIVACY_MODEL.md) |
-| Trust & safety | [Moderation system](docs/moderation/MODERATION_SYSTEM.md) |
-| Operations | [Observability](docs/operations/OBSERVABILITY.md) · [Disaster recovery](docs/operations/DISASTER_RECOVERY.md) · [Deployment](docs/operations/DEPLOYMENT.md) · [Runbooks](docs/operations/RUNBOOKS.md) |
-| Analytics & QA | [Event schema](docs/analytics/EVENT_SCHEMA.md) · [Test strategy](docs/testing/TEST_STRATEGY.md) |
-| Planning | [Roadmap](docs/ROADMAP.md) · [Status](TODO.md) |
+| Area               | Documents                                                                                                                                                                                                                                                                                      |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Start here**     | [Canonical decisions](docs/architecture/CANONICAL_DECISIONS.md) — the single source of truth for names, enums, conventions. Change it first, then propagate                                                                                                                                    |
+| Product            | [PRD](docs/product/PRD.md) · [Personas](docs/product/PERSONAS.md) · [User flows](docs/product/USER_FLOWS.md) · [Feature matrix](docs/product/FEATURE_MATRIX.md) · [Information architecture](docs/product/INFORMATION_ARCHITECTURE.md) · [Screen inventory](docs/product/SCREEN_INVENTORY.md)  |
+| Architecture       | [System architecture](docs/architecture/SYSTEM_ARCHITECTURE.md) · [Module boundaries](docs/architecture/MODULE_BOUNDARIES.md) · [Scaling strategy](docs/architecture/SCALING_STRATEGY.md) · [Event catalogue](docs/architecture/EVENT_CATALOG.md) · [12 ADRs](docs/architecture/adr/README.md) |
+| Data & API         | [ERD and index rationale](docs/database/ERD.md) · [API specification](docs/api/API_SPEC.md)                                                                                                                                                                                                    |
+| Security & privacy | [Threat model](docs/security/THREAT_MODEL.md) · [RBAC matrix](docs/security/RBAC_MATRIX.md) · [Privacy model](docs/security/PRIVACY_MODEL.md)                                                                                                                                                  |
+| Trust & safety     | [Moderation system](docs/moderation/MODERATION_SYSTEM.md)                                                                                                                                                                                                                                      |
+| Operations         | [Observability](docs/operations/OBSERVABILITY.md) · [Disaster recovery](docs/operations/DISASTER_RECOVERY.md) · [Deployment](docs/operations/DEPLOYMENT.md) · [Runbooks](docs/operations/RUNBOOKS.md)                                                                                          |
+| Analytics & QA     | [Event schema](docs/analytics/EVENT_SCHEMA.md) · [Test strategy](docs/testing/TEST_STRATEGY.md)                                                                                                                                                                                                |
+| Planning           | [Roadmap](docs/ROADMAP.md) · [Status](TODO.md)                                                                                                                                                                                                                                                 |
 
 ## Commands
 

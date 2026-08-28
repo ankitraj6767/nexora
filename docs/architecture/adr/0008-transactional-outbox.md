@@ -38,36 +38,36 @@ SELECT * FROM platform_outbox_event
 -- publish each, then UPDATE ... SET published_at = now()
 ```
 
-| Phase | Transport | Selected by |
-| --- | --- | --- |
-| 1–6 | Spring `ApplicationEventPublisher`, invoked by the drain worker | `NEXORA_EVENTS_TRANSPORT=inprocess` |
-| 7 | Kafka, partitioned by `aggregateId` | `NEXORA_EVENTS_TRANSPORT=kafka` |
+| Phase | Transport                                                       | Selected by                         |
+| ----- | --------------------------------------------------------------- | ----------------------------------- |
+| 1–6   | Spring `ApplicationEventPublisher`, invoked by the drain worker | `NEXORA_EVENTS_TRANSPORT=inprocess` |
+| 7     | Kafka, partitioned by `aggregateId`                             | `NEXORA_EVENTS_TRANSPORT=kafka`     |
 
 The outbox stays in both phases. It is what makes the switch safe: the same rows, the same
 at-least-once contract, the same idempotent consumers.
 
 ### Consumer contract
 
-| Property | Mechanism |
-| --- | --- |
-| Idempotency | `platform_consumed_event (consumer_name, event_id)` UNIQUE, written in the same transaction as the side effect. A duplicate is a no-op, not an error |
-| Retry | 5 attempts, exponential backoff with jitter (1 s → 2 s → 8 s → 30 s → 120 s) |
-| Dead letter | `platform_dead_letter_event` with the last error. Any row alerts |
-| Ordering | Per `aggregateId` only. Handlers must be commutative across aggregates |
-| Payload | Identifiers and immutable facts. **Never** a mutable projection, never PII. A consumer that needs current state reloads by id and re-authorizes — which is precisely what makes a replay safe |
-| Versioning | `schemaVersion` on every envelope; golden JSON fixtures per version in `EventSchemaCompatibilityTest` |
+| Property    | Mechanism                                                                                                                                                                                     |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Idempotency | `platform_consumed_event (consumer_name, event_id)` UNIQUE, written in the same transaction as the side effect. A duplicate is a no-op, not an error                                          |
+| Retry       | 5 attempts, exponential backoff with jitter (1 s → 2 s → 8 s → 30 s → 120 s)                                                                                                                  |
+| Dead letter | `platform_dead_letter_event` with the last error. Any row alerts                                                                                                                              |
+| Ordering    | Per `aggregateId` only. Handlers must be commutative across aggregates                                                                                                                        |
+| Payload     | Identifiers and immutable facts. **Never** a mutable projection, never PII. A consumer that needs current state reloads by id and re-authorizes — which is precisely what makes a replay safe |
+| Versioning  | `schemaVersion` on every envelope; golden JSON fixtures per version in `EventSchemaCompatibilityTest`                                                                                         |
 
 ## Alternatives considered
 
-| Alternative | Why rejected |
-| --- | --- |
-| Publish after commit, no outbox | Loses events on a crash between commit and publish. Silent, unrecoverable, and impossible to audit after the fact |
-| Publish inside the transaction to an external broker | A distributed transaction in disguise: the broker ack is not part of the DB commit, so you get either lost events or phantom events depending on the ordering |
-| Two-phase commit / XA | Operationally painful, poorly supported by modern brokers, and a availability liability |
-| Change Data Capture (Debezium on the WAL) | Genuinely elegant and removes the outbox table. Rejected for now: it couples our event schema to our table schema, so a column rename becomes a breaking event change, and it needs a Kafka Connect deployment before we need Kafka at all. Reconsider at Phase 7 |
-| Kafka from day one | The mechanism above is unchanged; the broker is deferred until outbox drain lag justifies its operational cost. Adding it early would mean operating Kafka to move a few thousand events a day |
-| Job table instead of an event log ("SendNotificationJob") | Commands couple the producer to the consumer's behaviour and make replay dangerous (a replay re-sends). Facts in the past tense let the consumer decide |
-| Spring `@TransactionalEventListener(AFTER_COMMIT)` alone | Runs in the same process, so a crash after commit still loses the work, and there is no retry or DLQ |
+| Alternative                                               | Why rejected                                                                                                                                                                                                                                                      |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Publish after commit, no outbox                           | Loses events on a crash between commit and publish. Silent, unrecoverable, and impossible to audit after the fact                                                                                                                                                 |
+| Publish inside the transaction to an external broker      | A distributed transaction in disguise: the broker ack is not part of the DB commit, so you get either lost events or phantom events depending on the ordering                                                                                                     |
+| Two-phase commit / XA                                     | Operationally painful, poorly supported by modern brokers, and a availability liability                                                                                                                                                                           |
+| Change Data Capture (Debezium on the WAL)                 | Genuinely elegant and removes the outbox table. Rejected for now: it couples our event schema to our table schema, so a column rename becomes a breaking event change, and it needs a Kafka Connect deployment before we need Kafka at all. Reconsider at Phase 7 |
+| Kafka from day one                                        | The mechanism above is unchanged; the broker is deferred until outbox drain lag justifies its operational cost. Adding it early would mean operating Kafka to move a few thousand events a day                                                                    |
+| Job table instead of an event log ("SendNotificationJob") | Commands couple the producer to the consumer's behaviour and make replay dangerous (a replay re-sends). Facts in the past tense let the consumer decide                                                                                                           |
+| Spring `@TransactionalEventListener(AFTER_COMMIT)` alone  | Runs in the same process, so a crash after commit still loses the work, and there is no retry or DLQ                                                                                                                                                              |
 
 ## Consequences
 

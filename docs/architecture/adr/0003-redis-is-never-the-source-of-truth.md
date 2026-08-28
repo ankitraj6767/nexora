@@ -23,20 +23,20 @@ fails code review.
 
 ### The two documented exceptions
 
-| Exception | Why it is acceptable | Failure behaviour |
-| --- | --- | --- |
-| **Presence** (`nexora:v1:presence:{userId}`) | Online status is inherently ephemeral. There is no meaningful PostgreSQL representation of "is connected right now", and persisting it would be a write per heartbeat | Everyone appears offline for up to 45 s. Users see an honest "offline" rather than a stale "online" |
-| **Rate-limit counters** (`nexora:v1:rl:*`) | A durable counter per request is not affordable, and a slightly-reset budget is a smaller harm than the write amplification | Security-critical limiters (login, OTP, signup, password reset, MFA verify) **fail closed** and return `429`. Read-budget limiters fail open with a logged warning and a metric |
+| Exception                                    | Why it is acceptable                                                                                                                                                  | Failure behaviour                                                                                                                                                               |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Presence** (`nexora:v1:presence:{userId}`) | Online status is inherently ephemeral. There is no meaningful PostgreSQL representation of "is connected right now", and persisting it would be a write per heartbeat | Everyone appears offline for up to 45 s. Users see an honest "offline" rather than a stale "online"                                                                             |
+| **Rate-limit counters** (`nexora:v1:rl:*`)   | A durable counter per request is not affordable, and a slightly-reset budget is a smaller harm than the write amplification                                           | Security-critical limiters (login, OTP, signup, password reset, MFA verify) **fail closed** and return `429`. Read-budget limiters fail open with a logged warning and a metric |
 
 ### Fail-open vs fail-closed, by call site
 
-| Call site | On Redis failure |
-| --- | --- |
-| Login / OTP / signup / password reset / MFA verify limiters | **Fail closed** — reject with `429`. Better to be briefly unavailable than to permit unlimited credential stuffing |
-| Idempotency records | **Fail closed** — reject unsafe writes with `IDEMPOTENCY_UNAVAILABLE`, because a double-charge-equivalent (double post, double follow notification) is worse than a retry |
-| Read-budget / scraping limiters | Fail open, log, alert |
-| Profile, relationship, feed, count, trust-level caches | Fail open — query PostgreSQL |
-| Block lookups | Fail open to PostgreSQL, and the cache TTL is only 5 s so a stale block is bounded to 5 s |
+| Call site                                                   | On Redis failure                                                                                                                                                          |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Login / OTP / signup / password reset / MFA verify limiters | **Fail closed** — reject with `429`. Better to be briefly unavailable than to permit unlimited credential stuffing                                                        |
+| Idempotency records                                         | **Fail closed** — reject unsafe writes with `IDEMPOTENCY_UNAVAILABLE`, because a double-charge-equivalent (double post, double follow notification) is worse than a retry |
+| Read-budget / scraping limiters                             | Fail open, log, alert                                                                                                                                                     |
+| Profile, relationship, feed, count, trust-level caches      | Fail open — query PostgreSQL                                                                                                                                              |
+| Block lookups                                               | Fail open to PostgreSQL, and the cache TTL is only 5 s so a stale block is bounded to 5 s                                                                                 |
 
 ### Additional rules
 
@@ -53,12 +53,12 @@ fails code review.
 
 ## Alternatives considered
 
-| Alternative | Why rejected |
-| --- | --- |
+| Alternative                         | Why rejected                                                                                                                                                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Redis as primary for feeds/counters | Turns eviction and failover into data loss. Sorted-set timelines are attractive but we would then need a durable rebuild path anyway, which is what `feed_timeline_entry` already is |
-| In-process cache only (Caffeine) | No cross-pod coherence; a profile update would take a full TTL to appear on other pods; no shared rate limiting, which makes limits per-pod and therefore N× looser |
-| Both (near-cache + Redis) | Reasonable eventually for the hottest read-only projections; deferred because two invalidation layers is two chances to be wrong. Revisit with measured Redis round-trip cost |
-| Memcached | No sorted sets, no pub/sub, no Lua. We use all three |
+| In-process cache only (Caffeine)    | No cross-pod coherence; a profile update would take a full TTL to appear on other pods; no shared rate limiting, which makes limits per-pod and therefore N× looser                  |
+| Both (near-cache + Redis)           | Reasonable eventually for the hottest read-only projections; deferred because two invalidation layers is two chances to be wrong. Revisit with measured Redis round-trip cost        |
+| Memcached                           | No sorted sets, no pub/sub, no Lua. We use all three                                                                                                                                 |
 
 ## Consequences
 

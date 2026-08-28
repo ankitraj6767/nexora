@@ -29,25 +29,25 @@ Browser ──cookie(HttpOnly,Secure,SameSite)──► Next.js route handler / 
                                             Spring API /api/v1/**
 ```
 
-| Element | Detail |
-| --- | --- |
-| Cookie | `nexora_session` (web) / `nexora_admin_session` (admin, different name and host). `HttpOnly; Secure; Path=/; SameSite=Lax` on web, `SameSite=Strict` on admin |
-| Cookie contents | An AEAD-encrypted (AES-256-GCM) blob holding the refresh token, the current access token, its expiry, and a device-id hash. Encrypted with `NEXORA_WEB_SESSION_SECRET`, two-secret list during rotation |
-| Refresh | Performed server-side by the BFF when the access token is within 60 s of expiry, transparently to the browser |
-| CSRF | Double-submit: a random 32-byte token in a readable cookie plus an `X-Nexora-Csrf` header, compared with constant-time equality. Plus `Origin`/`Sec-Fetch-Site` validation server-side |
-| Rotation | Cookie is rotated on login, on privilege change, and on refresh |
-| Public pages | Rendered as server components with **no** session, calling the API anonymously. An anonymous visitor never downloads the authenticated bundle |
-| **The API never accepts cookies** | `OriginValidationFilter` plus bearer-only extraction. A browser-initiated cross-site request cannot authenticate to the API at all, which removes CSRF against the API as a category |
+| Element                           | Detail                                                                                                                                                                                                  |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cookie                            | `nexora_session` (web) / `nexora_admin_session` (admin, different name and host). `HttpOnly; Secure; Path=/; SameSite=Lax` on web, `SameSite=Strict` on admin                                           |
+| Cookie contents                   | An AEAD-encrypted (AES-256-GCM) blob holding the refresh token, the current access token, its expiry, and a device-id hash. Encrypted with `NEXORA_WEB_SESSION_SECRET`, two-secret list during rotation |
+| Refresh                           | Performed server-side by the BFF when the access token is within 60 s of expiry, transparently to the browser                                                                                           |
+| CSRF                              | Double-submit: a random 32-byte token in a readable cookie plus an `X-Nexora-Csrf` header, compared with constant-time equality. Plus `Origin`/`Sec-Fetch-Site` validation server-side                  |
+| Rotation                          | Cookie is rotated on login, on privilege change, and on refresh                                                                                                                                         |
+| Public pages                      | Rendered as server components with **no** session, calling the API anonymously. An anonymous visitor never downloads the authenticated bundle                                                           |
+| **The API never accepts cookies** | `OriginValidationFilter` plus bearer-only extraction. A browser-initiated cross-site request cannot authenticate to the API at all, which removes CSRF against the API as a category                    |
 
 ## Alternatives considered
 
-| Alternative | Why rejected |
-| --- | --- |
-| Access + refresh token in `localStorage` | Readable by any injected script. One XSS becomes full account takeover with persistence |
-| Access token in memory, refresh in an `HttpOnly` cookie | Better, and a legitimate design. Rejected because it needs the API to accept cookies for the refresh endpoint, which reintroduces CSRF surface there, and because a full page load must always make a refresh round trip before it can render anything authenticated |
-| Cookie sent directly to the Spring API (session cookie on the API domain) | Requires CORS with credentials, requires CSRF defence on every API endpoint, and couples the API's auth model to the browser's. The mobile clients would then be a second auth path in the same service |
-| A separate OAuth2/OIDC provider (Cognito, Keycloak, Auth0) | Genuinely reduces work on flows like passkeys and social login. Rejected for now because our session model is tied to product features — device list, per-session revoke, trust levels, suspicious-login alerts, staff step-up — and delegating identity would mean either duplicating that state or accepting the provider's model. Revisit if the auth surface becomes a maintenance burden |
-| Server-side session store (Redis-backed session id in the cookie) | Needs a Redis lookup per request and makes Redis availability a hard dependency of *serving pages*, which ADR 0003 avoids. The encrypted-cookie approach keeps the BFF stateless |
+| Alternative                                                               | Why rejected                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Access + refresh token in `localStorage`                                  | Readable by any injected script. One XSS becomes full account takeover with persistence                                                                                                                                                                                                                                                                                                       |
+| Access token in memory, refresh in an `HttpOnly` cookie                   | Better, and a legitimate design. Rejected because it needs the API to accept cookies for the refresh endpoint, which reintroduces CSRF surface there, and because a full page load must always make a refresh round trip before it can render anything authenticated                                                                                                                          |
+| Cookie sent directly to the Spring API (session cookie on the API domain) | Requires CORS with credentials, requires CSRF defence on every API endpoint, and couples the API's auth model to the browser's. The mobile clients would then be a second auth path in the same service                                                                                                                                                                                       |
+| A separate OAuth2/OIDC provider (Cognito, Keycloak, Auth0)                | Genuinely reduces work on flows like passkeys and social login. Rejected for now because our session model is tied to product features — device list, per-session revoke, trust levels, suspicious-login alerts, staff step-up — and delegating identity would mean either duplicating that state or accepting the provider's model. Revisit if the auth surface becomes a maintenance burden |
+| Server-side session store (Redis-backed session id in the cookie)         | Needs a Redis lookup per request and makes Redis availability a hard dependency of _serving pages_, which ADR 0003 avoids. The encrypted-cookie approach keeps the BFF stateless                                                                                                                                                                                                              |
 
 ## Consequences
 

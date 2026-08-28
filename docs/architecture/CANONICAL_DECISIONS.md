@@ -10,16 +10,16 @@ Last reviewed: 2026-08-27
 
 ## 1. Product identity
 
-| Key | Value |
-| --- | --- |
-| Product name | Nexora |
-| Codename | `nexora` |
-| Tagline | Your people. Your places. Your pace. |
-| Handle format | `@username`, 3–24 chars, `[a-z0-9_.]`, no leading/trailing `.`/`_`, no `..` |
-| Bundle id (mobile) | `com.nexora.app` |
-| Package root (backend) | `com.nexora` |
-| npm scope | `@nexora` |
-| Dart package | `nexora_mobile` |
+| Key                    | Value                                                                       |
+| ---------------------- | --------------------------------------------------------------------------- |
+| Product name           | Nexora                                                                      |
+| Codename               | `nexora`                                                                    |
+| Tagline                | Your people. Your places. Your pace.                                        |
+| Handle format          | `@username`, 3–24 chars, `[a-z0-9_.]`, no leading/trailing `.`/`_`, no `..` |
+| Bundle id (mobile)     | `com.nexora.app`                                                            |
+| Package root (backend) | `com.nexora`                                                                |
+| npm scope              | `@nexora`                                                                   |
+| Dart package           | `nexora_mobile`                                                             |
 
 Branding is **never** hardcoded. It resolves from:
 
@@ -29,25 +29,25 @@ Branding is **never** hardcoded. It resolves from:
 
 ## 2. Technology baseline (Phase 1–6)
 
-| Concern | Choice | Notes |
-| --- | --- | --- |
-| Backend language | Java 21 | Virtual threads enabled for the servlet executor |
-| Backend framework | Spring Boot 3.4.x | Modular monolith, single deployable |
-| Build | Maven (multi-module) | `backend/api`, `backend/realtime`, `backend/workers` share `nexora-platform` |
-| Primary datastore | PostgreSQL 16 | Transactional source of truth |
-| Migrations | Flyway | `database/migrations`, versioned `V<major><NNN>__name.sql` |
-| Cache / ephemeral | Redis 7 | Never the source of truth (documented exceptions only) |
-| Object storage | S3-compatible | MinIO locally, S3 in AWS |
-| CDN | CloudFront | `NEXORA_CDN_BASE_URL` |
-| Search | PostgreSQL FTS + `pg_trgm` (Phase 1–6) → OpenSearch (Phase 7) | Behind `SearchIndexPort` |
-| Async transport | In-process domain events + DB outbox (Phase 1–6) → Kafka (Phase 7) | Behind `DomainEventPublisher` |
-| Realtime | Spring WebSocket (STOMP-free, raw JSON frames) + Redis pub/sub fan-out | |
-| Web | Next.js 15 (App Router), React 19, TypeScript 5.7, Tailwind CSS 4 | |
-| Admin | Next.js 15, same design system, separate deployable | |
-| Mobile | Flutter 3.44 / Dart 3, Riverpod, go_router, Dio | |
-| Observability | OpenTelemetry → OTLP; Micrometer → Prometheus; Grafana | |
-| CI | GitHub Actions | |
-| IaC | Terraform (AWS), Kubernetes manifests staged for Phase 4 | |
+| Concern           | Choice                                                                 | Notes                                                                        |
+| ----------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Backend language  | Java 21                                                                | Virtual threads enabled for the servlet executor                             |
+| Backend framework | Spring Boot 3.4.x                                                      | Modular monolith, single deployable                                          |
+| Build             | Maven (multi-module)                                                   | `backend/api`, `backend/realtime`, `backend/workers` share `nexora-platform` |
+| Primary datastore | PostgreSQL 16                                                          | Transactional source of truth                                                |
+| Migrations        | Flyway                                                                 | `database/migrations`, versioned `V<major><NNN>__name.sql`                   |
+| Cache / ephemeral | Redis 7                                                                | Never the source of truth (documented exceptions only)                       |
+| Object storage    | S3-compatible                                                          | MinIO locally, S3 in AWS                                                     |
+| CDN               | CloudFront                                                             | `NEXORA_CDN_BASE_URL`                                                        |
+| Search            | PostgreSQL FTS + `pg_trgm` (Phase 1–6) → OpenSearch (Phase 7)          | Behind `SearchIndexPort`                                                     |
+| Async transport   | In-process domain events + DB outbox (Phase 1–6) → Kafka (Phase 7)     | Behind `DomainEventPublisher`                                                |
+| Realtime          | Spring WebSocket (STOMP-free, raw JSON frames) + Redis pub/sub fan-out |                                                                              |
+| Web               | Next.js 15 (App Router), React 19, TypeScript 5.7, Tailwind CSS 4      |                                                                              |
+| Admin             | Next.js 15, same design system, separate deployable                    |                                                                              |
+| Mobile            | Flutter 3.44 / Dart 3, Riverpod, go_router, Dio                        |                                                                              |
+| Observability     | OpenTelemetry → OTLP; Micrometer → Prometheus; Grafana                 |                                                                              |
+| CI                | GitHub Actions                                                         |                                                                              |
+| IaC               | Terraform (AWS), Kubernetes manifests staged for Phase 4               |                                                                              |
 
 ## 3. Identifiers
 

@@ -4,11 +4,11 @@
 > `PERSONAS.md`, `USER_FLOWS.md`, `FEATURE_MATRIX.md`, `SCREEN_INVENTORY.md`,
 > `INFORMATION_ARCHITECTURE.md`, `../ROADMAP.md`.
 
-| Field | Value |
-| --- | --- |
-| Owner | Product Manager |
-| Status | Active — v1 definition |
-| Last reviewed | 2026-08-27 |
+| Field         | Value                  |
+| ------------- | ---------------------- |
+| Owner         | Product Manager        |
+| Status        | Active — v1 definition |
+| Last reviewed | 2026-08-27             |
 
 ---
 
@@ -120,11 +120,11 @@ report rate. That trade is explicitly forbidden (§7.3).
 
 Not sentiment — three concrete reasons.
 
-| Reason | Detail | Product consequence |
-| --- | --- | --- |
-| **Scale and growth** | India is the largest market by users for every incumbent social app, and the one with the most new-account growth. Winning attention here is possible in a way it is not in a saturated market | Android-first, then iOS |
-| **The device and network reality is the hardest case** | The median device is a 4–6 GiB Android on intermittent 4G with a metered data plan. Building for that constraint produces an app that is fast everywhere. Building for a flagship on Wi-Fi produces an app that is unusable for most of the world | App-size budget, image-variant discipline, offline cache, upload queue, data-saver mode, no autoplay on metered connections by default |
-| **Language and identity plurality** | Users routinely mix English with Hindi and a regional language in one sentence. Handles, search and content must handle mixed scripts without breaking, and impersonation via confusable scripts is a real risk | i18n and RTL support from the first commit, Unicode-aware validation, confusable-skeleton handle checks, English + Hindi at launch with the architecture ready for more |
+| Reason                                                 | Detail                                                                                                                                                                                                                                            | Product consequence                                                                                                                                                     |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Scale and growth**                                   | India is the largest market by users for every incumbent social app, and the one with the most new-account growth. Winning attention here is possible in a way it is not in a saturated market                                                    | Android-first, then iOS                                                                                                                                                 |
+| **The device and network reality is the hardest case** | The median device is a 4–6 GiB Android on intermittent 4G with a metered data plan. Building for that constraint produces an app that is fast everywhere. Building for a flagship on Wi-Fi produces an app that is unusable for most of the world | App-size budget, image-variant discipline, offline cache, upload queue, data-saver mode, no autoplay on metered connections by default                                  |
+| **Language and identity plurality**                    | Users routinely mix English with Hindi and a regional language in one sentence. Handles, search and content must handle mixed scripts without breaking, and impersonation via confusable scripts is a real risk                                   | i18n and RTL support from the first commit, Unicode-aware validation, confusable-skeleton handle checks, English + Hindi at launch with the architecture ready for more |
 
 Sequence: India (English + Hindi) → English-speaking markets → EU/UK once the
 `PRIVACY_MODEL.md#legal-review` items are cleared → wider localisation.
@@ -136,14 +136,14 @@ is a configuration and legal exercise, not a re-architecture.
 
 ## 5. The six pillars
 
-| Pillar | What it means | Primary surfaces | v1? |
-| --- | --- | --- | --- |
-| **People** | A single extensible identity supporting both friendship (mutual, accepted) and following (asymmetric). Close friends as a real audience | Profile, social graph, suggestions | Yes |
-| **Communities** | Public, restricted and private communities with real moderation, their own feed, and a place in navigation | Community pages, community feed, moderation tools | Yes (basic); full tooling P1 |
-| **Conversations** | Direct and group messaging, plus comment threads treated as conversations rather than reaction dumps | Messaging, comments | Yes |
-| **Content** | Text, images, galleries, video, polls, links; stories and short video as distinct experiences | Composer, post detail, stories, short video | Text + images v1; video/stories/short-video P2 |
-| **Discovery** | Explicit, labelled, bounded. Search that works, trending that is transparent, recommendations the user can steer | Discover, search, suggestions | Search v1; recommendations P1–P2 |
-| **Privacy** | One screen, plain language, protective defaults, backend-enforced, blocking that actually blocks | Settings → Privacy, blocking, visibility | Yes — non-negotiable |
+| Pillar            | What it means                                                                                                                           | Primary surfaces                                  | v1?                                            |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------- |
+| **People**        | A single extensible identity supporting both friendship (mutual, accepted) and following (asymmetric). Close friends as a real audience | Profile, social graph, suggestions                | Yes                                            |
+| **Communities**   | Public, restricted and private communities with real moderation, their own feed, and a place in navigation                              | Community pages, community feed, moderation tools | Yes (basic); full tooling P1                   |
+| **Conversations** | Direct and group messaging, plus comment threads treated as conversations rather than reaction dumps                                    | Messaging, comments                               | Yes                                            |
+| **Content**       | Text, images, galleries, video, polls, links; stories and short video as distinct experiences                                           | Composer, post detail, stories, short video       | Text + images v1; video/stories/short-video P2 |
+| **Discovery**     | Explicit, labelled, bounded. Search that works, trending that is transparent, recommendations the user can steer                        | Discover, search, suggestions                     | Search v1; recommendations P1–P2               |
+| **Privacy**       | One screen, plain language, protective defaults, backend-enforced, blocking that actually blocks                                        | Settings → Privacy, blocking, visibility          | Yes — non-negotiable                           |
 
 ## 6. Scope
 
@@ -160,16 +160,16 @@ launching a social product without a working moderation console is launching wit
 
 ### 6.2 Explicitly not in v1
 
-| Not in v1 | Why | When |
-| --- | --- | --- |
-| Marketplace | An entirely separate trust, payments and fraud problem | Not on the roadmap |
-| Advertising | Requires scale we do not have, and would compromise P1 before we have earned trust | Phase 8, after product-market fit |
-| Live streaming | Real-time moderation of live video is unsolved for a team our size | Phase 8+ |
-| Voice/video calls | A separate media stack (WebRTC, TURN, quality tuning) | Phase 8+ |
-| "Complex AI" — ML ranking, ML moderation, recommendation models | We have no training data and no labelled set. Heuristics first, honestly labelled | Phase 6 (ranking), Phase 7–8 (moderation), each gated on `MODERATION_SYSTEM.md` §10.2 prerequisites |
-| Multi-region database | Single region plus cross-region backups is correct until a residency requirement or a measured latency problem exists | Phase 5 |
-| End-to-end encryption | Not implemented, and we say so. `PRIVACY_MODEL.md#messaging` lists what adding it would require | Unscheduled |
-| Creator monetisation, subscriptions, payouts | `billing` is a reserved namespace returning `501` | Phase 8 |
+| Not in v1                                                       | Why                                                                                                                   | When                                                                                                |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Marketplace                                                     | An entirely separate trust, payments and fraud problem                                                                | Not on the roadmap                                                                                  |
+| Advertising                                                     | Requires scale we do not have, and would compromise P1 before we have earned trust                                    | Phase 8, after product-market fit                                                                   |
+| Live streaming                                                  | Real-time moderation of live video is unsolved for a team our size                                                    | Phase 8+                                                                                            |
+| Voice/video calls                                               | A separate media stack (WebRTC, TURN, quality tuning)                                                                 | Phase 8+                                                                                            |
+| "Complex AI" — ML ranking, ML moderation, recommendation models | We have no training data and no labelled set. Heuristics first, honestly labelled                                     | Phase 6 (ranking), Phase 7–8 (moderation), each gated on `MODERATION_SYSTEM.md` §10.2 prerequisites |
+| Multi-region database                                           | Single region plus cross-region backups is correct until a residency requirement or a measured latency problem exists | Phase 5                                                                                             |
+| End-to-end encryption                                           | Not implemented, and we say so. `PRIVACY_MODEL.md#messaging` lists what adding it would require                       | Unscheduled                                                                                         |
+| Creator monetisation, subscriptions, payouts                    | `billing` is a reserved namespace returning `501`                                                                     | Phase 8                                                                                             |
 
 ---
 
@@ -177,17 +177,17 @@ launching a social product without a working moderation console is launching wit
 
 We adopt good ideas openly. What matters is what we change and why.
 
-| Source | Concept we adopt | How we change it | Why |
-| --- | --- | --- | --- |
-| **Facebook** | Mutual friendship, life-sharing, groups, events | Friendship coexists with following instead of being bolted to it. Groups are a navigation pillar, not a buried tab. The interface carries v1 features only | Friendship is genuinely different from following and deserves its own audience (`FRIENDS`, `CLOSE_FRIENDS`). Facebook's problem is accumulation, not the model |
-| **Instagram** | Visual-first presentation, stories, close friends | Close friends is a real audience value across posts, stories and events — not a stories-only feature. Image presentation prioritises correct variant sizing over maximum fidelity | Close friends is the audience most people actually want and rarely get outside stories. And a 2048px image in a 360px slot is a data bill, not a feature |
-| **X** | Public conversation, following without approval, quote-with-commentary | Reply settings are per-post (`EVERYONE`/`FOLLOWERS`/`FRIENDS`/`MENTIONED`/`NO_ONE`) and set at compose time. Quote requires the original author to allow resharing | Most harassment arrives through replies and quotes. Author-controlled reply scope is the highest-leverage safety control we can ship in v1 |
-| **Reddit** | Topic communities, community-specific rules, volunteer moderation | Communities sit on top of real identity and friendship. Volunteer moderators get an approval queue, a moderation log and an escalation path to platform staff | Reddit's communities work and its identity does not. Combining them is the actual opportunity |
-| **Discord** | Persistent group conversation, roles, presence | Group conversations are messaging, not a server hierarchy. Presence is opt-in with a reciprocity rule (hide yours and you stop seeing others') | Discord's server model is powerful and heavy. Reciprocal presence removes the asymmetry where lurkers watch without being watched |
-| **LinkedIn** | Professional identity, business pages | Business and creator identities are **variants of one account**, not a separate product with a separate login | People are one person. Maintaining two accounts is a tax that produces worse data for everyone |
-| **TikTok** | Immersive short video, watch-signal ranking | Short video is a **separate, opt-in surface**, not the home feed. Watch signals are recorded but not used for ranking until we can say honestly what the model does | An algorithmic video feed replacing the social feed is precisely the P1 failure we exist to avoid |
-| **WhatsApp** | Fast, reliable 1:1 and group messaging; delivery states | Same reliability discipline (queued sends, honest delivery states, nothing silently lost) — but we do **not** claim E2EE | Message reliability is table stakes. Claiming encryption we do not have is not acceptable |
-| **Telegram** | Large groups, media handling, cross-device sync | Cross-device sync via server-side history (which is honest, given no E2EE) and a request folder for non-friend messages | The request folder is the single most effective DM-spam control available without a classifier |
+| Source        | Concept we adopt                                                       | How we change it                                                                                                                                                                  | Why                                                                                                                                                            |
+| ------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Facebook**  | Mutual friendship, life-sharing, groups, events                        | Friendship coexists with following instead of being bolted to it. Groups are a navigation pillar, not a buried tab. The interface carries v1 features only                        | Friendship is genuinely different from following and deserves its own audience (`FRIENDS`, `CLOSE_FRIENDS`). Facebook's problem is accumulation, not the model |
+| **Instagram** | Visual-first presentation, stories, close friends                      | Close friends is a real audience value across posts, stories and events — not a stories-only feature. Image presentation prioritises correct variant sizing over maximum fidelity | Close friends is the audience most people actually want and rarely get outside stories. And a 2048px image in a 360px slot is a data bill, not a feature       |
+| **X**         | Public conversation, following without approval, quote-with-commentary | Reply settings are per-post (`EVERYONE`/`FOLLOWERS`/`FRIENDS`/`MENTIONED`/`NO_ONE`) and set at compose time. Quote requires the original author to allow resharing                | Most harassment arrives through replies and quotes. Author-controlled reply scope is the highest-leverage safety control we can ship in v1                     |
+| **Reddit**    | Topic communities, community-specific rules, volunteer moderation      | Communities sit on top of real identity and friendship. Volunteer moderators get an approval queue, a moderation log and an escalation path to platform staff                     | Reddit's communities work and its identity does not. Combining them is the actual opportunity                                                                  |
+| **Discord**   | Persistent group conversation, roles, presence                         | Group conversations are messaging, not a server hierarchy. Presence is opt-in with a reciprocity rule (hide yours and you stop seeing others')                                    | Discord's server model is powerful and heavy. Reciprocal presence removes the asymmetry where lurkers watch without being watched                              |
+| **LinkedIn**  | Professional identity, business pages                                  | Business and creator identities are **variants of one account**, not a separate product with a separate login                                                                     | People are one person. Maintaining two accounts is a tax that produces worse data for everyone                                                                 |
+| **TikTok**    | Immersive short video, watch-signal ranking                            | Short video is a **separate, opt-in surface**, not the home feed. Watch signals are recorded but not used for ranking until we can say honestly what the model does               | An algorithmic video feed replacing the social feed is precisely the P1 failure we exist to avoid                                                              |
+| **WhatsApp**  | Fast, reliable 1:1 and group messaging; delivery states                | Same reliability discipline (queued sends, honest delivery states, nothing silently lost) — but we do **not** claim E2EE                                                          | Message reliability is table stakes. Claiming encryption we do not have is not acceptable                                                                      |
+| **Telegram**  | Large groups, media handling, cross-device sync                        | Cross-device sync via server-side history (which is honest, given no E2EE) and a request folder for non-friend messages                                                           | The request folder is the single most effective DM-spam control available without a classifier                                                                 |
 
 **What we will not copy:** engagement-maximising ranking that overrides explicit user choice, dark
 patterns in privacy or notification settings, silent reach throttling, opaque enforcement, or
@@ -199,36 +199,36 @@ patterns in privacy or notification settings, silent reach throttling, opaque en
 
 ### 8.1 Primary (v1, first 90 days after public launch)
 
-| Metric | Definition | Target |
-| --- | --- | --- |
-| Activation | Signup → onboarding complete → ≥ 3 connections → ≥ 1 post or comment, within 7 days | ≥ 40 % of verified signups |
-| D1 retention | Returned the day after signup | ≥ 45 % |
-| D7 retention | Returned within days 5–9 | ≥ 28 % |
-| D30 retention | Returned within days 26–34 | ≥ 18 % |
-| DAU/MAU | Stickiness | ≥ 0.22 by day 90 |
-| Connections per activated user | Friends + follows at day 7 | ≥ 8 median |
-| Meaningful interactions per DAU | Comments + DMs + friend accepts + community posts | ≥ 3.0 median |
-| Conversations started per DAU | New DM threads with ≥ 1 reply | ≥ 0.15 |
-| Community participation | Activated users in ≥ 1 community by day 14 | ≥ 35 % |
-| Feed composition | Share of home-feed impressions from followed/friend accounts | ≥ 70 % (a **floor**, enforced in the ranker) |
-| Post success rate | Composer started → post published | ≥ 92 % |
-| Time to first feed paint (p75, mid-range Android, 4G) | | ≤ 1.5 s |
-| API p95 | Across authenticated endpoints | ≤ 400 ms |
-| Crash-free sessions | | ≥ 99.5 % |
+| Metric                                                | Definition                                                                          | Target                                       |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------- |
+| Activation                                            | Signup → onboarding complete → ≥ 3 connections → ≥ 1 post or comment, within 7 days | ≥ 40 % of verified signups                   |
+| D1 retention                                          | Returned the day after signup                                                       | ≥ 45 %                                       |
+| D7 retention                                          | Returned within days 5–9                                                            | ≥ 28 %                                       |
+| D30 retention                                         | Returned within days 26–34                                                          | ≥ 18 %                                       |
+| DAU/MAU                                               | Stickiness                                                                          | ≥ 0.22 by day 90                             |
+| Connections per activated user                        | Friends + follows at day 7                                                          | ≥ 8 median                                   |
+| Meaningful interactions per DAU                       | Comments + DMs + friend accepts + community posts                                   | ≥ 3.0 median                                 |
+| Conversations started per DAU                         | New DM threads with ≥ 1 reply                                                       | ≥ 0.15                                       |
+| Community participation                               | Activated users in ≥ 1 community by day 14                                          | ≥ 35 %                                       |
+| Feed composition                                      | Share of home-feed impressions from followed/friend accounts                        | ≥ 70 % (a **floor**, enforced in the ranker) |
+| Post success rate                                     | Composer started → post published                                                   | ≥ 92 %                                       |
+| Time to first feed paint (p75, mid-range Android, 4G) |                                                                                     | ≤ 1.5 s                                      |
+| API p95                                               | Across authenticated endpoints                                                      | ≤ 400 ms                                     |
+| Crash-free sessions                                   |                                                                                     | ≥ 99.5 %                                     |
 
 ### 8.2 Counter-metrics (release-blocking)
 
-| Counter-metric | Definition | Ceiling |
-| --- | --- | --- |
-| Report rate | Reports per 1 000 content impressions | ≤ 0.8 |
-| Hide rate | "Hide"/"not interested" per 1 000 feed impressions | ≤ 4.0 |
-| Block rate | New blocks per 100 DAU | ≤ 1.2 |
-| Unfollow rate | Unfollows per 100 follows | ≤ 12 |
-| DM decline rate | Message requests declined / received | ≤ 35 % |
-| Notification opt-out rate | Users disabling a category within 14 days | ≤ 15 % |
-| Moderation SLA breach | Cases past SLA, `SEV_CRITICAL`/`MINOR_SAFETY` | ≤ 5 % |
-| Appeal reversal rate | Our own error rate | ≤ 8 % (published, `MODERATION_SYSTEM.md` §13) |
-| Uninstall rate within 7 days | | ≤ 22 % |
+| Counter-metric               | Definition                                         | Ceiling                                       |
+| ---------------------------- | -------------------------------------------------- | --------------------------------------------- |
+| Report rate                  | Reports per 1 000 content impressions              | ≤ 0.8                                         |
+| Hide rate                    | "Hide"/"not interested" per 1 000 feed impressions | ≤ 4.0                                         |
+| Block rate                   | New blocks per 100 DAU                             | ≤ 1.2                                         |
+| Unfollow rate                | Unfollows per 100 follows                          | ≤ 12                                          |
+| DM decline rate              | Message requests declined / received               | ≤ 35 %                                        |
+| Notification opt-out rate    | Users disabling a category within 14 days          | ≤ 15 %                                        |
+| Moderation SLA breach        | Cases past SLA, `SEV_CRITICAL`/`MINOR_SAFETY`      | ≤ 5 %                                         |
+| Appeal reversal rate         | Our own error rate                                 | ≤ 8 % (published, `MODERATION_SYSTEM.md` §13) |
+| Uninstall rate within 7 days |                                                    | ≤ 22 %                                        |
 
 ### 8.3 The rule about time spent
 
@@ -245,18 +245,18 @@ required to reject a readout that omits counter-metrics.
 
 ## 9. Risks
 
-| Risk | Likelihood | Impact | Mitigation |
-| --- | --- | --- | --- |
-| **Cold start / empty network** — a social product with no people in it | High | Critical | Onboarding requires interest selection and offers suggested communities and people before the first feed. Communities give value at N=1 in a way a friend feed cannot. Public content is visible pre-signup for SEO and for a non-empty first impression. Invite flows are a P1 priority |
-| **Moderation capacity** — reports arrive faster than a small team can review | High | Critical | Deterministic triage, severity-driven SLAs, immediate escalation for child safety and terrorism, community moderators handling severity-1 locally, honest published SLAs that we change in the document rather than quietly missing |
-| **Abuse at launch** — bots, spam, harassment on a young platform | High | High | Trust levels gating reach, verification before reach-granting actions, registration clustering, DM request folder, per-pair notification caps, author-controlled reply settings |
-| **Performance regression as features land** | High | High | Frame budget and app-size budgets that fail the build; query-count assertions in integration tests; k6 load stages before each release |
-| **Privacy or authorization bug** | Medium | Critical | One visibility evaluator, matrix tests over both enums, deny-by-default startup check, authorization tests as a build gate, P0 classification for any authorization defect |
-| **Legal exposure in a new market** | Medium | High | 18-item legal review list in `PRIVACY_MODEL.md#legal-review` gates each market launch. We do not claim compliance |
-| **Feature creep before v1 ships** | High | Medium | §6.1 is a closed list. Anything else is P1 or later, tracked in `../ROADMAP.md`. Scope additions require removing something |
-| **Creator supply** — no creators means no discovery content | Medium | Medium | Creator identity is a variant of a normal account (no separate onboarding), insights from day one, and no reach throttling to sell back |
-| **Trust deficit** — "why would I leave the platform my family is on" | High | High | Honesty as positioning (P5, P6): published reversal rates, plain-language privacy, explicit statements about what we do not do. This is slow and it is the only durable answer |
-| **Single-region outage** | Low | High | Multi-AZ, tested restores, documented degradation per dependency, honest in-product status via `GET /meta/status` |
+| Risk                                                                         | Likelihood | Impact   | Mitigation                                                                                                                                                                                                                                                                               |
+| ---------------------------------------------------------------------------- | ---------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Cold start / empty network** — a social product with no people in it       | High       | Critical | Onboarding requires interest selection and offers suggested communities and people before the first feed. Communities give value at N=1 in a way a friend feed cannot. Public content is visible pre-signup for SEO and for a non-empty first impression. Invite flows are a P1 priority |
+| **Moderation capacity** — reports arrive faster than a small team can review | High       | Critical | Deterministic triage, severity-driven SLAs, immediate escalation for child safety and terrorism, community moderators handling severity-1 locally, honest published SLAs that we change in the document rather than quietly missing                                                      |
+| **Abuse at launch** — bots, spam, harassment on a young platform             | High       | High     | Trust levels gating reach, verification before reach-granting actions, registration clustering, DM request folder, per-pair notification caps, author-controlled reply settings                                                                                                          |
+| **Performance regression as features land**                                  | High       | High     | Frame budget and app-size budgets that fail the build; query-count assertions in integration tests; k6 load stages before each release                                                                                                                                                   |
+| **Privacy or authorization bug**                                             | Medium     | Critical | One visibility evaluator, matrix tests over both enums, deny-by-default startup check, authorization tests as a build gate, P0 classification for any authorization defect                                                                                                               |
+| **Legal exposure in a new market**                                           | Medium     | High     | 18-item legal review list in `PRIVACY_MODEL.md#legal-review` gates each market launch. We do not claim compliance                                                                                                                                                                        |
+| **Feature creep before v1 ships**                                            | High       | Medium   | §6.1 is a closed list. Anything else is P1 or later, tracked in `../ROADMAP.md`. Scope additions require removing something                                                                                                                                                              |
+| **Creator supply** — no creators means no discovery content                  | Medium     | Medium   | Creator identity is a variant of a normal account (no separate onboarding), insights from day one, and no reach throttling to sell back                                                                                                                                                  |
+| **Trust deficit** — "why would I leave the platform my family is on"         | High       | High     | Honesty as positioning (P5, P6): published reversal rates, plain-language privacy, explicit statements about what we do not do. This is slow and it is the only durable answer                                                                                                           |
+| **Single-region outage**                                                     | Low        | High     | Multi-AZ, tested restores, documented degradation per dependency, honest in-product status via `GET /meta/status`                                                                                                                                                                        |
 
 ## 10. Open questions requiring legal review
 

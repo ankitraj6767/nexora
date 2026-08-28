@@ -36,14 +36,14 @@ signed URL scoped to one object: 5 minutes for private media, 60 minutes for `PU
 
 ## Alternatives considered
 
-| Alternative | Why rejected |
-| --- | --- |
-| Proxy uploads through the API | Thread and memory exhaustion; a 512 MiB upload is a denial-of-service primitive; autoscaling signal becomes bandwidth |
-| Client chooses the object key | Lets a client write outside its own prefix or overwrite another user's object |
-| Public bucket with unguessable keys | Security by obscurity; a leaked URL is permanent; no revocation when a friendship ends or a block is created |
-| Long-lived signed URLs (hours/days) | A shared URL outlives the permission that granted it. 5 minutes bounds the damage and forces re-authorization on refresh |
-| Direct-to-CDN upload | CDNs are read paths; upload semantics and validation belong at the origin of truth |
-| Validate in the browser/app only | The client is untrusted. Validation is a worker responsibility, and the bucket the client writes to is never the bucket the CDN serves |
+| Alternative                         | Why rejected                                                                                                                           |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Proxy uploads through the API       | Thread and memory exhaustion; a 512 MiB upload is a denial-of-service primitive; autoscaling signal becomes bandwidth                  |
+| Client chooses the object key       | Lets a client write outside its own prefix or overwrite another user's object                                                          |
+| Public bucket with unguessable keys | Security by obscurity; a leaked URL is permanent; no revocation when a friendship ends or a block is created                           |
+| Long-lived signed URLs (hours/days) | A shared URL outlives the permission that granted it. 5 minutes bounds the damage and forces re-authorization on refresh               |
+| Direct-to-CDN upload                | CDNs are read paths; upload semantics and validation belong at the origin of truth                                                     |
+| Validate in the browser/app only    | The client is untrusted. Validation is a worker responsibility, and the bucket the client writes to is never the bucket the CDN serves |
 
 ## Consequences
 

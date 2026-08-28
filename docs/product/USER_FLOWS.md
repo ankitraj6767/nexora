@@ -39,15 +39,15 @@ flowchart TD
 contact already exists. If it exists, the **existing owner** receives an "someone tried to sign up
 with your address" email. The caller learns nothing (`THREAT_MODEL.md` T-16).
 
-| Failure | Code | What the user sees |
-| --- | --- | --- |
-| Password too weak / breached | `VALIDATION_FAILED` + `details[].code = PASSWORD_BREACHED` | "This password has appeared in a known data breach. Choose another." Inline, with a strength meter |
-| Handle taken | `HANDLE_TAKEN` | Inline on the field, with three suggestions |
-| Disposable email / VoIP number | `VALIDATION_FAILED` + `CONTACT_NOT_ACCEPTED` | "We can't use this address. Try another, or [contact support]." Appealable |
-| Signup burst from the IP | `RATE_LIMITED` | Proof-of-work challenge, then CAPTCHA, then "try again later" with `Retry-After` |
-| Under 13 | `VALIDATION_FAILED` + `AGE_REQUIREMENT_NOT_MET` | "You need to be 13 or older to use Nexora." No retry field in the same session |
-| Email/SMS provider down | `DEPENDENCY_UNAVAILABLE` | "We're having trouble sending your code. Try again in a moment." **Never** a false success |
-| Offline | client-side | Form retained, "You're offline — we'll submit when you reconnect" |
+| Failure                        | Code                                                       | What the user sees                                                                                 |
+| ------------------------------ | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Password too weak / breached   | `VALIDATION_FAILED` + `details[].code = PASSWORD_BREACHED` | "This password has appeared in a known data breach. Choose another." Inline, with a strength meter |
+| Handle taken                   | `HANDLE_TAKEN`                                             | Inline on the field, with three suggestions                                                        |
+| Disposable email / VoIP number | `VALIDATION_FAILED` + `CONTACT_NOT_ACCEPTED`               | "We can't use this address. Try another, or [contact support]." Appealable                         |
+| Signup burst from the IP       | `RATE_LIMITED`                                             | Proof-of-work challenge, then CAPTCHA, then "try again later" with `Retry-After`                   |
+| Under 13                       | `VALIDATION_FAILED` + `AGE_REQUIREMENT_NOT_MET`            | "You need to be 13 or older to use Nexora." No retry field in the same session                     |
+| Email/SMS provider down        | `DEPENDENCY_UNAVAILABLE`                                   | "We're having trouble sending your code. Try again in a moment." **Never** a false success         |
+| Offline                        | client-side                                                | Form retained, "You're offline — we'll submit when you reconnect"                                  |
 
 ---
 
@@ -55,23 +55,23 @@ with your address" email. The caller learns nothing (`THREAT_MODEL.md` T-16).
 
 State machine in `users_onboarding_state`. Resumable across devices and process death.
 
-| # | Step | Screen | Skippable | Why / why not |
-| --- | --- | --- | --- | --- |
-| 1 | Welcome | `ONB-01` | — | |
-| 2 | Signup | `AUTH-03` | No | |
-| 3 | Verification | `AUTH-05` | **No** | Gates every reach-granting action (`ReachGateService`) |
-| 4 | Handle | `ONB-02` | **No** | Identity requires it. Three suggestions offered from the display name |
-| 5 | Display name | `ONB-02` | **No** | |
-| 6 | Avatar | `ONB-03` | Yes | Skipping yields a generated monogram avatar, never a broken image |
-| 7 | Bio | `ONB-04` | Yes | |
-| 8 | Interests (min 3 to continue, or skip) | `ONB-05` | Yes | Skipping means the first Discover feed is trending-only, and we say so |
-| 9 | Languages | `ONB-05` | Yes | Defaults from the device locale |
-| 10 | Location (city, coarse) | `ONB-05` | Yes | Never precise coordinates. Off by default |
-| 11 | Contact discovery | `ONB-06` | Yes | Hashed contacts only, explicit consent screen, never uploaded in plaintext |
-| 12 | Suggested people | `ONB-07` | Yes | |
-| 13 | Suggested communities | `ONB-08` | Yes | Nudged hardest — a community gives value at N=1 where a friend feed cannot (`PRD.md` §9 cold start) |
-| 14 | Privacy review | `ONB-09` | Yes | Shows the protective defaults already applied. This is a **review**, not a setup — the defaults are correct before the user arrives |
-| 15 | Notifications | `ONB-09` | Yes | OS permission requested here with a rationale, not on first launch |
+| #   | Step                                   | Screen    | Skippable | Why / why not                                                                                                                       |
+| --- | -------------------------------------- | --------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Welcome                                | `ONB-01`  | —         |                                                                                                                                     |
+| 2   | Signup                                 | `AUTH-03` | No        |                                                                                                                                     |
+| 3   | Verification                           | `AUTH-05` | **No**    | Gates every reach-granting action (`ReachGateService`)                                                                              |
+| 4   | Handle                                 | `ONB-02`  | **No**    | Identity requires it. Three suggestions offered from the display name                                                               |
+| 5   | Display name                           | `ONB-02`  | **No**    |                                                                                                                                     |
+| 6   | Avatar                                 | `ONB-03`  | Yes       | Skipping yields a generated monogram avatar, never a broken image                                                                   |
+| 7   | Bio                                    | `ONB-04`  | Yes       |                                                                                                                                     |
+| 8   | Interests (min 3 to continue, or skip) | `ONB-05`  | Yes       | Skipping means the first Discover feed is trending-only, and we say so                                                              |
+| 9   | Languages                              | `ONB-05`  | Yes       | Defaults from the device locale                                                                                                     |
+| 10  | Location (city, coarse)                | `ONB-05`  | Yes       | Never precise coordinates. Off by default                                                                                           |
+| 11  | Contact discovery                      | `ONB-06`  | Yes       | Hashed contacts only, explicit consent screen, never uploaded in plaintext                                                          |
+| 12  | Suggested people                       | `ONB-07`  | Yes       |                                                                                                                                     |
+| 13  | Suggested communities                  | `ONB-08`  | Yes       | Nudged hardest — a community gives value at N=1 where a friend feed cannot (`PRD.md` §9 cold start)                                 |
+| 14  | Privacy review                         | `ONB-09`  | Yes       | Shows the protective defaults already applied. This is a **review**, not a setup — the defaults are correct before the user arrives |
+| 15  | Notifications                          | `ONB-09`  | Yes       | OS permission requested here with a rationale, not on first launch                                                                  |
 
 ```mermaid
 flowchart LR
@@ -144,13 +144,13 @@ Success: token consumed, ALL sessions revoked, all refresh families revoked,
          PasswordChanged event, confirmation to the verified contact
 ```
 
-| Failure | Code | User sees |
-| --- | --- | --- |
-| Token invalid / already used | `TOKEN_INVALID` | "This link has already been used or is not valid. Request a new one." |
-| Token expired | `TOKEN_EXPIRED` | "This link expired. Request a new one." |
-| New password breached | `VALIDATION_FAILED` + `PASSWORD_BREACHED` | Inline |
-| Same as current | `VALIDATION_FAILED` + `PASSWORD_REUSED` | Inline |
-| Account has MFA | — | MFA is still required at the next login. A reset is not an MFA bypass |
+| Failure                      | Code                                      | User sees                                                             |
+| ---------------------------- | ----------------------------------------- | --------------------------------------------------------------------- |
+| Token invalid / already used | `TOKEN_INVALID`                           | "This link has already been used or is not valid. Request a new one." |
+| Token expired                | `TOKEN_EXPIRED`                           | "This link expired. Request a new one."                               |
+| New password breached        | `VALIDATION_FAILED` + `PASSWORD_BREACHED` | Inline                                                                |
+| Same as current              | `VALIDATION_FAILED` + `PASSWORD_REUSED`   | Inline                                                                |
+| Account has MFA              | —                                         | MFA is still required at the next login. A reset is not an MFA bypass |
 
 ---
 
@@ -182,18 +182,18 @@ sequenceDiagram
   C->>C: Insert optimistically at the top of the feed, clear the draft
 ```
 
-| Failure | Code | User sees |
-| --- | --- | --- |
-| File too large | `PAYLOAD_TOO_LARGE` | Pre-flight client check with the limit from `GET /meta/config`; the server check is the backstop |
-| Unsupported type (incl. SVG, archives) | `UNSUPPORTED_MEDIA_TYPE` | "We support JPEG, PNG, WebP and HEIC images." |
-| Upload interrupted | client-side | Progress bar retains position, "Retry" and "Remove" per item. Queued for retry when connectivity returns |
-| Validation / bomb guard / malware | `MEDIA_REJECTED` | "We couldn't process this image." Reason in `details`, with an appeal link where applicable |
-| Transcode failed after retries | `MEDIA_PROCESSING_FAILED` | Item marked failed; the post can publish without it, or the author can retry |
-| Still processing at publish | — | Post created in `AWAITING_MEDIA`, publishes automatically on the last `MediaReady`, or after 30 min publishes without the failed item and tells the author |
-| Rate limited | `RATE_LIMITED` | "You've posted a lot recently. Try again in Nm." Draft preserved |
-| Restricted account | `ACCOUNT_RESTRICTED` | "You can't post until 14 Sep, 6:30 pm." Exact timestamp, appeal link |
-| `T0` account posting a link | `VALIDATION_FAILED` + `LINK_NOT_PERMITTED_YET` | "Verify your email or phone to include links." Actionable, not punitive |
-| Offline | client-side | Post queued in the durable mutation queue with a visible "Will post when you're back online". **Never silently dropped** |
+| Failure                                | Code                                           | User sees                                                                                                                                                  |
+| -------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| File too large                         | `PAYLOAD_TOO_LARGE`                            | Pre-flight client check with the limit from `GET /meta/config`; the server check is the backstop                                                           |
+| Unsupported type (incl. SVG, archives) | `UNSUPPORTED_MEDIA_TYPE`                       | "We support JPEG, PNG, WebP and HEIC images."                                                                                                              |
+| Upload interrupted                     | client-side                                    | Progress bar retains position, "Retry" and "Remove" per item. Queued for retry when connectivity returns                                                   |
+| Validation / bomb guard / malware      | `MEDIA_REJECTED`                               | "We couldn't process this image." Reason in `details`, with an appeal link where applicable                                                                |
+| Transcode failed after retries         | `MEDIA_PROCESSING_FAILED`                      | Item marked failed; the post can publish without it, or the author can retry                                                                               |
+| Still processing at publish            | —                                              | Post created in `AWAITING_MEDIA`, publishes automatically on the last `MediaReady`, or after 30 min publishes without the failed item and tells the author |
+| Rate limited                           | `RATE_LIMITED`                                 | "You've posted a lot recently. Try again in Nm." Draft preserved                                                                                           |
+| Restricted account                     | `ACCOUNT_RESTRICTED`                           | "You can't post until 14 Sep, 6:30 pm." Exact timestamp, appeal link                                                                                       |
+| `T0` account posting a link            | `VALIDATION_FAILED` + `LINK_NOT_PERMITTED_YET` | "Verify your email or phone to include links." Actionable, not punitive                                                                                    |
+| Offline                                | client-side                                    | Post queued in the durable mutation queue with a visible "Will post when you're back online". **Never silently dropped**                                   |
 
 ---
 
@@ -236,13 +236,13 @@ stateDiagram-v2
   BLOCKED --> NONE: unblock (edges NOT restored)
 ```
 
-| Failure | Code | User sees |
-| --- | --- | --- |
-| Setting denies (`FRIENDS_OF_FRIENDS` and no mutual) | `FRIEND_REQUEST_NOT_PERMITTED` | The button is absent on the profile; the API is the backstop |
-| Blocked, or profile not visible | `USER_NOT_FOUND` | Profile is unreachable — indistinguishable from a handle that never existed |
-| Already pending | `409 REQUEST_ALREADY_PENDING` | Button shows "Requested" |
-| Rate limited | `RATE_LIMITED` | "You've sent a lot of requests recently." |
-| Declined within 30 days | `FRIEND_REQUEST_NOT_PERMITTED` | Generic — never reveals that a decline happened |
+| Failure                                             | Code                           | User sees                                                                   |
+| --------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------- |
+| Setting denies (`FRIENDS_OF_FRIENDS` and no mutual) | `FRIEND_REQUEST_NOT_PERMITTED` | The button is absent on the profile; the API is the backstop                |
+| Blocked, or profile not visible                     | `USER_NOT_FOUND`               | Profile is unreachable — indistinguishable from a handle that never existed |
+| Already pending                                     | `409 REQUEST_ALREADY_PENDING`  | Button shows "Requested"                                                    |
+| Rate limited                                        | `RATE_LIMITED`                 | "You've sent a lot of requests recently."                                   |
+| Declined within 30 days                             | `FRIEND_REQUEST_NOT_PERMITTED` | Generic — never reveals that a decline happened                             |
 
 ## 8. Follow lifecycle
 
@@ -362,8 +362,8 @@ flowchart TD
   L --> M["Verify, record the backup horizon<br/>(request + 35 days), register deletion replay<br/>so any restore re-applies it, email confirmation"]
 ```
 
-Two honest statements the flow makes explicitly: *"Messages you sent to other people stay in their
-inbox"*, and the backup horizon date. Full nine-step detail: `PRIVACY_MODEL.md` §6.2.
+Two honest statements the flow makes explicitly: _"Messages you sent to other people stay in their
+inbox"_, and the backup horizon date. Full nine-step detail: `PRIVACY_MODEL.md` §6.2.
 
 ## 15. Data export
 

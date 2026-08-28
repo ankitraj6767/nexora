@@ -4,14 +4,14 @@ Target: from a clean clone to a running stack in under ten minutes.
 
 ## Prerequisites
 
-| Tool | Version | Check |
-| --- | --- | --- |
-| Java | 21+ (Temurin recommended) | `java -version` |
-| Maven | 3.9+ (or use `./mvnw`) | `mvn -v` |
-| Node | 22+ | `node -v` |
-| pnpm | 9+ | `pnpm -v` — install with `corepack enable && corepack prepare pnpm@9.15.4 --activate` |
-| Flutter | 3.44+ | `flutter --version` (mobile only) |
-| Docker | 24+ with Compose v2 | `docker compose version` |
+| Tool    | Version                   | Check                                                                                 |
+| ------- | ------------------------- | ------------------------------------------------------------------------------------- |
+| Java    | 21+ (Temurin recommended) | `java -version`                                                                       |
+| Maven   | 3.9+ (or use `./mvnw`)    | `mvn -v`                                                                              |
+| Node    | 22+                       | `node -v`                                                                             |
+| pnpm    | 9+                        | `pnpm -v` — install with `corepack enable && corepack prepare pnpm@9.15.4 --activate` |
+| Flutter | 3.44+                     | `flutter --version` (mobile only)                                                     |
+| Docker  | 24+ with Compose v2       | `docker compose version`                                                              |
 
 ffmpeg is only needed to run the media worker outside Docker: `brew install ffmpeg` /
 `apt install ffmpeg`.
@@ -81,20 +81,20 @@ psql -h localhost -p 5432 -U nexora -d nexora -c "select 1"          # what your
 
 ## Ports
 
-| Service | Port | Notes |
-| --- | --- | --- |
-| API | 8080 | `/api/v1`, `/swagger-ui.html`, `/actuator/health` |
-| Realtime | 8081 | `/ws` — not implemented yet |
-| Web | 3000 | not implemented yet |
-| Admin | 3100 | not implemented yet |
-| PostgreSQL | **55432** | `nexora` / `nexora` / `nexora_local_only`. 5432 in the compose default; `dev-up.sh` moves it — see above |
-| Redis | **56379** | no password locally. 6379 in the compose default; `dev-up.sh` moves it |
-| MinIO API | 9000 | `nexora_minio` / `nexora_minio_local_only` |
-| MinIO console | 9001 | |
-| Mailpit | 8025 | **All local email lands here.** `NEXORA_MAIL_PROVIDER=log` also prints to the console |
-| OTel collector | 4317/4318 | |
-| Prometheus | 9090 | |
-| Grafana | 3001 | `admin` / `admin` |
+| Service        | Port      | Notes                                                                                                    |
+| -------------- | --------- | -------------------------------------------------------------------------------------------------------- |
+| API            | 8080      | `/api/v1`, `/swagger-ui.html`, `/actuator/health`                                                        |
+| Realtime       | 8081      | `/ws` — not implemented yet                                                                              |
+| Web            | 3000      | not implemented yet                                                                                      |
+| Admin          | 3100      | not implemented yet                                                                                      |
+| PostgreSQL     | **55432** | `nexora` / `nexora` / `nexora_local_only`. 5432 in the compose default; `dev-up.sh` moves it — see above |
+| Redis          | **56379** | no password locally. 6379 in the compose default; `dev-up.sh` moves it                                   |
+| MinIO API      | 9000      | `nexora_minio` / `nexora_minio_local_only`                                                               |
+| MinIO console  | 9001      |                                                                                                          |
+| Mailpit        | 8025      | **All local email lands here.** `NEXORA_MAIL_PROVIDER=log` also prints to the console                    |
+| OTel collector | 4317/4318 |                                                                                                          |
+| Prometheus     | 9090      |                                                                                                          |
+| Grafana        | 3001      | `admin` / `admin`                                                                                        |
 
 ## Seeded accounts
 
@@ -104,17 +104,17 @@ psql -h localhost -p 5432 -U nexora -d nexora -c "select 1"          # what your
 
 The intended seed set, for when the seeder lands. Password for all: `Nexora_Local_123!`
 
-| Handle | Role | Purpose |
-| --- | --- | --- |
-| `priya` | `USER` | Everyday user with friends, follows, posts (`PERSONAS.md` P1) |
-| `rehan` | `CREATOR` | Creator with followers and short videos |
-| `meenakshi` | `USER` | Owner of a seeded community |
-| `sanjay` | `BUSINESS` | Business account with a page |
-| `vikram` | `USER` | Privacy-maximal settings — useful for testing denials |
-| `blocked_user` | `USER` | Has blocked `priya`, for block-semantics testing |
-| `admin@nexora.local` | `ADMIN` | Admin console. MFA enrolment prompted on first login |
-| `mod@nexora.local` | `MODERATOR` | Moderation queues, with seeded cases |
-| `tsa@nexora.local` | `TRUST_SAFETY_ADMIN` | Policy and severe decisions |
+| Handle               | Role                 | Purpose                                                       |
+| -------------------- | -------------------- | ------------------------------------------------------------- |
+| `priya`              | `USER`               | Everyday user with friends, follows, posts (`PERSONAS.md` P1) |
+| `rehan`              | `CREATOR`            | Creator with followers and short videos                       |
+| `meenakshi`          | `USER`               | Owner of a seeded community                                   |
+| `sanjay`             | `BUSINESS`           | Business account with a page                                  |
+| `vikram`             | `USER`               | Privacy-maximal settings — useful for testing denials         |
+| `blocked_user`       | `USER`               | Has blocked `priya`, for block-semantics testing              |
+| `admin@nexora.local` | `ADMIN`              | Admin console. MFA enrolment prompted on first login          |
+| `mod@nexora.local`   | `MODERATOR`          | Moderation queues, with seeded cases                          |
+| `tsa@nexora.local`   | `TRUST_SAFETY_ADMIN` | Policy and severe decisions                                   |
 
 `NEXORA_BOOTSTRAP_ADMIN_ENABLED` is honoured **only** when `NEXORA_ENV` is `local` or `test`. The
 application refuses to start if it is `true` in staging or production.
@@ -123,16 +123,16 @@ application refuses to start if it is `true` in staging or production.
 
 Local development uses no external provider. Every integration has a `log` or `noop` implementation:
 
-| Concern | Local | Effect |
-| --- | --- | --- |
-| Email | `NEXORA_MAIL_PROVIDER=log` + Mailpit | Verification links printed and captured at :8025 |
-| SMS / OTP | `NEXORA_SMS_PROVIDER=log` | The code is printed to the API console |
-| Push | `NEXORA_PUSH_PROVIDER=noop` | In-app notifications work; push is a no-op and the UI does not pretend otherwise |
-| Malware scanning | `NEXORA_MALWARE_SCANNER=noop` | Uploads skip scanning locally. In production it **fails closed** |
-| Object storage | MinIO | Same S3 API path as production |
-| Search | `NEXORA_SEARCH_ENGINE=postgres` | PostgreSQL FTS |
-| Events | `NEXORA_EVENTS_TRANSPORT=inprocess` | Outbox drain publishes in-process |
-| OAuth | unconfigured | Provider buttons are **hidden**; the endpoint returns `501 NOT_IMPLEMENTED` |
+| Concern          | Local                                | Effect                                                                           |
+| ---------------- | ------------------------------------ | -------------------------------------------------------------------------------- |
+| Email            | `NEXORA_MAIL_PROVIDER=log` + Mailpit | Verification links printed and captured at :8025                                 |
+| SMS / OTP        | `NEXORA_SMS_PROVIDER=log`            | The code is printed to the API console                                           |
+| Push             | `NEXORA_PUSH_PROVIDER=noop`          | In-app notifications work; push is a no-op and the UI does not pretend otherwise |
+| Malware scanning | `NEXORA_MALWARE_SCANNER=noop`        | Uploads skip scanning locally. In production it **fails closed**                 |
+| Object storage   | MinIO                                | Same S3 API path as production                                                   |
+| Search           | `NEXORA_SEARCH_ENGINE=postgres`      | PostgreSQL FTS                                                                   |
+| Events           | `NEXORA_EVENTS_TRANSPORT=inprocess`  | Outbox drain publishes in-process                                                |
+| OAuth            | unconfigured                         | Provider buttons are **hidden**; the endpoint returns `501 NOT_IMPLEMENTED`      |
 
 You never need production credentials to build, test or debug a feature. If you think you do, the
 abstraction is missing and that is the bug to fix.
@@ -166,22 +166,22 @@ scripts/verify-schema.sh          # schema invariants only, no API needed
 
 ## Troubleshooting
 
-| Symptom | Cause | Fix |
-| --- | --- | --- |
-| Backend exits at startup with `CHANGE_ME` in the message | A required secret is still a placeholder | Set it in `.env`. This check is deliberate |
-| Backend exits with "endpoint has no authorization declaration" | A controller method lacks `@PermitAnonymous` or `@RequiresPermission` | Add the declaration. Deny-by-default is intentional (`adr/0007`) |
-| `Connection refused: localhost:5432` | Compose not up, or still starting | `pnpm infra:logs`; PostgreSQL takes ~5 s |
-| Flyway checksum mismatch | An applied migration was edited | Migrations are immutable once applied. `pnpm infra:reset`, or write a new migration |
-| `INVALID_CURSOR` while clicking around | A cursor from another account or endpoint, or older than 1 hour | Expected — cursors are bound to `{principal, endpoint}` (`adr/0006`) |
-| `404` on a post you can see in the database | The privacy gate denied it | Expected. Check audience, block state and the viewer's relationship |
-| `429` on login after a few attempts | Rate limiter working | Wait, or `docker compose exec redis redis-cli FLUSHDB` locally |
-| Login fails while Redis is down | Security-critical limiters **fail closed** by design (`adr/0003`) | Start Redis. This is not a bug |
-| Media stuck in `PROCESSING` | Worker not running, or ffmpeg missing | Start `nexora-workers`; check `NEXORA_FFMPEG_PATH` |
-| MinIO `NoSuchBucket` | Bootstrap did not run | `pnpm bootstrap` |
-| Verification email never arrives | It is in Mailpit, not your inbox | http://localhost:8025 |
-| Testcontainers cannot start | Docker not running, or no socket permission | Start Docker; on Colima set `DOCKER_HOST` |
-| Flutter build fails on iOS | Pods out of date | `cd apps/mobile/ios && pod install` |
-| Web shows a stale API type | Contracts not regenerated | `pnpm --filter @nexora/contracts generate` |
+| Symptom                                                        | Cause                                                                 | Fix                                                                                 |
+| -------------------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Backend exits at startup with `CHANGE_ME` in the message       | A required secret is still a placeholder                              | Set it in `.env`. This check is deliberate                                          |
+| Backend exits with "endpoint has no authorization declaration" | A controller method lacks `@PermitAnonymous` or `@RequiresPermission` | Add the declaration. Deny-by-default is intentional (`adr/0007`)                    |
+| `Connection refused: localhost:5432`                           | Compose not up, or still starting                                     | `pnpm infra:logs`; PostgreSQL takes ~5 s                                            |
+| Flyway checksum mismatch                                       | An applied migration was edited                                       | Migrations are immutable once applied. `pnpm infra:reset`, or write a new migration |
+| `INVALID_CURSOR` while clicking around                         | A cursor from another account or endpoint, or older than 1 hour       | Expected — cursors are bound to `{principal, endpoint}` (`adr/0006`)                |
+| `404` on a post you can see in the database                    | The privacy gate denied it                                            | Expected. Check audience, block state and the viewer's relationship                 |
+| `429` on login after a few attempts                            | Rate limiter working                                                  | Wait, or `docker compose exec redis redis-cli FLUSHDB` locally                      |
+| Login fails while Redis is down                                | Security-critical limiters **fail closed** by design (`adr/0003`)     | Start Redis. This is not a bug                                                      |
+| Media stuck in `PROCESSING`                                    | Worker not running, or ffmpeg missing                                 | Start `nexora-workers`; check `NEXORA_FFMPEG_PATH`                                  |
+| MinIO `NoSuchBucket`                                           | Bootstrap did not run                                                 | `pnpm bootstrap`                                                                    |
+| Verification email never arrives                               | It is in Mailpit, not your inbox                                      | http://localhost:8025                                                               |
+| Testcontainers cannot start                                    | Docker not running, or no socket permission                           | Start Docker; on Colima set `DOCKER_HOST`                                           |
+| Flutter build fails on iOS                                     | Pods out of date                                                      | `cd apps/mobile/ios && pod install`                                                 |
+| Web shows a stale API type                                     | Contracts not regenerated                                             | `pnpm --filter @nexora/contracts generate`                                          |
 
 ## Running only what you need
 

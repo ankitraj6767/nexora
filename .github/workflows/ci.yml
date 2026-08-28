@@ -14,12 +14,15 @@ name: CI
 #       9 suites, 507 assertions at the time of writing
 #     - shell scripts parse
 #
+#     - the browser end-to-end suite runs the real Next.js app, in a real browser,
+#       against the real API: 38 tests across a desktop and a mobile viewport
+#
 #   NOT IMPLEMENTED, and deliberately absent rather than stubbed
 #     - `mvn test`: there is no JUnit suite yet. A step that ran zero tests and
 #       reported green would be worse than no step, because the badge would imply
 #       coverage that does not exist. Tracked in TODO.md.
 #     - dependency / SAST / container scanning: no scanner is configured.
-#     - staging deploy and E2E: there is no deployable web app yet.
+#     - staging deploy: there is nowhere to deploy to yet.
 #
 # Adding a job here before the thing it checks exists is how a pipeline starts
 # lying, so each is added with its subject.
@@ -281,3 +284,153 @@ jobs:
       - name: Build packages
         if: steps.probe.outputs.found == 'true'
         run: pnpm build:packages
+
+  # --------------------------------------------------------------------------
+  # Browser end-to-end. The Next.js app, in a real browser, against the real API.
+  #
+  # Separate from `verify` because it checks a different seam. `verify` drives the
+  # API directly and proves the backend behaves; this proves the browser and the
+  # server agree — cookies that are actually stored, a response shape the client
+  # actually reads, a redirect that actually resolves. Those failures are invisible
+  # to a curl suite: the whole reason this job exists is that a login response whose
+  # tokens were nested one level deeper than the web app expected passed every API
+  # assertion while sign-in was completely broken in the browser.
+  #
+  # No mocks. A mocked E2E verifies that components render a fixture, which was
+  # never the part in doubt.
+  # --------------------------------------------------------------------------
+  e2e:
+    name: Browser end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: static
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nexora
+          POSTGRES_PASSWORD: nexora_ci_only
+          POSTGRES_DB: nexora
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexora -d nexora"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/nexora
+      SPRING_DATASOURCE_USERNAME: nexora
+      SPRING_DATASOURCE_PASSWORD: nexora_ci_only
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+
+      NEXORA_API_URL: http://localhost:8080
+      # The suite reads verification codes from the API's own log, because there is
+      # no mail provider here and the server writes the message through
+      # LoggingMailSender. The alternative — a test-only endpoint that hands out
+      # codes — would be an unauthenticated OTP oracle that has to be disabled in
+      # production, and "the flag was wrong in one environment" is how those become
+      # incidents.
+      NEXORA_API_LOG: /tmp/boot.log
+      # e2e/helpers/account.ts clears rate-limit buckets between tests. It defaults
+      # to the local stack's published port, which is not the port here.
+      NEXORA_REDIS_HOST: localhost
+      NEXORA_REDIS_PORT: '6379'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install redis-cli
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq redis-tools
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build design tokens
+        # The web app imports @nexora/design-tokens for its Tailwind preset and its
+        # brand constants, so its dist/ has to exist before `next build`.
+        run: pnpm build:packages
+
+      - name: Build backend
+        run: |
+          cd backend
+          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+
+      - name: Start the API
+        run: |
+          cd backend/api
+          nohup mvn -B --no-transfer-progress spring-boot:run > /tmp/boot.log 2>&1 &
+          echo "waiting for the API to become healthy"
+          for i in $(seq 1 90); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
+                    http://localhost:8080/actuator/health || true)"
+            if [ "$code" = "200" ]; then
+              echo "healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the API did not become healthy within 90s"
+          tail -120 /tmp/boot.log
+          exit 1
+
+      - name: Install Playwright browsers
+        # --with-deps pulls the system libraries headless Chromium needs, which are
+        # not on the runner image by default.
+        run: pnpm --filter @nexora/web exec playwright install --with-deps chromium
+
+      - name: Run the browser suite
+        # playwright.config.ts owns starting the web app: it runs `pnpm build &&
+        # pnpm start`, a production build rather than `next dev`, so the bundle under
+        # test is the one that would ship.
+        run: pnpm --filter @nexora/web test:e2e
+
+      - name: Upload the Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload the application log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-api-log
+          path: /tmp/boot.log
+          retention-days: 7

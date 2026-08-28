@@ -20,25 +20,25 @@ only behind a port, and only with a measured trigger from `SCALING_STRATEGY.md` 
 
 Specific choices inside PostgreSQL:
 
-| Need | Mechanism |
-| --- | --- |
-| Primary keys | UUIDv7 generated in the application (`platform.id.Uuid7`) |
-| Variable-shape data | `jsonb` for privacy settings, feature-flag rules, analytics properties, audit before/after state — with generated columns for anything used in a predicate |
-| Search | `tsvector` generated columns + `pg_trgm` GIN for typo tolerance and prefix autocomplete |
-| Time-series volume | Declarative `RANGE` partitioning on `analytics_event` and `notifications_notification`; `HASH` on `messaging_message` |
-| Counter hot rows | Sharded counters (`reactions_counter_shard`, 16 shards per target) summed on read and cached |
-| Graph queries | Covering indexes on `socialgraph_follow (follower_id, followee_id)` and the reverse; `FRIENDS_OF_FRIENDS` answered with a `LIMIT 1` existence check rather than a traversal |
-| Append-only audit | Grant restriction + `BEFORE UPDATE OR DELETE` trigger + hash chain |
+| Need                | Mechanism                                                                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Primary keys        | UUIDv7 generated in the application (`platform.id.Uuid7`)                                                                                                                   |
+| Variable-shape data | `jsonb` for privacy settings, feature-flag rules, analytics properties, audit before/after state — with generated columns for anything used in a predicate                  |
+| Search              | `tsvector` generated columns + `pg_trgm` GIN for typo tolerance and prefix autocomplete                                                                                     |
+| Time-series volume  | Declarative `RANGE` partitioning on `analytics_event` and `notifications_notification`; `HASH` on `messaging_message`                                                       |
+| Counter hot rows    | Sharded counters (`reactions_counter_shard`, 16 shards per target) summed on read and cached                                                                                |
+| Graph queries       | Covering indexes on `socialgraph_follow (follower_id, followee_id)` and the reverse; `FRIENDS_OF_FRIENDS` answered with a `LIMIT 1` existence check rather than a traversal |
+| Append-only audit   | Grant restriction + `BEFORE UPDATE OR DELETE` trigger + hash chain                                                                                                          |
 
 ## Alternatives considered
 
-| Alternative | Why rejected |
-| --- | --- |
-| MySQL 8 | Comparable, but weaker `jsonb` ergonomics, no equivalent of `pg_trgm`/FTS quality, and partial/expression indexes are less capable. No decisive advantage |
-| MongoDB as primary | Our core is relational — a friendship is inherently a relation. Multi-document transactions exist but the modelling pressure pushes toward denormalisation exactly where we need consistency (privacy, moderation, credentials) |
+| Alternative                          | Why rejected                                                                                                                                                                                                                                                                           |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MySQL 8                              | Comparable, but weaker `jsonb` ergonomics, no equivalent of `pg_trgm`/FTS quality, and partial/expression indexes are less capable. No decisive advantage                                                                                                                              |
+| MongoDB as primary                   | Our core is relational — a friendship is inherently a relation. Multi-document transactions exist but the modelling pressure pushes toward denormalisation exactly where we need consistency (privacy, moderation, credentials)                                                        |
 | Cassandra for timelines from day one | Correct at very large scale, wrong at ours: no joins for hydration, no transactions for the write-plus-outbox pattern, and an operational burden before any measured need. `feed_timeline_entry` in PostgreSQL, pruned to 800 rows/user, handles our first several orders of magnitude |
-| Neo4j for the social graph | Our graph queries are one and two hops (`is follower`, `is friend`, `has a mutual friend`). Those are index lookups. A graph database earns its place at 4+ hops and path finding, which we do not do |
-| Polyglot from day one | Five stores means five backup strategies, five failure modes, five security reviews, and five sources of truth to reconcile — with a team that has not yet operated one |
+| Neo4j for the social graph           | Our graph queries are one and two hops (`is follower`, `is friend`, `has a mutual friend`). Those are index lookups. A graph database earns its place at 4+ hops and path finding, which we do not do                                                                                  |
+| Polyglot from day one                | Five stores means five backup strategies, five failure modes, five security reviews, and five sources of truth to reconcile — with a team that has not yet operated one                                                                                                                |
 
 ## Consequences
 

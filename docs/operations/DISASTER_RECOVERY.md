@@ -8,16 +8,16 @@
 
 ## 1. Objectives
 
-| Scenario | RPO (data loss) | RTO (time to serve) | Mechanism |
-| --- | --- | --- | --- |
-| Single pod failure | 0 | < 30 s | ALB health check, ≥ 2 tasks across AZs |
-| Single AZ failure | 0 | < 3 min | Multi-AZ RDS failover, tasks in 3 AZs, ElastiCache replica promotion |
-| Accidental row/table deletion | < 5 min | < 90 min | PITR restore to a parallel cluster, then targeted repair |
-| Database corruption | < 5 min | < 4 h | PITR to just before the corruption |
-| Full region loss | < 24 h | < 12 h | Cross-region snapshot copies + Terraform apply in the DR region |
-| Object storage object loss | 0 | < 15 min | S3 versioning + Cross-Region Replication |
-| Complete account compromise | < 24 h | < 24 h | Cross-account backup vault, immutable audit archive |
-| Ransomware / malicious deletion | < 24 h | < 12 h | Cross-account vault with Object Lock; the production role cannot delete it |
+| Scenario                        | RPO (data loss) | RTO (time to serve) | Mechanism                                                                  |
+| ------------------------------- | --------------- | ------------------- | -------------------------------------------------------------------------- |
+| Single pod failure              | 0               | < 30 s              | ALB health check, ≥ 2 tasks across AZs                                     |
+| Single AZ failure               | 0               | < 3 min             | Multi-AZ RDS failover, tasks in 3 AZs, ElastiCache replica promotion       |
+| Accidental row/table deletion   | < 5 min         | < 90 min            | PITR restore to a parallel cluster, then targeted repair                   |
+| Database corruption             | < 5 min         | < 4 h               | PITR to just before the corruption                                         |
+| Full region loss                | < 24 h          | < 12 h              | Cross-region snapshot copies + Terraform apply in the DR region            |
+| Object storage object loss      | 0               | < 15 min            | S3 versioning + Cross-Region Replication                                   |
+| Complete account compromise     | < 24 h          | < 24 h              | Cross-account backup vault, immutable audit archive                        |
+| Ransomware / malicious deletion | < 24 h          | < 12 h              | Cross-account vault with Object Lock; the production role cannot delete it |
 
 RPO for the region-loss case is 24 h rather than 5 min because cross-region **snapshot copies** are
 daily. Continuous cross-region WAL shipping would bring it to minutes and is a Phase 3 decision with a
@@ -25,22 +25,22 @@ cost attached — stated here rather than implied.
 
 ## 2. What is backed up
 
-| Asset | Method | Frequency | Retention | Encrypted | Restore tested |
-| --- | --- | --- | --- | --- | --- |
-| PostgreSQL | RDS automated backup + PITR (WAL) | Continuous, 5-min granularity | 35 days | KMS CMK `rds` | Quarterly |
-| PostgreSQL | Manual snapshot before every migration release | Per release | 30 days | KMS | On demand |
-| PostgreSQL | Monthly snapshot copy, cross-region | Monthly | 12 months | KMS multi-region key | Semi-annually |
-| PostgreSQL | AWS Backup vault in a **separate account**, Vault Lock | Daily | 90 days | KMS | Semi-annually |
-| S3 `nexora-media` | Versioning + CRR to the DR region | Continuous | Versions 90 days | SSE-KMS | Quarterly (spot restore) |
-| S3 `nexora-uploads` | None (transient, 24 h lifecycle) | — | — | SSE-KMS | N/A — deliberately not backed up |
-| S3 `nexora-exports` | None (regenerable, 7 day lifecycle) | — | — | SSE-KMS | N/A |
-| Audit archive | Sealed hourly batches → S3 in a separate account, **Object Lock compliance mode** | Hourly | 400 days | KMS | Quarterly chain verification |
-| Redis | None | — | — | — | **Deliberately not backed up.** It is a cache (`adr/0003`); the two authoritative exceptions (presence, rate limits) are acceptable to lose |
-| Secrets Manager / SSM | AWS-managed versioning + a documented recovery window | Continuous | 30-day recovery window | KMS | Annually |
-| Terraform state | S3 versioning + DynamoDB lock | Per apply | 90 versions | SSE-KMS | Annually |
-| Container images | ECR with immutable tags, cross-region replication | Per build | 90 days | — | Continuously (deploys) |
-| Source | GitHub + a mirrored clone | Continuous | Indefinite | — | Annually |
-| Grafana dashboards, alert rules | Committed as code in `infrastructure/` | Per change | Indefinite | — | With every environment rebuild |
+| Asset                           | Method                                                                            | Frequency                     | Retention              | Encrypted            | Restore tested                                                                                                                              |
+| ------------------------------- | --------------------------------------------------------------------------------- | ----------------------------- | ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL                      | RDS automated backup + PITR (WAL)                                                 | Continuous, 5-min granularity | 35 days                | KMS CMK `rds`        | Quarterly                                                                                                                                   |
+| PostgreSQL                      | Manual snapshot before every migration release                                    | Per release                   | 30 days                | KMS                  | On demand                                                                                                                                   |
+| PostgreSQL                      | Monthly snapshot copy, cross-region                                               | Monthly                       | 12 months              | KMS multi-region key | Semi-annually                                                                                                                               |
+| PostgreSQL                      | AWS Backup vault in a **separate account**, Vault Lock                            | Daily                         | 90 days                | KMS                  | Semi-annually                                                                                                                               |
+| S3 `nexora-media`               | Versioning + CRR to the DR region                                                 | Continuous                    | Versions 90 days       | SSE-KMS              | Quarterly (spot restore)                                                                                                                    |
+| S3 `nexora-uploads`             | None (transient, 24 h lifecycle)                                                  | —                             | —                      | SSE-KMS              | N/A — deliberately not backed up                                                                                                            |
+| S3 `nexora-exports`             | None (regenerable, 7 day lifecycle)                                               | —                             | —                      | SSE-KMS              | N/A                                                                                                                                         |
+| Audit archive                   | Sealed hourly batches → S3 in a separate account, **Object Lock compliance mode** | Hourly                        | 400 days               | KMS                  | Quarterly chain verification                                                                                                                |
+| Redis                           | None                                                                              | —                             | —                      | —                    | **Deliberately not backed up.** It is a cache (`adr/0003`); the two authoritative exceptions (presence, rate limits) are acceptable to lose |
+| Secrets Manager / SSM           | AWS-managed versioning + a documented recovery window                             | Continuous                    | 30-day recovery window | KMS                  | Annually                                                                                                                                    |
+| Terraform state                 | S3 versioning + DynamoDB lock                                                     | Per apply                     | 90 versions            | SSE-KMS              | Annually                                                                                                                                    |
+| Container images                | ECR with immutable tags, cross-region replication                                 | Per build                     | 90 days                | —                    | Continuously (deploys)                                                                                                                      |
+| Source                          | GitHub + a mirrored clone                                                         | Continuous                    | Indefinite             | —                    | Annually                                                                                                                                    |
+| Grafana dashboards, alert rules | Committed as code in `infrastructure/`                                            | Per change                    | Indefinite             | —                    | With every environment rebuild                                                                                                              |
 
 **Not backed up, on purpose:** Redis, `nexora-uploads`, `nexora-exports`, CloudFront cache, derived
 feed timelines, search index (rebuildable from `posts_post`), recommendation features. Each is either
@@ -126,15 +126,15 @@ empty state while it rebuilds; feed and messaging are unaffected (`SYSTEM_ARCHIT
 
 ## 4. Restore drills
 
-| Drill | Cadence | Success criteria | Owner |
-| --- | --- | --- | --- |
-| PITR to an isolated account | Quarterly | Restore completes, integrity checks pass, audit chain verifies, deletion replay runs, **measured RTO recorded and this document updated** | SRE |
-| Cross-region snapshot restore | Semi-annually | Full DR bring-up under the 12 h RTO | SRE |
-| Cross-account vault restore | Semi-annually | Restorable **without** production-account credentials — the ransomware scenario | Security + SRE |
-| Media spot restore | Quarterly | 10 random objects recovered from a version, CDN invalidated | Backend |
-| Audit chain verification against the archive | Quarterly | Database reconciles with sealed batches, chain intact | Security |
-| Secret recovery | Annually | A deleted secret recovered within its window | Security |
-| Full tabletop (region loss) | Semi-annually | Runbook followed end to end; every gap becomes a ticket | IC rota |
+| Drill                                        | Cadence       | Success criteria                                                                                                                          | Owner          |
+| -------------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| PITR to an isolated account                  | Quarterly     | Restore completes, integrity checks pass, audit chain verifies, deletion replay runs, **measured RTO recorded and this document updated** | SRE            |
+| Cross-region snapshot restore                | Semi-annually | Full DR bring-up under the 12 h RTO                                                                                                       | SRE            |
+| Cross-account vault restore                  | Semi-annually | Restorable **without** production-account credentials — the ransomware scenario                                                           | Security + SRE |
+| Media spot restore                           | Quarterly     | 10 random objects recovered from a version, CDN invalidated                                                                               | Backend        |
+| Audit chain verification against the archive | Quarterly     | Database reconciles with sealed batches, chain intact                                                                                     | Security       |
+| Secret recovery                              | Annually      | A deleted secret recovered within its window                                                                                              | Security       |
+| Full tabletop (region loss)                  | Semi-annually | Runbook followed end to end; every gap becomes a ticket                                                                                   | IC rota        |
 
 **The drill result replaces the estimate.** If a quarterly PITR drill measures 2 h 40 m, the RTO in
 §1 becomes 2 h 40 m — we do not keep a flattering number that no drill supports.
@@ -143,38 +143,38 @@ A failed drill is a **SEV3 incident** with a post-mortem, not a retry-next-quart
 
 ## 5. Ownership
 
-| Role | Responsibility |
-| --- | --- |
-| Backup owner | DevOps/SRE Engineer — configuration, monitoring, drill scheduling |
-| Restore executor | On-call SRE, from this runbook |
-| Incident Commander | Per `THREAT_MODEL.md` §10.2 |
-| Data-integrity verifier | Database Architect — validates a restore before cutover |
-| Privacy verifier | Privacy Engineer — confirms deletion replay ran before the restored data serves traffic |
-| Comms | Communications Lead — status page and user notice |
-| Escalation | Primary 5 min → secondary 10 min → lead 15 min → exec 30 min |
+| Role                    | Responsibility                                                                          |
+| ----------------------- | --------------------------------------------------------------------------------------- |
+| Backup owner            | DevOps/SRE Engineer — configuration, monitoring, drill scheduling                       |
+| Restore executor        | On-call SRE, from this runbook                                                          |
+| Incident Commander      | Per `THREAT_MODEL.md` §10.2                                                             |
+| Data-integrity verifier | Database Architect — validates a restore before cutover                                 |
+| Privacy verifier        | Privacy Engineer — confirms deletion replay ran before the restored data serves traffic |
+| Comms                   | Communications Lead — status page and user notice                                       |
+| Escalation              | Primary 5 min → secondary 10 min → lead 15 min → exec 30 min                            |
 
 ## 6. Monitoring the backups themselves
 
-| Check | Alert | Runbook |
-| --- | --- | --- |
-| Automated backup completed in the last 24 h | Page on failure | `RB-18` |
-| PITR window covers the full 35 days | Ticket | `RB-19` |
-| Cross-region copy completed this month | Ticket | `RB-20` |
-| Cross-account vault copy completed today | Page after two consecutive failures | `RB-21` |
-| Snapshot storage growth | Ticket on > 20 % month over month | `RB-22` |
-| Audit archive batch sealed in the last 2 h | Page | `RB-23` |
-| Object Lock retention intact | Page on any change | `RB-24` |
-| KMS key deletion scheduled | **Page immediately** — a scheduled key deletion silently destroys every backup encrypted with it | `RB-25` |
-| Last successful drill age | Ticket at 100 days, page at 120 | `RB-26` |
+| Check                                       | Alert                                                                                            | Runbook |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------- |
+| Automated backup completed in the last 24 h | Page on failure                                                                                  | `RB-18` |
+| PITR window covers the full 35 days         | Ticket                                                                                           | `RB-19` |
+| Cross-region copy completed this month      | Ticket                                                                                           | `RB-20` |
+| Cross-account vault copy completed today    | Page after two consecutive failures                                                              | `RB-21` |
+| Snapshot storage growth                     | Ticket on > 20 % month over month                                                                | `RB-22` |
+| Audit archive batch sealed in the last 2 h  | Page                                                                                             | `RB-23` |
+| Object Lock retention intact                | Page on any change                                                                               | `RB-24` |
+| KMS key deletion scheduled                  | **Page immediately** — a scheduled key deletion silently destroys every backup encrypted with it | `RB-25` |
+| Last successful drill age                   | Ticket at 100 days, page at 120                                                                  | `RB-26` |
 
 ## 7. Deliberate limitations
 
-| Limitation | Consequence | Why we accept it now |
-| --- | --- | --- |
-| Cross-region RPO is 24 h, not minutes | Up to a day of transactions lost in a region-loss scenario | Continuous cross-region WAL shipping roughly doubles database cost. Revisited at Phase 3, and the tradeoff is stated rather than hidden |
-| Backups are not selectively editable | Deleted personal data persists in backups until the horizon (35 days; up to 12 months in monthly copies) | Physics of snapshots. Mitigated by mandatory deletion replay on any restore, and disclosed to users in the deletion confirmation (`PRIVACY_MODEL.md` §7.1) |
-| Redis is not backed up | Presence resets; rate-limit budgets reset | It is a cache by design; the two authoritative exceptions are cheap to lose |
-| No hot standby in a second region | DR is a cold bring-up measured in hours | A warm standby is roughly +60 % infrastructure cost for a scenario we have never had. Revisit when revenue or a contractual SLA justifies it |
-| Search index is not backed up | Search degrades during a rebuild | It is fully derivable, and rebuilding is faster than restoring |
+| Limitation                            | Consequence                                                                                              | Why we accept it now                                                                                                                                       |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cross-region RPO is 24 h, not minutes | Up to a day of transactions lost in a region-loss scenario                                               | Continuous cross-region WAL shipping roughly doubles database cost. Revisited at Phase 3, and the tradeoff is stated rather than hidden                    |
+| Backups are not selectively editable  | Deleted personal data persists in backups until the horizon (35 days; up to 12 months in monthly copies) | Physics of snapshots. Mitigated by mandatory deletion replay on any restore, and disclosed to users in the deletion confirmation (`PRIVACY_MODEL.md` §7.1) |
+| Redis is not backed up                | Presence resets; rate-limit budgets reset                                                                | It is a cache by design; the two authoritative exceptions are cheap to lose                                                                                |
+| No hot standby in a second region     | DR is a cold bring-up measured in hours                                                                  | A warm standby is roughly +60 % infrastructure cost for a scenario we have never had. Revisit when revenue or a contractual SLA justifies it               |
+| Search index is not backed up         | Search degrades during a rebuild                                                                         | It is fully derivable, and rebuilding is faster than restoring                                                                                             |
 
 Stating these here is the point: a DR document that lists only strengths is a marketing document.

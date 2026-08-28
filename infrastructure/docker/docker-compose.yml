@@ -30,7 +30,7 @@ services:
       # C collation for deterministic, index-friendly ordering. A locale-aware
       # collation changes sort order between machines and silently invalidates
       # index assumptions.
-      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      POSTGRES_INITDB_ARGS: '--encoding=UTF8 --locale=C'
       TZ: UTC
       PGTZ: UTC
     command:
@@ -62,11 +62,11 @@ services:
       - -c
       - pg_stat_statements.track=all
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - '${POSTGRES_PORT:-5432}:5432'
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nexora} -d ${POSTGRES_DB:-nexora}"]
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-nexora} -d ${POSTGRES_DB:-nexora}']
       interval: 5s
       timeout: 3s
       retries: 12
@@ -90,13 +90,13 @@ services:
       - --maxmemory-policy
       - allkeys-lru
       - --appendonly
-      - "no"
+      - 'no'
       - --save
-      - ""
+      - ''
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - '${REDIS_PORT:-6379}:6379'
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ['CMD', 'redis-cli', 'ping']
       interval: 5s
       timeout: 3s
       retries: 12
@@ -117,12 +117,12 @@ services:
       MINIO_ROOT_USER: ${AWS_ACCESS_KEY_ID:-nexora_minio}
       MINIO_ROOT_PASSWORD: ${AWS_SECRET_ACCESS_KEY:-nexora_minio_local_only}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - '9000:9000'
+      - '9001:9001'
     volumes:
       - minio-data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ['CMD', 'mc', 'ready', 'local']
       interval: 5s
       timeout: 3s
       retries: 12
@@ -167,8 +167,8 @@ services:
       MP_SMTP_AUTH_ACCEPT_ANY: 1
       MP_SMTP_AUTH_ALLOW_INSECURE: 1
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - '1025:1025'
+      - '8025:8025'
 
   # ---------------------------------------------------------------------------
   # OpenTelemetry collector
@@ -177,12 +177,12 @@ services:
     image: otel/opentelemetry-collector-contrib:0.114.0
     container_name: nexora-otel
     restart: unless-stopped
-    command: ["--config=/etc/otel/config.yaml"]
+    command: ['--config=/etc/otel/config.yaml']
     volumes:
       - ./otel-collector-config.yaml:/etc/otel/config.yaml:ro
     ports:
-      - "4317:4317"
-      - "4318:4318"
+      - '4317:4317'
+      - '4318:4318'
 
   # ---------------------------------------------------------------------------
   # Prometheus + Grafana
@@ -201,11 +201,11 @@ services:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
     ports:
-      - "9090:9090"
+      - '9090:9090'
     extra_hosts:
       # Lets Prometheus scrape a backend running on the host rather than in a
       # container, which is how most backend development actually happens.
-      - "host.docker.internal:host-gateway"
+      - 'host.docker.internal:host-gateway'
 
   grafana:
     image: grafana/grafana:11.4.0
@@ -214,11 +214,11 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
-      GF_USERS_ALLOW_SIGN_UP: "false"
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     ports:
-      - "3001:3000"
+      - '3001:3000'
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro

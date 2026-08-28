@@ -88,3 +88,8 @@ infrastructure/docker/.data/
 *.log
 logs/
 tmp/
+
+# Node / Next
+node_modules/
+.next/
+packages/*/dist/

@@ -8,15 +8,15 @@ request or discussion.
 Include: what you found, where, reproduction steps, the impact you believe it has, and anything you
 need from us to demonstrate it. A proof of concept helps but is not required to report.
 
-| Stage | Target |
-| --- | --- |
-| Acknowledgement | 1 business day |
-| Triage and initial severity | 3 business days |
-| Status updates | Weekly until resolved |
-| Fix — Critical | 24 hours |
-| Fix — High | 7 days |
-| Fix — Medium | 30 days |
-| Fix — Low | 90 days |
+| Stage                       | Target                |
+| --------------------------- | --------------------- |
+| Acknowledgement             | 1 business day        |
+| Triage and initial severity | 3 business days       |
+| Status updates              | Weekly until resolved |
+| Fix — Critical              | 24 hours              |
+| Fix — High                  | 7 days                |
+| Fix — Medium                | 30 days               |
+| Fix — Low                   | 90 days               |
 
 Severity definitions and the full remediation policy:
 [`docs/security/THREAT_MODEL.md`](docs/security/THREAT_MODEL.md) §9.4.
@@ -55,31 +55,31 @@ automated scanner with no manual validation.
 These map to the threat classes we consider most damaging
 ([threat model](docs/security/THREAT_MODEL.md) §6):
 
-| Class | Example |
-| --- | --- |
-| Authorization bypass | Reading a post, conversation, or media item the privacy gate should have denied |
-| Privilege escalation | Reaching a staff capability from a user account, or a higher staff role from a lower one |
-| Privacy leak | Distinguishing "private" from "does not exist" · enumerating users by email, phone or handle · inferring a block |
-| Account takeover | Anything in the login, refresh, reset, MFA or recovery path |
-| Signed-URL abuse | Reading media after losing access · writing outside your own prefix |
-| SSRF | Reaching internal services through link unfurling or media fetching |
-| Stored XSS | Executing script from post, comment, bio, community or page content |
-| Audit integrity | Modifying, deleting or bypassing `security_audit_event` |
-| Insider-abuse bypass | Reaching another user's data from a staff account without a case binding |
+| Class                | Example                                                                                                          |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Authorization bypass | Reading a post, conversation, or media item the privacy gate should have denied                                  |
+| Privilege escalation | Reaching a staff capability from a user account, or a higher staff role from a lower one                         |
+| Privacy leak         | Distinguishing "private" from "does not exist" · enumerating users by email, phone or handle · inferring a block |
+| Account takeover     | Anything in the login, refresh, reset, MFA or recovery path                                                      |
+| Signed-URL abuse     | Reading media after losing access · writing outside your own prefix                                              |
+| SSRF                 | Reaching internal services through link unfurling or media fetching                                              |
+| Stored XSS           | Executing script from post, comment, bio, community or page content                                              |
+| Audit integrity      | Modifying, deleting or bypassing `security_audit_event`                                                          |
+| Insider-abuse bypass | Reaching another user's data from a staff account without a case binding                                         |
 
 ## Known limitations — please do not report these as findings
 
 We publish these because pretending otherwise would waste your time and ours.
 
-| Limitation | Detail |
-| --- | --- |
-| **No end-to-end encryption** | Direct messages are encrypted in transit and at rest but are readable by the platform. Deliberate and documented: [privacy model](docs/security/PRIVACY_MODEL.md#messaging) |
-| **No ML moderation** | Detection is user reports plus deterministic heuristics. [Capability statement](docs/moderation/MODERATION_SYSTEM.md#capability-statement) |
-| **Age is self-declared** | No document or biometric age assurance. Protective defaults for 13–17, with stated limits |
-| **Backups retain deleted data** | Up to 35 days (monthly copies up to 12 months). Every restore replays completed deletions before serving traffic |
-| **Public data can be scraped slowly** | We make *bulk* collection expensive and detectable, not impossible |
-| **A state-level adversary is out of scope** | Explicitly not part of our threat model, with the consequences stated |
-| **Screenshots** | Anyone who can see content can save it. We say so in the UI rather than implying otherwise |
+| Limitation                                  | Detail                                                                                                                                                                      |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **No end-to-end encryption**                | Direct messages are encrypted in transit and at rest but are readable by the platform. Deliberate and documented: [privacy model](docs/security/PRIVACY_MODEL.md#messaging) |
+| **No ML moderation**                        | Detection is user reports plus deterministic heuristics. [Capability statement](docs/moderation/MODERATION_SYSTEM.md#capability-statement)                                  |
+| **Age is self-declared**                    | No document or biometric age assurance. Protective defaults for 13–17, with stated limits                                                                                   |
+| **Backups retain deleted data**             | Up to 35 days (monthly copies up to 12 months). Every restore replays completed deletions before serving traffic                                                            |
+| **Public data can be scraped slowly**       | We make _bulk_ collection expensive and detectable, not impossible                                                                                                          |
+| **A state-level adversary is out of scope** | Explicitly not part of our threat model, with the consequences stated                                                                                                       |
+| **Screenshots**                             | Anyone who can see content can save it. We say so in the UI rather than implying otherwise                                                                                  |
 
 ## Our commitments
 

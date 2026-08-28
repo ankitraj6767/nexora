@@ -46,17 +46,17 @@ Branch on `code`, never on `message`. Stack traces are never serialised.
 
 ## Rules that will surprise you (and why)
 
-| Rule | Why |
-| --- | --- |
-| **`404`, not `403`, for private resources** | A `403` confirms the resource exists. `USER_NOT_FOUND` is identical for absent, private and blocked — including response timing |
-| **Cursors only. No `page`, no `offset`, anywhere** | Deep offsets degrade with scale and cannot survive partitioning. Cursors are HMAC-signed and bound to `{principalId, endpointId}`, so replaying someone else's returns `INVALID_CURSOR` |
-| **`PUT` for reactions, not `POST`** | Reacting is idempotent. A double-tap on a flaky connection must not create two reactions or need an idempotency key |
-| **Signup and password reset always return `202`** | Identical body whether or not the contact exists. If it exists, the *existing owner* is emailed instead. The caller learns nothing |
-| **No role or permission claim in the JWT** | Roles load from the database per request (30 s cache). A revoked role stops working in 30 s without waiting for token expiry |
-| **A payload field named `role` is rejected outright** | `400 VALIDATION_FAILED`. Unknown JSON properties are rejected globally |
-| **`GET /api/v1/meta/status` tells you what is degraded** | `{ "readOnly": false, "degraded": ["search"] }`. Clients render honest banners instead of guessing |
-| **`426 APP_VERSION_UNSUPPORTED`** | A stale client can still reach `/auth/login` so it can be *told* to upgrade |
-| **`billing:*` returns `501 NOT_IMPLEMENTED`** | The namespace is reserved so no role accidentally inherits billing power later. It is not built, and it does not pretend to be |
+| Rule                                                     | Why                                                                                                                                                                                     |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`404`, not `403`, for private resources**              | A `403` confirms the resource exists. `USER_NOT_FOUND` is identical for absent, private and blocked — including response timing                                                         |
+| **Cursors only. No `page`, no `offset`, anywhere**       | Deep offsets degrade with scale and cannot survive partitioning. Cursors are HMAC-signed and bound to `{principalId, endpointId}`, so replaying someone else's returns `INVALID_CURSOR` |
+| **`PUT` for reactions, not `POST`**                      | Reacting is idempotent. A double-tap on a flaky connection must not create two reactions or need an idempotency key                                                                     |
+| **Signup and password reset always return `202`**        | Identical body whether or not the contact exists. If it exists, the _existing owner_ is emailed instead. The caller learns nothing                                                      |
+| **No role or permission claim in the JWT**               | Roles load from the database per request (30 s cache). A revoked role stops working in 30 s without waiting for token expiry                                                            |
+| **A payload field named `role` is rejected outright**    | `400 VALIDATION_FAILED`. Unknown JSON properties are rejected globally                                                                                                                  |
+| **`GET /api/v1/meta/status` tells you what is degraded** | `{ "readOnly": false, "degraded": ["search"] }`. Clients render honest banners instead of guessing                                                                                      |
+| **`426 APP_VERSION_UNSUPPORTED`**                        | A stale client can still reach `/auth/login` so it can be _told_ to upgrade                                                                                                             |
+| **`billing:*` returns `501 NOT_IMPLEMENTED`**            | The namespace is reserved so no role accidentally inherits billing power later. It is not built, and it does not pretend to be                                                          |
 
 ## Status codes
 
@@ -82,11 +82,11 @@ Budgets are keyed on combinations of user, device, IP and route class, and scale
 
 `/api/v1` is **additive-only**. `oasdiff` runs in CI and fails on any breaking change.
 
-| Allowed | Not allowed |
-| --- | --- |
-| New endpoint, new optional request field, new response field | Removing or renaming anything |
-| New enum value in a **response** | New enum value in a **request** |
-| Relaxing validation | Tightening validation |
+| Allowed                                                      | Not allowed                     |
+| ------------------------------------------------------------ | ------------------------------- |
+| New endpoint, new optional request field, new response field | Removing or renaming anything   |
+| New enum value in a **response**                             | New enum value in a **request** |
+| Relaxing validation                                          | Tightening validation           |
 
 Breaking changes create `/api/v2`; `v1` remains until adoption of the new floor exceeds 98 % of
 30-day-active installs, minimum six months. Generated clients ignore unknown response fields, so an

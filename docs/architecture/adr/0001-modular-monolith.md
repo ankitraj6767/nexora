@@ -30,12 +30,12 @@ Boundaries are enforced mechanically, not culturally:
 
 ## Alternatives considered
 
-| Alternative | Why rejected |
-| --- | --- |
-| Microservices from day one | Distributed failure modes and 26 delivery pipelines before we have a single measured bottleneck. Every cross-module read (and privacy checks are on *every* read) becomes a network call with its own timeout, retry, and partial-failure semantics |
-| Single unstructured monolith | Ships fastest for three months, then boundaries erode, `posts` starts joining to `messaging`, and extraction becomes a rewrite |
-| Spring Modulith | Genuinely good and does most of what we want. Rejected as a dependency because our rules are enforceable with ArchUnit plus one naming convention, and we did not want a framework opinion sitting between us and the module graph. Revisit if our rule set grows |
-| Serverless functions per endpoint | Cold starts on a latency-sensitive feed, no connection pooling story for PostgreSQL at our query volume, and boundaries that are per-endpoint rather than per-domain |
+| Alternative                       | Why rejected                                                                                                                                                                                                                                                      |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Microservices from day one        | Distributed failure modes and 26 delivery pipelines before we have a single measured bottleneck. Every cross-module read (and privacy checks are on _every_ read) becomes a network call with its own timeout, retry, and partial-failure semantics               |
+| Single unstructured monolith      | Ships fastest for three months, then boundaries erode, `posts` starts joining to `messaging`, and extraction becomes a rewrite                                                                                                                                    |
+| Spring Modulith                   | Genuinely good and does most of what we want. Rejected as a dependency because our rules are enforceable with ArchUnit plus one naming convention, and we did not want a framework opinion sitting between us and the module graph. Revisit if our rule set grows |
+| Serverless functions per endpoint | Cold starts on a latency-sensitive feed, no connection pooling story for PostgreSQL at our query volume, and boundaries that are per-endpoint rather than per-domain                                                                                              |
 
 ## Consequences
 

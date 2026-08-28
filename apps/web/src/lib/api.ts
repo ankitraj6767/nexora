@@ -1,0 +1,187 @@
+import { getAccessToken, getRefreshToken, setSession, clearSession } from './session';
+
+/**
+ * The only place this app talks to the Nexora API.
+ *
+ * Centralised for two reasons that matter more than tidiness:
+ *
+ *   The access token is read from an httpOnly cookie, which only server code can do. Funnelling
+ *   every call through here makes it impossible to accidentally write a client-side fetch that
+ *   silently drops authentication and then "works" because the endpoint has an anonymous variant.
+ *
+ *   Refresh-on-401 has to happen in exactly one place. Scattered refresh logic means N concurrent
+ *   requests each try to rotate the same single-use refresh token, and the server revokes the
+ *   whole family for replay — logging the user out for the crime of loading two panels at once.
+ */
+
+const API_BASE = process.env.NEXORA_API_URL ?? 'http://localhost:8080';
+
+/** Sent on every request so the server can enforce minimum-version policy (brief §64). */
+const CLIENT_HEADERS = {
+  'X-Nexora-Platform': 'web',
+  'X-Nexora-App-Version': process.env.NEXT_PUBLIC_APP_VERSION ?? '0.1.0',
+} as const;
+
+/** The error envelope the API returns. Shape matches `ProblemMapper` on the server. */
+export interface ApiErrorBody {
+  error: { code: string; message: string; requestId?: string; details?: unknown };
+}
+
+/**
+ * A failed call, carrying the server's own code and message.
+ *
+ * `message` is shown to users directly. That is safe because the server writes those strings for
+ * exactly that purpose — see `ErrorCode` — and it is better than a client-side lookup table that
+ * drifts out of step with the codes the server actually sends.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly requestId: string | undefined;
+
+  constructor(status: number, body: ApiErrorBody | undefined, fallback: string) {
+    super(body?.error?.message ?? fallback);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = body?.error?.code ?? 'UNKNOWN';
+    this.requestId = body?.error?.requestId;
+  }
+
+  /** True when the caller should send the user to sign in rather than show an error. */
+  get isUnauthenticated(): boolean {
+    return this.status === 401;
+  }
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  /** Skips the Authorization header. For register, login and verify. */
+  anonymous?: boolean;
+  /**
+   * Next's cache behaviour. Defaults to `no-store`, which is correct for every personalised
+   * surface — a cached feed served to the wrong viewer is a privacy incident, not a stale page.
+   */
+  cache?: RequestCache;
+  /** Suppresses the refresh-and-retry on 401. Set internally to stop recursion. */
+  noRetry?: boolean;
+}
+
+/**
+ * Refresh, guarded against concurrency.
+ *
+ * The refresh token is single-use and rotating: replaying one revokes the entire family. Two
+ * requests refreshing at once would do precisely that, so the in-flight promise is shared and
+ * every waiter gets the same outcome.
+ *
+ * Keyed by the token being spent, not held in one global slot. A single slot is shared by every
+ * concurrent request on the server, so one user's in-flight refresh would be handed to a different
+ * user's request — which then resolves as a success and retries with its own, still-invalid token.
+ * Keying by token means only the requests actually presenting that token wait for its rotation.
+ *
+ * Most refreshes now happen in `middleware.ts`, which runs before the render and can persist the
+ * result. This path remains for Server Actions, where a 401 can occur after middleware has already
+ * passed the request through.
+ */
+const refreshInFlight = new Map<string, Promise<boolean>>();
+
+async function refreshSession(): Promise<boolean> {
+  const refreshToken = await getRefreshToken();
+  if (!refreshToken) {
+    return false;
+  }
+
+  const existing = refreshInFlight.get(refreshToken);
+  if (existing) {
+    return existing;
+  }
+
+  const attempt = (async (): Promise<boolean> => {
+    try {
+      const response = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...CLIENT_HEADERS },
+        body: JSON.stringify({ refreshToken }),
+        cache: 'no-store',
+      });
+
+      if (!response.ok) {
+        // The refresh token is spent, expired, or its family was revoked. Clearing locally is
+        // the honest response: there is nothing left to authenticate with.
+        await clearSession();
+        return false;
+      }
+
+      const tokens = (await response.json()) as { accessToken: string; refreshToken: string };
+
+      // The rotation only counts if it was persisted. During a Server Component render Next.js
+      // refuses cookie writes, and reporting success there would be a lie with teeth: the server
+      // has already rotated the family, so the retry would reuse a token the server now treats as
+      // replayed. Reporting failure lets the caller surface a 401 and the user re-authenticate once,
+      // instead of every subsequent request failing against a spent token.
+      return await setSession(tokens);
+    } catch {
+      // A network failure is not a revoked session, so the cookies are left alone — the next
+      // request may well succeed, and clearing here would sign users out during a blip.
+      return false;
+    } finally {
+      refreshInFlight.delete(refreshToken);
+    }
+  })();
+
+  refreshInFlight.set(refreshToken, attempt);
+  return attempt;
+}
+
+/**
+ * Calls the API.
+ *
+ * @throws ApiError on any non-2xx response, after one refresh attempt on a 401
+ */
+export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = 'GET', body, anonymous = false, cache = 'no-store', noRetry = false } = options;
+
+  const headers: Record<string, string> = { ...CLIENT_HEADERS };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  if (!anonymous) {
+    const token = await getAccessToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  const response = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    cache,
+  });
+
+  if (response.status === 401 && !anonymous && !noRetry) {
+    // The access token is short-lived, so a 401 mid-session is expected rather than exceptional.
+    if (await refreshSession()) {
+      return api<T>(path, { ...options, noRetry: true });
+    }
+  }
+
+  if (!response.ok) {
+    let parsed: ApiErrorBody | undefined;
+    try {
+      parsed = (await response.json()) as ApiErrorBody;
+    } catch {
+      // A non-JSON error body means something upstream of the application failed — a proxy, a
+      // gateway. There is nothing to parse and the status is all the information available.
+    }
+    throw new ApiError(response.status, parsed, `Request failed with status ${response.status}`);
+  }
+
+  // 204 and 205 carry no body; calling .json() on them throws.
+  if (response.status === 204 || response.status === 205) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}

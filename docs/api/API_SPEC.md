@@ -15,41 +15,46 @@
 https://api.nexora.example/api/v1/...
 ```
 
-| Rule | Detail |
-| --- | --- |
-| Additive only within `v1` | New optional request fields, new response fields, new endpoints, new enum values *in response* positions |
-| Breaking changes create `/api/v2` | `v1` remains until adoption of the new floor exceeds 98 % of 30-day-active installs, minimum 6 months |
-| Never remove or repurpose a field in `v1` | An old mobile client will read it. Deprecated fields are documented, kept, and monitored for use |
-| New enum values in **request** positions are breaking | An old server would reject them. They wait for the next version or ship behind a flag |
-| Clients must ignore unknown response fields | Stated in the client SDK contract; the Dart and TS clients are generated with lenient decoding |
-| Deprecation signalling | `Deprecation: true`, `Sunset: <RFC 1123 date>`, and `Link: <docs-url>; rel="deprecation"` headers |
+| Rule                                                  | Detail                                                                                                   |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Additive only within `v1`                             | New optional request fields, new response fields, new endpoints, new enum values _in response_ positions |
+| Breaking changes create `/api/v2`                     | `v1` remains until adoption of the new floor exceeds 98 % of 30-day-active installs, minimum 6 months    |
+| Never remove or repurpose a field in `v1`             | An old mobile client will read it. Deprecated fields are documented, kept, and monitored for use         |
+| New enum values in **request** positions are breaking | An old server would reject them. They wait for the next version or ship behind a flag                    |
+| Clients must ignore unknown response fields           | Stated in the client SDK contract; the Dart and TS clients are generated with lenient decoding           |
+| Deprecation signalling                                | `Deprecation: true`, `Sunset: <RFC 1123 date>`, and `Link: <docs-url>; rel="deprecation"` headers        |
 
 ### 1.2 Required request headers
 
-| Header | Required | Purpose |
-| --- | --- | --- |
-| `Authorization: Bearer <jwt>` | On all but `@PermitAnonymous` endpoints | Access token, 15-minute TTL, RS256 |
-| `X-Request-Id` | Optional (generated when absent) | Correlation. Must match `^[A-Za-z0-9_-]{8,64}$` or it is replaced |
-| `X-Nexora-Platform` | Yes on mobile | `android` \| `ios` \| `web` \| `admin` |
-| `X-Nexora-App-Version` | Yes on mobile | Semver. Drives the `426` version floor |
-| `X-Nexora-Device-Id` | Yes on mobile | Client-generated opaque id; hashed server-side, binds refresh tokens |
-| `Idempotency-Key` | Yes on unsafe non-idempotent writes | Scoped `{actorId, route, key}`, retained 24 h |
-| `X-Nexora-Csrf` | Web/admin BFF only | Double-submit CSRF token |
-| `X-Nexora-Justification` | Staff privileged actions | ≥ 20 characters |
-| `Accept-Language` | Optional | BCP 47; drives localised `error.message` |
+| Header                        | Required                                | Purpose                                                              |
+| ----------------------------- | --------------------------------------- | -------------------------------------------------------------------- |
+| `Authorization: Bearer <jwt>` | On all but `@PermitAnonymous` endpoints | Access token, 15-minute TTL, RS256                                   |
+| `X-Request-Id`                | Optional (generated when absent)        | Correlation. Must match `^[A-Za-z0-9_-]{8,64}$` or it is replaced    |
+| `X-Nexora-Platform`           | Yes on mobile                           | `android` \| `ios` \| `web` \| `admin`                               |
+| `X-Nexora-App-Version`        | Yes on mobile                           | Semver. Drives the `426` version floor                               |
+| `X-Nexora-Device-Id`          | Yes on mobile                           | Client-generated opaque id; hashed server-side, binds refresh tokens |
+| `Idempotency-Key`             | Yes on unsafe non-idempotent writes     | Scoped `{actorId, route, key}`, retained 24 h                        |
+| `X-Nexora-Csrf`               | Web/admin BFF only                      | Double-submit CSRF token                                             |
+| `X-Nexora-Justification`      | Staff privileged actions                | ≥ 20 characters                                                      |
+| `Accept-Language`             | Optional                                | BCP 47; drives localised `error.message`                             |
 
 ### 1.3 Response shapes
 
 Single resource — the object directly, no envelope:
 
 ```json
-{ "id": "01998f3c-...", "handle": "ankit", "displayName": "Ankit R", "createdAt": "2026-08-27T09:15:00Z" }
+{
+  "id": "01998f3c-...",
+  "handle": "ankit",
+  "displayName": "Ankit R",
+  "createdAt": "2026-08-27T09:15:00Z"
+}
 ```
 
 Collection — items plus an opaque cursor:
 
 ```json
-{ "items": [ { "...": "..." } ], "nextCursor": "eyJ2IjoxLCJzayI6...", "totalCount": null }
+{ "items": [{ "...": "..." }], "nextCursor": "eyJ2IjoxLCJzayI6...", "totalCount": null }
 ```
 
 `totalCount` is `null` on social surfaces by design: an exact count is expensive, leaks volume, and
@@ -66,7 +71,7 @@ Error — always this shape, never anything else:
     "code": "POST_NOT_FOUND",
     "message": "This post is no longer available.",
     "requestId": "01K3XQ9M4T7VJ2C8ZR5N",
-    "details": [ { "field": "audience", "code": "INVALID_ENUM", "message": "Unsupported audience." } ]
+    "details": [{ "field": "audience", "code": "INVALID_ENUM", "message": "Unsupported audience." }]
   }
 }
 ```
@@ -77,27 +82,27 @@ Error — always this shape, never anything else:
 
 ### 1.4 Status codes
 
-| Code | Used for |
-| --- | --- |
-| 200 | Successful read or mutation returning a body |
-| 201 | Resource created (with a `Location` header) |
-| 202 | Accepted for async processing (signup, export, deletion, uniform auth responses) |
-| 204 | Success, no body |
-| 400 | Malformed request, validation failure, unknown JSON property |
-| 401 | Missing, malformed, or expired token |
-| 403 | Authenticated but not permitted, **and** existence is not private |
-| 404 | Absent **or** not permitted where existence is private (`adr/0007`) |
-| 409 | Conflict — handle taken, already following, case locked, approval required |
-| 410 | Gone — an expired story or a consumed one-time link |
-| 413 | Payload too large |
-| 415 | Unsupported media type |
-| 422 | Semantically invalid — setting conflict, aggregate minimum not met, row cap exceeded |
-| 426 | `APP_VERSION_UNSUPPORTED` with an upgrade URL in `details` |
-| 429 | Rate limited, with `Retry-After` and `X-RateLimit-*` headers |
-| 451 | Unavailable for legal reasons (geo-blocked content) |
-| 500 | Unhandled — logged with the `requestId`, body carries nothing internal |
-| 501 | `NOT_IMPLEMENTED` — the reserved `billing` namespace |
-| 503 | Dependency unavailable, with `Retry-After` |
+| Code | Used for                                                                             |
+| ---- | ------------------------------------------------------------------------------------ |
+| 200  | Successful read or mutation returning a body                                         |
+| 201  | Resource created (with a `Location` header)                                          |
+| 202  | Accepted for async processing (signup, export, deletion, uniform auth responses)     |
+| 204  | Success, no body                                                                     |
+| 400  | Malformed request, validation failure, unknown JSON property                         |
+| 401  | Missing, malformed, or expired token                                                 |
+| 403  | Authenticated but not permitted, **and** existence is not private                    |
+| 404  | Absent **or** not permitted where existence is private (`adr/0007`)                  |
+| 409  | Conflict — handle taken, already following, case locked, approval required           |
+| 410  | Gone — an expired story or a consumed one-time link                                  |
+| 413  | Payload too large                                                                    |
+| 415  | Unsupported media type                                                               |
+| 422  | Semantically invalid — setting conflict, aggregate minimum not met, row cap exceeded |
+| 426  | `APP_VERSION_UNSUPPORTED` with an upgrade URL in `details`                           |
+| 429  | Rate limited, with `Retry-After` and `X-RateLimit-*` headers                         |
+| 451  | Unavailable for legal reasons (geo-blocked content)                                  |
+| 500  | Unhandled — logged with the `requestId`, body carries nothing internal               |
+| 501  | `NOT_IMPLEMENTED` — the reserved `billing` namespace                                 |
+| 503  | Dependency unavailable, with `Retry-After`                                           |
 
 ### 1.5 Pagination
 
@@ -138,196 +143,197 @@ here.
 Generated by `scripts/list-routes.sh` and checked by `scripts/verify-routes.sh`, which fails when
 this block and the source disagree. The route count is independently cross-checkable: the
 application logs `Authorization coverage verified: N endpoint(s) declared` at startup and refuses to
-boot if any handler lacks a guard declaration, so **N must equal the total below**. It does — 76 and
-76.
+boot if any handler lacks a guard declaration, so **N must equal the total below**. It does — 76 and 76.
 
 Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an explicit
 `@PermitAnonymous` with a written justification, which is reproduced in the startup log.
 
 <!-- BEGIN GENERATED ROUTES -->
-| Method | Path | Permission |
-| --- | --- | --- |
-| | **`auth`** | |
-| GET | `/api/v1/auth/handle-available` | _anonymous_ |
-| POST | `/api/v1/auth/login` | _anonymous_ |
-| POST | `/api/v1/auth/logout` | `auth:session:revoke:own` |
-| GET | `/api/v1/auth/mfa` | `users:account:read:own` |
-| POST | `/api/v1/auth/mfa` | _anonymous_ |
-| POST | `/api/v1/auth/mfa/recovery-codes` | `auth:mfa:recovery-codes:regenerate:own` |
-| DELETE | `/api/v1/auth/mfa/totp` | `auth:mfa:remove:own` |
-| POST | `/api/v1/auth/mfa/totp` | `auth:mfa:enroll:own` |
-| POST | `/api/v1/auth/mfa/totp/confirm` | `auth:mfa:enroll:own` |
-| POST | `/api/v1/auth/password/change` | `auth:password:change:own` |
-| POST | `/api/v1/auth/password/forgot` | _anonymous_ |
-| POST | `/api/v1/auth/password/reset` | _anonymous_ |
-| POST | `/api/v1/auth/refresh` | _anonymous_ |
-| POST | `/api/v1/auth/register` | _anonymous_ |
-| POST | `/api/v1/auth/resend-verification` | _anonymous_ |
-| GET | `/api/v1/auth/sessions` | `auth:session:list:own` |
-| POST | `/api/v1/auth/sessions/revoke-others` | `auth:session:revoke:own` |
-| DELETE | `/api/v1/auth/sessions/{sessionId}` | `auth:session:revoke:own` |
-| GET | `/api/v1/auth/signins` | `auth:session:list:own` |
-| POST | `/api/v1/auth/step-up` | `auth:stepup:perform` |
-| POST | `/api/v1/auth/verify-email` | _anonymous_ |
-| | **`comments`** | |
-| GET | `/api/v1/comments/controls` | `comments:controls:write:own` |
-| PATCH | `/api/v1/comments/controls` | `comments:controls:write:own` |
-| DELETE | `/api/v1/comments/{commentId}` | `comments:comment:delete:own` |
-| POST | `/api/v1/comments/{commentId}/approve` | `comments:approval:manage:own` |
-| POST | `/api/v1/comments/{commentId}/hide` | `comments:comment:hide:on-own-content` |
-| GET | `/api/v1/posts/{postId}/comments` | _anonymous_ |
-| POST | `/api/v1/posts/{postId}/comments` | `comments:comment:create` |
-| GET | `/api/v1/posts/{postId}/comments/held` | `comments:approval:manage:own` |
-| | **`feed`** | |
-| GET | `/api/v1/feed` | `feed:read:own` |
-| GET | `/api/v1/feed/following` | `feed:read:own` |
-| GET | `/api/v1/feed/friends` | `feed:read:own` |
-| POST | `/api/v1/feed/signals/{signal}` | `feed:signal:write:own` |
-| | **`notifications`** | |
-| GET | `/api/v1/notifications` | `notifications:read:own` |
-| GET | `/api/v1/notifications/groups/{groupId}` | `notifications:read:own` |
-| POST | `/api/v1/notifications/read-all` | `notifications:write:own` |
-| GET | `/api/v1/notifications/unread-count` | `notifications:read:own` |
-| POST | `/api/v1/notifications/{notificationId}/read` | `notifications:write:own` |
-| | **`platform`** | |
-| GET | `/api/v1/meta/config` | _anonymous_ |
-| GET | `/api/v1/meta/minimum-versions` | _anonymous_ |
-| GET | `/api/v1/meta/reaction-types` | _anonymous_ |
-| GET | `/api/v1/meta/status` | _anonymous_ |
-| | **`posts`** | |
-| POST | `/api/v1/posts` | `posts:post:create` |
-| GET | `/api/v1/posts/by/{authorId}` | _anonymous_ |
-| GET | `/api/v1/posts/mine` | `posts:post:read` |
-| GET | `/api/v1/posts/public` | _anonymous_ |
-| DELETE | `/api/v1/posts/{postId}` | `posts:post:delete:own` |
-| GET | `/api/v1/posts/{postId}` | _anonymous_ |
-| PATCH | `/api/v1/posts/{postId}` | `posts:post:update:own` |
-| PATCH | `/api/v1/posts/{postId}/audience` | `posts:post:audience:write:own` |
-| | **`privacy`** | |
-| GET | `/api/v1/privacy/settings` | `users:privacy:read:own` |
-| PATCH | `/api/v1/privacy/settings` | `users:privacy:write:own` |
-| | **`profiles`** | |
-| GET | `/api/v1/users/me` | `users:account:read:own` |
-| PATCH | `/api/v1/users/me/profile` | `users:profile:write:own` |
-| GET | `/api/v1/users/{handle}` | _anonymous_ |
-| | **`reactions`** | |
-| DELETE | `/api/v1/reactions/{targetType}/{targetId}` | `posts:reaction:write` |
-| GET | `/api/v1/reactions/{targetType}/{targetId}` | _anonymous_ |
-| PUT | `/api/v1/reactions/{targetType}/{targetId}` | `posts:reaction:write` |
-| GET | `/api/v1/reactions/{targetType}/{targetId}/actors` | `posts:post:read` |
-| | **`socialgraph`** | |
-| GET | `/api/v1/graph/blocks` | `users:block:read:own` |
-| DELETE | `/api/v1/graph/blocks/{targetId}` | `users:block:write:own` |
-| POST | `/api/v1/graph/blocks/{targetId}` | `users:block:write:own` |
-| DELETE | `/api/v1/graph/close-friends/{targetId}` | `users:closefriends:write:own` |
-| POST | `/api/v1/graph/close-friends/{targetId}` | `users:closefriends:write:own` |
-| GET | `/api/v1/graph/counts/{targetId}` | `users:profile:read:public` |
-| GET | `/api/v1/graph/follow-requests` | `users:follow:write:own` |
-| GET | `/api/v1/graph/follow-requests/count` | `users:follow:write:own` |
-| DELETE | `/api/v1/graph/follow-requests/{followId}` | `users:follow:write:own` |
-| POST | `/api/v1/graph/follow-requests/{followId}/approve` | `users:follow:write:own` |
-| DELETE | `/api/v1/graph/follows/{targetId}` | `users:follow:write:own` |
-| POST | `/api/v1/graph/follows/{targetId}` | `users:follow:write:own` |
-| GET | `/api/v1/graph/friend-requests/incoming` | `users:friend:request:write:own` |
-| GET | `/api/v1/graph/friend-requests/incoming/count` | `users:friend:request:write:own` |
-| GET | `/api/v1/graph/friend-requests/outgoing` | `users:friend:request:write:own` |
-| DELETE | `/api/v1/graph/friend-requests/{requestId}` | `users:friend:request:write:own` |
-| POST | `/api/v1/graph/friend-requests/{requestId}/accept` | `users:friend:request:write:own` |
-| POST | `/api/v1/graph/friend-requests/{requestId}/decline` | `users:friend:request:write:own` |
-| POST | `/api/v1/graph/friend-requests/{targetId}` | `users:friend:request:write:own` |
-| DELETE | `/api/v1/graph/friends/{targetId}` | `users:friend:request:write:own` |
-| GET | `/api/v1/graph/friends/{targetId}` | `users:friendlist:read` |
-| DELETE | `/api/v1/graph/mutes/{targetId}` | `users:mute:write:own` |
-| POST | `/api/v1/graph/mutes/{targetId}` | `users:mute:write:own` |
-| GET | `/api/v1/graph/relationship/{targetId}` | `users:profile:read:public` |
-| DELETE | `/api/v1/graph/restrictions/{targetId}` | `users:restrict:write:own` |
-| POST | `/api/v1/graph/restrictions/{targetId}` | `users:restrict:write:own` |
+
+| Method | Path                                                | Permission                               |
+| ------ | --------------------------------------------------- | ---------------------------------------- |
+|        | **`auth`**                                          |                                          |
+| GET    | `/api/v1/auth/handle-available`                     | _anonymous_                              |
+| POST   | `/api/v1/auth/login`                                | _anonymous_                              |
+| POST   | `/api/v1/auth/logout`                               | `auth:session:revoke:own`                |
+| GET    | `/api/v1/auth/mfa`                                  | `users:account:read:own`                 |
+| POST   | `/api/v1/auth/mfa`                                  | _anonymous_                              |
+| POST   | `/api/v1/auth/mfa/recovery-codes`                   | `auth:mfa:recovery-codes:regenerate:own` |
+| DELETE | `/api/v1/auth/mfa/totp`                             | `auth:mfa:remove:own`                    |
+| POST   | `/api/v1/auth/mfa/totp`                             | `auth:mfa:enroll:own`                    |
+| POST   | `/api/v1/auth/mfa/totp/confirm`                     | `auth:mfa:enroll:own`                    |
+| POST   | `/api/v1/auth/password/change`                      | `auth:password:change:own`               |
+| POST   | `/api/v1/auth/password/forgot`                      | _anonymous_                              |
+| POST   | `/api/v1/auth/password/reset`                       | _anonymous_                              |
+| POST   | `/api/v1/auth/refresh`                              | _anonymous_                              |
+| POST   | `/api/v1/auth/register`                             | _anonymous_                              |
+| POST   | `/api/v1/auth/resend-verification`                  | _anonymous_                              |
+| GET    | `/api/v1/auth/sessions`                             | `auth:session:list:own`                  |
+| POST   | `/api/v1/auth/sessions/revoke-others`               | `auth:session:revoke:own`                |
+| DELETE | `/api/v1/auth/sessions/{sessionId}`                 | `auth:session:revoke:own`                |
+| GET    | `/api/v1/auth/signins`                              | `auth:session:list:own`                  |
+| POST   | `/api/v1/auth/step-up`                              | `auth:stepup:perform`                    |
+| POST   | `/api/v1/auth/verify-email`                         | _anonymous_                              |
+|        | **`comments`**                                      |                                          |
+| GET    | `/api/v1/comments/controls`                         | `comments:controls:write:own`            |
+| PATCH  | `/api/v1/comments/controls`                         | `comments:controls:write:own`            |
+| DELETE | `/api/v1/comments/{commentId}`                      | `comments:comment:delete:own`            |
+| POST   | `/api/v1/comments/{commentId}/approve`              | `comments:approval:manage:own`           |
+| POST   | `/api/v1/comments/{commentId}/hide`                 | `comments:comment:hide:on-own-content`   |
+| GET    | `/api/v1/posts/{postId}/comments`                   | _anonymous_                              |
+| POST   | `/api/v1/posts/{postId}/comments`                   | `comments:comment:create`                |
+| GET    | `/api/v1/posts/{postId}/comments/held`              | `comments:approval:manage:own`           |
+|        | **`feed`**                                          |                                          |
+| GET    | `/api/v1/feed`                                      | `feed:read:own`                          |
+| GET    | `/api/v1/feed/following`                            | `feed:read:own`                          |
+| GET    | `/api/v1/feed/friends`                              | `feed:read:own`                          |
+| POST   | `/api/v1/feed/signals/{signal}`                     | `feed:signal:write:own`                  |
+|        | **`notifications`**                                 |                                          |
+| GET    | `/api/v1/notifications`                             | `notifications:read:own`                 |
+| GET    | `/api/v1/notifications/groups/{groupId}`            | `notifications:read:own`                 |
+| POST   | `/api/v1/notifications/read-all`                    | `notifications:write:own`                |
+| GET    | `/api/v1/notifications/unread-count`                | `notifications:read:own`                 |
+| POST   | `/api/v1/notifications/{notificationId}/read`       | `notifications:write:own`                |
+|        | **`platform`**                                      |                                          |
+| GET    | `/api/v1/meta/config`                               | _anonymous_                              |
+| GET    | `/api/v1/meta/minimum-versions`                     | _anonymous_                              |
+| GET    | `/api/v1/meta/reaction-types`                       | _anonymous_                              |
+| GET    | `/api/v1/meta/status`                               | _anonymous_                              |
+|        | **`posts`**                                         |                                          |
+| POST   | `/api/v1/posts`                                     | `posts:post:create`                      |
+| GET    | `/api/v1/posts/by/{authorId}`                       | _anonymous_                              |
+| GET    | `/api/v1/posts/mine`                                | `posts:post:read`                        |
+| GET    | `/api/v1/posts/public`                              | _anonymous_                              |
+| DELETE | `/api/v1/posts/{postId}`                            | `posts:post:delete:own`                  |
+| GET    | `/api/v1/posts/{postId}`                            | _anonymous_                              |
+| PATCH  | `/api/v1/posts/{postId}`                            | `posts:post:update:own`                  |
+| PATCH  | `/api/v1/posts/{postId}/audience`                   | `posts:post:audience:write:own`          |
+|        | **`privacy`**                                       |                                          |
+| GET    | `/api/v1/privacy/settings`                          | `users:privacy:read:own`                 |
+| PATCH  | `/api/v1/privacy/settings`                          | `users:privacy:write:own`                |
+|        | **`profiles`**                                      |                                          |
+| GET    | `/api/v1/users/me`                                  | `users:account:read:own`                 |
+| PATCH  | `/api/v1/users/me/profile`                          | `users:profile:write:own`                |
+| GET    | `/api/v1/users/{handle}`                            | _anonymous_                              |
+|        | **`reactions`**                                     |                                          |
+| DELETE | `/api/v1/reactions/{targetType}/{targetId}`         | `posts:reaction:write`                   |
+| GET    | `/api/v1/reactions/{targetType}/{targetId}`         | _anonymous_                              |
+| PUT    | `/api/v1/reactions/{targetType}/{targetId}`         | `posts:reaction:write`                   |
+| GET    | `/api/v1/reactions/{targetType}/{targetId}/actors`  | `posts:post:read`                        |
+|        | **`socialgraph`**                                   |                                          |
+| GET    | `/api/v1/graph/blocks`                              | `users:block:read:own`                   |
+| DELETE | `/api/v1/graph/blocks/{targetId}`                   | `users:block:write:own`                  |
+| POST   | `/api/v1/graph/blocks/{targetId}`                   | `users:block:write:own`                  |
+| DELETE | `/api/v1/graph/close-friends/{targetId}`            | `users:closefriends:write:own`           |
+| POST   | `/api/v1/graph/close-friends/{targetId}`            | `users:closefriends:write:own`           |
+| GET    | `/api/v1/graph/counts/{targetId}`                   | `users:profile:read:public`              |
+| GET    | `/api/v1/graph/follow-requests`                     | `users:follow:write:own`                 |
+| GET    | `/api/v1/graph/follow-requests/count`               | `users:follow:write:own`                 |
+| DELETE | `/api/v1/graph/follow-requests/{followId}`          | `users:follow:write:own`                 |
+| POST   | `/api/v1/graph/follow-requests/{followId}/approve`  | `users:follow:write:own`                 |
+| DELETE | `/api/v1/graph/follows/{targetId}`                  | `users:follow:write:own`                 |
+| POST   | `/api/v1/graph/follows/{targetId}`                  | `users:follow:write:own`                 |
+| GET    | `/api/v1/graph/friend-requests/incoming`            | `users:friend:request:write:own`         |
+| GET    | `/api/v1/graph/friend-requests/incoming/count`      | `users:friend:request:write:own`         |
+| GET    | `/api/v1/graph/friend-requests/outgoing`            | `users:friend:request:write:own`         |
+| DELETE | `/api/v1/graph/friend-requests/{requestId}`         | `users:friend:request:write:own`         |
+| POST   | `/api/v1/graph/friend-requests/{requestId}/accept`  | `users:friend:request:write:own`         |
+| POST   | `/api/v1/graph/friend-requests/{requestId}/decline` | `users:friend:request:write:own`         |
+| POST   | `/api/v1/graph/friend-requests/{targetId}`          | `users:friend:request:write:own`         |
+| DELETE | `/api/v1/graph/friends/{targetId}`                  | `users:friend:request:write:own`         |
+| GET    | `/api/v1/graph/friends/{targetId}`                  | `users:friendlist:read`                  |
+| DELETE | `/api/v1/graph/mutes/{targetId}`                    | `users:mute:write:own`                   |
+| POST   | `/api/v1/graph/mutes/{targetId}`                    | `users:mute:write:own`                   |
+| GET    | `/api/v1/graph/relationship/{targetId}`             | `users:profile:read:public`              |
+| DELETE | `/api/v1/graph/restrictions/{targetId}`             | `users:restrict:write:own`               |
+| POST   | `/api/v1/graph/restrictions/{targetId}`             | `users:restrict:write:own`               |
 
 **85 routes.** Regenerate with `scripts/list-routes.sh`.
+
 <!-- END GENERATED ROUTES -->
 
 ### 2.1 `/api/v1/auth`
 
-| Method | Path | Auth | Perm | Notes |
-| --- | --- | --- | --- | --- |
-| POST | `/auth/signup` | — | — | Always `202` with an identical body whether or not the contact exists (anti-enumeration) |
-| POST | `/auth/verify` | — | — | Consume an email token or phone OTP |
-| POST | `/auth/verify/resend` | — | — | Rate limited per contact |
-| POST | `/auth/login` | — | `auth:session:create` | Returns `{accessToken, refreshToken, expiresIn, mfaRequired, mfaChallengeId?}` |
-| POST | `/auth/login/mfa` | — | — | Complete a TOTP or recovery-code challenge |
-| POST | `/auth/token/refresh` | — | `auth:session:refresh` | Rotates; reuse revokes the family |
-| POST | `/auth/logout` | U | — | Revokes the current session |
-| POST | `/auth/logout/all` | U | — | Revokes every session |
-| GET | `/auth/sessions` | U | `auth:session:list:own` | Device, platform, approximate city, last seen |
-| DELETE | `/auth/sessions/{sessionId}` | U | `auth:session:revoke:own` | |
-| POST | `/auth/password/change` | U | `auth:password:change:own` | Step-up required; revokes other sessions |
-| POST | `/auth/password/reset/request` | — | — | Always `202`, identical body |
-| POST | `/auth/password/reset/complete` | — | — | Single-use token, 30-minute TTL |
-| POST | `/auth/step-up` | U | `auth:stepup:perform` | Re-assert a factor; updates `lastStepUpAt` |
-| GET | `/auth/mfa` | U | — | Enrolled factors and their state |
-| POST | `/auth/mfa/totp/init` | U | `auth:mfa:enroll:own` | Returns the provisioning URI and QR payload |
-| POST | `/auth/mfa/totp/confirm` | U | `auth:mfa:enroll:own` | Returns 10 one-time recovery codes |
-| DELETE | `/auth/mfa/totp` | U | `auth:mfa:remove:own` | Requires a remaining factor and a 48-hour cooling period |
-| POST | `/auth/mfa/recovery-codes` | U | `auth:mfa:recovery-codes:regenerate:own` | |
-| POST | `/auth/passkeys/register/options` | U | `auth:passkey:register:own` | WebAuthn creation options |
-| POST | `/auth/passkeys/register` | U | `auth:passkey:register:own` | |
-| POST | `/auth/passkeys/login/options` | — | — | |
-| POST | `/auth/passkeys/login` | — | — | |
-| GET | `/auth/passkeys` · DELETE `/auth/passkeys/{id}` | U | | |
-| POST | `/auth/oauth/{provider}/exchange` | — | — | `google` \| `apple`. Returns `501 NOT_IMPLEMENTED` when the provider is unconfigured, rather than pretending |
+| Method | Path                                            | Auth | Perm                                     | Notes                                                                                                        |
+| ------ | ----------------------------------------------- | ---- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| POST   | `/auth/signup`                                  | —    | —                                        | Always `202` with an identical body whether or not the contact exists (anti-enumeration)                     |
+| POST   | `/auth/verify`                                  | —    | —                                        | Consume an email token or phone OTP                                                                          |
+| POST   | `/auth/verify/resend`                           | —    | —                                        | Rate limited per contact                                                                                     |
+| POST   | `/auth/login`                                   | —    | `auth:session:create`                    | Returns `{accessToken, refreshToken, expiresIn, mfaRequired, mfaChallengeId?}`                               |
+| POST   | `/auth/login/mfa`                               | —    | —                                        | Complete a TOTP or recovery-code challenge                                                                   |
+| POST   | `/auth/token/refresh`                           | —    | `auth:session:refresh`                   | Rotates; reuse revokes the family                                                                            |
+| POST   | `/auth/logout`                                  | U    | —                                        | Revokes the current session                                                                                  |
+| POST   | `/auth/logout/all`                              | U    | —                                        | Revokes every session                                                                                        |
+| GET    | `/auth/sessions`                                | U    | `auth:session:list:own`                  | Device, platform, approximate city, last seen                                                                |
+| DELETE | `/auth/sessions/{sessionId}`                    | U    | `auth:session:revoke:own`                |                                                                                                              |
+| POST   | `/auth/password/change`                         | U    | `auth:password:change:own`               | Step-up required; revokes other sessions                                                                     |
+| POST   | `/auth/password/reset/request`                  | —    | —                                        | Always `202`, identical body                                                                                 |
+| POST   | `/auth/password/reset/complete`                 | —    | —                                        | Single-use token, 30-minute TTL                                                                              |
+| POST   | `/auth/step-up`                                 | U    | `auth:stepup:perform`                    | Re-assert a factor; updates `lastStepUpAt`                                                                   |
+| GET    | `/auth/mfa`                                     | U    | —                                        | Enrolled factors and their state                                                                             |
+| POST   | `/auth/mfa/totp/init`                           | U    | `auth:mfa:enroll:own`                    | Returns the provisioning URI and QR payload                                                                  |
+| POST   | `/auth/mfa/totp/confirm`                        | U    | `auth:mfa:enroll:own`                    | Returns 10 one-time recovery codes                                                                           |
+| DELETE | `/auth/mfa/totp`                                | U    | `auth:mfa:remove:own`                    | Requires a remaining factor and a 48-hour cooling period                                                     |
+| POST   | `/auth/mfa/recovery-codes`                      | U    | `auth:mfa:recovery-codes:regenerate:own` |                                                                                                              |
+| POST   | `/auth/passkeys/register/options`               | U    | `auth:passkey:register:own`              | WebAuthn creation options                                                                                    |
+| POST   | `/auth/passkeys/register`                       | U    | `auth:passkey:register:own`              |                                                                                                              |
+| POST   | `/auth/passkeys/login/options`                  | —    | —                                        |                                                                                                              |
+| POST   | `/auth/passkeys/login`                          | —    | —                                        |                                                                                                              |
+| GET    | `/auth/passkeys` · DELETE `/auth/passkeys/{id}` | U    |                                          |                                                                                                              |
+| POST   | `/auth/oauth/{provider}/exchange`               | —    | —                                        | `google` \| `apple`. Returns `501 NOT_IMPLEMENTED` when the provider is unconfigured, rather than pretending |
 
 ### 2.2 `/api/v1/users`, `/api/v1/profiles`
 
-| Method | Path | Auth | Perm |
-| --- | --- | --- | --- |
-| GET | `/users/me` | U | `users:account:read:own` |
-| PATCH | `/users/me` | U | `users:profile:write:own` |
-| GET | `/users/handle-available?handle=` | U | — (rate limited 30/h) |
-| GET | `/users/{handle}` | — | `users:profile:read:public` |
-| GET | `/users/{userId}/posts` | — | `posts:post:read` |
-| GET | `/users/{userId}/media` · `/tagged` | — | `posts:post:read` |
-| GET | `/users/{userId}/followers` · `/following` · `/friends` | — | `users:followerslist:read` etc. |
-| GET | `/users/{userId}/mutual-friends` | U | — |
-| GET | `/users/me/privacy` · PUT · PATCH | U | `users:privacy:read/write:own` |
-| GET | `/users/me/notification-preferences` · PUT | U | `users:notification-prefs:write:own` |
-| GET | `/users/me/onboarding` · POST `/users/me/onboarding/steps/{step}` · POST `/users/me/onboarding/complete` | U | — |
-| GET | `/users/me/blocks` · POST `/users/{userId}/block` · DELETE | U | `users:block:*:own` |
-| POST | `/users/{userId}/mute` · DELETE · POST `/users/{userId}/restrict` · DELETE | U | `users:mute/restrict:write:own` |
-| GET | `/users/me/account-status` | U | — (active strikes, expiry dates, appeal state — no hidden score) |
-| POST | `/users/me/data/exports` · GET `/users/me/data/exports/{id}` | U | `users:account:export:own` |
-| POST | `/users/me/deactivate` | U | `users:account:deactivate:own` |
-| DELETE | `/users/me` | U | `users:account:delete:own` |
-| POST | `/users/me/deletion/cancel` | — | — (deletion token from the verified contact) |
-| POST | `/users/me/contacts/email` · `/phone` | U | `users:contact:change:own` |
-| POST | `/identity/contacts/discover` | U | `users:discovery:contacts` (hashed contacts only) |
-| GET | `/users/me/audit` | U | `audit:log:read:own-actions` |
+| Method | Path                                                                                                     | Auth | Perm                                                             |
+| ------ | -------------------------------------------------------------------------------------------------------- | ---- | ---------------------------------------------------------------- |
+| GET    | `/users/me`                                                                                              | U    | `users:account:read:own`                                         |
+| PATCH  | `/users/me`                                                                                              | U    | `users:profile:write:own`                                        |
+| GET    | `/users/handle-available?handle=`                                                                        | U    | — (rate limited 30/h)                                            |
+| GET    | `/users/{handle}`                                                                                        | —    | `users:profile:read:public`                                      |
+| GET    | `/users/{userId}/posts`                                                                                  | —    | `posts:post:read`                                                |
+| GET    | `/users/{userId}/media` · `/tagged`                                                                      | —    | `posts:post:read`                                                |
+| GET    | `/users/{userId}/followers` · `/following` · `/friends`                                                  | —    | `users:followerslist:read` etc.                                  |
+| GET    | `/users/{userId}/mutual-friends`                                                                         | U    | —                                                                |
+| GET    | `/users/me/privacy` · PUT · PATCH                                                                        | U    | `users:privacy:read/write:own`                                   |
+| GET    | `/users/me/notification-preferences` · PUT                                                               | U    | `users:notification-prefs:write:own`                             |
+| GET    | `/users/me/onboarding` · POST `/users/me/onboarding/steps/{step}` · POST `/users/me/onboarding/complete` | U    | —                                                                |
+| GET    | `/users/me/blocks` · POST `/users/{userId}/block` · DELETE                                               | U    | `users:block:*:own`                                              |
+| POST   | `/users/{userId}/mute` · DELETE · POST `/users/{userId}/restrict` · DELETE                               | U    | `users:mute/restrict:write:own`                                  |
+| GET    | `/users/me/account-status`                                                                               | U    | — (active strikes, expiry dates, appeal state — no hidden score) |
+| POST   | `/users/me/data/exports` · GET `/users/me/data/exports/{id}`                                             | U    | `users:account:export:own`                                       |
+| POST   | `/users/me/deactivate`                                                                                   | U    | `users:account:deactivate:own`                                   |
+| DELETE | `/users/me`                                                                                              | U    | `users:account:delete:own`                                       |
+| POST   | `/users/me/deletion/cancel`                                                                              | —    | — (deletion token from the verified contact)                     |
+| POST   | `/users/me/contacts/email` · `/phone`                                                                    | U    | `users:contact:change:own`                                       |
+| POST   | `/identity/contacts/discover`                                                                            | U    | `users:discovery:contacts` (hashed contacts only)                |
+| GET    | `/users/me/audit`                                                                                        | U    | `audit:log:read:own-actions`                                     |
 
 ### 2.3 `/api/v1/graph`
 
 Built and served under `/api/v1/graph`, **not** `/api/v1/social` as earlier drafts of this document
 said. The authoritative list is §2.0; this section adds the semantics a path table cannot carry.
 
-| Method | Path | Perm | Semantics that matter |
-| --- | --- | --- | --- |
-| POST · DELETE | `/graph/follows/{targetId}` | `users:follow:write:own` | `POST` returns `{following, pending}`. `pending: true` when the target requires approval, and a pending edge grants **no** visibility. Refuses a third follow of the same account inside 7 days |
-| GET | `/graph/follow-requests` | `users:follow:write:own` | Queue for `follow_approval_required`. Without this and approve, that setting stopped *everyone* from following rather than restricting who could |
-| GET | `/graph/follow-requests/count` | `users:follow:write:own` | Badge count |
-| POST | `/graph/follow-requests/{followId}/approve` | `users:follow:write:own` | Re-checks reachability, so a block applied while the request sat pending wins |
-| DELETE | `/graph/follow-requests/{followId}` | `users:follow:write:own` | Rejects by deleting the pending edge. No cooldown: the account requires approval from everyone, so a re-request costs the owner one tap rather than being a way to pester them |
-| POST | `/graph/friend-requests/{targetId}` | `users:friend:request:write:own` | `201 {requestId, state}`. `state` is `ACCEPTED` when the target had already sent one — a reciprocal send completes the friendship instead of creating a mirrored second request. Optional `{message}`, ≤300 chars |
-| GET | `/graph/friend-requests/incoming` · `/outgoing` | `users:friend:request:write:own` | `PENDING` only, keyset by `before=createdAt`. A declined request simply leaves the list; the requester cannot watch it turn into a decline |
-| GET | `/graph/friend-requests/incoming/count` | `users:friend:request:write:own` | Badge count |
-| POST | `/graph/friend-requests/{requestId}/accept` · `/decline` | `users:friend:request:write:own` | Addressee only. Wrong addressee is `404`, never `403` — a `403` confirms the id exists, which reveals that two other people are talking |
-| DELETE | `/graph/friend-requests/{requestId}` | `users:friend:request:write:own` | Requester withdraws. Recorded `CANCELLED`, which starts **no** cooldown |
-| DELETE | `/graph/friends/{targetId}` | `users:friend:request:write:own` | Unfriend. Also drops close-friend grants both ways, so a `CLOSE_FRIENDS` post cannot outlive the friendship it relied on. Absent friendship is a no-op `204`, not `404` |
-| GET | `/graph/friends/{targetId}` | `users:friendlist:read` | Gated by `FRIENDS_LIST_VISIBILITY`. Hidden is `403 FRIENDS_LIST_PRIVATE`, never an empty array — an empty array is a lie a client renders as "no friends" |
-| POST · DELETE | `/graph/blocks/{targetId}` | `users:block:write:own` | Not rate limited: blocking is what someone reaches for while being harassed. Cascades away follows, the friendship and close-friend grants. Unblocking restores none of them, by design |
-| GET | `/graph/blocks` | `users:block:read:own` | **Required, not a convenience.** A blocked profile returns `404` to the blocker too, so this is the only surface that can name someone you blocked and the only route back to an unblock |
-| POST · DELETE | `/graph/mutes/{targetId}` | `users:mute:write:own` | `?days=N` for a self-expiring mute honoured in the query, so no cleanup job is needed. Shapes distribution, never access |
-| POST · DELETE | `/graph/restrictions/{targetId}` | `users:restrict:write:own` | Never reported over any read API. Restriction is invisible by design; an API that reported it would convert a de-escalation tool into a notification |
-| POST · DELETE | `/graph/close-friends/{targetId}` | `users:closefriends:write:own` | Requires an existing friendship — a close-friends tier that could include a non-friend makes the name misleading |
-| GET | `/graph/relationship/{targetId}` | `users:profile:read:public` | One call for the whole relationship, so a client never makes five. Carries **no** `blocked` field: reaching this response at all means the pair is not blocked, since the gate `404`s a blocked pair from either side |
-| GET | `/graph/counts/{targetId}` | `users:profile:read:public` | `null` rather than `0` for a count the viewer may not see. Zero would be a lie a client renders as a fact |
+| Method        | Path                                                     | Perm                             | Semantics that matter                                                                                                                                                                                                 |
+| ------------- | -------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST · DELETE | `/graph/follows/{targetId}`                              | `users:follow:write:own`         | `POST` returns `{following, pending}`. `pending: true` when the target requires approval, and a pending edge grants **no** visibility. Refuses a third follow of the same account inside 7 days                       |
+| GET           | `/graph/follow-requests`                                 | `users:follow:write:own`         | Queue for `follow_approval_required`. Without this and approve, that setting stopped _everyone_ from following rather than restricting who could                                                                      |
+| GET           | `/graph/follow-requests/count`                           | `users:follow:write:own`         | Badge count                                                                                                                                                                                                           |
+| POST          | `/graph/follow-requests/{followId}/approve`              | `users:follow:write:own`         | Re-checks reachability, so a block applied while the request sat pending wins                                                                                                                                         |
+| DELETE        | `/graph/follow-requests/{followId}`                      | `users:follow:write:own`         | Rejects by deleting the pending edge. No cooldown: the account requires approval from everyone, so a re-request costs the owner one tap rather than being a way to pester them                                        |
+| POST          | `/graph/friend-requests/{targetId}`                      | `users:friend:request:write:own` | `201 {requestId, state}`. `state` is `ACCEPTED` when the target had already sent one — a reciprocal send completes the friendship instead of creating a mirrored second request. Optional `{message}`, ≤300 chars     |
+| GET           | `/graph/friend-requests/incoming` · `/outgoing`          | `users:friend:request:write:own` | `PENDING` only, keyset by `before=createdAt`. A declined request simply leaves the list; the requester cannot watch it turn into a decline                                                                            |
+| GET           | `/graph/friend-requests/incoming/count`                  | `users:friend:request:write:own` | Badge count                                                                                                                                                                                                           |
+| POST          | `/graph/friend-requests/{requestId}/accept` · `/decline` | `users:friend:request:write:own` | Addressee only. Wrong addressee is `404`, never `403` — a `403` confirms the id exists, which reveals that two other people are talking                                                                               |
+| DELETE        | `/graph/friend-requests/{requestId}`                     | `users:friend:request:write:own` | Requester withdraws. Recorded `CANCELLED`, which starts **no** cooldown                                                                                                                                               |
+| DELETE        | `/graph/friends/{targetId}`                              | `users:friend:request:write:own` | Unfriend. Also drops close-friend grants both ways, so a `CLOSE_FRIENDS` post cannot outlive the friendship it relied on. Absent friendship is a no-op `204`, not `404`                                               |
+| GET           | `/graph/friends/{targetId}`                              | `users:friendlist:read`          | Gated by `FRIENDS_LIST_VISIBILITY`. Hidden is `403 FRIENDS_LIST_PRIVATE`, never an empty array — an empty array is a lie a client renders as "no friends"                                                             |
+| POST · DELETE | `/graph/blocks/{targetId}`                               | `users:block:write:own`          | Not rate limited: blocking is what someone reaches for while being harassed. Cascades away follows, the friendship and close-friend grants. Unblocking restores none of them, by design                               |
+| GET           | `/graph/blocks`                                          | `users:block:read:own`           | **Required, not a convenience.** A blocked profile returns `404` to the blocker too, so this is the only surface that can name someone you blocked and the only route back to an unblock                              |
+| POST · DELETE | `/graph/mutes/{targetId}`                                | `users:mute:write:own`           | `?days=N` for a self-expiring mute honoured in the query, so no cleanup job is needed. Shapes distribution, never access                                                                                              |
+| POST · DELETE | `/graph/restrictions/{targetId}`                         | `users:restrict:write:own`       | Never reported over any read API. Restriction is invisible by design; an API that reported it would convert a de-escalation tool into a notification                                                                  |
+| POST · DELETE | `/graph/close-friends/{targetId}`                        | `users:closefriends:write:own`   | Requires an existing friendship — a close-friends tier that could include a non-friend makes the name misleading                                                                                                      |
+| GET           | `/graph/relationship/{targetId}`                         | `users:profile:read:public`      | One call for the whole relationship, so a client never makes five. Carries **no** `blocked` field: reaching this response at all means the pair is not blocked, since the gate `404`s a blocked pair from either side |
+| GET           | `/graph/counts/{targetId}`                               | `users:profile:read:public`      | `null` rather than `0` for a count the viewer may not see. Zero would be a lie a client renders as a fact                                                                                                             |
 
 **Not built yet:** follower and following list endpoints. The settings that gate them
 (`FOLLOWERS_LIST_VISIBILITY`, `FOLLOWING_LIST_VISIBILITY`) are enforced on `/graph/counts`, and the
@@ -335,187 +341,187 @@ queries exist in `FollowRepository`, but only the friends list has a route. Trac
 
 ### 2.4 `/api/v1/posts`, `/api/v1/comments`, `/api/v1/reactions`
 
-| Method | Path | Perm |
-| --- | --- | --- |
-| POST | `/posts` | `posts:post:create` |
-| GET | `/posts/{id}` | `posts:post:read` |
-| PATCH | `/posts/{id}` | `posts:post:update:own` (24-hour edit window) |
-| PUT | `/posts/{id}/audience` | `posts:post:audience:write:own` |
-| DELETE | `/posts/{id}` | `posts:post:delete:own` |
-| POST | `/posts/{id}/pin` · DELETE | `posts:post:pin:own` |
-| POST | `/posts/{id}/repost` · `/quote` | `posts:share:write` |
-| POST | `/posts/{id}/bookmark` · DELETE · GET `/users/me/bookmarks` | `posts:bookmark:write:own` |
-| GET | `/posts/{id}/insights` | `posts:insights:read:own` |
-| POST | `/posts/{id}/polls/{pollId}/vote` | `posts:post:read` |
-| GET/POST/PATCH/DELETE | `/posts/drafts` (`/{id}`) | `posts:draft:write:own` |
-| GET | `/posts/{id}/comments?sort=relevant\|newest\|oldest\|most_liked` | `comments:comment:read` |
-| POST | `/posts/{id}/comments` | `comments:comment:create` |
-| GET | `/comments/{id}/replies` | `comments:comment:read` |
-| PATCH · DELETE | `/comments/{id}` | `comments:comment:update/delete:own` (15-minute edit window) |
-| POST | `/comments/{id}/hide` · `/pin` | `comments:comment:hide/pin:on-own-content` |
-| GET · POST | `/posts/{id}/comment-approvals` (`/{commentId}/approve`) | `comments:approval:manage:own` |
-| PUT | `/posts/{id}/reactions` | `posts:reaction:write` — body `{ "type": "LOVE" }`; idempotent, changing type replaces |
-| DELETE | `/posts/{id}/reactions` | `posts:reaction:write` |
-| GET | `/posts/{id}/reactions?type=` | `posts:post:read` |
-| PUT · DELETE | `/comments/{id}/reactions` | `comments:reaction:write` |
-| GET | `/reactions/types` | — (the configurable reaction set) |
+| Method                | Path                                                             | Perm                                                                                   |
+| --------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| POST                  | `/posts`                                                         | `posts:post:create`                                                                    |
+| GET                   | `/posts/{id}`                                                    | `posts:post:read`                                                                      |
+| PATCH                 | `/posts/{id}`                                                    | `posts:post:update:own` (24-hour edit window)                                          |
+| PUT                   | `/posts/{id}/audience`                                           | `posts:post:audience:write:own`                                                        |
+| DELETE                | `/posts/{id}`                                                    | `posts:post:delete:own`                                                                |
+| POST                  | `/posts/{id}/pin` · DELETE                                       | `posts:post:pin:own`                                                                   |
+| POST                  | `/posts/{id}/repost` · `/quote`                                  | `posts:share:write`                                                                    |
+| POST                  | `/posts/{id}/bookmark` · DELETE · GET `/users/me/bookmarks`      | `posts:bookmark:write:own`                                                             |
+| GET                   | `/posts/{id}/insights`                                           | `posts:insights:read:own`                                                              |
+| POST                  | `/posts/{id}/polls/{pollId}/vote`                                | `posts:post:read`                                                                      |
+| GET/POST/PATCH/DELETE | `/posts/drafts` (`/{id}`)                                        | `posts:draft:write:own`                                                                |
+| GET                   | `/posts/{id}/comments?sort=relevant\|newest\|oldest\|most_liked` | `comments:comment:read`                                                                |
+| POST                  | `/posts/{id}/comments`                                           | `comments:comment:create`                                                              |
+| GET                   | `/comments/{id}/replies`                                         | `comments:comment:read`                                                                |
+| PATCH · DELETE        | `/comments/{id}`                                                 | `comments:comment:update/delete:own` (15-minute edit window)                           |
+| POST                  | `/comments/{id}/hide` · `/pin`                                   | `comments:comment:hide/pin:on-own-content`                                             |
+| GET · POST            | `/posts/{id}/comment-approvals` (`/{commentId}/approve`)         | `comments:approval:manage:own`                                                         |
+| PUT                   | `/posts/{id}/reactions`                                          | `posts:reaction:write` — body `{ "type": "LOVE" }`; idempotent, changing type replaces |
+| DELETE                | `/posts/{id}/reactions`                                          | `posts:reaction:write`                                                                 |
+| GET                   | `/posts/{id}/reactions?type=`                                    | `posts:post:read`                                                                      |
+| PUT · DELETE          | `/comments/{id}/reactions`                                       | `comments:reaction:write`                                                              |
+| GET                   | `/reactions/types`                                               | — (the configurable reaction set)                                                      |
 
 `PUT` rather than `POST` for reactions is deliberate: reacting is idempotent, and a double-tap on a
 flaky connection must not create two reactions or need an `Idempotency-Key`.
 
 ### 2.5 `/api/v1/feed`
 
-| Method | Path | Notes |
-| --- | --- | --- |
-| GET | `/feed/home?cursor=&limit=` | Ranked. Response includes `rankerVersion` so a fallback is visible to the client and to our metrics |
-| GET | `/feed/following` | Strictly chronological |
-| GET | `/feed/friends` | |
-| GET | `/feed/discover` | Recommendations with diversity rules applied |
-| GET | `/feed/community/{communityId}` | |
-| POST | `/feed/impressions` | Batched impression reporting (feeds ranking and the `feed_impression` analytics event) |
-| POST | `/feed/{postId}/not-interested` · `/hide` | Explicit negative feedback — a first-class signal, not a hidden one |
+| Method | Path                                      | Notes                                                                                               |
+| ------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| GET    | `/feed/home?cursor=&limit=`               | Ranked. Response includes `rankerVersion` so a fallback is visible to the client and to our metrics |
+| GET    | `/feed/following`                         | Strictly chronological                                                                              |
+| GET    | `/feed/friends`                           |                                                                                                     |
+| GET    | `/feed/discover`                          | Recommendations with diversity rules applied                                                        |
+| GET    | `/feed/community/{communityId}`           |                                                                                                     |
+| POST   | `/feed/impressions`                       | Batched impression reporting (feeds ranking and the `feed_impression` analytics event)              |
+| POST   | `/feed/{postId}/not-interested` · `/hide` | Explicit negative feedback — a first-class signal, not a hidden one                                 |
 
 ### 2.6 `/api/v1/media`
 
-| Method | Path | Perm |
-| --- | --- | --- |
-| POST | `/media/upload-tickets` | `media:upload:ticket:create` → `{mediaId, uploadUrl, method, headers, expiresAt}` |
-| POST | `/media/{id}/complete` | `media:upload:ticket:create` |
-| GET | `/media/{id}` | `media:asset:read` → status, dimensions, blurhash, variants |
-| GET | `/media/{id}/url?variant=` | `media:asset:read` → a 5-minute signed URL (60 minutes for `PUBLIC`) |
-| PATCH | `/media/{id}/alt-text` | `media:alt-text:write:own` |
-| DELETE | `/media/{id}` | `media:asset:delete:own` |
+| Method | Path                       | Perm                                                                              |
+| ------ | -------------------------- | --------------------------------------------------------------------------------- |
+| POST   | `/media/upload-tickets`    | `media:upload:ticket:create` → `{mediaId, uploadUrl, method, headers, expiresAt}` |
+| POST   | `/media/{id}/complete`     | `media:upload:ticket:create`                                                      |
+| GET    | `/media/{id}`              | `media:asset:read` → status, dimensions, blurhash, variants                       |
+| GET    | `/media/{id}/url?variant=` | `media:asset:read` → a 5-minute signed URL (60 minutes for `PUBLIC`)              |
+| PATCH  | `/media/{id}/alt-text`     | `media:alt-text:write:own`                                                        |
+| DELETE | `/media/{id}`              | `media:asset:delete:own`                                                          |
 
 ### 2.7 `/api/v1/messaging`
 
-| Method | Path | Perm |
-| --- | --- | --- |
-| GET | `/messaging/conversations?filter=all\|unread\|requests` | `messaging:conversation:list:own` |
-| POST | `/messaging/conversations` | `messaging:conversation:create` — idempotent for `DIRECT` via `direct_key` |
-| GET · PATCH | `/messaging/conversations/{id}` | `messaging:conversation:read:member` / `group:manage:admin` |
-| GET | `/messaging/conversations/{id}/messages` | `messaging:message:read:member` |
-| POST | `/messaging/conversations/{id}/messages` | `messaging:message:send:member` |
-| DELETE | `/messaging/conversations/{id}/messages/{mid}?scope=self\|everyone` | `messaging:message:delete:own/for-self` |
-| PUT | `/messaging/conversations/{id}/messages/{mid}/reactions` | `messaging:message:send:member` |
-| POST | `/messaging/conversations/{id}/read` | `messaging:receipt:write:own` |
-| POST | `/messaging/conversations/{id}/typing` | `messaging:typing:write:own` (prefer the WebSocket frame) |
-| POST | `/messaging/conversations/{id}/leave` · `/mute` | `messaging:conversation:leave/mute:member` |
-| POST · DELETE | `/messaging/conversations/{id}/participants` (`/{userId}`) | `messaging:group:manage:admin` |
-| POST | `/messaging/requests/{id}/accept` · `/decline` · `/decline-all` | `messaging:request:manage:own` |
-| POST | `/messaging/conversations/{id}/report` | `messaging:conversation:report:member` — the **only** path that can ever expose message content to staff |
+| Method        | Path                                                                | Perm                                                                                                     |
+| ------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| GET           | `/messaging/conversations?filter=all\|unread\|requests`             | `messaging:conversation:list:own`                                                                        |
+| POST          | `/messaging/conversations`                                          | `messaging:conversation:create` — idempotent for `DIRECT` via `direct_key`                               |
+| GET · PATCH   | `/messaging/conversations/{id}`                                     | `messaging:conversation:read:member` / `group:manage:admin`                                              |
+| GET           | `/messaging/conversations/{id}/messages`                            | `messaging:message:read:member`                                                                          |
+| POST          | `/messaging/conversations/{id}/messages`                            | `messaging:message:send:member`                                                                          |
+| DELETE        | `/messaging/conversations/{id}/messages/{mid}?scope=self\|everyone` | `messaging:message:delete:own/for-self`                                                                  |
+| PUT           | `/messaging/conversations/{id}/messages/{mid}/reactions`            | `messaging:message:send:member`                                                                          |
+| POST          | `/messaging/conversations/{id}/read`                                | `messaging:receipt:write:own`                                                                            |
+| POST          | `/messaging/conversations/{id}/typing`                              | `messaging:typing:write:own` (prefer the WebSocket frame)                                                |
+| POST          | `/messaging/conversations/{id}/leave` · `/mute`                     | `messaging:conversation:leave/mute:member`                                                               |
+| POST · DELETE | `/messaging/conversations/{id}/participants` (`/{userId}`)          | `messaging:group:manage:admin`                                                                           |
+| POST          | `/messaging/requests/{id}/accept` · `/decline` · `/decline-all`     | `messaging:request:manage:own`                                                                           |
+| POST          | `/messaging/conversations/{id}/report`                              | `messaging:conversation:report:member` — the **only** path that can ever expose message content to staff |
 
 ### 2.8 `/api/v1/notifications`
 
-| Method | Path |
-| --- | --- |
-| GET | `/notifications?category=all\|mentions\|requests\|security&cursor=` |
-| GET | `/notifications/unread-count` |
-| POST | `/notifications/read` (bulk by id) · `/notifications/read-all` |
-| POST | `/notifications/{id}/open` (CTR analytics) |
-| POST · DELETE | `/notifications/device-tokens` (`/{token}`) |
+| Method        | Path                                                                |
+| ------------- | ------------------------------------------------------------------- |
+| GET           | `/notifications?category=all\|mentions\|requests\|security&cursor=` |
+| GET           | `/notifications/unread-count`                                       |
+| POST          | `/notifications/read` (bulk by id) · `/notifications/read-all`      |
+| POST          | `/notifications/{id}/open` (CTR analytics)                          |
+| POST · DELETE | `/notifications/device-tokens` (`/{token}`)                         |
 
 ### 2.9 `/api/v1/search`
 
-| Method | Path | Notes |
-| --- | --- | --- |
-| GET | `/search?q=&type=all\|people\|posts\|communities\|pages\|events\|hashtags\|videos` | Privacy post-filtered |
-| GET | `/search/suggest?q=` | Autocomplete, `pg_trgm` prefix |
-| GET | `/search/recent` · DELETE | Per-user recent searches |
-| GET | `/search/trending?scope=global\|country` | |
+| Method | Path                                                                               | Notes                          |
+| ------ | ---------------------------------------------------------------------------------- | ------------------------------ |
+| GET    | `/search?q=&type=all\|people\|posts\|communities\|pages\|events\|hashtags\|videos` | Privacy post-filtered          |
+| GET    | `/search/suggest?q=`                                                               | Autocomplete, `pg_trgm` prefix |
+| GET    | `/search/recent` · DELETE                                                          | Per-user recent searches       |
+| GET    | `/search/trending?scope=global\|country`                                           |                                |
 
 ### 2.10 `/api/v1/communities`, `/pages`, `/events`
 
-| Method | Path | Perm |
-| --- | --- | --- |
-| POST | `/communities` | `communities:community:create` |
-| GET | `/communities/{idOrSlug}` | `communities:community:read` |
-| PATCH · DELETE | `/communities/{id}` | `:update:owner` / `:delete:owner` |
-| GET | `/communities/{id}/posts` · POST | `communities:community:read` / `IsCommunityMember` |
-| POST | `/communities/{id}/join` · `/leave` | `communities:membership:join/leave` |
-| GET | `/communities/{id}/members` · `/join-requests` | `communities:community:read` / `:approve:moderator` |
-| POST | `/communities/{id}/members/{userId}/approve` · `/deny` · DELETE | `:approve/remove:moderator` |
-| PUT | `/communities/{id}/members/{userId}/role` | `communities:role:assign:owner` |
-| GET · PUT | `/communities/{id}/rules` | `communities:rule:write:moderator` |
-| POST · DELETE | `/communities/{id}/bans` (`/{userId}`) | `communities:ban:write:moderator` |
-| DELETE · POST | `/communities/{id}/posts/{postId}` (`/pin`) | `communities:post:moderate:moderator` |
-| GET | `/communities/{id}/moderation-log` · `/reports` | `communities:report:read:moderator` |
-| POST | `/communities/{id}/invites` | `communities:invite:write:member` |
-| GET | `/communities/discover` · `/communities/recommended` | — |
-| POST · GET · PATCH · DELETE | `/pages` (`/{idOrSlug}`) | `pages:page:*` |
-| PUT | `/pages/{id}/roles` · POST `/pages/{id}/posts` · GET `/pages/{id}/insights` | `pages:*` |
-| POST · DELETE | `/pages/{id}/follow` | `pages:page:read` |
-| POST · GET · PATCH | `/events` (`/{id}`) | `events:event:*` |
-| POST | `/events/{id}/rsvp` · `/invites` · `/cancel` · `/cohosts` | `events:*` |
-| GET | `/events/{id}/attendees` · `/events/discover` | `events:attendee:read:host` / — |
+| Method                      | Path                                                                        | Perm                                                |
+| --------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------- |
+| POST                        | `/communities`                                                              | `communities:community:create`                      |
+| GET                         | `/communities/{idOrSlug}`                                                   | `communities:community:read`                        |
+| PATCH · DELETE              | `/communities/{id}`                                                         | `:update:owner` / `:delete:owner`                   |
+| GET                         | `/communities/{id}/posts` · POST                                            | `communities:community:read` / `IsCommunityMember`  |
+| POST                        | `/communities/{id}/join` · `/leave`                                         | `communities:membership:join/leave`                 |
+| GET                         | `/communities/{id}/members` · `/join-requests`                              | `communities:community:read` / `:approve:moderator` |
+| POST                        | `/communities/{id}/members/{userId}/approve` · `/deny` · DELETE             | `:approve/remove:moderator`                         |
+| PUT                         | `/communities/{id}/members/{userId}/role`                                   | `communities:role:assign:owner`                     |
+| GET · PUT                   | `/communities/{id}/rules`                                                   | `communities:rule:write:moderator`                  |
+| POST · DELETE               | `/communities/{id}/bans` (`/{userId}`)                                      | `communities:ban:write:moderator`                   |
+| DELETE · POST               | `/communities/{id}/posts/{postId}` (`/pin`)                                 | `communities:post:moderate:moderator`               |
+| GET                         | `/communities/{id}/moderation-log` · `/reports`                             | `communities:report:read:moderator`                 |
+| POST                        | `/communities/{id}/invites`                                                 | `communities:invite:write:member`                   |
+| GET                         | `/communities/discover` · `/communities/recommended`                        | —                                                   |
+| POST · GET · PATCH · DELETE | `/pages` (`/{idOrSlug}`)                                                    | `pages:page:*`                                      |
+| PUT                         | `/pages/{id}/roles` · POST `/pages/{id}/posts` · GET `/pages/{id}/insights` | `pages:*`                                           |
+| POST · DELETE               | `/pages/{id}/follow`                                                        | `pages:page:read`                                   |
+| POST · GET · PATCH          | `/events` (`/{id}`)                                                         | `events:event:*`                                    |
+| POST                        | `/events/{id}/rsvp` · `/invites` · `/cancel` · `/cohosts`                   | `events:*`                                          |
+| GET                         | `/events/{id}/attendees` · `/events/discover`                               | `events:attendee:read:host` / —                     |
 
 ### 2.11 `/api/v1/stories`, `/api/v1/shortvideo`
 
-| Method | Path | Perm |
-| --- | --- | --- |
-| GET | `/stories/tray` | — (the tray of people with active stories) |
-| POST | `/stories` · GET `/stories/{id}` · DELETE | `posts:story:*` |
-| POST | `/stories/{id}/view` · `/reactions` · `/replies` | `posts:story:read` |
-| GET | `/stories/{id}/viewers` | `posts:story:viewers:read:own` |
-| GET | `/stories/archive` | `IsSelf` |
-| GET | `/shortvideo/feed` | `posts:shortvideo:read` |
-| POST | `/shortvideo` · GET `/shortvideo/{id}` · DELETE | `posts:shortvideo:*` |
-| POST | `/shortvideo/{id}/watch-events` | Batched: start, 25/50/75 %, complete, replay, skip |
+| Method | Path                                             | Perm                                               |
+| ------ | ------------------------------------------------ | -------------------------------------------------- |
+| GET    | `/stories/tray`                                  | — (the tray of people with active stories)         |
+| POST   | `/stories` · GET `/stories/{id}` · DELETE        | `posts:story:*`                                    |
+| POST   | `/stories/{id}/view` · `/reactions` · `/replies` | `posts:story:read`                                 |
+| GET    | `/stories/{id}/viewers`                          | `posts:story:viewers:read:own`                     |
+| GET    | `/stories/archive`                               | `IsSelf`                                           |
+| GET    | `/shortvideo/feed`                               | `posts:shortvideo:read`                            |
+| POST   | `/shortvideo` · GET `/shortvideo/{id}` · DELETE  | `posts:shortvideo:*`                               |
+| POST   | `/shortvideo/{id}/watch-events`                  | Batched: start, 25/50/75 %, complete, replay, skip |
 
 ### 2.12 `/api/v1/reports`, `/api/v1/appeals`
 
-| Method | Path | Perm |
-| --- | --- | --- |
-| POST | `/reports` | `reports:report:create` |
-| GET | `/reports/me` · `/reports/{id}` | `reports:report:read:own` |
-| POST | `/reports/{id}/withdraw` | `reports:report:withdraw:own` |
-| GET | `/reports/reasons` | — (the taxonomy, localised) |
-| POST | `/appeals` · GET `/appeals/{id}` · GET `/appeals/me` | `appeals:appeal:create/read:own` |
+| Method | Path                                                 | Perm                             |
+| ------ | ---------------------------------------------------- | -------------------------------- |
+| POST   | `/reports`                                           | `reports:report:create`          |
+| GET    | `/reports/me` · `/reports/{id}`                      | `reports:report:read:own`        |
+| POST   | `/reports/{id}/withdraw`                             | `reports:report:withdraw:own`    |
+| GET    | `/reports/reasons`                                   | — (the taxonomy, localised)      |
+| POST   | `/appeals` · GET `/appeals/{id}` · GET `/appeals/me` | `appeals:appeal:create/read:own` |
 
 ### 2.13 `/api/v1/moderation` (staff)
 
-| Method | Path | Perm |
-| --- | --- | --- |
-| GET | `/moderation/queues` · `/moderation/queues/{name}` | `moderation:queue:read` |
-| POST | `/moderation/queues/{name}/claim-next` | `moderation:case:assign:self` |
-| GET | `/moderation/cases/{id}` | `moderation:case:read` |
-| POST | `/moderation/cases/{id}/claim` · `/release` · `/escalate` · `/notes` · `/reassign` | `moderation:case:*` |
-| POST | `/moderation/cases/{id}/decision` | `moderation:decision:create[:severe]` |
-| GET | `/moderation/cases/{id}/evidence` · `/media/{mid}` | `posts:post:read:case`, `media:asset:read:case` |
-| GET | `/moderation/cases/{id}/messages` | `moderation:message:read:case` — nine guards (`MODERATION_SYSTEM.md` §11.2) |
-| POST | `/moderation/bulk` | `moderation:bulk:execute` |
-| GET · POST | `/moderation/appeals` (`/{id}/decision`) | `appeals:appeal:*` |
-| GET · PUT | `/moderation/policy` | `moderation:policy:write` |
-| POST | `/moderation/wellbeing/opt-outs` | `moderation:wellbeing:optout:own` |
+| Method     | Path                                                                               | Perm                                                                        |
+| ---------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| GET        | `/moderation/queues` · `/moderation/queues/{name}`                                 | `moderation:queue:read`                                                     |
+| POST       | `/moderation/queues/{name}/claim-next`                                             | `moderation:case:assign:self`                                               |
+| GET        | `/moderation/cases/{id}`                                                           | `moderation:case:read`                                                      |
+| POST       | `/moderation/cases/{id}/claim` · `/release` · `/escalate` · `/notes` · `/reassign` | `moderation:case:*`                                                         |
+| POST       | `/moderation/cases/{id}/decision`                                                  | `moderation:decision:create[:severe]`                                       |
+| GET        | `/moderation/cases/{id}/evidence` · `/media/{mid}`                                 | `posts:post:read:case`, `media:asset:read:case`                             |
+| GET        | `/moderation/cases/{id}/messages`                                                  | `moderation:message:read:case` — nine guards (`MODERATION_SYSTEM.md` §11.2) |
+| POST       | `/moderation/bulk`                                                                 | `moderation:bulk:execute`                                                   |
+| GET · POST | `/moderation/appeals` (`/{id}/decision`)                                           | `appeals:appeal:*`                                                          |
+| GET · PUT  | `/moderation/policy`                                                               | `moderation:policy:write`                                                   |
+| POST       | `/moderation/wellbeing/opt-outs`                                                   | `moderation:wellbeing:optout:own`                                           |
 
 ### 2.14 `/api/v1/admin` (staff)
 
-| Method | Path | Perm |
-| --- | --- | --- |
-| GET | `/admin/dashboard` | `analytics:dashboard:read` |
-| GET | `/admin/users?q=` · `/admin/users/{id}` | `admin:user:search` / `admin:user:read` |
-| GET | `/admin/users/{id}/sessions` · POST `/revoke-sessions` | `security:session:read/revoke:any` |
-| POST | `/admin/users/{id}/state` | `admin:user:state:write` |
-| GET · POST · DELETE | `/admin/staff` (`/{id}`) | `admin:staff:*` |
-| POST | `/admin/roles/grant` · `/revoke` | `admin:role:grant/revoke` |
-| GET | `/admin/audit?actor=&target=&action=&from=&to=` | `audit:log:search` |
-| GET · POST · PATCH | `/admin/flags` (`/{key}`) | `flags:read/write` |
-| POST | `/admin/flags/{key}/kill` | `flags:killswitch:write` |
-| GET · PUT | `/admin/config` | `config:read/write` |
-| POST | `/admin/announcements` | `admin:announcement:write` |
-| POST | `/admin/approvals/{requestId}` | `admin:approval:grant` |
-| GET · POST | `/admin/data-requests` (`/{id}/execute`) | `admin:data-request:execute` |
-| GET | `/admin/metrics?metric=&from=&to=` | `analytics:metric:read:aggregate` |
+| Method              | Path                                                   | Perm                                    |
+| ------------------- | ------------------------------------------------------ | --------------------------------------- |
+| GET                 | `/admin/dashboard`                                     | `analytics:dashboard:read`              |
+| GET                 | `/admin/users?q=` · `/admin/users/{id}`                | `admin:user:search` / `admin:user:read` |
+| GET                 | `/admin/users/{id}/sessions` · POST `/revoke-sessions` | `security:session:read/revoke:any`      |
+| POST                | `/admin/users/{id}/state`                              | `admin:user:state:write`                |
+| GET · POST · DELETE | `/admin/staff` (`/{id}`)                               | `admin:staff:*`                         |
+| POST                | `/admin/roles/grant` · `/revoke`                       | `admin:role:grant/revoke`               |
+| GET                 | `/admin/audit?actor=&target=&action=&from=&to=`        | `audit:log:search`                      |
+| GET · POST · PATCH  | `/admin/flags` (`/{key}`)                              | `flags:read/write`                      |
+| POST                | `/admin/flags/{key}/kill`                              | `flags:killswitch:write`                |
+| GET · PUT           | `/admin/config`                                        | `config:read/write`                     |
+| POST                | `/admin/announcements`                                 | `admin:announcement:write`              |
+| POST                | `/admin/approvals/{requestId}`                         | `admin:approval:grant`                  |
+| GET · POST          | `/admin/data-requests` (`/{id}/execute`)               | `admin:data-request:execute`            |
+| GET                 | `/admin/metrics?metric=&from=&to=`                     | `analytics:metric:read:aggregate`       |
 
 ### 2.15 `/api/v1/meta`
 
-| Method | Path | Auth | Notes |
-| --- | --- | --- | --- |
-| GET | `/meta/status` | — | Degradation advertisement: `{ "readOnly": false, "degraded": ["search"] }`. Clients use this to show honest banners |
-| GET | `/meta/minimum-versions` | — | Per-platform floors so a stale client can learn it must upgrade |
-| GET | `/meta/config` | — | Client-relevant limits: max upload size, video duration, body lengths, story duration, supported locales |
-| GET | `/meta/flags` | U | Evaluated flags for this principal |
-| GET | `/meta/reaction-types` · `/meta/report-reasons` | — | Configurable enumerations |
-| GET | `/actuator/health` · `/actuator/prometheus` | — (internal) | Not exposed publicly |
+| Method | Path                                            | Auth         | Notes                                                                                                               |
+| ------ | ----------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/meta/status`                                  | —            | Degradation advertisement: `{ "readOnly": false, "degraded": ["search"] }`. Clients use this to show honest banners |
+| GET    | `/meta/minimum-versions`                        | —            | Per-platform floors so a stale client can learn it must upgrade                                                     |
+| GET    | `/meta/config`                                  | —            | Client-relevant limits: max upload size, video duration, body lengths, story duration, supported locales            |
+| GET    | `/meta/flags`                                   | U            | Evaluated flags for this principal                                                                                  |
+| GET    | `/meta/reaction-types` · `/meta/report-reasons` | —            | Configurable enumerations                                                                                           |
+| GET    | `/actuator/health` · `/actuator/prometheus`     | — (internal) | Not exposed publicly                                                                                                |
 
 ---
 
@@ -523,20 +529,20 @@ flaky connection must not create two reactions or need an `Idempotency-Key`.
 
 `wss://api.nexora.example/ws` — see `SYSTEM_ARCHITECTURE.md` §3 for the handshake.
 
-| Direction | Frame | Payload |
-| --- | --- | --- |
-| → | `AUTH` | `{ "t":"AUTH", "token":"<jwt>" }` — required within 5 s |
-| ← | `READY` | `{ "t":"READY", "serverTime":"..." }` |
-| → | `SUB` / `UNSUB` | `{ "t":"SUB", "ch":"conversation:018f..." }` |
-| ← | `SUBBED` | `{ "t":"SUBBED", "ch":"..." }` |
-| → | `MSG_SEND` | `{ "t":"MSG_SEND", "ch":"conversation:...", "clientId":"...", "body":"..." }` |
-| ← | `MSG` | `{ "t":"MSG", "ch":"...", "d":{ message } }` |
-| ← | `RECEIPT` | `{ "t":"RECEIPT", "ch":"...", "d":{ messageId, userId, state } }` |
-| ↔ | `TYPING` | `{ "t":"TYPING", "ch":"...", "d":{ userId } }` |
-| ← | `PRESENCE` | `{ "t":"PRESENCE", "ch":"presence:...", "d":{ online, lastSeenAt? } }` |
-| ← | `NOTIFICATION` | `{ "t":"NOTIFICATION", "d":{ id, category, unreadCount } }` |
-| ↔ | `PING` / `PONG` | Keepalive, 30 s |
-| ← | `ERROR` | `{ "t":"ERROR", "code":"...", "message":"..." }` |
+| Direction | Frame           | Payload                                                                       |
+| --------- | --------------- | ----------------------------------------------------------------------------- |
+| →         | `AUTH`          | `{ "t":"AUTH", "token":"<jwt>" }` — required within 5 s                       |
+| ←         | `READY`         | `{ "t":"READY", "serverTime":"..." }`                                         |
+| →         | `SUB` / `UNSUB` | `{ "t":"SUB", "ch":"conversation:018f..." }`                                  |
+| ←         | `SUBBED`        | `{ "t":"SUBBED", "ch":"..." }`                                                |
+| →         | `MSG_SEND`      | `{ "t":"MSG_SEND", "ch":"conversation:...", "clientId":"...", "body":"..." }` |
+| ←         | `MSG`           | `{ "t":"MSG", "ch":"...", "d":{ message } }`                                  |
+| ←         | `RECEIPT`       | `{ "t":"RECEIPT", "ch":"...", "d":{ messageId, userId, state } }`             |
+| ↔        | `TYPING`        | `{ "t":"TYPING", "ch":"...", "d":{ userId } }`                                |
+| ←         | `PRESENCE`      | `{ "t":"PRESENCE", "ch":"presence:...", "d":{ online, lastSeenAt? } }`        |
+| ←         | `NOTIFICATION`  | `{ "t":"NOTIFICATION", "d":{ id, category, unreadCount } }`                   |
+| ↔        | `PING` / `PONG` | Keepalive, 30 s                                                               |
+| ←         | `ERROR`         | `{ "t":"ERROR", "code":"...", "message":"..." }`                              |
 
 Close codes: `4401` unauthenticated or token revoked · `4403` subscription not permitted ·
 `4429` frame-rate exceeded · `4400` malformed frame · `1012` server restarting (reconnect).
@@ -551,58 +557,58 @@ placeholder with the server-assigned id — the mechanism that makes optimistic 
 The complete enum is `com.nexora.platform.error.ErrorCode`, and
 `ErrorCodeDocumentationTest` fails the build if a code exists in the enum but not in this table.
 
-| Code | Status | Meaning |
-| --- | --- | --- |
-| `VALIDATION_FAILED` | 400 | See `details[]` |
-| `INVALID_CURSOR` | 400 | Malformed, expired, or not issued to this principal/endpoint |
-| `UNAUTHENTICATED` | 401 | |
-| `INVALID_CREDENTIALS` | 401 | Uniform for unknown user and wrong password |
-| `TOKEN_EXPIRED` | 401 | Client should refresh |
-| `MFA_REQUIRED` | 403 | |
-| `STEP_UP_REQUIRED` | 403 | Re-assert a factor |
-| `FORBIDDEN` | 403 | Permitted to know it exists, not to act |
-| `ACCOUNT_RESTRICTED` | 403 | Enforcement in force; `details` carries the capability and expiry |
-| `MESSAGE_NOT_PERMITTED` | 403 | Privacy setting denies |
-| `COMMENT_NOT_PERMITTED` | 403 | |
-| `FOLLOW_NOT_PERMITTED` | 403 | |
-| `JUSTIFICATION_REQUIRED` | 400 | Staff action without one |
-| `CASE_NOT_ASSIGNED` | 403 | |
-| `USER_NOT_FOUND` | 404 | Absent, or private, or blocked — indistinguishable by design |
-| `POST_NOT_FOUND` | 404 | |
-| `CONVERSATION_NOT_FOUND` | 404 | |
-| `COMMUNITY_NOT_FOUND` | 404 | |
-| `MEDIA_NOT_FOUND` | 404 | |
-| `HANDLE_TAKEN` | 409 | |
-| `ALREADY_FOLLOWING` | 409 | |
-| `CASE_LOCKED` | 409 | Another reviewer holds it |
-| `APPROVAL_REQUIRED` | 409 | Two-person rule |
-| `IDEMPOTENCY_KEY_REUSED` | 409 | Same key, different request fingerprint |
-| `STORY_EXPIRED` | 410 | |
-| `PAYLOAD_TOO_LARGE` | 413 | |
-| `UNSUPPORTED_MEDIA_TYPE` | 415 | |
-| `SETTING_CONFLICT` | 422 | e.g. indexing on with a non-public profile |
-| `AGGREGATE_MINIMUM_NOT_MET` | 422 | Analytics bucket under 25 |
-| `APP_VERSION_UNSUPPORTED` | 426 | `details` carries the upgrade URL |
-| `RATE_LIMITED` | 429 | |
-| `MEDIA_REJECTED` | 422 | Validation, bomb guard, or malware scan failed; `details` carries the reason |
-| `MEDIA_PROCESSING_FAILED` | 503 | Transient; retryable |
-| `SEARCH_UNAVAILABLE` | 503 | Feed and messaging unaffected |
-| `DEPENDENCY_UNAVAILABLE` | 503 | With `Retry-After` |
-| `IDEMPOTENCY_UNAVAILABLE` | 503 | Redis down and the write requires idempotency |
-| `NOT_IMPLEMENTED` | 501 | Reserved `billing` namespace |
-| `INTERNAL_ERROR` | 500 | Body carries nothing internal |
+| Code                        | Status | Meaning                                                                      |
+| --------------------------- | ------ | ---------------------------------------------------------------------------- |
+| `VALIDATION_FAILED`         | 400    | See `details[]`                                                              |
+| `INVALID_CURSOR`            | 400    | Malformed, expired, or not issued to this principal/endpoint                 |
+| `UNAUTHENTICATED`           | 401    |                                                                              |
+| `INVALID_CREDENTIALS`       | 401    | Uniform for unknown user and wrong password                                  |
+| `TOKEN_EXPIRED`             | 401    | Client should refresh                                                        |
+| `MFA_REQUIRED`              | 403    |                                                                              |
+| `STEP_UP_REQUIRED`          | 403    | Re-assert a factor                                                           |
+| `FORBIDDEN`                 | 403    | Permitted to know it exists, not to act                                      |
+| `ACCOUNT_RESTRICTED`        | 403    | Enforcement in force; `details` carries the capability and expiry            |
+| `MESSAGE_NOT_PERMITTED`     | 403    | Privacy setting denies                                                       |
+| `COMMENT_NOT_PERMITTED`     | 403    |                                                                              |
+| `FOLLOW_NOT_PERMITTED`      | 403    |                                                                              |
+| `JUSTIFICATION_REQUIRED`    | 400    | Staff action without one                                                     |
+| `CASE_NOT_ASSIGNED`         | 403    |                                                                              |
+| `USER_NOT_FOUND`            | 404    | Absent, or private, or blocked — indistinguishable by design                 |
+| `POST_NOT_FOUND`            | 404    |                                                                              |
+| `CONVERSATION_NOT_FOUND`    | 404    |                                                                              |
+| `COMMUNITY_NOT_FOUND`       | 404    |                                                                              |
+| `MEDIA_NOT_FOUND`           | 404    |                                                                              |
+| `HANDLE_TAKEN`              | 409    |                                                                              |
+| `ALREADY_FOLLOWING`         | 409    |                                                                              |
+| `CASE_LOCKED`               | 409    | Another reviewer holds it                                                    |
+| `APPROVAL_REQUIRED`         | 409    | Two-person rule                                                              |
+| `IDEMPOTENCY_KEY_REUSED`    | 409    | Same key, different request fingerprint                                      |
+| `STORY_EXPIRED`             | 410    |                                                                              |
+| `PAYLOAD_TOO_LARGE`         | 413    |                                                                              |
+| `UNSUPPORTED_MEDIA_TYPE`    | 415    |                                                                              |
+| `SETTING_CONFLICT`          | 422    | e.g. indexing on with a non-public profile                                   |
+| `AGGREGATE_MINIMUM_NOT_MET` | 422    | Analytics bucket under 25                                                    |
+| `APP_VERSION_UNSUPPORTED`   | 426    | `details` carries the upgrade URL                                            |
+| `RATE_LIMITED`              | 429    |                                                                              |
+| `MEDIA_REJECTED`            | 422    | Validation, bomb guard, or malware scan failed; `details` carries the reason |
+| `MEDIA_PROCESSING_FAILED`   | 503    | Transient; retryable                                                         |
+| `SEARCH_UNAVAILABLE`        | 503    | Feed and messaging unaffected                                                |
+| `DEPENDENCY_UNAVAILABLE`    | 503    | With `Retry-After`                                                           |
+| `IDEMPOTENCY_UNAVAILABLE`   | 503    | Redis down and the write requires idempotency                                |
+| `NOT_IMPLEMENTED`           | 501    | Reserved `billing` namespace                                                 |
+| `INTERNAL_ERROR`            | 500    | Body carries nothing internal                                                |
 
 ---
 
 ## 5. Contract testing and client generation
 
-| Artifact | Source | Consumer |
-| --- | --- | --- |
-| `openapi.json` | springdoc, generated at build time and committed to `packages/contracts/openapi/` | Everything below |
-| `@nexora/contracts` | `openapi-typescript` → types, plus a thin typed fetch client | `apps/web`, `apps/admin` |
-| `nexora_api_client` (Dart) | `openapi-generator` with lenient decoding | `apps/mobile` |
-| Breaking-change gate | `oasdiff` compares the PR's spec against `main` and fails on any breaking change to `v1` | CI |
-| Contract tests | The generated clients are exercised against a running API in CI (`api-contract` job) | CI |
+| Artifact                   | Source                                                                                   | Consumer                 |
+| -------------------------- | ---------------------------------------------------------------------------------------- | ------------------------ |
+| `openapi.json`             | springdoc, generated at build time and committed to `packages/contracts/openapi/`        | Everything below         |
+| `@nexora/contracts`        | `openapi-typescript` → types, plus a thin typed fetch client                             | `apps/web`, `apps/admin` |
+| `nexora_api_client` (Dart) | `openapi-generator` with lenient decoding                                                | `apps/mobile`            |
+| Breaking-change gate       | `oasdiff` compares the PR's spec against `main` and fails on any breaking change to `v1` | CI                       |
+| Contract tests             | The generated clients are exercised against a running API in CI (`api-contract` job)     | CI                       |
 
 Rules that keep mobile clients alive:
 
