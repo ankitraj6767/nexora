@@ -16,7 +16,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE="${1:-http://localhost:8080}"
 APP_LOG="${2:-/tmp/boot12.log}"
 
-RED=$'\033[31m'; GREEN=$'\033[32m'; RESET=$'\033[0m'
+RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; RESET=$'\033[0m'
 
 # ---------------------------------------------------------------------------
 # Compile first.
@@ -120,6 +120,29 @@ run search  bash "$REPO_ROOT/scripts/smoke-search.sh"  "$BASE" "$APP_LOG"
 # while the interaction is understood.
 run moderation bash "$REPO_ROOT/scripts/smoke-moderation.sh" "$BASE" "$APP_LOG"
 run messaging bash "$REPO_ROOT/scripts/smoke-messaging.sh" "$BASE" "$APP_LOG"
+# Realtime after messaging, because it asserts on messaging's write path and there is no
+# reason to debug a gateway failure that is really a messaging failure.
+#
+# It needs a SECOND PROCESS: the gateway on :8081, started by scripts/run-realtime.sh. That
+# is not optional and it is not mocked — the property being verified is that a REST send on
+# the api pod reaches a socket on the gateway pod, which is meaningless in one process. The
+# suite refuses to run and says so if the gateway is absent, rather than skipping quietly.
+if curl -s -o /dev/null -m 3 "${NEXORA_WS_HTTP:-http://localhost:8081}/actuator/health"; then
+  run realtime bash "$REPO_ROOT/scripts/smoke-realtime.sh" "$BASE" "$APP_LOG"
+else
+  printf '%s! realtime%s  skipped: no gateway on %s. Start scripts/run-realtime.sh.\n' \
+      "$YELLOW" "$RESET" "${NEXORA_WS_HTTP:-http://localhost:8081}"
+  # Counted as a failure of the run rather than silently passed. A suite that is skipped
+  # because its dependency is missing has verified nothing, and a green summary that
+  # excluded it would be the exact dishonesty this script exists to avoid.
+  overall=1
+fi
+# Last, and the position is load-bearing. This suite tampers with `security_audit_event` — with the
+# append-only trigger briefly disabled, which is the only way to test that the hash chain detects
+# what it exists to detect — and it verifies the chain over a two-minute window. Another suite
+# writing an audit row inside that window would land in the middle of the walk. It restores every
+# row it alters and re-enables the trigger, and asserts both.
+run admin   bash "$REPO_ROOT/scripts/smoke-admin.sh"   "$BASE" "$APP_LOG"
 
 echo
 total_pass=0

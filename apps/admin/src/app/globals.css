@@ -1,0 +1,153 @@
+/*
+ * Token stylesheet first, so the custom properties exist before any Tailwind utility resolves one.
+ * The colour utilities compile to var() references, so the order is load-bearing.
+ */
+@import '@nexora/design-tokens/css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: theme('fontFamily.display');
+    font-weight: theme('fontWeight.semibold');
+  }
+
+  body {
+    overflow-wrap: break-word;
+  }
+
+  /*
+   * Tabular figures everywhere in the console.
+   *
+   * Every screen here is a table of counts, ids and timestamps. Proportional digits make a column of
+   * numbers ragged, which is the one place it actively costs a reader something — comparing 1 429 to
+   * 1 492 down a column is a glance with tabular figures and a re-read without them.
+   */
+  table,
+  time,
+  code,
+  .nx-num {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .nx-card {
+    @apply rounded-lg border border-border bg-surface;
+  }
+
+  .nx-focusable {
+    @apply outline-none focus-visible:shadow-focus;
+  }
+
+  .nx-btn {
+    @apply nx-focusable inline-flex min-h-tap items-center justify-center gap-8 rounded-md
+      px-16 text-sm font-medium transition-colors duration-fast ease-standard
+      disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .nx-btn-primary {
+    @apply nx-btn bg-accent text-text-on-accent hover:bg-accent-hover;
+  }
+
+  .nx-btn-secondary {
+    @apply nx-btn border border-border bg-surface text-text hover:bg-surface-hover;
+  }
+
+  .nx-btn-ghost {
+    @apply nx-btn text-text-muted hover:bg-surface-hover hover:text-text;
+  }
+
+  .nx-btn-danger {
+    @apply nx-btn bg-danger text-text-on-accent hover:bg-danger-hover;
+  }
+
+  .nx-input {
+    @apply nx-focusable w-full rounded-md border border-border bg-surface px-12 py-8
+      text-base text-text placeholder:text-text-subtle
+      focus-visible:border-border-strong;
+  }
+
+  .nx-label {
+    @apply mb-4 block text-sm font-medium text-text;
+  }
+
+  .nx-skeleton {
+    @apply relative overflow-hidden rounded-md bg-surface-sunken;
+  }
+
+  .nx-skeleton::after {
+    @apply absolute inset-0 -translate-x-full animate-shimmer;
+    content: '';
+    background-image: linear-gradient(90deg, transparent, var(--nx-surface-hover), transparent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .nx-skeleton::after {
+      display: none;
+    }
+  }
+
+  /* ---- console-specific -------------------------------------------------- */
+
+  /*
+   * A data table. Console-only: the public app has no tables, and adding these classes there would
+   * be shared code with one caller.
+   */
+  .nx-table {
+    @apply w-full border-collapse text-left text-sm;
+  }
+
+  .nx-table th {
+    @apply border-b border-border px-12 py-8 text-xs font-semibold uppercase tracking-wide text-text-muted;
+  }
+
+  .nx-table td {
+    @apply border-b border-border px-12 py-8 align-top text-text;
+  }
+
+  .nx-table tbody tr:hover {
+    @apply bg-surface-hover;
+  }
+
+  /*
+   * A status pill. Deliberately not colour-only: each variant carries a text label, because severity
+   * and account state are exactly the information a colour-blind reviewer must not lose. WCAG 1.4.1.
+   */
+  .nx-pill {
+    @apply inline-flex items-center rounded-sm px-8 py-2 text-xs font-medium;
+  }
+
+  .nx-pill-neutral {
+    @apply nx-pill bg-surface-sunken text-text-muted;
+  }
+
+  .nx-pill-danger {
+    @apply nx-pill bg-danger-subtle text-danger;
+  }
+
+  .nx-pill-warning {
+    @apply nx-pill bg-warning-subtle text-warning;
+  }
+
+  .nx-pill-success {
+    @apply nx-pill bg-success-subtle text-success;
+  }
+
+  /*
+   * The banner that marks a destructive or privileged surface.
+   *
+   * Present because a console makes irreversible-feeling changes to real accounts, and the screens
+   * that do are otherwise indistinguishable from the ones that only read.
+   */
+  .nx-danger-zone {
+    @apply rounded-lg border border-danger bg-danger-subtle p-16;
+  }
+}

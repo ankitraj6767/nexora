@@ -46,7 +46,8 @@ import java.util.UUID;
  * guarantee.
  */
 @Service
-public class AuditWriter implements DecisionService.ModerationAuditPort {
+public class AuditWriter implements DecisionService.ModerationAuditPort,
+        com.nexora.admin.api.AdminAuditTrail {
 
     private static final Logger log = LoggerFactory.getLogger(AuditWriter.class);
 
@@ -123,6 +124,7 @@ public class AuditWriter implements DecisionService.ModerationAuditPort {
      * staff member rather than a user. A role change is how somebody acquires the power to do everything else in
      * this file, so it is the event an investigation starts from.
      */
+    @Override
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void recordRoleChange(NexoraPrincipal actor, UUID targetUserId, String role,
                                  boolean granted, String reason) {
@@ -134,6 +136,76 @@ public class AuditWriter implements DecisionService.ModerationAuditPort {
                 reason,
                 Map.of("hasRole", !granted),
                 Map.of("hasRole", granted, "role", role));
+    }
+
+    /**
+     * Records an administrative account-state change.
+     *
+     * <p>Both states are supplied by the caller rather than re-read here, and that is not laziness: by the time
+     * this runs the row already holds the new value, so a re-read could only ever record "changed to X from X".
+     * {@code identity.transitionState} logs its reason and deliberately does not persist it, which makes this
+     * the only durable record that a suspension happened and why.
+     */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordAccountStateChange(NexoraPrincipal actor, UUID targetUserId,
+                                         NexoraPrincipal.AccountState before,
+                                         NexoraPrincipal.AccountState after, String reason) {
+        write(actor,
+                "admin.account.state-changed",
+                "USER",
+                targetUserId,
+                targetUserId,
+                reason,
+                Map.of("state", before == null ? "" : before.name()),
+                Map.of("state", after == null ? "" : after.name()));
+    }
+
+    /**
+     * Records the administrative ending of somebody else's session or sessions.
+     *
+     * <p>{@code count} is recorded rather than left to be inferred from adjacent rows, because a mass revocation
+     * writes one row and a targeted one writes one row, and "how many sessions did this end" is the difference
+     * between routine support and an account takeover.
+     */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordSessionRevocation(NexoraPrincipal actor, UUID targetUserId, UUID sessionId,
+                                        int count, String reason) {
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("sessionsEnded", count);
+        after.put("scope", sessionId == null ? "ALL" : "SINGLE");
+        if (sessionId != null) {
+            after.put("sessionId", sessionId.toString());
+        }
+
+        write(actor,
+                "admin.session.revoked",
+                "SESSION",
+                sessionId,
+                targetUserId,
+                reason,
+                Map.of("live", count),
+                after);
+    }
+
+    /**
+     * Records a case-bound read of contact details.
+     *
+     * <p>An audit row for a <b>read</b>, which almost nothing else here gets. Contact details are the field an
+     * administrator is most likely to look up for a reason other than the stated one, so the access itself is
+     * the event worth recording — the schema has {@code fields_accessed} for exactly this and nothing has ever
+     * written it.
+     *
+     * <p>The field names are recorded, never the values. An audit trail that contained the email addresses it
+     * was written to protect would be the largest single collection of them in the system, in the one table
+     * nobody is allowed to delete from.
+     */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void recordContactRead(NexoraPrincipal actor, UUID targetUserId, java.util.List<String> fields,
+                                  String justification) {
+        writeFieldAccess(actor, targetUserId, fields, justification);
     }
 
     /**
@@ -149,6 +221,21 @@ public class AuditWriter implements DecisionService.ModerationAuditPort {
     private void write(NexoraPrincipal actor, String action, String targetType, UUID targetId,
                        UUID subjectUserId, String reason,
                        Map<String, Object> before, Map<String, Object> after) {
+        write(actor, action, targetType, targetId, subjectUserId, reason, before, after, null);
+    }
+
+    /**
+     * The insert, with the field-access columns populated.
+     *
+     * <p>An overload rather than a flag on every existing call site. {@code fields_accessed} and
+     * {@code record_count} are meaningful for exactly one kind of event — a case-bound read of somebody's
+     * data — and threading nulls for them through the eight enforcement calls above would make the
+     * interesting case look like all the others.
+     */
+    private void write(NexoraPrincipal actor, String action, String targetType, UUID targetId,
+                       UUID subjectUserId, String reason,
+                       Map<String, Object> before, Map<String, Object> after,
+                       String[] fieldsAccessed) {
         try {
             UUID actorId = actor.userId();
             int shard = Math.abs(actorId.hashCode()) % SHARDS;
@@ -173,8 +260,31 @@ public class AuditWriter implements DecisionService.ModerationAuditPort {
             String afterJson = objectMapper.writeValueAsString(after);
             String requestId = RequestContext.requestId();
 
+            // The hash must be computed over what PostgreSQL will STORE, not over what Jackson produced.
+            //
+            // This is the difference between a chain that can be verified and one that cannot. `jsonb` is a
+            // parsed representation, not a string: it reorders object keys (by length, then bytewise) and
+            // renders with a space after every colon. So Jackson's
+            //   {"action":"CONTENT_REMOVAL","policyRule":"…","caseSeverity":4}
+            // comes back as
+            //   {"action": "CONTENT_REMOVAL", "caseSeverity": 4, "policyRule": "…"}
+            // and a verifier recomputing the hash from the stored row gets a different digest every time.
+            //
+            // Hashing Jackson's output made the chain unverifiable from the moment it was written: the input
+            // to the hash was discarded by the database and could never be recovered. That went unnoticed
+            // for exactly as long as nothing verified the chain, which is the whole failure mode the class
+            // comment warned about — "the chain makes tampering detectable only once something checks it" —
+            // arriving from an unexpected direction. Nobody checked, so nobody discovered that checking was
+            // impossible.
+            //
+            // Asking the database to normalise costs one cheap round trip on a path that runs a few times
+            // per administrative action. The alternative — reimplementing jsonb's key ordering in Java —
+            // would make the audit chain depend on an undocumented detail of a specific PostgreSQL version.
+            String beforeCanonical = canonicalJson(beforeJson);
+            String afterCanonical = canonicalJson(afterJson);
+
             byte[] rowHash = hash(previous, eventId, actorId, action, targetType, targetId,
-                    beforeJson, afterJson);
+                    beforeCanonical, afterCanonical);
 
             // sequence_no is allocated inside the statement from the shard's current maximum. Correct because
             // the read of prev_hash above already took a row lock in this shard's newest row, so two concurrent
@@ -183,12 +293,13 @@ public class AuditWriter implements DecisionService.ModerationAuditPort {
                             INSERT INTO security_audit_event
                                 (id, occurred_at, shard_key, sequence_no, actor_id, actor_roles,
                                  actor_type, session_id, request_id, action, outcome, target_type,
-                                 target_id, target_user_id, justification, before_state, after_state,
-                                 prev_hash, row_hash)
+                                 target_id, target_user_id, justification, fields_accessed,
+                                 record_count, before_state, after_state, prev_hash, row_hash)
                             VALUES (?, ?, ?,
                                     coalesce((SELECT max(sequence_no) + 1 FROM security_audit_event
                                                WHERE shard_key = ?), 1),
-                                    ?, ?, ?, ?, ?, ?, 'ALLOWED', ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?)
+                                    ?, ?, ?, ?, ?, ?, 'ALLOWED', ?, ?, ?, ?, ?, ?,
+                                    ?::jsonb, ?::jsonb, ?, ?)
                             """,
                     eventId,
                     Timestamp.from(clock.instant()),
@@ -204,6 +315,8 @@ public class AuditWriter implements DecisionService.ModerationAuditPort {
                     targetId,
                     subjectUserId,
                     reason,
+                    fieldsAccessed,
+                    fieldsAccessed == null ? null : fieldsAccessed.length,
                     beforeJson,
                     afterJson,
                     previous,
@@ -260,4 +373,314 @@ public class AuditWriter implements DecisionService.ModerationAuditPort {
      * things to somebody investigating whether rows were removed from the front of a chain.
      */
     private static final byte[] GENESIS = new byte[32];
+
+    /**
+     * The exact text PostgreSQL will store for this JSON.
+     *
+     * <p>Round-tripped through {@code ::jsonb::text} rather than canonicalised in Java, so the value hashed
+     * is by construction the value a verifier will read back. See the call site for why this matters.
+     *
+     * <p>Falls back to the input when the round trip returns nothing, which cannot normally happen — the
+     * cast would have thrown on invalid JSON. The fallback exists so a null here produces a verifiable-but-
+     * wrong hash rather than a {@code NullPointerException} inside an audit write, because failing the audit
+     * write fails the action it was recording.
+     */
+    private String canonicalJson(String json) {
+        // CAST(? AS text) before the jsonb cast, deliberately. A bare `?::jsonb` in a SELECT list gives
+        // PostgreSQL no way to infer the parameter's type and fails with "could not determine data type of
+        // parameter" — the same defect family that has cost this codebase a 500 on a timeline first page and
+        // two broken notification upserts. Anchoring the parameter to `text` first removes the inference.
+        String canonical = jdbc.queryForObject(
+                "SELECT CAST(CAST(? AS text) AS jsonb)::text", String.class, json);
+        return canonical == null ? json : canonical;
+    }
+
+    /** The field-access variant. Records which fields were read, never their values. */
+    private void writeFieldAccess(NexoraPrincipal actor, UUID targetUserId,
+                                  java.util.List<String> fields, String justification) {
+        String[] names = fields == null ? new String[0] : fields.toArray(new String[0]);
+        write(actor,
+                "admin.user.contact-read",
+                "USER",
+                targetUserId,
+                targetUserId,
+                justification,
+                Map.of(),
+                Map.of("fieldCount", names.length),
+                names);
+    }
+
+    // ------------------------------------------------------------------ reading
+
+    /**
+     * Reads the trail.
+     *
+     * <p>Filters are composed by appending to a {@code WHERE} clause with bound parameters, which is the one
+     * place in this codebase that builds SQL dynamically. It is safe because only the <em>shape</em> is dynamic
+     * — every value is a bound parameter and no caller-supplied string reaches the statement — and it is worth
+     * the exception because the alternative is eight hand-written queries for the combinations of four optional
+     * filters, seven of which nobody would ever test.
+     *
+     * <p>{@code action} is matched exactly, deliberately, rather than by prefix or {@code LIKE}. An audit search
+     * that accepted a pattern would let a reader sweep the whole table with {@code %}, and the point of the
+     * permission on this endpoint is that reading the trail is itself a recorded, bounded action.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.List<AuditEntry> search(UUID actorId, UUID targetUserId, String action,
+                                             java.time.Instant from, java.time.Instant before,
+                                             int limit) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT id, occurred_at, actor_id, actor_roles, actor_type, action, outcome,
+                       target_type, target_id, target_user_id, justification, request_id,
+                       before_state, after_state
+                  FROM security_audit_event
+                 WHERE 1 = 1
+                """);
+        java.util.List<Object> args = new java.util.ArrayList<>();
+
+        if (actorId != null) {
+            sql.append(" AND actor_id = ?");
+            args.add(actorId);
+        }
+        if (targetUserId != null) {
+            sql.append(" AND target_user_id = ?");
+            args.add(targetUserId);
+        }
+        if (action != null && !action.isBlank()) {
+            sql.append(" AND action = ?");
+            args.add(action.strip());
+        }
+        if (from != null) {
+            sql.append(" AND occurred_at >= ?");
+            args.add(Timestamp.from(from));
+        }
+        if (before != null) {
+            sql.append(" AND occurred_at < ?");
+            args.add(Timestamp.from(before));
+        }
+
+        // occurred_at is the partition key, so DESC on it lets the planner walk partitions newest-first and
+        // stop. id is the tie-break: two rows can share a microsecond, and without it a page boundary can
+        // repeat or skip a row.
+        sql.append(" ORDER BY occurred_at DESC, id DESC LIMIT ?");
+        args.add(Math.min(Math.max(limit, 1), 200));
+
+        return jdbc.query(sql.toString(), (rs, rowNum) -> new AuditEntry(
+                rs.getObject("id", UUID.class),
+                rs.getTimestamp("occurred_at").toInstant(),
+                rs.getObject("actor_id", UUID.class),
+                stringArray(rs.getArray("actor_roles")),
+                rs.getString("actor_type"),
+                rs.getString("action"),
+                rs.getString("outcome"),
+                rs.getString("target_type"),
+                rs.getObject("target_id", UUID.class),
+                rs.getObject("target_user_id", UUID.class),
+                rs.getString("justification"),
+                rs.getString("request_id"),
+                readJson(rs.getString("before_state")),
+                readJson(rs.getString("after_state"))), args.toArray());
+    }
+
+    /**
+     * Walks each shard's hash chain and recomputes every row hash.
+     *
+     * <p>This is the verifier the class comment has said was missing since the audit writer was built. Until
+     * now the chain was computed on every write and read by nothing, which is the least useful state for a
+     * tamper-evidence mechanism to be in: the cost was being paid and the evidence was not being collected.
+     *
+     * <h2>What a pass proves, and what it does not</h2>
+     * It proves that no row was altered or removed <em>in place</em> without also rewriting every subsequent
+     * row in its shard. It does <b>not</b> prove rows were not removed from the end of a shard, because the
+     * chain has no head that is known independently of the database being checked. {@code headProtected} is
+     * therefore returned as {@code false} and will stay false until the off-account archive exists — reported
+     * rather than omitted, so a green result is not mistaken for a stronger claim.
+     *
+     * <h2>Why it verifies within a window</h2>
+     * The chain is continuous, so verifying a window means starting mid-chain, where the correct predecessor
+     * hash is whatever the previous row says it is. The first row examined in each shard is therefore
+     * <em>trusted</em> as a starting point and only the links after it are checked. That is the honest
+     * behaviour for a bounded verification, and it is why a full run — no {@code from} — is the one that
+     * actually anchors at genesis.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public ChainVerification verifyChain(java.time.Instant from, java.time.Instant to) {
+        java.util.List<ChainBreak> breaks = new java.util.ArrayList<>();
+        long rowsChecked = 0;
+        int shardsChecked = 0;
+
+        java.time.Instant upper = to == null ? clock.instant() : to;
+
+        for (int shard = 0; shard < SHARDS; shard++) {
+            java.util.List<ChainRow> rows = readShard(shard, from, upper);
+            if (rows.isEmpty()) {
+                continue;
+            }
+            shardsChecked++;
+
+            // Every row's own row_hash is recomputed, including the first one in the window.
+            //
+            // That distinction is worth stating because getting it wrong leaves a blind spot exactly where an
+            // attacker would aim. A row's hash is a function of its stored prev_hash and its own contents,
+            // both of which are present on the row — so it is verifiable without trusting anything about its
+            // predecessor. An earlier draft of this method skipped the anchor's hash and only checked the
+            // links after it, which meant the newest row in each shard was unverifiable inside any bounded
+            // window: precisely the row somebody covering their tracks has just written.
+            //
+            // What a window genuinely cannot verify is the *linkage* of its first row to the predecessor
+            // outside the window, because that predecessor was not read. So the anchor is exempt from the
+            // prev_hash comparison and from nothing else. With no `from`, the anchor is the shard's real first
+            // row and its prev_hash must be GENESIS, which is checked.
+            byte[] expectedPrev = null;
+            long previousSequence = -1;
+
+            for (int i = 0; i < rows.size(); i++) {
+                ChainRow row = rows.get(i);
+                rowsChecked++;
+                boolean isAnchor = i == 0;
+
+                if (isAnchor) {
+                    if (from == null && !java.util.Arrays.equals(row.prevHash(), GENESIS)) {
+                        breaks.add(new ChainBreak(shard, row.sequenceNo(), row.id(), row.occurredAt(),
+                                "the first row in this shard does not chain from genesis"));
+                        break;
+                    }
+                } else {
+                    if (!java.util.Arrays.equals(row.prevHash(), expectedPrev)) {
+                        breaks.add(new ChainBreak(shard, row.sequenceNo(), row.id(), row.occurredAt(),
+                                "prev_hash does not match the preceding row's row_hash"));
+                        break;
+                    }
+                    // A gap in sequence_no is not a hash failure and must still be reported: the unique index
+                    // makes reuse impossible, so a missing number means a row that existed is gone. The hashes
+                    // either side would still chain if the removal took the tail of a run.
+                    if (row.sequenceNo() != previousSequence + 1) {
+                        breaks.add(new ChainBreak(shard, row.sequenceNo(), row.id(), row.occurredAt(),
+                                "sequence gap: expected %d".formatted(previousSequence + 1)));
+                        break;
+                    }
+                }
+
+                byte[] recomputed = hash(row.prevHash(), row.id(), row.actorId(), row.action(),
+                        row.targetType(), row.targetId(), row.beforeState(), row.afterState());
+                if (!java.util.Arrays.equals(recomputed, row.rowHash())) {
+                    breaks.add(new ChainBreak(shard, row.sequenceNo(), row.id(), row.occurredAt(),
+                            "row_hash does not match the row's own contents"));
+                    break;
+                }
+
+                expectedPrev = row.rowHash();
+                previousSequence = row.sequenceNo();
+            }
+        }
+
+        boolean intact = breaks.isEmpty();
+        if (intact) {
+            log.info("Audit chain verified: {} row(s) across {} shard(s) intact", rowsChecked, shardsChecked);
+        } else {
+            // Error, not warn. A broken audit chain is either tampering or a bug in the writer, and both
+            // warrant somebody being woken up.
+            log.error("Audit chain verification found {} break(s) across {} shard(s): {}",
+                    breaks.size(), shardsChecked, breaks);
+        }
+
+        return new ChainVerification(intact, rowsChecked, shardsChecked, java.util.List.copyOf(breaks),
+                // Always false. The chain head is not anchored anywhere outside this database, so the
+                // verification cannot detect truncation. Hard-coded rather than configurable because a
+                // configuration flag would let somebody claim the protection by editing a file.
+                false);
+    }
+
+    private java.util.List<ChainRow> readShard(int shard, java.time.Instant from,
+                                               java.time.Instant to) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT id, occurred_at, sequence_no, actor_id, action, target_type, target_id,
+                       before_state, after_state, prev_hash, row_hash
+                  FROM security_audit_event
+                 WHERE shard_key = ?
+                   AND occurred_at <= ?
+                """);
+        java.util.List<Object> args = new java.util.ArrayList<>();
+        args.add((short) shard);
+        args.add(Timestamp.from(to));
+
+        if (from != null) {
+            sql.append(" AND occurred_at >= ?");
+            args.add(Timestamp.from(from));
+        }
+        sql.append(" ORDER BY sequence_no ASC");
+
+        return jdbc.query(sql.toString(), (rs, rowNum) -> new ChainRow(
+                rs.getObject("id", UUID.class),
+                rs.getTimestamp("occurred_at").toInstant(),
+                rs.getLong("sequence_no"),
+                rs.getObject("actor_id", UUID.class),
+                rs.getString("action"),
+                rs.getString("target_type"),
+                rs.getObject("target_id", UUID.class),
+                rs.getString("before_state"),
+                rs.getString("after_state"),
+                rs.getBytes("prev_hash"),
+                rs.getBytes("row_hash")), args.toArray());
+    }
+
+    /**
+     * A row as the verifier needs it.
+     *
+     * <p>{@code beforeState} and {@code afterState} are kept as the <b>raw strings</b> PostgreSQL returned,
+     * not parsed and re-serialised. The hash was computed over the exact bytes that were inserted, so a
+     * round trip through a JSON library — which is free to reorder keys or change spacing — would produce a
+     * different digest and report every row as tampered.
+     */
+    private record ChainRow(
+            UUID id,
+            java.time.Instant occurredAt,
+            long sequenceNo,
+            UUID actorId,
+            String action,
+            String targetType,
+            UUID targetId,
+            String beforeState,
+            String afterState,
+            byte[] prevHash,
+            byte[] rowHash
+    ) {
+    }
+
+    private static java.util.List<String> stringArray(java.sql.Array array) {
+        if (array == null) {
+            return java.util.List.of();
+        }
+        try {
+            Object raw = array.getArray();
+            if (raw instanceof Object[] values) {
+                return java.util.Arrays.stream(values)
+                        .filter(java.util.Objects::nonNull)
+                        .map(Object::toString)
+                        .toList();
+            }
+            return java.util.List.of();
+        } catch (java.sql.SQLException e) {
+            log.warn("Could not read an audit row's actor_roles array", e);
+            return java.util.List.of();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readJson(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(json, Map.class);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            // An unparseable audit payload is not a reason to fail the whole page. Reported as a single
+            // marker key so a reader sees that something is wrong with this row specifically, rather than
+            // an empty object that looks like an event with no detail.
+            log.warn("An audit row has unparseable state JSON", e);
+            return Map.of("_unparseable", true);
+        }
+    }
 }

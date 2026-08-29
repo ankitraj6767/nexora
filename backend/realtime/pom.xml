@@ -19,9 +19,25 @@
     </description>
 
     <dependencies>
+        <!--
+          nexora-api, not nexora-platform.
+
+          The gateway's whole purpose is to expose the messaging module over frames, and "there is one
+          write path" (SYSTEM_ARCHITECTURE.md section 3) means it must call the same MessageService the REST
+          controller calls rather than reimplement sending. It also needs PrincipalLoader and
+          SessionRevocationCheck, whose interfaces are in platform and whose only implementations are in
+          api — so with platform alone this module could not authenticate a socket at all.
+
+          This is the same dependency nexora-workers takes, for the same reason. It brings every
+          @RestController onto the classpath, which is why NexoraRealtimeApplication narrows its component
+          scan to exclude them; the promise that this process serves /ws and nothing else is kept there and
+          asserted by scripts/smoke-realtime.sh.
+
+          nexora-api depends on nexora-platform, so it is not repeated here.
+        -->
         <dependency>
             <groupId>com.nexora</groupId>
-            <artifactId>nexora-platform</artifactId>
+            <artifactId>nexora-api</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>

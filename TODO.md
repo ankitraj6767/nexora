@@ -5,7 +5,7 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-08-28 · Current phase: **3 — Realtime communication** (messaging built over HTTP; the
+Last updated: 2026-08-29 · Current phase: **3 — Realtime communication** (messaging built over HTTP; the
 WebSocket gateway is not)
 
 ---
@@ -18,14 +18,34 @@ A checked box below means the code exists and compiles. This section records wha
 been **executed and observed to work**, because those are different claims.
 
 - `backend/platform` and `backend/api` compile with zero warnings.
-- The API boots against real PostgreSQL 16 and Redis 7. Flyway applies all 12 migrations at startup;
+- The API boots against real PostgreSQL 16 and Redis 7. Flyway applies all 18 migrations at startup;
   Hibernate then validates every entity against the resulting schema, so an entity that disagrees with
   a migration prevents boot.
-- `EndpointAuthorizationCoverage` verifies 85 endpoints (19 anonymous) at startup and throws if any
+- `EndpointAuthorizationCoverage` verifies 164 endpoints (28 anonymous) at startup and throws if any
   handler lacks a declaration. This is enforced by the process refusing to boot, not by a test.
-- `scripts/verify-schema.sh` passes: 12/12 migrations applied, 0 foreign keys crossing a module
-  prefix, 186 tables all carrying a known module prefix, `security_audit_event` provably refusing
+- `scripts/verify-schema.sh` passes: 18/18 migrations applied, 0 foreign keys crossing a module
+  prefix, every table carrying a known module prefix, `security_audit_event` provably refusing
   `UPDATE` and `DELETE`.
+- `scripts/smoke-webauthn.sh` passes 79 assertions covering the passkey surface: the derived capability
+  flag, ceremony bookkeeping (32-byte challenges, supersede-on-restart, single-use), every refusal, and
+  the reason the module exists — a role requiring a hardware factor is genuinely refused without one,
+  while the routes that grant a factor stay reachable and the routes that do not are still `403`. The
+  positive cryptographic round trip is in the Playwright suite, because a shell script cannot produce a
+  signature from a private key held inside an authenticator.
+- `scripts/smoke-admin.sh` passes 88 assertions covering the `admin` module: deny-by-default across every
+  route before any role is granted, administrative search finding accounts in states no product surface
+  will return, the session projection carrying no token material, cross-account session revocation killing
+  a token immediately rather than at its natural expiry, a session id from another account returning `404`
+  rather than `403`, the audit trail readable by `SENIOR_MODERATOR` and refused to `MODERATOR`, and the
+  permission matrix reporting all twelve roles with `grantable` and `requiresWebauthn` per role.
+
+  The part worth reading is the chain verification. It asserts the chain is intact, then **tampers with a
+  real row** with the append-only trigger briefly disabled — the only way to test what the chain exists to
+  detect — and asserts the break is reported, names that row, and carries an actionable reason. It also
+  asserts that altering `justification`, which is **not** a hashed field, is _not_ reported, so the exact
+  coverage of the hash is pinned rather than assumed. Everything it alters is restored and the trigger is
+  re-enabled, both asserted.
+
 - `scripts/smoke-auth.sh` passes 48 assertions covering register → verify → sign in → refresh
   rotation → replay detection → TOTP enrolment → MFA challenge → password change → reset request.
 - `scripts/smoke-privacy.sh` passes 49 assertions covering the visibility evaluator against two real
@@ -84,14 +104,33 @@ been **executed and observed to work**, because those are different claims.
   already-running API, so none of them can fail on a compile error — the process under test is built from an
   older tree and answers perfectly well while `main` does not build. That is not hypothetical: it is exactly
   how the broken `HEAD` described below went unnoticed.
-- `scripts/verify-all.sh` runs thirteen suites. Twelve pass. `moderation` passes standalone and twice
-  consecutively but fails eight assertions inside the full run — see "Found during implementation"; it is an
-  isolation defect that is not yet root-caused, and it is the one thing in this file that should be read as
-  **red**, not green.
+- `scripts/verify-all.sh` runs fifteen suites and all fifteen pass: **1020 assertions, 0 failures**. The
+  `moderation` isolation defect described below did not reproduce in the runs performed here, which is
+  weak evidence and not a fix: it was never root-caused, so the ordering constraint stays and the entry
+  stays open.
 
-**Not started at all:** admin app, Flutter app, Terraform, Kubernetes manifests, the JUnit suite, and seed
-data. `apps/web` exists and covers auth, feed and notifications; `packages/design-tokens` and
-`packages/contracts` exist. `packages/validation`, `shared-types` and `analytics-events` do not.
+  One caveat learned the hard way while measuring this: **two `verify-all.sh` runs must not overlap.**
+  Several suites derive fixture handles from `date +%s`, so concurrent runs collide on registration and
+  fail with `HANDLE_TAKEN` — which looks exactly like a product defect in whichever suite loses. If the
+  suites are ever run in parallel deliberately, the handles need a per-run nonce rather than a timestamp.
+
+- The Playwright suite is 44 tests (chromium plus a Pixel 7 viewport), including three that drive a
+  Chrome **virtual authenticator** over CDP through a complete WebAuthn ceremony: enrol, sign in with the
+  passkey, and assert that `amr` contains `webauthn`. Real key material, real ES256 signatures, nothing
+  stubbed.
+
+- The staff console suite (`apps/admin/e2e/console.spec.ts`) is 11 tests and all 11 pass. It signs in
+  through the real two-step staff form with a TOTP code computed in the test — there is deliberately no
+  endpoint that hands out a valid one — and asserts the per-panel authorization refusals, each naming the
+  permission it needs. Its own name for the thing that makes it slow: the server refuses a TOTP code it
+  has already accepted in the same 30-second step, so a test that enrols a factor and then signs in has
+  to wait out the window it just spent. ~30s per test, 4.5 minutes for the file.
+
+**Not started at all:** Flutter app, Terraform, Kubernetes manifests, the JUnit suite, and seed data.
+`apps/web` exists and covers auth, feed and notifications; `apps/admin` exists and covers the console's
+overview, moderation queues and cases, account search and detail, the staff roster, the role →
+permission matrix and the audit trail; `packages/design-tokens` and `packages/contracts` exist.
+`packages/validation`, `shared-types` and `analytics-events` do not.
 
 ## Found during implementation
 
@@ -307,13 +346,151 @@ these is a correctness or honesty problem, not a nice-to-have.
       defect rather than a product one; that judgement should be re-tested, because the alternative reading is
       an enforcement path that writes a strike the account-status surface cannot see.
 
-- [ ] **No dependency, SAST or container scanning.** Brief §37 and §53 require them. Nothing is
-      configured, and CI has no step for it rather than a step that always passes.
-- [ ] **The audit hash chain has no verifier and no off-account archive.** Enforcement actions now write
-      `security_audit_event`, and a failed audit write rolls back the action it was recording — so the trail
-      cannot silently miss an enforcement. But nothing verifies the chain and it is not shipped off-account,
-      so the `BEFORE UPDATE OR DELETE` trigger remains the only real protection. Needs the daily verifier
-      and the hourly Object Lock shipper.
+- [x] **The audit hash chain could never have been verified, and building the verifier is what proved it.**
+      `row_hash` was computed over Jackson's serialisation of `before_state` / `after_state`, and the
+      database stores those columns as `jsonb` — a parsed representation, not a string. PostgreSQL reorders
+      object keys (by length, then bytewise) and renders a space after every colon, so Jackson's
+      `{"action":"CONTENT_REMOVAL","caseSeverity":4}` comes back as
+      `{"action": "CONTENT_REMOVAL", "caseSeverity": 4}`.
+
+      The input to the hash was therefore discarded on write and could never be recovered. Every row was
+      unverifiable from the moment it was inserted. The first run of the new verifier reported 9 breaks
+      across 23 rows on a database nobody had touched — sequence numbers all continuous, so every break was
+      a hash mismatch.
+
+      This is the failure the `AuditWriter` class comment warned about, arriving from an unexpected
+      direction. It said the chain "makes tampering detectable only once something checks it". Nothing
+      checked, so nobody discovered that checking was impossible — the cost of hashing was paid on every
+      write for months and no evidence was ever collectable.
+
+      Fixed by hashing what the database will **store**: the payload is round-tripped through
+      `CAST(CAST(? AS text) AS jsonb)::text` in the same transaction, so the hashed bytes are by
+      construction the bytes a verifier reads back. One cheap round trip on a path that runs a few times per
+      administrative action. The alternative — reimplementing `jsonb`'s key ordering in Java — would make
+      the audit chain depend on an undocumented detail of a PostgreSQL version.
+
+      **Rows written before this fix are permanently unverifiable.** Not tampered with; unprovable, and a
+      verifier cannot distinguish the two. `scripts/smoke-admin.sh` therefore anchors its verification after
+      the fix rather than at genesis. A fresh database has no such rows and verifies from genesis.
+
+- [x] **The chain verifier had a blind spot exactly where an attacker would aim.** The first draft trusted
+      the first row in a window as an anchor and only recomputed hashes for the rows after it — which left
+      the newest row in each shard unverifiable inside any bounded window. That is precisely the row somebody
+      covering their tracks has just written.
+
+      A row's hash is a function of its stored `prev_hash` and its own contents, both present on the row, so
+      it is verifiable without trusting anything about its predecessor. What a window genuinely cannot check
+      is the *linkage* of its first row to a predecessor it did not read. The anchor is now exempt from the
+      `prev_hash` comparison and from nothing else.
+
+      Caught because `smoke-admin.sh` tampers with a real row and asserts the break is reported and names
+      that row — not because it asserts `intact: true`, which passed throughout.
+
+- [x] **The staff second-factor check was an unsatisfiable policy, and building WebAuthn was not enough
+      to fix it.** Found by `scripts/smoke-webauthn.sh` asserting that the escape route was _reachable_,
+      rather than only that the gate refused.
+
+      `AuthorizationInterceptor.checkStaffMfa` runs before permissions and applied to every
+      authenticated route, including the routes by which a factor is obtained. So a staff account with
+      only a password was refused on `POST /auth/mfa/totp` and could never enrol the TOTP factor that
+      would let it in; and an `ADMIN` with a password and a TOTP code passed the first half, failed the
+      WebAuthn half, and was therefore refused on `POST /auth/webauthn/registration/options` and
+      `POST /auth/webauthn/step-up/options` — the only two routes that could ever put `webauthn` into its
+      `amr`.
+
+      There was no sequence of requests by which the three WebAuthn-gated roles became usable. Not a weak
+      control: an unsatisfiable one, which is worse, because a check that always denies is
+      indistinguishable from a check that is working. Shipping the ceremonies without noticing would have
+      produced a passkey implementation that was complete, correct, tested — and still left `ADMIN` locked
+      out, with the failure looking like the policy doing its job.
+
+      Fixed with `@PermitStaffFactorEnrolment`, modelled on the existing `@PermitRestrictedState`: a
+      named, reasoned carve-out from exactly one gate, on exactly the routes that report, add or assert a
+      factor. The suite asserts it in **both** directions — enrolment, status, step-up and logout are
+      reachable; `/auth/sessions`, `/moderation/queues` and even `/users/me` are still `403 MFA_REQUIRED`
+      — because a carve-out whose narrowness is not asserted is a privilege escalation waiting to be
+      widened. Each use is logged at `WARN`, since a first-factor enrolment on a privileged account is
+      the one moment at which a stolen password is sufficient for staff access.
+
+      The residual risk is recorded in the annotation rather than talked away: an attacker with a stolen
+      password for a staff account that has no factor can enrol their own. That is not new — enrolment
+      has always needed only a session — and the alternative refusal protected nothing, because it locked
+      the legitimate owner out too. The operational answer is to grant the role after the factor is
+      enrolled, which belongs in the runbook.
+
+- [x] **Deny-by-default was contradicted in the interceptor, for the second time, in the same place.**
+      `FrameworkOwnedHandlers` was written to end exactly this defect and only
+      `EndpointAuthorizationCoverage` ever consulted it. `AuthorizationInterceptor.preHandle` never did,
+      while a comment at that precise spot claimed springdoc was handled there — so springdoc's document
+      endpoint, which is an ordinary `@RestController` and therefore arrives as a `HandlerMethod`, fell
+      through to the deny and `GET /api/v1/openapi.json` returned `403`.
+
+      The entry below claims this was fixed. It was half fixed: the shared definition was created and one
+      of the two callers was left alone. Startup reported a clean bill of health throughout.
+
+      What made it invisible is worth recording. The only consumer of that endpoint is
+      `packages/contracts`, which commits the document so generation works offline — so the committed copy
+      simply froze at 70 paths while the API grew to 138, and every generated type stayed valid for a
+      server that no longer existed. Regenerating after the fix produced 138 paths and 133 schemas. The
+      `contracts check` step in CI had been failing on it.
+
+- [x] **Dependency and static-analysis scanning.** Added to CI as two jobs that can fail the build.
+      `dependencies` runs OSV over the pnpm lockfile and all five `pom.xml` files, plus `pnpm audit`;
+      `codeql` runs `security-and-quality` over `java-kotlin` and `javascript-typescript` with an explicit
+      Maven build rather than autobuild, which guesses wrong on this reactor and would analyse a fraction
+      of the code while reporting success. `osv-scanner.toml` exists so that a finding with no available
+      fix becomes a dated, reasoned, reviewable entry instead of a deleted step.
+
+      OSV rather than OWASP Dependency-Check: one tool reads both graphs, it needs no NVD key, and its
+      false-positive rate on transitive Spring artefacts is low enough that the job will not get muted,
+      which is the failure mode that matters for a security gate.
+
+- [x] **`verify-routes.sh` and `format:check` were mutually exclusive gates.** `scripts/list-routes.sh`
+      emits unpadded Markdown tables; Prettier pads them into aligned columns. The route check compared
+      raw text, so running `--fix` made the format gate fail and running `pnpm format` made the route
+      gate fail. Whichever ran last won, which means `main` always had exactly one of the two red — and
+      each time it looked like an unrelated oversight rather than a conflict between two checks.
+
+      Fixed by comparing the inventory rather than its whitespace: `verify-routes.sh` now normalises
+      table rows (and reduces a separator row to its column count) before diffing, so padding is
+      Prettier's business and route drift is still a hard failure. Verified by deleting a row from the
+      committed block and confirming the check names it.
+
+- [x] **`pnpm format:check` was red on `main` again, and `--write` could not fix it.** An inline code span
+      in this file wrapped across a line break inside a list item, and prettier 3.4.2 responded by
+      re-indenting the following paragraph two spaces further on every pass — a runaway, not a
+      disagreement, so the documented remedy of running the formatter made it worse each time. Unwrapping
+      that one code span made the file converge; the repository is clean again.
+
+      The entry below records fixing this gate once before. It is worth noting how it came back: nothing
+      asserts that the formatter is _idempotent_, so a file it cannot stabilise reads exactly like a file
+      somebody forgot to format.
+
+- [ ] **No container scanning.** Brief §37 and §53 ask for it. Still absent and deliberately not stubbed:
+      there are no application Dockerfiles yet, so a container scan would have no subject. It is added
+      with the image.
+- [ ] **The audit chain has a verifier now, but no off-account archive — so truncation is still
+      undetectable.** `POST /api/v1/admin/audit/verify` walks every shard, recomputes each row hash from its
+      predecessor, and reports the first break per shard with a reason. It detects an altered hashed field and
+      names the row, which `scripts/smoke-admin.sh` asserts by actually tampering with one.
+
+      What it still cannot detect is rows removed from the **end** of a shard, because the chain has no head
+      known independently of the database being checked. The response returns `headProtected: false` rather
+      than omitting the question, so a green result is not read as a stronger claim than it is. Closing this
+      needs the hourly shipper to a separate AWS account's Object Lock bucket; until then the
+      `BEFORE UPDATE OR DELETE` trigger plus this verifier are what protect the table, and an operator with
+      direct database access can still truncate a shard undetected.
+
+      Also still missing: a **scheduled** run. The verifier is an endpoint somebody has to call, and a
+      tamper-evidence mechanism nobody invokes is the state this whole entry was previously describing.
+      Needs a daily job that verifies and alerts.
+
+      One deliberate gap worth knowing: the hash covers `id`, `actor_id`, `action`, `target_type`,
+      `target_id`, `before_state` and `after_state` — **not** `justification`, `actor_roles` or
+      `occurred_at`. `smoke-admin.sh` asserts that altering `justification` is *not* reported, so extending
+      the hash becomes a deliberate decision with a failing assertion behind it rather than something
+      somebody assumes is already covered.
+
 - [ ] **No push notifications and no email fan-out.** `notifications_device_token` and
       `notifications_delivery` exist in the schema and are deliberately left **unwritten**: there is no
       provider, and filling a delivery table with rows describing sends that never happened would be worse
@@ -375,10 +552,34 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [ ] **Phone registration and SMS OTP.** Only email registration is implemented. The
       `auth_otp_challenge` schema and `OtpService` already carry a `channel` so adding SMS is a
       provider plus a controller, but today a phone signup has no code path.
-- [ ] **WebAuthn / passkeys.** `auth_webauthn_credential` exists in the schema and
-      `Role.requiresWebauthn()` gates `TRUST_SAFETY_ADMIN`, `ADMIN` and `SUPER_ADMIN` on it — which
-      means those roles currently **cannot pass the interceptor's staff check**, because no WebAuthn
-      registration or assertion flow exists. Either implement it or the three roles are unusable.
+- [x] **WebAuthn / passkeys.** Built. `V1018` adds `auth_webauthn_challenge` plus the credential columns
+      a real registration produces; `WebauthnService` runs both ceremonies through `webauthn4j`;
+      `WebauthnController` serves eight routes. `LoginService.availableSecondFactors` offers `webauthn`
+      first, and a completed assertion opens the session with `amr` containing `pwd` and `webauthn` — the
+      value `Role.requiresWebauthn()` was gating `TRUST_SAFETY_ADMIN`, `ADMIN` and `SUPER_ADMIN` on and
+      that nothing could previously produce.
+
+      Verified in two places because one was not enough. `scripts/smoke-webauthn.sh` (79 assertions)
+      covers the bookkeeping and every refusal; `apps/web/e2e/passkey.spec.ts` drives a Chrome virtual
+      authenticator over CDP, so the enrol-then-sign-in round trip runs with real key material and real
+      ES256 signatures. A shell suite structurally cannot do that, and a ceremony verified only by its
+      negative paths is not verified.
+
+      Three decisions worth keeping. Attestation is **not** verified against a metadata service, because
+      a trust-anchor list would refuse most real authenticators to buy a guarantee Nexora has no policy
+      about; `aaguid` is stored so that policy can be added without a migration. A sign counter that does
+      **not advance** is accepted, because every synced passkey reports zero forever and refusing that
+      would reject mainstream passkeys on second use — only a counter going backwards is refused, as a
+      clone. And the expected challenge is read from our own row rather than from the request, which is
+      what makes the comparison meaningful instead of a value checked against itself.
+
+- [ ] **`webauthn4j` is pinned one minor behind, deliberately.** 0.31.x moved to Jackson 3
+      (`tools.jackson`), whose Jackson-2 compatibility shim loads a `jackson-annotations` class that does
+      not exist in the 2.18.2 Spring Boot 3.4.1 pins. The result is not a compile error but a
+      `NoClassDefFoundError` at bean construction: the application builds and then refuses to start.
+      Going forward would mean either two Jackson majors in one process or overriding the Jackson version
+      Spring Boot is tested against, to serve one dependency. 0.30.3 is the last release on Jackson 2 and
+      has the same API. Revisit when Spring Boot itself moves to Jackson 3.
 - [ ] **`platform.crypto` key rotation.** `nexora.secrets.data-encryption-key` seals TOTP seeds with
       AES-256-GCM and the ciphertext carries a version byte, but there is no re-encryption path. Losing
       or rotating the key locks every enrolled user out of their second factor.
@@ -558,6 +759,50 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [x] Change password (re-verifies the current password, ends every other session, invalidates
       outstanding reset tokens)
 - [ ] Change email / phone with step-up and cooling periods
+- [x] **`admin` module.** The whole `admin:*` namespace was catalogued in `Permission`, granted to roles in
+      `RolePermissions`, and referenced by **zero** routes — an RBAC matrix describing capabilities no
+      request could exercise. Now 14 routes across three controllers: administrative account search and
+      read, case-bound contact read, account-state change, cross-account session read and revocation, the
+      staff roster, the role → permission matrix, role grant and revoke, audit search, chain verification,
+      and an account dashboard.
+
+      The module decides *whether* and delegates *doing*: `identity` owns `identity_user` and
+      `identity_user_role` and performs the writes through `AccountAdministration`; `auth` owns sessions and
+      implements `AdminSessionAccess`; `security` owns the audit table and implements `AdminAuditTrail`. The
+      audit row is written here because it records **who decided**, which is the one thing the owning modules
+      do not know — `identity.transitionState` takes no actor and deliberately does not persist its reason.
+
+      Two controls exist only here and are asserted in both directions: the **grant ceiling** (nobody may
+      grant or revoke a role at or above their own rank, or the twelve-role separation of duties collapses
+      the moment one person can promote themselves) and the **self-grant refusal** (`ADMIN` holds no
+      `moderation:*` permission by design, so a self-grant of `SENIOR_MODERATOR` would acquire enforcement
+      power the separation exists to withhold). Both live in the service rather than a `Guard`, because a
+      guard may not read the request body and the role is a body field — moving the role into the URL to
+      satisfy the mechanism would be a worse API for an unrelated reason.
+
+      Role grants were previously database-only. That is also why the bootstrap path still is: granting a
+      role needs `admin:role:grant`, which only `ADMIN` holds, and `ADMIN` needs a passkey — so the *first*
+      staff role in any deployment comes from an `INSERT`, which is the ordering the runbook already
+      prescribes. `scripts/smoke-admin.sh`: **88 assertions, 0 failures**.
+
+- [ ] **`admin` write paths reachable only with a passkey are not yet covered by an automated test.**
+      `admin:user:state:write` is held by `TRUST_SAFETY_ADMIN` and `ADMIN`, and `admin:role:grant` only by
+      `ADMIN` — all of which require WebAuthn, which a shell script cannot produce. `smoke-admin.sh` asserts
+      those routes are correctly **refused** to every TOTP-class role, which is the other half of the
+      property but not the half that proves the grant ceiling fires. The ceiling, the self-grant refusal and
+      the state-change path need a Playwright spec driving a virtual authenticator, the way
+      `passkey.spec.ts` already does. Until it exists, those three code paths are reviewed and not executed.
+- [ ] **`admin` has no announcement, approval or data-request routes.** `ADMIN_ANNOUNCEMENT_WRITE`,
+      `ADMIN_APPROVAL_GRANT`, `ADMIN_DATA_REQUEST_EXECUTE`, `ADMIN_STAFF_CREATE` and `ADMIN_STAFF_DISABLE`
+      are still catalogued and unreachable. `STAFF_CREATE`/`DISABLE` are the narrower gap — creating a staff
+      account is currently "register normally, then grant a role" — and `APPROVAL_GRANT` is the missing half
+      of the two-person control on a permanent ban, which today applies and waits for a confirmation nothing
+      can give.
+- [x] WebAuthn / passkeys: enrolment, login second factor, step-up, credential list, removal. A completed
+      assertion opens the session with `amr` carrying `webauthn`, which is what makes
+      `TRUST_SAFETY_ADMIN`, `ADMIN` and `SUPER_ADMIN` usable at all. Attestation provenance is
+      deliberately not verified — see "Found during implementation" for why, and for the sign-counter rule
+      that must not be tightened into rejecting synced passkeys
 - [x] TOTP MFA enrolment, verification, recovery codes
 - [x] Step-up re-authentication
 - [x] Staff MFA enforcement (login rejected without a second factor)
@@ -617,7 +862,35 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [ ] `@nexora/shared-types`, `@nexora/validation`, `@nexora/contracts`, `@nexora/analytics-events`
 - [ ] Web: design system, BFF cookie session, CSRF, auth screens, onboarding, feed, composer, profile, settings
 - [ ] Web: every required state per screen; `noindex` by default; SSR privacy gate for public routes
-- [ ] Admin: staff login with MFA, RBAC-guarded navigation, moderation console, audit log
+- [x] **Admin: staff login with MFA, RBAC-annotated navigation, moderation console, audit log.**
+      `apps/admin` is a Next.js 15 console on port 3200: a two-step staff sign-in, an overview, the
+      moderation queues and one case, account search and account detail, the staff roster, the role →
+      permission matrix, and the audit trail with the chain verifier. 11 Playwright tests, all passing,
+      wired into CI as `admin-e2e`.
+
+      Three decisions worth knowing, because each is the opposite of the obvious one:
+
+      **Its cookies are `nxs_at`/`nxs_rt`, not `nx_at`/`nx_rt`.** Cookies are scoped by host and not by
+      port, so on `localhost` the console and the product app share a jar. Reusing the web app's names
+      would mean signing in as a moderator silently replaced the reviewer's own product session, and
+      signing out of one would sign out of the other.
+
+      **Navigation is never hidden by an inferred role.** Every link renders and every screen asks the
+      API, rendering a per-panel refusal that names the missing permission. Hiding a link is a
+      convenience and never a control — and a console that hides what a reviewer cannot do leaves them
+      unable to discover what to ask for. Roles are loaded per request from `identity_user_role` and are
+      not in the JWT, so a client-side guess would also be wrong the moment a grant is revoked.
+
+      **The grant/revoke form and the appeal-decision form are deliberately absent, and the pages say
+      so.** `admin:role:grant` is held only by `ADMIN`, which requires a passkey; a form there would 403
+      for every role that can currently reach the console with an authenticator code. Brief §69: no
+      buttons that cannot work.
+
+      One thing the console does that is only possible because of the WebAuthn work: it distinguishes
+      "this account has no second factor" from "your role needs a hardware one" by calling
+      `GET /auth/mfa` — both are `403 MFA_REQUIRED`, and that route is reachable without a factor only
+      because of the `@PermitStaffFactorEnrolment` carve-out. The alternative was string-matching server
+      prose.
 - [ ] Mobile: design system, go_router, Riverpod, Dio with refresh interceptor, auth + onboarding + feed + composer + profile + settings
 - [ ] Mobile: offline cache (Drift) and durable mutation queue — nothing a user typed is lost
 - [ ] Mobile: `426` forced-update handling

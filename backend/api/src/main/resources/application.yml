@@ -353,19 +353,52 @@ nexora:
     google-oauth-configured: false
     apple-sign-in-configured: false
 
-  # WebAuthn / passkeys. See NexoraProperties.Webauthn for why none of these has a default.
+  # WebAuthn / passkeys.
   #
-  # rp-id must be a registrable domain suffix of every origin listed, and the origins must be exact
-  # (scheme, host, port). Two origins locally because the web app and the staff console are separate
-  # apps on separate ports and both authenticate against one relying party.
+  # rp-id must be a registrable domain suffix of every origin listed, and the origins must be exact:
+  # scheme, host and port. That exactness IS the anti-phishing property — the authenticator scopes the
+  # credential to rp-id and signs over the origin it saw, and the server refuses an assertion from an
+  # origin it did not publish. A wildcard here, or an rp-id broader than the site, leaves the ceremony
+  # succeeding while the guarantee it exists to provide is gone.
+  #
+  # Two origins locally: 3000 is `next dev`, 3100 is the port Playwright serves the production build on.
+  # A staff console will need its own entry added here when apps/admin exists; it is deliberately not
+  # pre-listed, because an origin permitted to run a ceremony for an application that does not exist is
+  # a standing grant with nothing to justify it.
+  #
+  # Absent rp-id or origins leaves the capability off rather than guessed — see
+  # NexoraProperties.Webauthn#configured(), which every surface offering a passkey button consults.
   webauthn:
     rp-id: ${NEXORA_WEBAUTHN_RP_ID:localhost}
     rp-name: ${NEXORA_WEBAUTHN_RP_NAME:Nexora}
-    origins: ${NEXORA_WEBAUTHN_ORIGINS:http://localhost:3000,http://localhost:3100,http://localhost:3200,http://localhost:3201}
+    origins: ${NEXORA_WEBAUTHN_ORIGINS:http://localhost:3000,http://localhost:3100}
+    # Advisory to the browser only. The binding limit is the five-minute expiry on the challenge row,
+    # because a client is free to ignore this.
     timeout: 120s
     # A hardware factor that only proves possession is not a second factor. The three roles gated on
     # WebAuthn are gated on user verification, so this stays true.
     require-user-verification: true
+
+  # The WebSocket gateway. Read only by nexora-realtime, declared here because all three Java
+  # deployables share this file and there is one configuration contract for the system.
+  #
+  # Every value matches the limits table in docs/architecture/SYSTEM_ARCHITECTURE.md section 3.
+  # They are defences rather than tuning knobs; see NexoraProperties.Realtime for what each one stops.
+  realtime:
+    # How long an accepted socket may stay unauthenticated. The cheapest attack on a gateway is
+    # opening sockets and never authenticating.
+    auth-deadline: ${NEXORA_REALTIME_AUTH_DEADLINE:5s}
+    max-connections-per-user: ${NEXORA_REALTIME_MAX_CONNECTIONS_PER_USER:5}
+    # Higher than the per-user cap because a household, an office or a carrier NAT shares one address.
+    max-connections-per-ip: ${NEXORA_REALTIME_MAX_CONNECTIONS_PER_IP:20}
+    max-subscriptions-per-connection: ${NEXORA_REALTIME_MAX_SUBSCRIPTIONS:100}
+    max-frame-bytes: ${NEXORA_REALTIME_MAX_FRAME_BYTES:32768}
+    max-frames-per-second: ${NEXORA_REALTIME_MAX_FRAMES_PER_SECOND:20}
+    # Also the presence heartbeat, so it must stay well under the 45s presence TTL in PresenceStore:
+    # two intervals of slack means one dropped ping does not flip somebody offline.
+    ping-interval: ${NEXORA_REALTIME_PING_INTERVAL:30s}
+    # What makes "sign out everywhere" mean something to a socket that authenticated hours ago.
+    token-recheck-interval: ${NEXORA_REALTIME_TOKEN_RECHECK_INTERVAL:60s}
 
   bootstrap:
     admin-enabled: ${NEXORA_BOOTSTRAP_ADMIN_ENABLED:false}

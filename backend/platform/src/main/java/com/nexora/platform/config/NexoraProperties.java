@@ -34,6 +34,7 @@ public record NexoraProperties(
         @NotNull Secrets secrets,
         @NotNull Providers providers,
         @NotNull Webauthn webauthn,
+        @NotNull Realtime realtime,
         @NotNull Bootstrap bootstrap
 ) {
 
@@ -261,6 +262,57 @@ public record NexoraProperties(
             return rpId != null && !rpId.isBlank()
                     && origins != null && !origins.isEmpty();
         }
+    }
+
+    /**
+     * The WebSocket gateway's limits and timers.
+     *
+     * <p>Read only by {@code nexora-realtime}, and present in this record — which every deployable binds —
+     * because there is one configuration contract for the whole system. The alternative, a second
+     * properties class in the realtime module, is how two processes come to disagree about what
+     * {@code nexora.realtime.*} means.
+     *
+     * <h2>Every number here is a defence, not a tuning knob</h2>
+     * The values match {@code SYSTEM_ARCHITECTURE.md} §3. Changing one here requires changing that table
+     * in the same pull request, the same rule {@link com.nexora.platform.ratelimit.RateLimitPolicy}
+     * follows.
+     *
+     * @param authDeadline            how long an accepted socket may stay unauthenticated. Five seconds.
+     *                                Without it, opening sockets and never authenticating is a free way to
+     *                                exhaust connection slots — the cheapest denial of service against a
+     *                                gateway, because it costs the attacker one TCP handshake
+     * @param maxConnectionsPerUser   five. Enough for phone, tablet, laptop and two browser tabs; low
+     *                                enough that one account cannot hold thousands of sockets
+     * @param maxConnectionsPerIp     twenty. Higher than the per-user cap because a household, an office
+     *                                or a mobile carrier NAT shares one address, and low enough to bound a
+     *                                single host
+     * @param maxSubscriptionsPerConnection hundred. A person with more than a hundred open conversations is
+     *                                not a person; and each subscription is a Redis subscription plus an
+     *                                index entry
+     * @param maxFrameBytes           32 KiB. Larger than any legitimate frame — the message body limit is
+     *                                far smaller — so this is purely a memory bound on what an
+     *                                unauthenticated socket can make the pod buffer
+     * @param maxFramesPerSecond      twenty. Enforced per connection, in process, deliberately: see
+     *                                {@code FrameBudget}
+     * @param pingInterval            thirty seconds. Also the presence heartbeat, which is why it must stay
+     *                                comfortably under the 45-second presence TTL in
+     *                                {@code PresenceStore} — two intervals of slack means one dropped ping
+     *                                does not flip somebody offline
+     * @param tokenRecheckInterval    sixty seconds. A long-lived socket authenticated once would outlive a
+     *                                revoked session by as long as the connection lasts, which for a
+     *                                WebSocket is hours. This is what makes "sign out everywhere" mean
+     *                                something to a connected client
+     */
+    public record Realtime(
+            @NotNull Duration authDeadline,
+            @Min(1) @Max(50) int maxConnectionsPerUser,
+            @Min(1) @Max(500) int maxConnectionsPerIp,
+            @Min(1) @Max(1000) int maxSubscriptionsPerConnection,
+            @Min(1024) @Max(1048576) int maxFrameBytes,
+            @Min(1) @Max(1000) int maxFramesPerSecond,
+            @NotNull Duration pingInterval,
+            @NotNull Duration tokenRecheckInterval
+    ) {
     }
 
     /** Local/test-only bootstrap admin. Refused outright in staging and production. */

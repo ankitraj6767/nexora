@@ -154,6 +154,21 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 
 | Method | Path                                                                    | Permission                               |
 | ------ | ----------------------------------------------------------------------- | ---------------------------------------- |
+|        | **`admin`**                                                             |                                          |
+| GET    | `/api/v1/admin/audit`                                                   | `audit:log:search`                       |
+| POST   | `/api/v1/admin/audit/verify`                                            | `audit:integrity:verify`                 |
+| GET    | `/api/v1/admin/dashboard`                                               | `analytics:dashboard:read`               |
+| GET    | `/api/v1/admin/permissions`                                             | `admin:permission:read`                  |
+| GET    | `/api/v1/admin/staff`                                                   | `admin:staff:read`                       |
+| GET    | `/api/v1/admin/users`                                                   | `admin:user:search`                      |
+| GET    | `/api/v1/admin/users/{userId}`                                          | `admin:user:read`                        |
+| GET    | `/api/v1/admin/users/{userId}/contact`                                  | `admin:user:contact:read:case`           |
+| GET    | `/api/v1/admin/users/{userId}/roles`                                    | `admin:staff:read`                       |
+| POST   | `/api/v1/admin/users/{userId}/roles`                                    | `admin:role:grant`                       |
+| DELETE | `/api/v1/admin/users/{userId}/roles/{role}`                             | `admin:role:revoke`                      |
+| DELETE | `/api/v1/admin/users/{userId}/sessions`                                 | `security:session:revoke:any`            |
+| DELETE | `/api/v1/admin/users/{userId}/sessions/{sessionId}`                     | `security:session:revoke:any`            |
+| POST   | `/api/v1/admin/users/{userId}/state`                                    | `admin:user:state:write`                 |
 |        | **`auth`**                                                              |                                          |
 | GET    | `/api/v1/auth/handle-available`                                         | _anonymous_                              |
 | POST   | `/api/v1/auth/login`                                                    | _anonymous_                              |
@@ -335,7 +350,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                 |
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`     |
 
-**165 routes.** Regenerate with `scripts/list-routes.sh`.
+**179 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -622,8 +637,10 @@ flaky connection must not create two reactions or need an `Idempotency-Key`.
 | ←         | `READY`         | `{ "t":"READY", "serverTime":"..." }`                                         |
 | →         | `SUB` / `UNSUB` | `{ "t":"SUB", "ch":"conversation:018f..." }`                                  |
 | ←         | `SUBBED`        | `{ "t":"SUBBED", "ch":"..." }`                                                |
+| ←         | `UNSUBBED`      | `{ "t":"UNSUBBED", "ch":"..." }` — confirms an `UNSUB`                        |
 | →         | `MSG_SEND`      | `{ "t":"MSG_SEND", "ch":"conversation:...", "clientId":"...", "body":"..." }` |
 | ←         | `MSG`           | `{ "t":"MSG", "ch":"...", "d":{ message } }`                                  |
+| →         | `READ`          | `{ "t":"READ", "ch":"conversation:...", "messageId":"..." }`                  |
 | ←         | `RECEIPT`       | `{ "t":"RECEIPT", "ch":"...", "d":{ messageId, userId, state } }`             |
 | ↔        | `TYPING`        | `{ "t":"TYPING", "ch":"...", "d":{ userId } }`                                |
 | ←         | `PRESENCE`      | `{ "t":"PRESENCE", "ch":"presence:...", "d":{ online, lastSeenAt? } }`        |
@@ -632,10 +649,26 @@ flaky connection must not create two reactions or need an `Idempotency-Key`.
 | ←         | `ERROR`         | `{ "t":"ERROR", "code":"...", "message":"..." }`                              |
 
 Close codes: `4401` unauthenticated or token revoked · `4403` subscription not permitted ·
-`4429` frame-rate exceeded · `4400` malformed frame · `1012` server restarting (reconnect).
+`4429` frame-rate exceeded, and also the per-account and per-address connection caps, because a
+client's correct response to both is to back off · `4400` malformed frame, an unknown frame type, an
+unusable channel name, or a frame over 32 KiB · `1012` server restarting (reconnect).
+
+Every close is preceded by an `ERROR` frame carrying a stable `code`, so a client learns which of the
+several causes behind one close code applied. A client should branch on that `code` and never on the
+`message`, which is prose for a human reading a log.
 
 `clientId` on `MSG_SEND` is echoed back on `MSG` so the client can reconcile its optimistic
 placeholder with the server-assigned id — the mechanism that makes optimistic message send safe.
+
+A domain refusal — a block, a rate limit, an empty body — is an `ERROR` frame and the connection stays
+open. Only a protocol error closes: closing on a refused send would make one rejected message look like
+a network failure.
+
+`community:{id}` is part of the namespace and is currently **refused** with `4403`. The `communities`
+module does not exist, so there is no membership to check, and an ungated channel keyed by any UUID
+would be a covert broadcast bus between accounts that may not otherwise reach each other. Refusing is
+deliberate rather than accepting-and-never-delivering, which a client cannot distinguish from a working
+subscription with no traffic.
 
 ---
 

@@ -83,4 +83,106 @@ public interface UserRepository extends JpaRepository<UserEntity, UUID> {
             """)
     List<UserEntity> pageByIdAfter(@Param("afterId") UUID afterId,
                                    org.springframework.data.domain.Limit limit);
+
+    // ------------------------------------------------------------------ staff lookup
+    //
+    // Separate from searchByPrefix, and it must stay separate. That one hard-codes
+    // `state = ACTIVE`, which is right for a mention picker and wrong for every administrative
+    // use: the accounts a support agent needs to find are disproportionately the suspended,
+    // banned and deactivated ones. Reusing it would make exactly the accounts under
+    // investigation the ones that cannot be looked up.
+    //
+    // Ordered by id DESC — ids are UUIDv7, so that is newest-registration-first — rather than by
+    // match quality. An administrator searching a handle fragment is usually looking for a recent
+    // signup, and relevance ordering would bury a five-minute-old spam account behind a
+    // five-year-old legitimate one with a similar name.
+
+    /**
+     * Administrative account search, first page.
+     *
+     * <p>Matches a handle prefix, a handle substring or a display-name substring. Substring rather
+     * than prefix-only because an administrator is often working from a partial report ("something
+     * with 'crypto' in the name") rather than from a handle they can type the start of.
+     *
+     * @param state when non-null, restricts to that account state
+     */
+    @Query("""
+            SELECT u FROM UserEntity u
+             WHERE (LOWER(u.handle) LIKE LOWER(CONCAT('%', :term, '%'))
+                    OR LOWER(u.displayName) LIKE LOWER(CONCAT('%', :term, '%')))
+               AND (:state IS NULL OR u.state = :state)
+             ORDER BY u.id DESC
+            """)
+    List<UserEntity> adminSearchFirstPage(
+            @Param("term") String term,
+            @Param("state") com.nexora.platform.security.NexoraPrincipal.AccountState state,
+            org.springframework.data.domain.Limit limit);
+
+    /**
+     * Administrative account search, subsequent pages.
+     *
+     * <p>Split from the first page rather than expressed as {@code (:beforeId IS NULL OR u.id <
+     * :beforeId)}. That combined form sends an untyped null which PostgreSQL refuses, so the
+     * endpoint 500s on its first request and works on every one after — a failure shape this
+     * codebase has now hit five times ({@code NotificationRepository}, {@code MessageRepository},
+     * {@code MediaAssetRepository}, {@code ReportRepository}, and the timeline first page). The
+     * note is repeated here rather than referenced because the next person writing a cursor query
+     * will be reading this file, not that one.
+     *
+     * <p>{@code state} keeps the {@code IS NULL} form deliberately: it is a typed enum parameter,
+     * not the untyped null the split exists to avoid.
+     */
+    @Query("""
+            SELECT u FROM UserEntity u
+             WHERE (LOWER(u.handle) LIKE LOWER(CONCAT('%', :term, '%'))
+                    OR LOWER(u.displayName) LIKE LOWER(CONCAT('%', :term, '%')))
+               AND (:state IS NULL OR u.state = :state)
+               AND u.id < :beforeId
+             ORDER BY u.id DESC
+            """)
+    List<UserEntity> adminSearchBefore(
+            @Param("term") String term,
+            @Param("state") com.nexora.platform.security.NexoraPrincipal.AccountState state,
+            @Param("beforeId") UUID beforeId,
+            org.springframework.data.domain.Limit limit);
+
+    /** Dispatches to the right query, so no call site has to remember the split above. */
+    default List<UserEntity> adminSearch(
+            String term,
+            com.nexora.platform.security.NexoraPrincipal.AccountState state,
+            UUID beforeId,
+            org.springframework.data.domain.Limit limit) {
+        return beforeId == null
+                ? adminSearchFirstPage(term, state, limit)
+                : adminSearchBefore(term, state, beforeId, limit);
+    }
+
+    /** Accounts holding a privileged grant, resolved in one query for the staff roster. */
+    @Query("""
+            SELECT u FROM UserEntity u
+             WHERE u.id IN (
+                   SELECT r.userId FROM UserRoleEntity r
+                    WHERE r.role <> com.nexora.platform.security.Role.USER)
+             ORDER BY u.handle ASC
+            """)
+    List<UserEntity> findStaffAccounts();
+
+    /** Per-state totals for the operations dashboard. Aggregated in SQL; no row leaves the database. */
+    @Query("SELECT u.state, COUNT(u) FROM UserEntity u GROUP BY u.state")
+    List<Object[]> countByState();
+
+    /** Registrations since an instant, for the dashboard's new-accounts figure. */
+    @Query("SELECT COUNT(u) FROM UserEntity u WHERE u.createdAt >= :since")
+    long countRegisteredSince(@Param("since") java.time.Instant since);
+
+    /**
+     * Accounts active since an instant.
+     *
+     * <p>This is the DAU/WAU/MAU numerator, and it is worth being precise about what it counts:
+     * {@code last_active_at} is touched by {@code UserEntity.touchActivity} on an authenticated
+     * request, so it means "made a request", not "engaged". A dashboard must label it that way —
+     * calling it active users invites comparison with a figure computed differently elsewhere.
+     */
+    @Query("SELECT COUNT(u) FROM UserEntity u WHERE u.lastActiveAt >= :since")
+    long countActiveSince(@Param("since") java.time.Instant since);
 }

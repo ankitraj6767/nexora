@@ -11,12 +11,14 @@ name: CI
 #     - the route inventory in docs/api/API_SPEC.md matches the source, and every
 #       handler declares an authorization annotation (static check)
 #     - the full end-to-end suite runs against real PostgreSQL and Redis:
-#       9 suites, 507 assertions at the time of writing
+#       15 suites, 1020 assertions at the time of writing
 #     - shell scripts parse
 #
 #     - the browser end-to-end suite runs the real Next.js app, in a real browser,
-#       against the real API: 41 tests across a desktop and a mobile viewport,
+#       against the real API: 44 tests across a desktop and a mobile viewport,
 #       including a full WebAuthn ceremony against a virtual authenticator
+#     - the staff console suite does the same for apps/admin: a real two-step staff
+#       sign-in with a computed TOTP code, and the per-panel authorization refusals
 #
 #     - dependency scanning (OSV, over both the Maven and pnpm dependency graphs)
 #     - static analysis (CodeQL, java-kotlin and javascript-typescript)
@@ -402,6 +404,15 @@ jobs:
         if: steps.probe.outputs.found == 'true'
         run: pnpm format:check
 
+      - name: Formatting is idempotent
+        # A distinct failure from the one above, and the reason it is distinct is that the remedy is
+        # the opposite. `format:check` failing usually means "run the formatter". It can also mean
+        # "the formatter cannot stabilise this file", in which case running it makes things worse —
+        # which is exactly what happened to TODO.md, silently, while the output said only
+        # "[warn] TODO.md". Runs second so that the more likely message is the first one seen.
+        if: steps.probe.outputs.found == 'true'
+        run: bash scripts/verify-format.sh
+
       - name: Typecheck
         if: steps.probe.outputs.found == 'true'
         run: pnpm typecheck
@@ -565,5 +576,155 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: e2e-api-log
+          path: /tmp/boot.log
+          retention-days: 7
+
+  # --------------------------------------------------------------------------
+  # The staff console, in a real browser, against the real API.
+  #
+  # A separate job from `e2e` rather than another project inside it, for two reasons
+  # that are about correctness rather than tidiness:
+  #
+  #   - the console's suite grants staff roles and clears the shared principal cache,
+  #     which would make the product suite's authorization assertions depend on
+  #     whatever the console suite had just done;
+  #   - both suites register accounts against a per-IP rate limiter that fails closed,
+  #     and each clears the limiter between its own tests. Interleaved, they clear it
+  #     out from under each other.
+  #
+  # It needs psql as well as redis-cli, because the first staff role in any deployment
+  # has to be an INSERT: granting one over HTTP requires admin:role:grant, which only
+  # ADMIN holds, and ADMIN requires a passkey. That ordering is the runbook's, not a
+  # test-only shortcut.
+  # --------------------------------------------------------------------------
+  admin-e2e:
+    name: Staff console end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: static
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nexora
+          POSTGRES_PASSWORD: nexora_ci_only
+          POSTGRES_DB: nexora
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexora -d nexora"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/nexora
+      SPRING_DATASOURCE_USERNAME: nexora
+      SPRING_DATASOURCE_PASSWORD: nexora_ci_only
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+
+      NEXORA_API_URL: http://localhost:8080
+      NEXORA_API_LOG: /tmp/boot.log
+
+      # e2e/helpers/staff.ts prefers a direct client and falls back to `docker exec`
+      # against the local stack's container name, which does not exist here.
+      NEXORA_PG_HOST: localhost
+      NEXORA_PG_PORT: '5432'
+      NEXORA_PG_USER: nexora
+      NEXORA_PG_DB: nexora
+      NEXORA_PG_PASSWORD: nexora_ci_only
+      NEXORA_REDIS_HOST: localhost
+      NEXORA_REDIS_PORT: '6379'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install psql and redis-cli
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client redis-tools
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build design tokens
+        run: pnpm build:packages
+
+      - name: Build backend
+        run: |
+          cd backend
+          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+
+      - name: Start the API
+        run: |
+          cd backend/api
+          nohup mvn -B --no-transfer-progress spring-boot:run > /tmp/boot.log 2>&1 &
+          echo "waiting for the API to become healthy"
+          for i in $(seq 1 90); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
+                    http://localhost:8080/actuator/health || true)"
+            if [ "$code" = "200" ]; then
+              echo "healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the API did not become healthy within 90s"
+          tail -120 /tmp/boot.log
+          exit 1
+
+      - name: Install Playwright browsers
+        run: pnpm --filter @nexora/admin exec playwright install --with-deps chromium
+
+      - name: Run the staff console suite
+        # playwright.config.ts starts the console itself, as a production build on
+        # port 3201 with NEXORA_ADMIN_COOKIE_SECURE=false — the suite runs over plain
+        # HTTP, and a Secure cookie would silently never be stored.
+        run: pnpm --filter @nexora/admin test:e2e
+
+      - name: Upload the Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-playwright-report
+          path: |
+            apps/admin/playwright-report
+            apps/admin/test-results
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload the application log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-e2e-api-log
           path: /tmp/boot.log
           retention-days: 7

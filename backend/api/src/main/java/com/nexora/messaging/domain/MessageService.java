@@ -383,6 +383,51 @@ public class MessageService {
         return projector.projectMessages(actor, conversationId, visible, hiddenIds);
     }
 
+    /**
+     * One message, as a specific caller may see it.
+     *
+     * <p>Added for the realtime gateway, which learns only that <em>a</em> message exists — the bus notice
+     * carries an id and no body, on purpose — and must then produce the frame each subscriber is entitled to.
+     * Doing that through this method rather than from the notice is what makes fan-out honest: the membership
+     * check, the {@code joinedAt} lower bound, the per-caller hidden set and the unsend tombstone all apply at
+     * <b>delivery</b> time. A body captured when the message was sent and pushed to whoever is listening a
+     * moment later would survive an unsend and could reach somebody who has since left the conversation.
+     *
+     * <p>Empty, rather than an exception, for a message that exists but this caller may not see — one sent
+     * before they joined, or hidden for them. The gateway turns that into "send nothing", which is the
+     * correct behaviour and not an error. A genuine non-member still gets
+     * {@code CONVERSATION_NOT_FOUND} from the membership gate, because that is a different question with a
+     * different answer.
+     *
+     * @throws NexoraException {@code CONVERSATION_NOT_FOUND} when the caller is not an active participant
+     */
+    @Transactional(readOnly = true)
+    public Optional<MessageView> one(NexoraPrincipal actor, UUID conversationId, UUID messageId) {
+        ParticipantEntity self = membership.require(actor, conversationId);
+
+        Optional<MessageEntity> found = messages.findInConversation(conversationId, messageId);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        MessageEntity message = found.get();
+
+        // The same lower bound history applies. Re-added group members must not receive a live message that
+        // predates the membership they hold now.
+        if (message.getCreatedAt().isBefore(self.getJoinedAt())) {
+            return Optional.empty();
+        }
+
+        Set<UUID> hiddenIds = hidden.hiddenIn(conversationId, actor.userId(),
+                ConversationProjector.hiddenScanLimit());
+        if (hiddenIds.contains(messageId)) {
+            return Optional.empty();
+        }
+
+        List<MessageView> projected =
+                projector.projectMessages(actor, conversationId, List.of(message), hiddenIds);
+        return projected.isEmpty() ? Optional.empty() : Optional.of(projected.get(0));
+    }
+
     // ------------------------------------------------------------------ delete
 
     /**

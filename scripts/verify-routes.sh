@@ -53,13 +53,46 @@ if begin not in text or end not in text:
 committed = text[text.index(begin) + len(begin): text.index(end)].strip()
 generated = os.environ["GENERATED"].strip()
 
-if committed == generated:
+
+def normalise(block):
+    """Compare the inventory, not its whitespace.
+
+    This generator emits unpadded Markdown tables (`| GET | /path | perm |`) and Prettier pads them
+    into aligned columns. Comparing raw text therefore made these two gates mutually exclusive: run
+    `--fix` and `format:check` failed; run `pnpm format` and this check failed. Whichever ran last
+    won, so `main` always had one of the two red and it looked like an unrelated oversight each time.
+
+    The subject of this check is which routes exist and what each one requires. Column padding is
+    Prettier's business, so it is normalised away here rather than fought over. A separator row is
+    reduced to its cell count so `| --- |` and `| ------ |` are the same row.
+    """
+    rows = []
+    for line in block.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("|"):
+            cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+            # A separator row is all dashes/colons; keep only how many columns it declares.
+            if cells and all(set(cell) <= set("-:") and cell for cell in cells):
+                rows.append(f"<sep:{len(cells)}>")
+            else:
+                rows.append(" | ".join(cells))
+        else:
+            rows.append(" ".join(stripped.split()))
+    return rows
+
+
+committed_rows = normalise(committed)
+generated_rows = normalise(generated)
+
+if committed_rows == generated_rows:
     print("ok")
     sys.exit(0)
 
 print("the committed route block is stale. Run scripts/verify-routes.sh --fix\n")
 diff = difflib.unified_diff(
-    committed.splitlines(), generated.splitlines(),
+    committed_rows, generated_rows,
     fromfile="API_SPEC.md (committed)", tofile="source (generated)", lineterm="")
 for line in list(diff)[:60]:
     print(line)

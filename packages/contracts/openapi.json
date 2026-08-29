@@ -1,6 +1,26 @@
 {
   "components": {
     "schemas": {
+      "AccountDetail": {
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/AdminAccount"
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/components/schemas/RoleGrant"
+            },
+            "type": "array"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/AdminSession"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "AccountStatus": {
         "properties": {
           "activeStrikeWeight": {
@@ -58,6 +78,96 @@
         "required": [
           "memberIds"
         ],
+        "type": "object"
+      },
+      "AdminAccount": {
+        "properties": {
+          "accountType": {
+            "type": "string"
+          },
+          "ageBand": {
+            "enum": [
+              "MINOR_UNDER_13",
+              "MINOR_13_17",
+              "ADULT_18_PLUS"
+            ],
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "lastActiveAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "restrictedProcessing": {
+            "type": "boolean"
+          },
+          "staff": {
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "PENDING_VERIFICATION",
+              "ACTIVE",
+              "DEACTIVATED",
+              "SUSPENDED",
+              "BANNED",
+              "DELETION_PENDING",
+              "DELETED"
+            ],
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AdminSession": {
+        "properties": {
+          "appVersion": {
+            "type": "string"
+          },
+          "approximateCity": {
+            "type": "string"
+          },
+          "authMethods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastSeenAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "sessionId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "AllowedCredential": {
@@ -125,6 +235,67 @@
           "mfaTicket",
           "response"
         ],
+        "type": "object"
+      },
+      "AuditEntry": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actorId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "actorRoles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "actorType": {
+            "type": "string"
+          },
+          "afterState": {
+            "additionalProperties": {
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "beforeState": {
+            "additionalProperties": {
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "justification": {
+            "type": "string"
+          },
+          "occurredAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "targetId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "targetType": {
+            "type": "string"
+          },
+          "targetUserId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "BlockedView": {
@@ -255,6 +426,55 @@
         },
         "type": "object"
       },
+      "ChainBreak": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "eventId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "occurredAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sequenceNo": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "shardKey": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ChainVerification": {
+        "properties": {
+          "breaks": {
+            "items": {
+              "$ref": "#/components/schemas/ChainBreak"
+            },
+            "type": "array"
+          },
+          "headProtected": {
+            "type": "boolean"
+          },
+          "intact": {
+            "type": "boolean"
+          },
+          "rowsChecked": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "shardsChecked": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "ChangeAudienceRequest": {
         "properties": {
           "audience": {
@@ -297,6 +517,32 @@
         "required": [
           "currentPassword",
           "newPassword"
+        ],
+        "type": "object"
+      },
+      "ChangeStateRequest": {
+        "properties": {
+          "reason": {
+            "maxLength": 500,
+            "minLength": 10,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "PENDING_VERIFICATION",
+              "ACTIVE",
+              "DEACTIVATED",
+              "SUSPENDED",
+              "BANNED",
+              "DELETION_PENDING",
+              "DELETED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "state"
         ],
         "type": "object"
       },
@@ -519,6 +765,18 @@
             "type": "string"
           },
           "viewerReaction": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ContactDetails": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
             "type": "string"
           }
         },
@@ -1053,6 +1311,41 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "GrantRequest": {
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "justification": {
+            "maxLength": 500,
+            "minLength": 10,
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "USER",
+              "CREATOR",
+              "BUSINESS",
+              "SUPPORT",
+              "MODERATOR",
+              "SENIOR_MODERATOR",
+              "TRUST_SAFETY_ADMIN",
+              "ANALYST",
+              "OPERATIONS_ADMIN",
+              "ADMIN",
+              "SUPER_ADMIN",
+              "SERVICE_ACCOUNT"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "justification",
+          "role"
+        ],
         "type": "object"
       },
       "GraphMemberView": {
@@ -1594,6 +1887,56 @@
           },
           "strikeIssued": {
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "Overview": {
+        "properties": {
+          "accountsByState": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "activeLast24h": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "activeLast30d": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "activeLast7d": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "caveats": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "computedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "registeredLast24h": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "registeredLast7d": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "staffAccounts": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "totalAccounts": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -2425,6 +2768,122 @@
         ],
         "type": "object"
       },
+      "RevokedResponse": {
+        "properties": {
+          "revoked": {
+            "type": "boolean"
+          },
+          "role": {
+            "enum": [
+              "USER",
+              "CREATOR",
+              "BUSINESS",
+              "SUPPORT",
+              "MODERATOR",
+              "SENIOR_MODERATOR",
+              "TRUST_SAFETY_ADMIN",
+              "ANALYST",
+              "OPERATIONS_ADMIN",
+              "ADMIN",
+              "SUPER_ADMIN",
+              "SERVICE_ACCOUNT"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RoleDescription": {
+        "properties": {
+          "grantable": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rank": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "requiresMfa": {
+            "type": "boolean"
+          },
+          "requiresWebauthn": {
+            "type": "boolean"
+          },
+          "role": {
+            "enum": [
+              "USER",
+              "CREATOR",
+              "BUSINESS",
+              "SUPPORT",
+              "MODERATOR",
+              "SENIOR_MODERATOR",
+              "TRUST_SAFETY_ADMIN",
+              "ANALYST",
+              "OPERATIONS_ADMIN",
+              "ADMIN",
+              "SUPER_ADMIN",
+              "SERVICE_ACCOUNT"
+            ],
+            "type": "string"
+          },
+          "staff": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "RoleGrant": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "grantId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "grantedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "grantedBy": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "justification": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "USER",
+              "CREATOR",
+              "BUSINESS",
+              "SUPPORT",
+              "MODERATOR",
+              "SENIOR_MODERATOR",
+              "TRUST_SAFETY_ADMIN",
+              "ANALYST",
+              "OPERATIONS_ADMIN",
+              "ADMIN",
+              "SUPER_ADMIN",
+              "SERVICE_ACCOUNT"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SearchResults": {
         "properties": {
           "degraded": {
@@ -2546,6 +3005,15 @@
         },
         "type": "object"
       },
+      "SessionsEndedResponse": {
+        "properties": {
+          "sessionsEnded": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "SessionsRevokedResponse": {
         "properties": {
           "sessionsEnded": {
@@ -2632,6 +3100,39 @@
             "type": "string"
           },
           "platform": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StaffMember": {
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/RoleGrant"
+            },
+            "type": "array"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "PENDING_VERIFICATION",
+              "ACTIVE",
+              "DEACTIVATED",
+              "SUSPENDED",
+              "BANNED",
+              "DELETION_PENDING",
+              "DELETED"
+            ],
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
             "type": "string"
           }
         },
@@ -3073,6 +3574,600 @@
         },
         "tags": [
           "appeal-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/audit": {
+      "get": {
+        "operationId": "search_1",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "actorId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "targetUserId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEntry"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-audit-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/audit/verify": {
+      "post": {
+        "operationId": "verify",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChainVerification"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-audit-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/dashboard": {
+      "get": {
+        "operationId": "dashboard",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Overview"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-audit-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/permissions": {
+      "get": {
+        "operationId": "permissions",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RoleDescription"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-staff-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/staff": {
+      "get": {
+        "operationId": "roster",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StaffMember"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-staff-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/users": {
+      "get": {
+        "operationId": "search",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "enum": [
+                "PENDING_VERIFICATION",
+                "ACTIVE",
+                "DEACTIVATED",
+                "SUSPENDED",
+                "BANNED",
+                "DELETION_PENDING",
+                "DELETED"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AdminAccount"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-user-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{userId}": {
+      "get": {
+        "operationId": "read_5",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDetail"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-user-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{userId}/contact": {
+      "get": {
+        "operationId": "contact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Nexora-Justification",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactDetails"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-user-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{userId}/roles": {
+      "get": {
+        "operationId": "grantsFor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RoleGrant"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-staff-controller"
+        ]
+      },
+      "post": {
+        "operationId": "grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleGrant"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-staff-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{userId}/roles/{role}": {
+      "delete": {
+        "operationId": "revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "enum": [
+                "USER",
+                "CREATOR",
+                "BUSINESS",
+                "SUPPORT",
+                "MODERATOR",
+                "SENIOR_MODERATOR",
+                "TRUST_SAFETY_ADMIN",
+                "ANALYST",
+                "OPERATIONS_ADMIN",
+                "ADMIN",
+                "SUPER_ADMIN",
+                "SERVICE_ACCOUNT"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Nexora-Justification",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokedResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-staff-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{userId}/sessions": {
+      "delete": {
+        "operationId": "revokeAllSessions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Nexora-Justification",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionsEndedResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-user-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{userId}/sessions/{sessionId}": {
+      "delete": {
+        "operationId": "revokeSession_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionsEndedResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-user-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{userId}/state": {
+      "post": {
+        "operationId": "changeState",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeStateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAccount"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "admin-user-controller"
         ]
       }
     },

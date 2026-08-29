@@ -29,13 +29,21 @@ import java.util.Set;
  * So that a new dependency contributing an endpoint fails startup and forces a decision, instead of
  * being exempted silently by a rule that was never asked about it.
  *
+ * <h2>Three consumers now, which is why this is public</h2>
+ * It began package-private with two callers in this package. The third is
+ * {@code com.nexora.realtime.RealtimeSurfaceGuard}, which refuses to start the WebSocket gateway if any
+ * HTTP controller is registered — and immediately needed the same exemption for the same reason, because
+ * {@code BasicErrorController} is contributed by auto-configuration and serves {@code /error}. Widening the
+ * visibility is the right move rather than copying the package list into the realtime module: a fourth
+ * definition of "framework code" is exactly the divergence the class comment above describes.
+ *
  * <h2>What still protects these endpoints</h2>
  * Nothing in this class makes anything public that policy wants closed. springdoc is disabled outright
  * by the staging and production profiles ({@code springdoc.api-docs.enabled: false}), so the document
  * exists only where it is wanted — locally and in CI, where a generated client is built from it.
  * Actuator is limited to a fixed endpoint list and reachable only from inside the cluster.
  */
-final class FrameworkOwnedHandlers {
+public final class FrameworkOwnedHandlers {
 
     private static final Set<String> EXEMPT_PACKAGES = Set.of(
             // The OpenAPI document and Swagger UI. Disabled by profile outside local and CI.
@@ -52,7 +60,7 @@ final class FrameworkOwnedHandlers {
     }
 
     /** True when the declaring class is framework code, and therefore not ours to declare. */
-    static boolean isFrameworkOwned(Class<?> handlerType) {
+    public static boolean isFrameworkOwned(Class<?> handlerType) {
         String packageName = handlerType.getPackageName();
         return EXEMPT_PACKAGES.stream().anyMatch(packageName::startsWith);
     }

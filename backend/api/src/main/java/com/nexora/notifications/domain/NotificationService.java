@@ -8,6 +8,9 @@ import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.realtime.RealtimeBus;
+import com.nexora.platform.realtime.RealtimeChannel;
+import com.nexora.platform.realtime.RealtimeNotice;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.socialgraph.api.SocialGraph;
 import org.slf4j.Logger;
@@ -15,6 +18,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -67,6 +72,7 @@ public class NotificationService {
      */
     private final com.nexora.notifications.api.NotificationPreferenceCheck preferenceCheck;
     private final SocialGraph socialGraph;
+    private final RealtimeBus bus;
     private final NexoraProperties.Limits limits;
     private final Clock clock;
 
@@ -75,6 +81,7 @@ public class NotificationService {
                               PairBudgetStore budgets,
                               com.nexora.notifications.api.NotificationPreferenceCheck preferenceCheck,
                               SocialGraph socialGraph,
+                              RealtimeBus bus,
                               NexoraProperties properties,
                               Clock clock) {
         this.notifications = notifications;
@@ -82,6 +89,7 @@ public class NotificationService {
         this.budgets = budgets;
         this.preferenceCheck = preferenceCheck;
         this.socialGraph = socialGraph;
+        this.bus = bus;
         this.limits = properties.limits();
         this.clock = clock;
     }
@@ -207,7 +215,54 @@ public class NotificationService {
         NotificationEntity saved = notifications.save(entity);
         log.debug("Notified {} of {} by {}", command.recipientId(), command.category(),
                 command.actorId());
+        announce(saved);
         return saved;
+    }
+
+    /**
+     * Nudges the recipient's connected clients so the badge moves without a poll.
+     *
+     * <h2>Why this is a bus notice and not a domain event</h2>
+     * A domain event is how a module tells another module something happened, durably, and the outbox exists so
+     * that such a fact cannot be lost. This is neither: it carries no information a client cannot get from
+     * {@code GET /notifications/unread-count}, and losing it costs a badge that updates a moment later. Putting
+     * it through the outbox would mean a durable row, a drain cycle and a handler for a message whose entire
+     * value is that it is immediate.
+     *
+     * <p>The line that must not be crossed is the other direction: nothing may <b>depend</b> on this arriving.
+     * The unread count is recomputed from PostgreSQL on every read, so a dropped notice is invisible by the next
+     * refresh.
+     *
+     * <h2>After commit, not before</h2>
+     * {@code notify} runs in {@code REQUIRES_NEW}, so this method is inside an uncommitted transaction. Publishing
+     * here directly would announce a notification that a later constraint violation rolls back, leaving a client
+     * showing a count for a row that does not exist. Registering an after-commit callback costs nothing and makes
+     * the notice mean what it says. When there is no transaction — which should not happen, but a future caller
+     * may change that — it publishes immediately rather than silently doing nothing.
+     */
+    private void announce(NotificationEntity saved) {
+        UUID recipientId = saved.getRecipientId();
+        Runnable publish = () -> bus.publish(RealtimeNotice.of(
+                "NOTIFICATION",
+                RealtimeChannel.user(recipientId),
+                saved.getActorId(),
+                java.util.Map.of(
+                        "id", saved.getId().toString(),
+                        "category", saved.getCategory().name(),
+                        // Counted after the commit, so it is the number the client would get from the REST
+                        // endpoint at that moment rather than one this method incremented in its head.
+                        "unreadCount", notifications.countUnread(recipientId))));
+
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            publish.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                publish.run();
+            }
+        });
     }
 
     // ------------------------------------------------------------------ read

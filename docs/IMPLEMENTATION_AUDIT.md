@@ -16,10 +16,10 @@ that column is not pedantry. Verification counts come from `scripts/verify-all.s
 |                                               | Count                                                                                                                             |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | Phase 0 architecture documents                | **20 / 20 built**                                                                                                                 |
-| Backend modules (brief §4 lists 27)           | **16 built**, 11 not started                                                                                                      |
-| HTTP endpoints                                | **164** (28 anonymous), all authorization-declared, verified at startup                                                           |
-| Verified assertions (`scripts/verify-all.sh`) | **932 across 14 suites, 0 failures**                                                                                              |
-| Browser tests (Playwright)                    | **41**, including a full WebAuthn ceremony against a Chrome virtual authenticator                                                 |
+| Backend modules (brief §4 lists 27)           | **17 built**, 10 not started                                                                                                      |
+| HTTP endpoints                                | **178** (28 anonymous), all authorization-declared, verified at startup                                                           |
+| Verified assertions (`scripts/verify-all.sh`) | **1020 across 15 suites, 0 failures**                                                                                             |
+| Browser tests (Playwright)                    | **44**, including a full WebAuthn ceremony against a Chrome virtual authenticator                                                 |
 | Flyway migrations                             | **18**, 0 cross-module foreign keys                                                                                               |
 | Client applications                           | **1 of 4** — `apps/web` covers auth, feed and notifications. `admin`, `mobile`, `creator-studio` empty                            |
 | Shared packages                               | **2 of 5** — `design-tokens` and `contracts` built; `validation`, `shared-types`, `analytics-events` empty                        |
@@ -53,6 +53,30 @@ That is the same shape as the three defects recorded previously — a control th
 reachable by no code path — except one level up: here the _policy_ was unsatisfiable rather than a single
 stage being inert. It is the strongest argument yet for the rule these suites follow, which is to assert
 that a right is **usable** and not merely that its absence is refused.
+
+### Two other pre-existing defects surfaced on the way
+
+Neither was caused by the WebAuthn work; both were found because it touched adjacent machinery.
+
+**`GET /api/v1/openapi.json` had been returning `403`.** `FrameworkOwnedHandlers` exists precisely to stop
+deny-by-default being written down twice and disagreeing — and only `EndpointAuthorizationCoverage` ever
+consulted it. `AuthorizationInterceptor.preHandle` never did, while a comment at that exact spot claimed
+springdoc was handled there. springdoc's document endpoint is an ordinary `@RestController`, so it arrived
+as a `HandlerMethod` and fell straight through to the deny. `TODO.md` recorded this as fixed; it was half
+fixed.
+
+What made it invisible is the interesting part. The document's only consumer is `packages/contracts`,
+which commits it so type generation works offline — so the committed copy simply froze while the API grew
+around it. It was still describing **70 paths** when the API served **138**, and every generated type
+type-checked perfectly against a server that no longer existed. Regenerating after the fix produced 138
+paths and 133 schemas.
+
+**`pnpm format:check` was red on `main`.** An inline code span in `TODO.md` wrapped across a line break
+inside a list item, and Prettier 3.4.2 responded by indenting the following paragraph two further spaces
+on _every_ pass — a runaway rather than a disagreement, so the documented remedy of running the formatter
+made it worse each time while the output said only `[warn] TODO.md`. Unwrapping the span fixed it, and
+`scripts/verify-format.sh` now asserts idempotency separately from cleanliness, because those two failures
+have opposite remedies and previously produced the same message.
 
 ## Phase 0 — product foundation (brief §70, §75)
 
@@ -122,9 +146,9 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 | Security-alert producers                                       | scaffolded      | the category bypasses every gate correctly and **nothing raises one**, so the security tab is always empty |
 | **Reporting**                                                  | built           | brief §28. 32-reason taxonomy, dedupe, triage, containment. `smoke-moderation.sh`, 101 assertions          |
 | **Moderation review + enforcement**                            | built           | Queue claim via `SKIP_LOCKED`, lock tokens, decision with rule citation, ladder, strikes, appeals          |
-| **Audit logging**                                              | partial         | Enforcement actions write `security_audit_event` with a per-shard hash chain. **No verifier, no archive**  |
-| **Admin moderation UI**                                        | **not started** | brief §29; `apps/admin` is empty. The API it needs exists                                                  |
-| **Messaging**                                                  | **not started** | brief §19; Phase 3                                                                                         |
+| **Audit logging**                                              | partial         | Per-shard hash chain, now with a working verifier (`POST /admin/audit/verify`). **No off-account archive**, so end-of-shard truncation stays undetectable |
+| **Admin moderation UI**                                        | built           | brief §29. `apps/admin`, 10 routes; 11 Playwright tests. Grant/revoke and appeal decisions are stated as absent rather than shown as buttons that 403     |
+| **Messaging**                                                  | built           | brief §19. Conversations, requests, unsend, receipts, groups. `smoke-messaging.sh`, 101 assertions                                                        |
 | **Settings screens**                                           | **not started** | backend settings exist; no client                                                                          |
 | Account deletion                                               | scaffolded      | brief §58; columns and states exist, no workflow                                                           |
 
@@ -186,36 +210,34 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
   with a null `computedAt`, so a client can distinguish "not computed yet" from "nothing is trending".
   Deliberately not backfilled from raw popularity: the highest-volume terms are the permanent ones, so
   such a list would show the same words daily and look exactly like a working feature.
-- **The audit hash chain is computed and unverified.** No daily verifier, no off-account archive. The
-  append-only trigger is what protects the table today.
+- **The audit hash chain has a verifier but no off-account archive.** `POST /admin/audit/verify` walks
+  every shard and recomputes each row hash, so an altered row is detected and named. Rows removed from the
+  **end** of a shard are still undetectable, because the chain has no head known independently of the
+  database being checked. The append-only trigger and that verifier are what protect the table today.
 - **No perceptual image matching.** `media_asset.perceptual_hash` is computed and stored and matched
   against nothing.
 
 ## Next, in priority order
 
-1. **`apps/admin`** — the moderation API is built and has no console, and staff auth now works end to
-   end, so nothing blocks it. A queue nobody can work is a queue. This is the largest gap between
-   capability and product.
-
-   Note what it also needs: the entire `admin:*` permission namespace is catalogued in `Permission` and
-   reachable by **zero routes**. User search, account-state writes, staff listing, role grant/revoke,
-   audit-log read and any dashboard metric do not exist as endpoints. A console needs that module built
-   first, so "build the admin app" is really two pieces of work and the backend one is the larger.
-
-2. **The realtime gateway** (brief §19, Phase 3). `backend/realtime` is still a one-file skeleton and
+1. **The realtime gateway** (brief §19, Phase 3). `backend/realtime` is still a one-file skeleton and
    `backend/realtime/pom.xml` depends only on `nexora-platform` — so it cannot reach the `messaging`
    services its own javadoc promises to reuse. Adding `nexora-api` as a dependency is the same move
    `nexora-workers` already makes; the second consequence is that `@SpringBootApplication` would then
    component-scan every `@RestController`, so the scan has to be narrowed to keep the promise that it
    "serves `/ws` and nothing else".
-3. **The JUnit suite** (brief §51). Everything is verified end to end by shell and browser today, which
+2. **The JUnit suite** (brief §51). Everything is verified end to end by shell and browser today, which
    is real and is not a substitute: there is no unit test of the enforcement ladder, the triage scorer or
    the evaluator's 360-case matrix, and those are where a subtle wrong answer would hide.
+3. **Feed correctness**: denormalise reaction/comment counts into the timeline row so the engagement term
+   stops contributing zero, and wire `feed_seen_marker`. Both change what a reader sees, which is why they
+   rank above the remaining infrastructure work.
 4. **`users`**: account deletion saga and data export. Both P0 in the brief. (Notification preferences
    and follower/following lists are built — this list previously said otherwise.)
-5. Container scanning, once there is an application image to scan (brief §37, §53). Dependency scanning
+5. **The admin write paths that need a passkey.** `admin:user:state:write` and `admin:role:grant` are
+   asserted to be correctly *refused* to every TOTP-class role, and never asserted to *work*. The grant
+   ceiling and the self-grant refusal are therefore reviewed and not executed. That needs a Playwright
+   spec driving a virtual authenticator, the way `apps/web/e2e/passkey.spec.ts` already does.
+6. Container scanning, once there is an application image to scan (brief §37, §53). Dependency scanning
    and SAST are now in CI.
-6. Notification follow-ups in `TODO.md`: preferences, a partition-maintenance job (only five months of
+7. Notification follow-ups in `TODO.md`: preferences, a partition-maintenance job (only five months of
    partitions exist, so inserts fail past the newest), and a producer for `SECURITY_ALERT`.
-7. Feed follow-ups in `TODO.md`: denormalise reaction/comment counts into the timeline row so the
-   engagement term stops contributing zero; wire `feed_seen_marker`; add the prune and purge workers.

@@ -1,4 +1,4 @@
-package com.nexora.platform.meta;
+package com.nexora.meta;
 
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.security.PermitAnonymous;
@@ -23,6 +23,20 @@ import java.util.Map;
  * what is actually degraded lets a client say something true — "search is unavailable right now,
  * everything else is working" — which is the honesty commitment in
  * {@code docs/product/PRD.md} P5 expressed as an endpoint.
+ *
+ * <h2>Why this is {@code com.nexora.meta} and not {@code com.nexora.platform.meta}</h2>
+ * It used to be the latter, which was wrong in a way that only showed up when a second deployable
+ * appeared. {@code PlatformConfiguration} component-scans {@code com.nexora.platform} with no exclusions,
+ * because every deployable imports it to get the shared kernel. A controller sitting in that package is
+ * therefore registered in <em>every</em> process that imports the kernel — so the realtime gateway, whose
+ * whole promise is that it serves {@code /ws} and nothing else, served three API routes. It did so despite
+ * an explicit {@code @Controller} exclusion on its own component scan, because the leak came through the
+ * kernel's scan rather than its own.
+ *
+ * <p>Moving it to a module package of its own is the fix, and the general rule it illustrates is worth
+ * stating: {@code com.nexora.platform} is the shared kernel, and a shared kernel contains no HTTP
+ * handlers. {@code scripts/smoke-realtime.sh} asserts this route returns {@code 404} on the gateway's port,
+ * so the regression cannot come back quietly.
  */
 @RestController
 @RequestMapping("/api/v1/meta")

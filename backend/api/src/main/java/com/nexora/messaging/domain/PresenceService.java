@@ -63,13 +63,21 @@ public class PresenceService {
      * emit a signal at all, rather than emitting one that readers filter. Filtering at read time would leave the
      * signal in Redis where a future reader could forget to filter it.
      */
+    /**
+     * @return whether a signal was actually written. False means the caller has
+     *         {@code TYPING_INDICATORS} off, so there is nothing for anybody to see — which the realtime
+     *         gateway needs to know, because announcing a typing frame for a signal that was suppressed
+     *         would defeat the setting while the Redis key correctly stayed absent. A caller that does
+     *         not care may ignore it; the REST endpoint does
+     */
     @Transactional(readOnly = true)
-    public void startTyping(NexoraPrincipal actor, UUID conversationId) {
+    public boolean startTyping(NexoraPrincipal actor, UUID conversationId) {
         membership.require(actor, conversationId);
         if (!privacy.settingsOf(actor.userId()).flag(PrivacySetting.TYPING_INDICATORS)) {
-            return;
+            return false;
         }
         store.startTyping(conversationId, actor.userId());
+        return true;
     }
 
     @Transactional(readOnly = true)

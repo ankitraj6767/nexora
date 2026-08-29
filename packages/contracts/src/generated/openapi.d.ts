@@ -20,6 +20,214 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/admin/audit": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["search_1"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/audit/verify": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["verify"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/dashboard": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["dashboard"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/permissions": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["permissions"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/staff": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["roster"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/users": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["search"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/users/{userId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["read_5"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/users/{userId}/contact": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["contact"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/users/{userId}/roles": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["grantsFor"];
+        readonly put?: never;
+        readonly post: operations["grant"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/users/{userId}/roles/{role}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["revoke"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/users/{userId}/sessions": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["revokeAllSessions"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/users/{userId}/sessions/{sessionId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["revokeSession_1"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/admin/users/{userId}/state": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["changeState"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/appeals": {
         readonly parameters: {
             readonly query?: never;
@@ -2216,6 +2424,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        readonly AccountDetail: {
+            readonly account?: components["schemas"]["AdminAccount"];
+            readonly roles?: readonly components["schemas"]["RoleGrant"][];
+            readonly sessions?: readonly components["schemas"]["AdminSession"][];
+        };
         readonly AccountStatus: {
             /** Format: double */
             readonly activeStrikeWeight?: number;
@@ -2235,6 +2448,37 @@ export interface components {
         readonly AddMembersRequest: {
             readonly memberIds: readonly string[];
         };
+        readonly AdminAccount: {
+            readonly accountType?: string;
+            /** @enum {string} */
+            readonly ageBand?: "MINOR_UNDER_13" | "MINOR_13_17" | "ADULT_18_PLUS";
+            /** Format: date-time */
+            readonly createdAt?: string;
+            readonly displayName?: string;
+            readonly handle?: string;
+            /** Format: date-time */
+            readonly lastActiveAt?: string;
+            readonly locale?: string;
+            readonly region?: string;
+            readonly restrictedProcessing?: boolean;
+            readonly staff?: boolean;
+            /** @enum {string} */
+            readonly state?: "PENDING_VERIFICATION" | "ACTIVE" | "DEACTIVATED" | "SUSPENDED" | "BANNED" | "DELETION_PENDING" | "DELETED";
+            /** Format: uuid */
+            readonly userId?: string;
+        };
+        readonly AdminSession: {
+            readonly appVersion?: string;
+            readonly approximateCity?: string;
+            readonly authMethods?: readonly string[];
+            /** Format: date-time */
+            readonly createdAt?: string;
+            /** Format: date-time */
+            readonly lastSeenAt?: string;
+            readonly platform?: string;
+            /** Format: uuid */
+            readonly sessionId?: string;
+        };
         readonly AllowedCredential: {
             readonly id?: string;
             readonly transports?: readonly string[];
@@ -2253,6 +2497,31 @@ export interface components {
         readonly AssertionRequest: {
             readonly mfaTicket: string;
             readonly response: string;
+        };
+        readonly AuditEntry: {
+            readonly action?: string;
+            /** Format: uuid */
+            readonly actorId?: string;
+            readonly actorRoles?: readonly string[];
+            readonly actorType?: string;
+            readonly afterState?: {
+                readonly [key: string]: Record<string, never>;
+            };
+            readonly beforeState?: {
+                readonly [key: string]: Record<string, never>;
+            };
+            /** Format: uuid */
+            readonly id?: string;
+            readonly justification?: string;
+            /** Format: date-time */
+            readonly occurredAt?: string;
+            readonly outcome?: string;
+            readonly requestId?: string;
+            /** Format: uuid */
+            readonly targetId?: string;
+            readonly targetType?: string;
+            /** Format: uuid */
+            readonly targetUserId?: string;
         };
         readonly BlockedView: {
             /** Format: date-time */
@@ -2303,6 +2572,26 @@ export interface components {
             readonly inApp?: boolean;
             readonly push?: boolean;
         };
+        readonly ChainBreak: {
+            readonly detail?: string;
+            /** Format: uuid */
+            readonly eventId?: string;
+            /** Format: date-time */
+            readonly occurredAt?: string;
+            /** Format: int64 */
+            readonly sequenceNo?: number;
+            /** Format: int32 */
+            readonly shardKey?: number;
+        };
+        readonly ChainVerification: {
+            readonly breaks?: readonly components["schemas"]["ChainBreak"][];
+            readonly headProtected?: boolean;
+            readonly intact?: boolean;
+            /** Format: int64 */
+            readonly rowsChecked?: number;
+            /** Format: int32 */
+            readonly shardsChecked?: number;
+        };
         readonly ChangeAudienceRequest: {
             /** @enum {string} */
             readonly audience: "PUBLIC" | "FOLLOWERS" | "FRIENDS" | "CLOSE_FRIENDS" | "PRIVATE" | "CUSTOM";
@@ -2311,6 +2600,11 @@ export interface components {
         readonly ChangePasswordRequest: {
             readonly currentPassword: string;
             readonly newPassword: string;
+        };
+        readonly ChangeStateRequest: {
+            readonly reason: string;
+            /** @enum {string} */
+            readonly state: "PENDING_VERIFICATION" | "ACTIVE" | "DEACTIVATED" | "SUSPENDED" | "BANNED" | "DELETION_PENDING" | "DELETED";
         };
         readonly ClaimedCase: {
             readonly detail?: components["schemas"]["CaseDetail"];
@@ -2400,6 +2694,11 @@ export interface components {
             readonly replyCount?: number;
             readonly state?: string;
             readonly viewerReaction?: string;
+        };
+        readonly ContactDetails: {
+            readonly email?: string;
+            /** Format: uuid */
+            readonly userId?: string;
         };
         readonly ConversationView: {
             /** Format: date-time */
@@ -2569,6 +2868,13 @@ export interface components {
             readonly since?: string;
             /** Format: uuid */
             readonly userId?: string;
+        };
+        readonly GrantRequest: {
+            /** Format: date-time */
+            readonly expiresAt?: string;
+            readonly justification: string;
+            /** @enum {string} */
+            readonly role: "USER" | "CREATOR" | "BUSINESS" | "SUPPORT" | "MODERATOR" | "SENIOR_MODERATOR" | "TRUST_SAFETY_ADMIN" | "ANALYST" | "OPERATIONS_ADMIN" | "ADMIN" | "SUPER_ADMIN" | "SERVICE_ACCOUNT";
         };
         readonly GraphMemberView: {
             readonly displayName?: string;
@@ -2765,6 +3071,28 @@ export interface components {
             readonly policyRule?: string;
             readonly restrictionsApplied?: readonly string[];
             readonly strikeIssued?: boolean;
+        };
+        readonly Overview: {
+            readonly accountsByState?: {
+                readonly [key: string]: number;
+            };
+            /** Format: int64 */
+            readonly activeLast24h?: number;
+            /** Format: int64 */
+            readonly activeLast30d?: number;
+            /** Format: int64 */
+            readonly activeLast7d?: number;
+            readonly caveats?: readonly string[];
+            /** Format: date-time */
+            readonly computedAt?: string;
+            /** Format: int64 */
+            readonly registeredLast24h?: number;
+            /** Format: int64 */
+            readonly registeredLast7d?: number;
+            /** Format: int64 */
+            readonly staffAccounts?: number;
+            /** Format: int64 */
+            readonly totalAccounts?: number;
         };
         readonly Participant: {
             readonly admin?: boolean;
@@ -3063,6 +3391,37 @@ export interface components {
         readonly ResponseOnlyRequest: {
             readonly response: string;
         };
+        readonly RevokedResponse: {
+            readonly revoked?: boolean;
+            /** @enum {string} */
+            readonly role?: "USER" | "CREATOR" | "BUSINESS" | "SUPPORT" | "MODERATOR" | "SENIOR_MODERATOR" | "TRUST_SAFETY_ADMIN" | "ANALYST" | "OPERATIONS_ADMIN" | "ADMIN" | "SUPER_ADMIN" | "SERVICE_ACCOUNT";
+        };
+        readonly RoleDescription: {
+            readonly grantable?: boolean;
+            readonly kind?: string;
+            readonly permissions?: readonly string[];
+            /** Format: int32 */
+            readonly rank?: number;
+            readonly requiresMfa?: boolean;
+            readonly requiresWebauthn?: boolean;
+            /** @enum {string} */
+            readonly role?: "USER" | "CREATOR" | "BUSINESS" | "SUPPORT" | "MODERATOR" | "SENIOR_MODERATOR" | "TRUST_SAFETY_ADMIN" | "ANALYST" | "OPERATIONS_ADMIN" | "ADMIN" | "SUPER_ADMIN" | "SERVICE_ACCOUNT";
+            readonly staff?: boolean;
+        };
+        readonly RoleGrant: {
+            readonly active?: boolean;
+            /** Format: date-time */
+            readonly expiresAt?: string;
+            /** Format: uuid */
+            readonly grantId?: string;
+            /** Format: date-time */
+            readonly grantedAt?: string;
+            /** Format: uuid */
+            readonly grantedBy?: string;
+            readonly justification?: string;
+            /** @enum {string} */
+            readonly role?: "USER" | "CREATOR" | "BUSINESS" | "SUPPORT" | "MODERATOR" | "SENIOR_MODERATOR" | "TRUST_SAFETY_ADMIN" | "ANALYST" | "OPERATIONS_ADMIN" | "ADMIN" | "SUPER_ADMIN" | "SERVICE_ACCOUNT";
+        };
         readonly SearchResults: {
             readonly degraded?: boolean;
             readonly hasMore?: boolean;
@@ -3105,6 +3464,10 @@ export interface components {
             /** Format: uuid */
             readonly sessionId?: string;
         };
+        readonly SessionsEndedResponse: {
+            /** Format: int32 */
+            readonly sessionsEnded?: number;
+        };
         readonly SessionsRevokedResponse: {
             /** Format: int32 */
             readonly sessionsEnded?: number;
@@ -3137,6 +3500,15 @@ export interface components {
             readonly newDevice?: boolean;
             readonly outcome?: string;
             readonly platform?: string;
+        };
+        readonly StaffMember: {
+            readonly displayName?: string;
+            readonly grants?: readonly components["schemas"]["RoleGrant"][];
+            readonly handle?: string;
+            /** @enum {string} */
+            readonly state?: "PENDING_VERIFICATION" | "ACTIVE" | "DEACTIVATED" | "SUSPENDED" | "BANNED" | "DELETION_PENDING" | "DELETED";
+            /** Format: uuid */
+            readonly userId?: string;
         };
         readonly StatusResponse: {
             readonly databaseWritable?: boolean;
@@ -3289,25 +3661,33 @@ export interface components {
     headers: never;
     pathItems: never;
 }
+export type SchemaAccountDetail = components['schemas']['AccountDetail'];
 export type SchemaAccountStatus = components['schemas']['AccountStatus'];
 export type SchemaActiveRestriction = components['schemas']['ActiveRestriction'];
 export type SchemaAddMembersRequest = components['schemas']['AddMembersRequest'];
+export type SchemaAdminAccount = components['schemas']['AdminAccount'];
+export type SchemaAdminSession = components['schemas']['AdminSession'];
 export type SchemaAllowedCredential = components['schemas']['AllowedCredential'];
 export type SchemaAltTextRequest = components['schemas']['AltTextRequest'];
 export type SchemaAssertionOptions = components['schemas']['AssertionOptions'];
 export type SchemaAssertionRequest = components['schemas']['AssertionRequest'];
+export type SchemaAuditEntry = components['schemas']['AuditEntry'];
 export type SchemaBlockedView = components['schemas']['BlockedView'];
 export type SchemaCapabilities = components['schemas']['Capabilities'];
 export type SchemaCaseDetail = components['schemas']['CaseDetail'];
 export type SchemaCaseSummary = components['schemas']['CaseSummary'];
 export type SchemaCategoryView = components['schemas']['CategoryView'];
+export type SchemaChainBreak = components['schemas']['ChainBreak'];
+export type SchemaChainVerification = components['schemas']['ChainVerification'];
 export type SchemaChangeAudienceRequest = components['schemas']['ChangeAudienceRequest'];
 export type SchemaChangePasswordRequest = components['schemas']['ChangePasswordRequest'];
+export type SchemaChangeStateRequest = components['schemas']['ChangeStateRequest'];
 export type SchemaClaimedCase = components['schemas']['ClaimedCase'];
 export type SchemaClientConfig = components['schemas']['ClientConfig'];
 export type SchemaCodeRequest = components['schemas']['CodeRequest'];
 export type SchemaCommentControlsResponse = components['schemas']['CommentControlsResponse'];
 export type SchemaCommentView = components['schemas']['CommentView'];
+export type SchemaContactDetails = components['schemas']['ContactDetails'];
 export type SchemaConversationView = components['schemas']['ConversationView'];
 export type SchemaCountResponse = components['schemas']['CountResponse'];
 export type SchemaCountsResponse = components['schemas']['CountsResponse'];
@@ -3333,6 +3713,7 @@ export type SchemaFiled = components['schemas']['Filed'];
 export type SchemaFollowResponse = components['schemas']['FollowResponse'];
 export type SchemaForgotPasswordRequest = components['schemas']['ForgotPasswordRequest'];
 export type SchemaFriendView = components['schemas']['FriendView'];
+export type SchemaGrantRequest = components['schemas']['GrantRequest'];
 export type SchemaGraphMemberView = components['schemas']['GraphMemberView'];
 export type SchemaGroupCreated = components['schemas']['GroupCreated'];
 export type SchemaGroupView = components['schemas']['GroupView'];
@@ -3355,6 +3736,7 @@ export type SchemaNotificationLevelRequest = components['schemas']['Notification
 export type SchemaNotificationView = components['schemas']['NotificationView'];
 export type SchemaOpenDirectRequest = components['schemas']['OpenDirectRequest'];
 export type SchemaOutcome = components['schemas']['Outcome'];
+export type SchemaOverview = components['schemas']['Overview'];
 export type SchemaParticipant = components['schemas']['Participant'];
 export type SchemaPasswordChangedResponse = components['schemas']['PasswordChangedResponse'];
 export type SchemaPending = components['schemas']['Pending'];
@@ -3391,17 +3773,22 @@ export type SchemaRequestView = components['schemas']['RequestView'];
 export type SchemaResendVerificationRequest = components['schemas']['ResendVerificationRequest'];
 export type SchemaResetPasswordRequest = components['schemas']['ResetPasswordRequest'];
 export type SchemaResponseOnlyRequest = components['schemas']['ResponseOnlyRequest'];
+export type SchemaRevokedResponse = components['schemas']['RevokedResponse'];
+export type SchemaRoleDescription = components['schemas']['RoleDescription'];
+export type SchemaRoleGrant = components['schemas']['RoleGrant'];
 export type SchemaSearchResults = components['schemas']['SearchResults'];
 export type SchemaSendMessageRequest = components['schemas']['SendMessageRequest'];
 export type SchemaSendRequest = components['schemas']['SendRequest'];
 export type SchemaSendResponse = components['schemas']['SendResponse'];
 export type SchemaSent = components['schemas']['Sent'];
 export type SchemaSessionResponse = components['schemas']['SessionResponse'];
+export type SchemaSessionsEndedResponse = components['schemas']['SessionsEndedResponse'];
 export type SchemaSessionsRevokedResponse = components['schemas']['SessionsRevokedResponse'];
 export type SchemaSettingValue = components['schemas']['SettingValue'];
 export type SchemaSettingsResponse = components['schemas']['SettingsResponse'];
 export type SchemaSignalRequest = components['schemas']['SignalRequest'];
 export type SchemaSigninResponse = components['schemas']['SigninResponse'];
+export type SchemaStaffMember = components['schemas']['StaffMember'];
 export type SchemaStatusResponse = components['schemas']['StatusResponse'];
 export type SchemaStepUpResponse = components['schemas']['StepUpResponse'];
 export type SchemaSubjectContext = components['schemas']['SubjectContext'];
@@ -3440,6 +3827,337 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["AccountStatus"];
+                };
+            };
+        };
+    };
+    readonly search_1: {
+        readonly parameters: {
+            readonly query?: {
+                readonly actorId?: string;
+                readonly targetUserId?: string;
+                readonly action?: string;
+                readonly from?: string;
+                readonly before?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["AuditEntry"][];
+                };
+            };
+        };
+    };
+    readonly verify: {
+        readonly parameters: {
+            readonly query?: {
+                readonly from?: string;
+                readonly to?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["ChainVerification"];
+                };
+            };
+        };
+    };
+    readonly dashboard: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Overview"];
+                };
+            };
+        };
+    };
+    readonly permissions: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["RoleDescription"][];
+                };
+            };
+        };
+    };
+    readonly roster: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["StaffMember"][];
+                };
+            };
+        };
+    };
+    readonly search: {
+        readonly parameters: {
+            readonly query: {
+                readonly q: string;
+                readonly state?: "PENDING_VERIFICATION" | "ACTIVE" | "DEACTIVATED" | "SUSPENDED" | "BANNED" | "DELETION_PENDING" | "DELETED";
+                readonly before?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["AdminAccount"][];
+                };
+            };
+        };
+    };
+    readonly read_5: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly userId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["AccountDetail"];
+                };
+            };
+        };
+    };
+    readonly contact: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Nexora-Justification": string;
+            };
+            readonly path: {
+                readonly userId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["ContactDetails"];
+                };
+            };
+        };
+    };
+    readonly grantsFor: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly userId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["RoleGrant"][];
+                };
+            };
+        };
+    };
+    readonly grant: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly userId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["GrantRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["RoleGrant"];
+                };
+            };
+        };
+    };
+    readonly revoke: {
+        readonly parameters: {
+            readonly query?: {
+                readonly reason?: string;
+            };
+            readonly header: {
+                readonly "X-Nexora-Justification": string;
+            };
+            readonly path: {
+                readonly userId: string;
+                readonly role: "USER" | "CREATOR" | "BUSINESS" | "SUPPORT" | "MODERATOR" | "SENIOR_MODERATOR" | "TRUST_SAFETY_ADMIN" | "ANALYST" | "OPERATIONS_ADMIN" | "ADMIN" | "SUPER_ADMIN" | "SERVICE_ACCOUNT";
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["RevokedResponse"];
+                };
+            };
+        };
+    };
+    readonly revokeAllSessions: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Nexora-Justification": string;
+            };
+            readonly path: {
+                readonly userId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["SessionsEndedResponse"];
+                };
+            };
+        };
+    };
+    readonly revokeSession_1: {
+        readonly parameters: {
+            readonly query?: {
+                readonly reason?: string;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly userId: string;
+                readonly sessionId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["SessionsEndedResponse"];
+                };
+            };
+        };
+    };
+    readonly changeState: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly userId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ChangeStateRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["AdminAccount"];
                 };
             };
         };
