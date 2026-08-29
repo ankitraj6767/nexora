@@ -98,6 +98,17 @@ run social  bash "$REPO_ROOT/scripts/smoke-social.sh"  "$BASE" "$APP_LOG"
 run friends bash "$REPO_ROOT/scripts/smoke-friends.sh" "$BASE" "$APP_LOG"
 run feed    bash "$REPO_ROOT/scripts/smoke-feed.sh"    "$BASE" "$APP_LOG"
 run notify  bash "$REPO_ROOT/scripts/smoke-notifications.sh" "$BASE" "$APP_LOG"
+# Communities here rather than later: it is fast (its only wait is the 1s outbox drain, for
+# two notification assertions) and it touches nothing outside its own four fixture accounts.
+#
+# It does create two friendships, because a community invitation is gated by the recipient's
+# WHO_CAN_MESSAGE and a stranger is correctly refused — so the suite establishes the graph
+# edge it needs rather than relaxing a privacy default. Those edges are between its own
+# accounts, so no other suite can see them.
+#
+# Before moderation deliberately, for the reason given below: moderation grants staff roles
+# and clears the principal cache, which is the one suite that mutates shared state.
+run communities bash "$REPO_ROOT/scripts/smoke-communities.sh" "$BASE" "$APP_LOG"
 # Media and search last: both wait for real background workers rather than asserting
 # against a stub, so each takes tens of seconds. A slow suite should not delay the
 # feedback from the eight that take two.

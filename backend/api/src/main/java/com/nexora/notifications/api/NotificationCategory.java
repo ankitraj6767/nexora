@@ -9,7 +9,7 @@ package com.nexora.notifications.api;
  * client knows how to render.
  *
  * <p>Only the values the platform can actually produce today are listed. The constraint permits more
- * ({@code MESSAGE}, {@code COMMUNITY_INVITE}, {@code EVENT_REMINDER} and others) because the schema was
+ * ({@code EVENT_REMINDER}, {@code PAGE_ACTIVITY}, {@code REPOST} and others) because the schema was
  * written ahead of the modules; adding them here before those modules exist would create an enum a client
  * could switch on for notifications that can never arrive.
  */
@@ -37,6 +37,25 @@ public enum NotificationCategory {
 
     /** The recipient was mentioned in a post or comment. */
     MENTION,
+
+    /**
+     * Somebody invited the recipient to a community.
+     *
+     * <p>Not groupable, and that is deliberate rather than an oversight: an invitation is a decision the recipient
+     * has to make, and collapsing several behind a count would hide the individual communities they are being asked
+     * to join. The anti-nag protection is elsewhere and is structural — {@code communities_invite} is unique on
+     * (community, invitee), so a community can only ever produce one invitation per person.
+     */
+    COMMUNITY_INVITE,
+
+    /**
+     * Somebody asked to join a community the recipient moderates.
+     *
+     * <p>Goes to the moderators, not to the applicant, so the actor is the applicant and the audience is a small
+     * set of other people. The audience is resolved by {@code communities} at publish time, because a moderator
+     * demoted before the drain should not be asked to decide it.
+     */
+    COMMUNITY_JOIN_REQUEST,
 
     /**
      * A message in a conversation the recipient is part of.

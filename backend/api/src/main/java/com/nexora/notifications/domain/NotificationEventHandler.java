@@ -2,6 +2,7 @@ package com.nexora.notifications.domain;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nexora.comments.api.CommentCreated;
+import com.nexora.communities.api.CommunityEvents;
 import com.nexora.messaging.api.MessagingEvents;
 import com.nexora.notifications.api.NotificationCategory;
 import com.nexora.platform.event.DomainEventHandler;
@@ -24,10 +25,10 @@ import java.util.UUID;
  * <p>The only consumer that spans every module, and the reason none of those modules knows this one exists.
  * {@code posts} does not call {@code notifications}; it records that a post was created and stops caring.
  *
- * <h2>One handler, six event types</h2>
- * Rather than six classes differing by one line. {@link DomainEventHandler#handles()} is a declared set
+ * <h2>One handler, ten event types</h2>
+ * Rather than ten classes differing by one line. {@link DomainEventHandler#handles()} is a declared set
  * precisely so this is possible, and the alternative — a class per event — would spread one policy (who gets
- * told about what) across six files where it could drift.
+ * told about what) across ten files where it could drift.
  *
  * <h2>Every write is idempotent</h2>
  * Delivery is at-least-once, so this can be handed the same event twice.
@@ -50,6 +51,7 @@ public class NotificationEventHandler implements DomainEventHandler {
     private static final String TARGET_COMMENT = "COMMENT";
     private static final String TARGET_USER = "USER";
     private static final String TARGET_CONVERSATION = "CONVERSATION";
+    private static final String TARGET_COMMUNITY = "COMMUNITY";
 
     /**
      * Recipients notified for one message.
@@ -70,6 +72,16 @@ public class NotificationEventHandler implements DomainEventHandler {
      */
     private static final int MAX_MENTIONS_NOTIFIED = 10;
 
+    /**
+     * Moderators told about one join request.
+     *
+     * <p>{@code communities} already bounds the list it publishes. This is the second bound, at the layer that
+     * does the writing, for the same reason {@link #MAX_MENTIONS_NOTIFIED} exists alongside the extractor's own
+     * cap: the two protect different things, and a future publisher that forgets its bound should not be able to
+     * stall a drain pass.
+     */
+    private static final int MAX_MODERATORS_NOTIFIED = 20;
+
     private final NotificationService notifications;
 
     public NotificationEventHandler(NotificationService notifications) {
@@ -86,12 +98,16 @@ public class NotificationEventHandler implements DomainEventHandler {
                 GraphEvents.FriendRequestCreated.TYPE,
                 GraphEvents.FriendshipCreated.TYPE,
                 MessagingEvents.MessageSent.TYPE,
-                MessagingEvents.MessageRequestAccepted.TYPE);
+                MessagingEvents.MessageRequestAccepted.TYPE,
+                CommunityEvents.MemberInvited.TYPE,
+                CommunityEvents.JoinRequested.TYPE);
     }
 
     @Override
     public void handle(OutboxEvent event, JsonNode payload) {
         switch (event.getEventType()) {
+            case CommunityEvents.MemberInvited.TYPE -> onMemberInvited(payload);
+            case CommunityEvents.JoinRequested.TYPE -> onJoinRequested(payload);
             case PostCreated.TYPE -> onPostCreated(payload);
             case CommentCreated.TYPE -> onCommentCreated(payload);
             case ReactionCreated.TYPE -> onReactionCreated(payload);
@@ -235,6 +251,56 @@ public class NotificationEventHandler implements DomainEventHandler {
         safely(() -> notifications.notify(NotificationService.Notify.of(
                 requesterId, NotificationCategory.MESSAGE_REQUEST_ACCEPTED, recipientId,
                 TARGET_CONVERSATION, conversationId)));
+    }
+
+    // ------------------------------------------------------------------ communities
+
+    /**
+     * Tells somebody they have been invited to a community.
+     *
+     * <p>The target is the <b>community</b> rather than the invitation. A client opening this notification wants
+     * the community, and using the invitation id would make the row useless once the invitation is answered — the
+     * notification would point at a decided row nobody can act on.
+     *
+     * <p>The block gate is applied by {@code communities} before an invitation exists, and
+     * {@link NotificationService#notify} applies it again here. Two checks, deliberately: the first stops the
+     * invitation being created, the second stops any notification reaching a pair that became blocked in between.
+     */
+    private void onMemberInvited(JsonNode payload) {
+        UUID communityId = uuid(payload, "communityId");
+        UUID inviterId = uuid(payload, "inviterId");
+        UUID inviteeId = uuid(payload, "inviteeId");
+        if (communityId == null || inviterId == null || inviteeId == null) {
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.of(
+                inviteeId, NotificationCategory.COMMUNITY_INVITE, inviterId,
+                TARGET_COMMUNITY, communityId)));
+    }
+
+    /**
+     * Tells a community's moderators that somebody has asked to join.
+     *
+     * <p>Fans out to the moderator list the publisher resolved, for the reason given on
+     * {@code CommunityEvents.JoinRequested}. The target is the community, so several pending requests do not each
+     * need their own row for a client to route them — a moderator taps through to the queue.
+     *
+     * <p>Note the actor is the applicant and the audience is somebody else entirely, which is the same inversion
+     * {@code MESSAGE_REQUEST_ACCEPTED} has. The self-check inside the service means a moderator who asks to join a
+     * community they already moderate — which cannot happen, but the check does not know that — is not told about
+     * their own request.
+     */
+    private void onJoinRequested(JsonNode payload) {
+        UUID communityId = uuid(payload, "communityId");
+        UUID applicantId = uuid(payload, "userId");
+        if (communityId == null || applicantId == null) {
+            return;
+        }
+        for (UUID moderatorId : uuids(payload, "moderatorIds", MAX_MODERATORS_NOTIFIED)) {
+            safely(() -> notifications.notify(NotificationService.Notify.of(
+                    moderatorId, NotificationCategory.COMMUNITY_JOIN_REQUEST, applicantId,
+                    TARGET_COMMUNITY, communityId)));
+        }
     }
 
     // ------------------------------------------------------------------ graph

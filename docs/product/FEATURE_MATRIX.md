@@ -215,23 +215,25 @@ Status values: `API done` means the endpoint exists, is reachable, and is covere
 
 ## 10. Stories, short video, communities, pages, events, creators
 
-| Feature                                            | W   | M   | A   | CS  | Module        | Pri | Phase | Status        |
-| -------------------------------------------------- | --- | --- | --- | --- | ------------- | --- | ----- | ------------- |
-| Photo / video / text stories                       | ●   | ●   | ●   | ○   | `stories`     | P2  | 4     | `Not started` |
-| Story tray, viewer, progress, viewers list         | ●   | ●   | ○   | ○   | `stories`     | P2  | 4     | `Not started` |
-| Story replies, reactions, polls, stickers, archive | ●   | ●   | ○   | ○   | `stories`     | P2  | 4     | `Not started` |
-| Short-video immersive feed                         | ●   | ●   | ●   | ●   | `shortvideo`  | P2  | 4     | `Not started` |
-| Watch-event telemetry (10 signals)                 | ●   | ●   | ○   | ●   | `shortvideo`  | P2  | 4     | `Not started` |
-| Short-video upload + trim                          | ●   | ●   | ○   | ●   | `shortvideo`  | P2  | 4     | `Not started` |
-| Communities: public / restricted / private         | ●   | ●   | ●   | ○   | `communities` | P1  | 5     | `Planned`     |
-| Community roles (owner/admin/mod/member)           | ●   | ●   | ●   | ○   | `communities` | P1  | 5     | `Planned`     |
-| Approval queue, rules, announcements, bans         | ●   | ●   | ●   | ○   | `communities` | P1  | 5     | `Planned`     |
-| Community moderation log + escalation              | ●   | ●   | ●   | ○   | `communities` | P1  | 5     | `Planned`     |
-| Community discovery + recommendations              | ●   | ●   | ○   | ○   | `communities` | P2  | 6     | `Planned`     |
-| Pages + roles + insights + CTA                     | ●   | ●   | ●   | ●   | `pages`       | P2  | 5     | `Not started` |
-| Events + RSVP + invites + reminders                | ●   | ●   | ●   | ○   | `events`      | P2  | 5     | `Not started` |
-| Creator profile + insights (retention curve)       | ●   | ●   | ○   | ●   | `creators`    | P2  | 5     | `Not started` |
-| Content library, audience demographics             | ●   | ○   | ○   | ●   | `creators`    | P2  | 5     | `Not started` |
+| Feature                                            | W   | M   | A   | CS  | Module        | Pri | Phase | Status                                                                                                                                                                                                                 |
+| -------------------------------------------------- | --- | --- | --- | --- | ------------- | --- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Photo / video / text stories                       | ●   | ●   | ●   | ○   | `stories`     | P2  | 4     | `Not started`                                                                                                                                                                                                          |
+| Story tray, viewer, progress, viewers list         | ●   | ●   | ○   | ○   | `stories`     | P2  | 4     | `Not started`                                                                                                                                                                                                          |
+| Story replies, reactions, polls, stickers, archive | ●   | ●   | ○   | ○   | `stories`     | P2  | 4     | `Not started`                                                                                                                                                                                                          |
+| Short-video immersive feed                         | ●   | ●   | ●   | ●   | `shortvideo`  | P2  | 4     | `Not started`                                                                                                                                                                                                          |
+| Watch-event telemetry (10 signals)                 | ●   | ●   | ○   | ●   | `shortvideo`  | P2  | 4     | `Not started`                                                                                                                                                                                                          |
+| Short-video upload + trim                          | ●   | ●   | ○   | ●   | `shortvideo`  | P2  | 4     | `Not started`                                                                                                                                                                                                          |
+| Communities: public / restricted / private         | ●   | ●   | ●   | ○   | `communities` | P1  | 5     | `API done` — three visibilities with distinct denial shapes: PRIVATE is 404 by id and by slug, RESTRICTED publishes its shell and refuses its contents with 403                                                        |
+| Community roles (owner / moderator / member)       | ●   | ●   | ●   | ○   | `communities` | P1  | 5     | `API done` — container-scoped, three roles as per the `communities_membership_role_valid` constraint. A platform role grants nothing inside a community, and a community role grants nothing outside one               |
+| Approval queue, rules, announcements, bans         | ●   | ●   | ●   | ○   | `communities` | P1  | 5     | `API done` — oldest-first queue, invitations, time-boxed or indefinite bans, rules cited by stable position                                                                                                            |
+| Community moderation log + escalation              | ●   | ●   | ●   | ○   | `communities` | P1  | 5     | `API done` for the log, visible to the community's own moderators. **Escalation to platform T&S is not wired** — a community moderator cannot raise a case, and the log is explicitly not an audit trail               |
+| Community posts + post approval                    | ●   | ●   | ●   | ○   | `communities` | P1  | 5     | `Not started` — `posts_post.community_id` and `post_approval_required` exist and nothing writes either. Needs a migration plus a documented change to the closed six-value audience set in `CANONICAL_DECISIONS.md` §4 |
+| Community discovery + search                       | ●   | ●   | ○   | ○   | `communities` | P1  | 5     | `API done` — keyset discovery by member count, full-text over name and description, slug-prefix fallback. PRIVATE is excluded at index time                                                                            |
+| Community recommendations                          | ●   | ●   | ○   | ○   | `communities` | P2  | 6     | `Planned`                                                                                                                                                                                                              |
+| Pages + roles + insights + CTA                     | ●   | ●   | ●   | ●   | `pages`       | P2  | 5     | `Not started`                                                                                                                                                                                                          |
+| Events + RSVP + invites + reminders                | ●   | ●   | ●   | ○   | `events`      | P2  | 5     | `Not started`                                                                                                                                                                                                          |
+| Creator profile + insights (retention curve)       | ●   | ●   | ○   | ●   | `creators`    | P2  | 5     | `Not started`                                                                                                                                                                                                          |
+| Content library, audience demographics             | ●   | ○   | ○   | ●   | `creators`    | P2  | 5     | `Not started`                                                                                                                                                                                                          |
 
 ## 11. Trust, safety, admin
 

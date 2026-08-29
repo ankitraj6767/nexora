@@ -1,0 +1,124 @@
+package com.nexora.communities.api;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * The {@code communities} module's read surface for other modules.
+ *
+ * <p>Nothing outside {@code communities} queries {@code communities_*} directly
+ * ({@code MODULE_BOUNDARIES.md} rule 1). Every module that needs to know "is this person in that
+ * community" or "may this viewer read that community's content" asks here, so the three-way visibility
+ * rule and the ban check live in one place instead of being re-derived — and eventually got wrong — at
+ * each call site. That is the same reason {@code socialgraph} exposes {@link
+ * com.nexora.socialgraph.api.SocialGraph} rather than letting callers read its tables.
+ *
+ * <h2>This port exists before its main consumer does, deliberately</h2>
+ * {@code posts_post.community_id} is in the schema ({@code V1005}) and no endpoint writes it yet: posting
+ * into a community needs a migration and a documented change to the closed audience set in
+ * {@code CANONICAL_DECISIONS.md} §4, which is its own piece of work. The port is shaped for that
+ * integration now — {@link #canReadContent} is exactly the question {@code PostVisibility} will need to ask,
+ * and {@link #activeMemberIds} is exactly what feed fan-out will need — so wiring it later is one change in
+ * {@code posts} rather than a redesign here.
+ *
+ * <p>Nothing in this file pretends the integration exists. See {@code TODO.md} for the open item.
+ */
+public interface CommunityAccess {
+
+    /**
+     * Basic facts about one community, with no viewer gating applied.
+     *
+     * <p>Ungated on purpose: this is the raw row, and the caller is another module that is about to make its
+     * own decision. Anything user-facing must go through {@link #canReadContent} or through the module's own
+     * projector — returning a pre-gated summary here would mean choosing a viewer, and there is not always
+     * one (a worker, a fan-out job, a reconciliation loop).
+     */
+    Optional<Summary> summary(UUID communityId);
+
+    /** Batch form for list surfaces. Every requested id that exists appears; missing ids are absent. */
+    Map<UUID, Summary> summaries(Collection<UUID> communityIds);
+
+    /**
+     * Whether this account is currently a member.
+     *
+     * <p>{@code ACTIVE} only. A {@code LEFT} or {@code REMOVED} row grants nothing — that is the whole reason
+     * the status column exists rather than the row being deleted, and a caller that reads the row itself
+     * would have to remember the distinction.
+     */
+    boolean isActiveMember(UUID communityId, UUID userId);
+
+    /**
+     * The caller's role, or empty when they are not an active member.
+     *
+     * <p>Used by anything that needs to distinguish a moderator from a member, e.g. showing a moderation
+     * affordance. Never used to grant a platform capability.
+     */
+    Optional<CommunityRole> roleOf(UUID communityId, UUID userId);
+
+    /**
+     * Whether this viewer may read the community's <em>contents</em> — its posts, roster and announcements.
+     *
+     * <p>{@code null} means signed out, which is a real case for a {@link CommunityVisibility#PUBLIC}
+     * community and never permitted for the other two.
+     *
+     * <p>A quarantined community answers {@code false} for a non-member even when it is {@code PUBLIC}:
+     * quarantine exists to stop a community being amplified to people who did not choose it, while leaving
+     * the existing members able to read it and wind it down.
+     */
+    boolean canReadContent(UUID communityId, UUID viewerId);
+
+    /**
+     * The subset of {@code candidateIds} that are active members.
+     *
+     * <p>One query whatever the size. Exists so a caller can filter a candidate set — a feed page, a mention
+     * list — without calling {@link #isActiveMember} in a loop, which is the N+1 that
+     * {@code QueryCountAssertion} fails the build over.
+     */
+    Set<UUID> activeMembersAmong(UUID communityId, Collection<UUID> candidateIds);
+
+    /**
+     * Active member ids for fan-out, keyset-paged.
+     *
+     * <p>Bounded and paged for the same reason {@link
+     * com.nexora.socialgraph.api.SocialGraph#activeFollowerIds} is: a large community must never be loadable
+     * as one list, even if a threshold is misconfigured somewhere else.
+     *
+     * @param afterUserId exclusive cursor, {@code null} for the first page
+     */
+    List<UUID> activeMemberIds(UUID communityId, UUID afterUserId, int limit);
+
+    /** Communities this account is an active member of. Bounded. For the communities feed and discovery. */
+    List<UUID> membershipsOf(UUID userId, int limit);
+
+    /**
+     * Whether this account is banned from this community right now.
+     *
+     * <p>Separate from membership rather than folded into it because the two answer different questions and a
+     * ban outlives a membership: somebody who was banned has no membership row to inspect, and re-joining
+     * must stay refused. An expired ban answers {@code false} — expiry is evaluated at query time because an
+     * index predicate cannot contain {@code now()}.
+     */
+    boolean isBanned(UUID communityId, UUID userId);
+
+    /**
+     * The facts other modules may see.
+     *
+     * @param quarantined set when staff have quarantined the community. Callers must treat it as
+     *                    "do not amplify" rather than "does not exist"
+     */
+    record Summary(
+            UUID id,
+            String slug,
+            String name,
+            CommunityVisibility visibility,
+            UUID ownerId,
+            long memberCount,
+            boolean quarantined,
+            boolean postApprovalRequired
+    ) {
+    }
+}

@@ -1,0 +1,92 @@
+package com.nexora.communities.infrastructure;
+
+import com.nexora.communities.domain.InviteEntity;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface InviteRepository extends JpaRepository<InviteEntity, UUID> {
+
+    /**
+     * The one invite row for a community and invitee, whatever its state.
+     *
+     * <p>At most one by {@code communities_invite_unique} on {@code (community_id, invitee_id)} — note the
+     * inviter is deliberately not part of that key, which is the anti-nag rule explained on
+     * {@link InviteEntity}. So this is the lookup that decides whether a new invitation may be created at all,
+     * and returning {@link Optional} states the constraint rather than papering over a second row.
+     */
+    @Query("SELECT i FROM InviteEntity i WHERE i.communityId = :communityId AND i.inviteeId = :inviteeId")
+    Optional<InviteEntity> findForInvitee(@Param("communityId") UUID communityId,
+                                          @Param("inviteeId") UUID inviteeId);
+
+    /**
+     * Loads an invitation while proving it is addressed to the caller.
+     *
+     * <p>The invitee id is part of the query. Accepting an invitation is the one action where an id from a URL
+     * is enough to change somebody's membership, so "is this mine" has to be part of the lookup rather than a
+     * comparison somebody can forget to write.
+     */
+    @Query("SELECT i FROM InviteEntity i WHERE i.id = :id AND i.inviteeId = :inviteeId")
+    Optional<InviteEntity> findOwn(@Param("id") UUID id, @Param("inviteeId") UUID inviteeId);
+
+    // ------------------------------------------------------------------ the invitee's list
+    //
+    // Pending only, newest first, matching communities_invite_invitee_idx
+    // (invitee_id, created_at DESC) WHERE state = 'PENDING'.
+
+    @Query("""
+            SELECT i FROM InviteEntity i
+             WHERE i.inviteeId = :inviteeId AND i.state = 'PENDING'
+             ORDER BY i.createdAt DESC, i.id DESC
+            """)
+    List<InviteEntity> findPendingForInviteeFirstPage(@Param("inviteeId") UUID inviteeId, Limit limit);
+
+    @Query("""
+            SELECT i FROM InviteEntity i
+             WHERE i.inviteeId = :inviteeId AND i.state = 'PENDING'
+               AND (i.createdAt < :before OR (i.createdAt = :before AND i.id < :beforeId))
+             ORDER BY i.createdAt DESC, i.id DESC
+            """)
+    List<InviteEntity> findPendingForInviteeAfter(@Param("inviteeId") UUID inviteeId,
+                                                  @Param("before") Instant before,
+                                                  @Param("beforeId") UUID beforeId,
+                                                  Limit limit);
+
+    default List<InviteEntity> findPendingForInvitee(UUID inviteeId, Instant before, UUID beforeId,
+                                                     Limit limit) {
+        return before == null || beforeId == null
+                ? findPendingForInviteeFirstPage(inviteeId, limit)
+                : findPendingForInviteeAfter(inviteeId, before, beforeId, limit);
+    }
+
+    @Query("""
+            SELECT COUNT(i) FROM InviteEntity i
+             WHERE i.inviteeId = :inviteeId AND i.state = 'PENDING'
+            """)
+    long countPendingForInvitee(@Param("inviteeId") UUID inviteeId);
+
+    /**
+     * Pending invitations one member has issued for one community.
+     *
+     * <p>Backs the per-member invitation ceiling. Without a ceiling, "members may invite" is an unbounded
+     * outbound-message capability handed to anybody who joins, which is precisely the shape a spammer looks for.
+     */
+    @Query("""
+            SELECT COUNT(i) FROM InviteEntity i
+             WHERE i.communityId = :communityId AND i.inviterId = :inviterId AND i.state = 'PENDING'
+            """)
+    long countPendingFromInviter(@Param("communityId") UUID communityId,
+                                 @Param("inviterId") UUID inviterId);
+
+    /** Every row naming an account on either side. The erasure path. */
+    @Query("SELECT i FROM InviteEntity i WHERE i.inviteeId = :userId OR i.inviterId = :userId")
+    List<InviteEntity> findAllInvolving(@Param("userId") UUID userId);
+}

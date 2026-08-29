@@ -5,8 +5,12 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-08-29 · Current phase: **3 — Realtime communication** (messaging built over HTTP; the
-WebSocket gateway is not)
+Last updated: 2026-08-29 · Current phase: **5 — Communities** (the container is built; posting into one is
+not, and no client renders any of it)
+
+Phase 3's gateway now exists, so the phase marker has moved. Read that narrowly: `communities` is a backend
+module with a smoke suite and no user interface, and a community you cannot post in is a container rather
+than a place. Both gaps are itemised below.
 
 ---
 
@@ -21,18 +25,29 @@ been **executed and observed to work**, because those are different claims.
 - The API boots against real PostgreSQL 16 and Redis 7. Flyway applies all 19 migrations at startup;
   Hibernate then validates every entity against the resulting schema, so an entity that disagrees with
   a migration prevents boot.
-- `EndpointAuthorizationCoverage` verifies 179 endpoints (28 anonymous) at startup and throws if any
-  handler lacks a declaration. This is enforced by the process refusing to boot, not by a test.
+- `EndpointAuthorizationCoverage` verifies 215 endpoints (35 anonymous) at startup and throws if any
+  handler lacks a declaration. This is enforced by the process refusing to boot, not by a test. The
+  `communities` module added 35 of those and 7 of the anonymous ones; the count is cross-checked against
+  the route inventory that `scripts/verify-routes.sh` generates from the controllers.
 - `scripts/verify-schema.sh` passes: 19/19 migrations applied, 0 foreign keys crossing a module
   prefix, every table carrying a known module prefix, `security_audit_event` provably refusing
   `UPDATE` and `DELETE`.
-- The JUnit suite runs green: **317 tests, 0 failures** (`backend/platform` 27, `backend/api` 290), with
+- The JUnit suite runs green: **416 tests, 0 failures** (`backend/platform` 27, `backend/api` 389), with
   zero compiler warnings from the test sources. It covers the pure decision logic that the end-to-end
   suites can only see through a composite answer — each feed-ranking term in isolation, the password
   folding rules, the enforcement ladder's deltas, the triage weights, the RFC 6238 test vectors, the
   realtime channel grammar and the role → permission catalogue. It found three real defects, listed
   below. Wired into CI as a step in the `static` job, which also fails if surefire reports fewer than
   300 tests, because `mvn test` exits 0 when it runs nothing at all.
+
+  The newest 99 of those cover `communities`: the three visibility predicates and the invariants between them
+  (secret implies undiscoverable, world-readable implies not secret), the role ladder including the diagonal —
+  no role outranks itself, which is what stops two moderators evicting each other — the private-implies-
+  approval rule in both directions, the member-counter clamp, and the ban expiry boundary. Each of those is a
+  property the shell suite can only observe through one composite status code, and two of them are
+  unreachable from the API at all: the counter clamp exists for the case where the counter is already wrong,
+  which an end-to-end test cannot produce without corrupting the database first.
+
 - `scripts/seed-dev.sh` runs green and is idempotent: a repeat run reuses all nine accounts, creates
   none, reports zero problems and exits 0. One step is deliberately not idempotent and says so — a group
   conversation has no natural key, so "River walk" is created again each run rather than being
@@ -155,8 +170,35 @@ been **executed and observed to work**, because those are different claims.
   already-running API, so none of them can fail on a compile error — the process under test is built from an
   older tree and answers perfectly well while `main` does not build. That is not hypothetical: it is exactly
   how the broken `HEAD` described below went unnoticed.
-- `scripts/verify-all.sh` now runs **seventeen** suites (`export` added). The sixteen that existed before
-  were last measured at **1093 assertions, 0 failures**; `smoke-export.sh` adds 54.
+- `scripts/smoke-communities.sh` passes **154 assertions, 0 failures**, twice consecutively against an
+  already-polluted database — so it is re-runnable, which for this suite is the whole difficulty: it creates
+  four accounts, four communities, two friendships and a ban, and none of that can collide with a previous
+  run's leftovers.
+
+  What it exists to pin down is the three-way visibility rule, because getting it uniform in either direction
+  breaks something. A `PRIVATE` community answers `404` to a non-member **by id and by slug, with the same
+  error code as a slug that was never registered** — a `403` there would confirm the community, which for a
+  private support group is the entire harm. A `RESTRICTED` community does the opposite: it publishes its
+  name, description and rules, and refuses its roster and announcements with `403`, because hiding it behind
+  a `404` would make its own join button undiscoverable.
+
+  It also asserts the things that look like they work when they do not: a ban removes the membership row in
+  the same transaction (a ban that leaves somebody inside is a label the moderator believes is a control), a
+  moderator cannot act on a peer or the owner, removing a rule does **not** renumber the others because past
+  decisions cite them by position, a declined invitation blocks a re-invite from _anybody_ in that community,
+  the owner cannot leave, and the member count follows the roster through join, leave, ban and unban.
+
+  Three real defects came out of running it, listed under "Found during implementation" below. Two were
+  product defects, and one of those — the invitation gate — was a feature that was complete, correct, tested
+  and unreachable.
+
+- `scripts/verify-all.sh` now runs **eighteen** suites (`communities` added, before `media` and before
+  `moderation`). The seventeen that existed before were last measured at **1093 assertions across sixteen**
+  plus 54 for `smoke-export.sh`; `smoke-communities.sh` adds 154.
+
+  Treat "eighteen suites, 1301 assertions" as arithmetic rather than a measurement: `smoke-communities.sh`
+  has two clean standalone runs and has **not** yet run inside a full `verify-all.sh` pass. The suite ahead
+  of it in the file, `smoke-export.sh`, is in the same position for the same reason.
 
   Its run history, stated exactly, because a new suite's stability is worth more than its headline: four
   runs against a live API. The first failed one assertion on a real defect in the suite itself (it read
@@ -191,6 +233,11 @@ been **executed and observed to work**, because those are different claims.
   has already accepted in the same 30-second step, so a test that enrols a factor and then signs in has
   to wait out the window it just spent. ~30s per test, 4.5 minutes for the file.
 
+- The `communities` module boots and is exercised end to end, and **no client renders any of it**. Thirty-five
+  routes, a smoke suite, and nothing in `apps/web` or `apps/admin` that calls them. That is a deliberate
+  stopping point rather than an oversight — the module is complete on its own terms and the UI is a separate
+  piece of work — but it means "communities are built" is a statement about the API only.
+
 **Not started at all:** Flutter app, Terraform, Kubernetes manifests, and application Dockerfiles.
 `apps/web` exists and covers auth, feed and notifications; `apps/admin` exists and covers the console's
 overview, moderation queues and cases, account search and detail, the staff roster, the role →
@@ -201,6 +248,52 @@ permission matrix and the audit trail; `packages/design-tokens` and `packages/co
 
 Work that did not exist in the original plan, discovered by building and running the system. Each of
 these is a correctness or honesty problem, not a nice-to-have.
+
+- [x] **Community invitations were gated on a setting that made them unreachable.** `InviteService` used
+      `WHO_CAN_ADD_TO_GROUP`, which is the obvious choice and is wrong: it defaults to `FRIENDS`, so
+      inviting anybody who was not already a friend returned `403 GROUP_ADD_NOT_PERMITTED` — for every
+      account on the platform, by default. The feature was complete, correct, tested by its refusals, and
+      could not be used for the thing it exists for.
+
+      This is the same shape as the staff-MFA defect recorded further down: a check that always denies is
+      indistinguishable from a check that is working, and the negative tests all passed.
+
+      Fixed by gating on `WHO_CAN_MESSAGE` instead, and the reason is not "it is looser". The two actions
+      are not comparable. Being added to a group chat is involuntary and immediate — you are in it, and
+      messages arrive. An invitation adds nobody to anything: it carries no attacker-authored text, produces
+      exactly one notification, can be declined permanently, and can never be repeated because
+      `communities_invite` is unique on (community, invitee). So an invitation is **strictly less intrusive
+      than a direct message**, and gating something weaker more tightly than a DM is incoherent.
+      `WHO_CAN_MESSAGE` is therefore the correct ceiling: a stranger with no graph connection is still
+      refused, which is the control that bounds community invite spam.
+
+      Caught because `smoke-communities.sh` asserts that an invitation **succeeds**, not only that it is
+      refused. The suite now asserts both directions — stranger refused, friend accepted — so this cannot
+      regress into a dead feature silently. The denial keeps `GROUP_ADD_NOT_PERMITTED`: its message says
+      "you can't add this person to a group", which is accurate, because in this product a group _is_ a
+      community (`CANONICAL_DECISIONS.md` §4).
+
+- [x] **An invitation to an existing member reported a privacy refusal.** The `ALREADY_MEMBER` check ran
+      after the interaction gate, so inviting somebody already in the community answered "you can't add this
+      person" — sending the caller to look for a privacy setting to change when the truth was that the
+      target was already there. Reordered. Safe, and this is why: the caller has already passed
+      `requireMember`, so they can read the roster, and "they are already in" tells them nothing the roster
+      does not.
+
+- [x] **Two suite defects that both looked like product defects.** Worth recording because each cost more
+      than the fix. `GET /api/v1/notifications` returns a **bare JSON array**, not a `Page`; the assertion
+      helper read `items` from it, found nothing, and reported a notification pipeline that was in fact
+      writing rows correctly — confirmed by querying `notifications_notification` directly, which is what
+      separated "not created" from "my test cannot see it". And `POST /api/v1/graph/friend-requests/{id}`
+      returns `requestId`, not `id`: reading `id` produced an empty variable, a request to
+      `/friend-requests//accept`, a `400`, and eleven cascading failures that all read as an invitation bug.
+      Same family as the `postId`/`id` mistake in `smoke-export.sh`.
+
+      Also fixed: this suite writes its response body to `/tmp/nexora-communities-body.$$.json` rather than a
+      fixed path. The other suites share a fixed path and therefore cannot run concurrently — this one
+      reproduced that within minutes, when two overlapping runs read each other's bodies and reported thirty
+      failures that were one clobbered temp file. The timestamp-derived handles are still a collision risk
+      between concurrent runs; only the cheap half of the problem is fixed.
 
 - [x] **`RelationshipResponse.blocked` could never be true.** Fixed by deleting the field. The
       `canViewProfile` gate rejects a blocked pair in _either_ direction and returns `404`, so the
@@ -1168,9 +1261,49 @@ is a test that calls the function directly.
 - [ ] Read replica routing with read-your-writes pinning
 - [ ] Load-test stages S1 and S2, results committed
 - [ ] Google OAuth, Apple Sign In, passkeys
-- [ ] Communities with full moderation tooling
-- [x] Search: people, posts, hashtags, autocomplete, recent searches. Communities, pages and events wait
-      on those modules; trending waits on a worker that computes velocity rather than volume
+- [x] **Communities with full moderation tooling.** Built as the `communities` module on the `V1009` schema:
+      three visibilities, container-scoped roles, join requests with an oldest-first approval queue,
+      invitations, bans (time-boxed or indefinite), rules, announcements, a per-community moderation log,
+      discovery, search, ownership transfer, account-erasure participation, five domain events and two
+      notification categories. 35 routes; `scripts/smoke-communities.sh` is 154 assertions.
+
+      Three things it deliberately does **not** do, each stated here so nothing reads as more complete than
+      it is:
+
+      - **No posts.** See the item below. A community today holds announcements and a roster.
+      - **No escalation to platform T&S.** A community moderator cannot raise a case, and
+        `communities_moderation_log` is explicitly not an audit trail — it has no hash chain and is writable
+        by the community, so it must never be cited as evidence in a platform enforcement decision. Staff
+        quarantine is supported by the schema (`quarantined_at`, `quarantine_case_id`) and there is no
+        endpoint that sets it.
+      - **No client.** Nothing in `apps/web` or `apps/admin` calls any of it.
+
+- [ ] **Community posts.** The gap that keeps a community a container rather than a place.
+      `posts_post.community_id` and `communities_community.post_approval_required` both exist in the schema
+      and **nothing writes either**, so `CommunityView.postCount` is zero for every community and is reported
+      as zero rather than hidden.
+
+      This is not a small wiring job, which is why it was not done alongside the module. `privacy.Audience`
+      is a closed set of six values and its own javadoc says adding one requires changing
+      `CANONICAL_DECISIONS.md` §4 first; `posts_post_state_valid` has no approval state, so a post held for a
+      community's approval queue has nowhere to sit and would otherwise be `PUBLISHED` and visible in feeds
+      while awaiting review. So it needs: a migration, a documented canonical-decision change, a new stage in
+      `PostVisibility` that consults membership, and a feed path for community content.
+
+      `CommunityAccess` is already shaped for it — `canReadContent` is the question `PostVisibility` will ask
+      and `activeMemberIds` is what fan-out will need — so the integration is one change in `posts` rather
+      than a redesign in `communities`.
+
+- [x] Search: people, posts, hashtags, autocomplete, recent searches. Pages and events wait on those
+      modules; trending waits on a worker that computes velocity rather than volume
+
+- [x] **Community search and discovery.** Served by `communities` rather than by the `search` module, and
+      that is a deliberate split worth knowing about: `communities_community` carries its own generated
+      `search_vector`, so PostgreSQL maintains the index and a renamed community is findable under its new
+      name on the next query with no re-index path to forget. `PRIVATE` is excluded at index time by
+      `communities_community_search_idx`, and everything else — quarantine, bans, the viewer's blocks — is
+      applied by the gate afterwards, which is the same "index is a candidate set" ordering the `search`
+      module uses. Consumes the shared `SEARCH` read budget, so it is not a cheaper way to enumerate.
 - [ ] Bookmarks, reposts, quotes, polls, link previews
 - [x] Group conversations, typing, presence, read receipts, attachments — all built, see "Phase 3" below.
       Attachments are single-asset per message and reuse the `media` pipeline's signed-upload path

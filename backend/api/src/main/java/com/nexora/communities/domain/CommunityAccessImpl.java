@@ -1,0 +1,161 @@
+package com.nexora.communities.domain;
+
+import com.nexora.communities.api.CommunityAccess;
+import com.nexora.communities.api.CommunityRole;
+import com.nexora.communities.infrastructure.BanRepository;
+import com.nexora.communities.infrastructure.CommunityRepository;
+import com.nexora.communities.infrastructure.MembershipRepository;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * The {@link CommunityAccess} implementation.
+ *
+ * <p>Deliberately thin: it maps repository rows to the port's records and applies the visibility rule, and it
+ * contains no decision that {@link CommunityAuthority} does not already make. {@link #canReadContent} is written
+ * in terms of the same two predicates the authority uses — membership, then quarantine, then visibility — so the
+ * two cannot answer differently for the same viewer.
+ *
+ * <p>Why not have other modules call {@code CommunityAuthority} directly? Because it takes a
+ * {@link com.nexora.platform.security.NexoraPrincipal} and throws, which is right for a request path and wrong
+ * for a fan-out worker or a batch filter. The port takes ids and returns booleans, which is what a caller
+ * outside a request actually has.
+ */
+@Service
+public class CommunityAccessImpl implements CommunityAccess {
+
+    /** Hard ceiling on any single fan-out page, whatever the caller asks for. */
+    private static final int MAX_PAGE = 500;
+
+    private final CommunityRepository communities;
+    private final MembershipRepository memberships;
+    private final BanRepository bans;
+    private final Clock clock;
+
+    public CommunityAccessImpl(CommunityRepository communities,
+                              MembershipRepository memberships,
+                              BanRepository bans,
+                              Clock clock) {
+        this.communities = communities;
+        this.memberships = memberships;
+        this.bans = bans;
+        this.clock = clock;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Summary> summary(UUID communityId) {
+        return communities.findActiveById(communityId).map(CommunityAccessImpl::toSummary);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Summary> summaries(Collection<UUID> communityIds) {
+        if (communityIds == null || communityIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Summary> byId = new LinkedHashMap<>();
+        for (CommunityEntity community : communities.findAllActiveByIdIn(communityIds)) {
+            byId.put(community.getId(), toSummary(community));
+        }
+        return Map.copyOf(byId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isActiveMember(UUID communityId, UUID userId) {
+        return userId != null && memberships.findActive(communityId, userId).isPresent();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<CommunityRole> roleOf(UUID communityId, UUID userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        return memberships.findActive(communityId, userId).map(MembershipEntity::getCommunityRole);
+    }
+
+    /**
+     * Whether this viewer may read the community's contents.
+     *
+     * <p>Members always may, including in a quarantined community — that is the difference between quarantine and
+     * deletion, and it matters because the members are often the ones reporting it. A non-member may only for a
+     * {@code PUBLIC} community that is not quarantined.
+     *
+     * <p>A missing or deleted community answers {@code false} rather than throwing. The caller is another module
+     * deciding what to show; a thrown exception here would turn a stale reference in somebody else's table into a
+     * 500 on a read path.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public boolean canReadContent(UUID communityId, UUID viewerId) {
+        Optional<CommunityEntity> maybe = communities.findActiveById(communityId);
+        if (maybe.isEmpty()) {
+            return false;
+        }
+        CommunityEntity community = maybe.get();
+        if (isActiveMember(communityId, viewerId)) {
+            return true;
+        }
+        return !community.isQuarantined()
+                && community.getVisibility().contentReadableWithoutMembership();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> activeMembersAmong(UUID communityId, Collection<UUID> candidateIds) {
+        if (candidateIds == null || candidateIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(memberships.findActiveMemberIdsAmong(communityId, candidateIds));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> activeMemberIds(UUID communityId, UUID afterUserId, int limit) {
+        return memberships.findActiveMemberIds(communityId, afterUserId,
+                Limit.of(Math.max(1, Math.min(limit, MAX_PAGE))));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> membershipsOf(UUID userId, int limit) {
+        if (userId == null) {
+            return List.of();
+        }
+        return memberships
+                .findActiveMembershipsOf(userId, Limit.of(Math.max(1, Math.min(limit, MAX_PAGE))))
+                .stream()
+                .map(MembershipEntity::getCommunityId)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isBanned(UUID communityId, UUID userId) {
+        return userId != null && bans.isBanned(communityId, userId, clock.instant());
+    }
+
+    private static Summary toSummary(CommunityEntity community) {
+        return new Summary(
+                community.getId(),
+                community.getSlug(),
+                community.getName(),
+                community.getVisibility(),
+                community.getOwnerId(),
+                community.getMemberCount(),
+                community.isQuarantined(),
+                community.isPostApprovalRequired());
+    }
+}
