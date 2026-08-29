@@ -17,6 +17,10 @@ import java.util.UUID;
  * @param canReply   whether this viewer may reply, computed from the author's reply settings rather than
  *                   guessed, so a disabled control is never shown where the action would fail
  * @param viewerReaction the viewer's own reaction key, or null
+ * @param viewerBookmarked whether <em>this viewer</em> has saved the post. Always false for an anonymous
+ *                   reader. There is deliberately no count beside it: a bookmark is private, and a
+ *                   "42 people saved this" number would undo that by aggregation — which is the whole reason
+ *                   saving is a separate action from reacting
  * @param media      attached media in the author's chosen order, carrying short-lived signed URLs. An asset
  *                   still processing appears here with a non-{@code READY} status and no renditions, because a
  *                   client showing "processing" is honest and one omitting the slot makes the post appear to
@@ -41,6 +45,7 @@ public record PostView(
         int commentCount,
         int shareCount,
         String viewerReaction,
+        boolean viewerBookmarked,
         boolean canReply,
         boolean isOwn,
         Instant editedAt,

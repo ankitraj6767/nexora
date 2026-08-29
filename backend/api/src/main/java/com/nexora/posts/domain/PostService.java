@@ -79,6 +79,15 @@ public class PostService {
     private final com.nexora.reactions.domain.ReactionService reactions;
     private final com.nexora.media.api.MediaAccess mediaAccess;
     private final com.nexora.moderation.api.RestrictionCheck restrictions;
+    /**
+     * The repository, not {@code BookmarkService}.
+     *
+     * <p>Deliberate: {@code BookmarkService} depends on {@code PostFeedHydration}, which is implemented by a
+     * class that depends on this one. Injecting the service here would close that cycle and Spring would refuse
+     * to start. Reading the rows directly is also all this needs — the projection wants one boolean per post,
+     * not the saving policy.
+     */
+    private final com.nexora.posts.infrastructure.BookmarkRepository bookmarks;
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
     private final Clock clock;
@@ -96,6 +105,7 @@ public class PostService {
                        com.nexora.reactions.domain.ReactionService reactions,
                        com.nexora.media.api.MediaAccess mediaAccess,
                        com.nexora.moderation.api.RestrictionCheck restrictions,
+                       com.nexora.posts.infrastructure.BookmarkRepository bookmarks,
                        RateLimiter rateLimiter,
                        DomainEventPublisher events,
                        Clock clock,
@@ -112,6 +122,7 @@ public class PostService {
         this.reactions = reactions;
         this.mediaAccess = mediaAccess;
         this.restrictions = restrictions;
+        this.bookmarks = bookmarks;
         this.rateLimiter = rateLimiter;
         this.events = events;
         this.clock = clock;
@@ -434,13 +445,20 @@ public class PostService {
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         requireAuthor(author, post);
 
-        post.softDelete(clock.instant());
+        Instant deletedAt = clock.instant();
+        post.softDelete(deletedAt);
         posts.save(post);
 
         // Release the media so the reaper can collect it. The link rows stay: they are what lets a successful
         // appeal restore the post with its images in the right order, and a soft delete that destroyed the
         // ordering would restore a scrambled gallery.
         mediaAccess.detachAll(com.nexora.media.api.MediaAccess.AttachmentTarget.POST, postId);
+
+        // Same transaction as the delete, through the outbox. Derived surfaces — timelines first — cannot be
+        // purged from here without this module knowing about them, which is the coupling the event exists to
+        // avoid. Before it existed, TimelineEntryRepository.deleteByPost had no caller at all.
+        events.publish(new com.nexora.posts.api.PostDeleted(
+                Uuid7.generate(), postId, post.getAuthorId(), author.userId(), true, deletedAt));
 
         log.info("Post {} deleted by {}", postId, author.userId());
     }
@@ -539,11 +557,20 @@ public class PostService {
 
         // The viewer's own reactions for the whole page in one query. Asking per post is the N+1 that makes
         // rendering "you reacted" unaffordable, and every post needs it.
+        LinkedHashSet<UUID> allowedIds = allowed.stream().map(PostEntity::getId)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+
         Map<UUID, String> ownReactions = reactions.ownReactionsAmong(
                 viewerId,
                 com.nexora.reactions.api.ReactionTarget.POST,
-                allowed.stream().map(PostEntity::getId)
-                        .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)));
+                allowedIds);
+
+        // And the viewer's own bookmarks, for the same reason and in the same shape: one query for the page.
+        // Per-post would be the N+1 that makes the save button's state unaffordable, and a save button stuck on
+        // "unsaved" is worse than none — it invites the user to save what they already saved.
+        Set<UUID> saved = viewerId == null || allowedIds.isEmpty()
+                ? Set.of()
+                : Set.copyOf(bookmarks.findSavedAmong(viewerId, allowedIds));
 
         Map<UUID, List<com.nexora.media.api.MediaView>> mediaByPost = mediaFor(allowed);
 
@@ -553,6 +580,7 @@ public class PostService {
                     spansByPost.getOrDefault(post.getId(), List.of()),
                     authors.get(post.getAuthorId()),
                     ownReactions.get(post.getId()),
+                    saved.contains(post.getId()),
                     mediaByPost.getOrDefault(post.getId(), List.of())));
         }
         return List.copyOf(visible);
@@ -612,19 +640,22 @@ public class PostService {
 
     private PostView viewOf(NexoraPrincipal viewer, PostEntity post,
                             List<PostEntityRef> spans, AccountDirectory.Account cachedAuthor) {
-        // Single-post path: one extra query for the viewer's own reaction. Acceptable here because it is one
-        // post; the list path batches it.
-        String ownReaction = viewer == null || viewer.isAnonymous()
+        // Single-post path: one extra query each for the viewer's own reaction and bookmark. Acceptable here
+        // because it is one post; the list path batches both.
+        boolean anonymous = viewer == null || viewer.isAnonymous();
+        String ownReaction = anonymous
                 ? null
                 : reactions.ownReactionsAmong(viewer.userId(),
                         com.nexora.reactions.api.ReactionTarget.POST,
                         java.util.Set.of(post.getId())).get(post.getId());
-        return viewOf(viewer, post, spans, cachedAuthor, ownReaction,
+        boolean saved = !anonymous && bookmarks.find(viewer.userId(), post.getId()).isPresent();
+        return viewOf(viewer, post, spans, cachedAuthor, ownReaction, saved,
                 mediaFor(List.of(post)).getOrDefault(post.getId(), List.of()));
     }
 
     private PostView viewOf(NexoraPrincipal viewer, PostEntity post, List<PostEntityRef> spans,
                             AccountDirectory.Account cachedAuthor, String ownReaction,
+                            boolean viewerBookmarked,
                             List<com.nexora.media.api.MediaView> media) {
         AccountDirectory.Account author = cachedAuthor != null
                 ? cachedAuthor
@@ -661,6 +692,7 @@ public class PostService {
                 post.getCommentCount(),
                 post.getShareCount(),
                 ownReaction,
+                viewerBookmarked,
                 canReply(viewer, post, own),
                 own,
                 post.getEditedAt(),

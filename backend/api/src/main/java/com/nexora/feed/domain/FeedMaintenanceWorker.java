@@ -47,13 +47,15 @@ import java.util.UUID;
  * <p>So the second sweep is the one to watch. It is counted, and a failure is logged at error rather than
  * swallowed.
  *
- * <h2>What is still not swept</h2>
- * {@code TimelineEntryRepository.deleteByPost} exists and is called by nothing, because {@code posts} publishes
- * no {@code PostDeleted} event — only {@code PostCreated}. A deleted post therefore leaves timeline rows behind
- * until pruning reaches them. That is cosmetically invisible (hydration drops the post, so the page is one item
- * shorter) and it does waste candidate slots. Fixing it properly means the {@code posts} module publishing a
- * deletion event, which is a change to another module's contract and is recorded in {@code TODO.md} rather than
- * worked around here with a join that scans two tables looking for orphans.
+ * <h2>Deleted posts are no longer this worker's problem</h2>
+ * They used to be, and the note that stood here said so: {@code TimelineEntryRepository.deleteByPost} had no
+ * caller because {@code posts} published only {@code PostCreated}, so a deleted post left timeline rows behind
+ * until pruning reached them. {@code posts} now publishes {@code PostDeleted} and {@link FeedPurgeHandler}
+ * consumes it, which removes the rows at the moment of deletion instead of eventually.
+ *
+ * <p>The alternative considered and rejected was a sweep here that joined two tables looking for orphans. An
+ * event the delete path already knows how to raise beats a scan that has to rediscover it, and the scan would
+ * have been a second source of truth for the same fact.
  */
 @Component
 @ConditionalOnProperty(name = "nexora.feed.maintenance.enabled", matchIfMissing = true)
