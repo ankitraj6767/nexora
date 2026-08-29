@@ -73,23 +73,41 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             {brand.name}
           </Link>
 
-          <nav aria-label="Main" className="ml-auto flex items-center gap-4">
-            {navigation.map((item) => (
-              <Link key={item.href} href={item.href} className="nx-btn-ghost px-12">
-                {item.label}
-              </Link>
-            ))}
+          <div className="ml-auto flex items-center gap-4">
+            {/*
+              Destinations, desktop only.
+
+              Hidden below `lg` because the bottom navigation already carries them there. Rendering
+              both did not merely duplicate the links — with enough destinations the header ran out of
+              width and the "Requests" link overlapped the sign-out button, intercepting its pointer
+              events. The button was visible, enabled and completely unclickable, which is the worst
+              version of a broken control: it looks fine and reports nothing.
+
+              Also a labelling fix. Two <nav> elements both named "Main" used to be present at the
+              same time on a narrow viewport, so a screen-reader user was offered the same landmark
+              twice. Only one is in the tree at any width now.
+            */}
+            <nav aria-label="Main" className="hidden items-center gap-4 lg:flex">
+              {navigation.map((item) => (
+                <Link key={item.href} href={item.href} className="nx-btn-ghost px-12">
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
 
             {/*
               Sign-out is a form POST, not a link. A GET that mutates state can be triggered by a
               prefetch or an image tag, and "signed out by visiting a page" is a real bug class.
+
+              Outside the <nav> on purpose: ending a session is an action, not a destination, and a
+              navigation landmark that contains a submit button misdescribes what is in it.
             */}
             <form action={signOut}>
               <button type="submit" className="nx-btn-ghost px-12">
                 Sign out
               </button>
             </form>
-          </nav>
+          </div>
         </div>
       </header>
 

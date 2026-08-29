@@ -8,52 +8,103 @@ Most of this document describes the intended suite. This section describes what 
 **run and observed to pass**, so the two are never confused. Everything below runs against real
 PostgreSQL and Redis in containers — no stubs, no mocks.
 
-| Check                                                          | Command                                                | Status                                                                  |
-| -------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------- |
-| `platform` and `api` compile clean                             | `scripts/mvnq.sh -pl api -am compile`                  | passing, zero warnings                                                  |
-| All 19 Flyway migrations apply                                 | boot the API; Flyway runs at startup                   | passing, 203 tables                                                     |
-| Hibernate validates every entity against the migrated schema   | `spring.jpa.hibernate.ddl-auto=validate` at boot       | passing                                                                 |
-| Deny-by-default endpoint coverage                              | enforced at startup by `EndpointAuthorizationCoverage` | passing, 179 endpoints declared / 28 anonymous                          |
-| JUnit suite over the decision logic                            | `pnpm backend:test`                                    | passing, **317 tests**, 0 failures                                      |
-| Schema invariants                                              | `scripts/verify-schema.sh`                             | passing                                                                 |
-| Auth flow end to end                                           | `scripts/smoke-auth.sh`                                | passing, 48 assertions                                                  |
-| Passkeys / WebAuthn surface                                    | `scripts/smoke-webauthn.sh`                            | passing, 79 assertions                                                  |
-| Privacy and visibility end to end                              | `scripts/smoke-privacy.sh`                             | passing, 49 assertions                                                  |
-| Post audiences end to end                                      | `scripts/smoke-posts.sh`                               | passing, 61 assertions                                                  |
-| Reactions and comments end to end                              | `scripts/smoke-social.sh`                              | passing, 78 assertions                                                  |
-| Friend requests, follow approval, block list                   | `scripts/smoke-friends.sh`                             | passing, 128 assertions                                                 |
-| Route inventory in `API_SPEC.md` matches the source            | `scripts/verify-routes.sh`                             | passing, 180 routes                                                     |
-| Feed: outbox → drain → fan-out → ranked read                   | `scripts/smoke-feed.sh`                                | passing, 79 assertions                                                  |
-| Notifications: 6 event types → tray, grouping, per-pair budget | `scripts/smoke-notifications.sh`                       | passing, 82 assertions                                                  |
-| Media pipeline against real MinIO                              | `scripts/smoke-media.sh`                               | passing, 69 assertions                                                  |
-| Search: index as candidate set, gate does the work             | `scripts/smoke-search.sh`                              | passing, 74 assertions                                                  |
-| Moderation: intake → triage → decision → appeal                | `scripts/smoke-moderation.sh`                          | passing, 102 assertions                                                 |
-| Messaging: conversations, requests, unsend, receipts           | `scripts/smoke-messaging.sh`                           | passing, 101 assertions                                                 |
-| Admin module and the audit hash chain                          | `scripts/smoke-admin.sh`                               | passing, 88 assertions                                                  |
-| Realtime gateway (`/ws`)                                       | `scripts/smoke-realtime.sh`                            | passing, 55 assertions                                                  |
-| Data export: request → worker → real ZIP → signed download     | `scripts/smoke-export.sh`                              | passing, 54 assertions (see the caveat below)                           |
-| **All of the above**                                           | `scripts/verify-all.sh`                                | 16 suites measured at **1093 assertions**; export not yet run inside it |
-| Development seed data, twice in a row                          | `pnpm seed`                                            | passing, idempotent                                                     |
-| Web app builds                                                 | `pnpm --filter @nexora/web build`                      | passing                                                                 |
-| Web types                                                      | `pnpm typecheck`                                       | passing                                                                 |
-| Browser end to end, desktop + mobile viewport                  | `pnpm --filter @nexora/web test:e2e`                   | passing, **44 tests**                                                   |
-| Staff console end to end                                       | `pnpm --filter @nexora/admin test:e2e`                 | passing, **11 tests**                                                   |
-| API types generated from the API, not transcribed              | `pnpm --filter @nexora/contracts build`                | passing, 153 paths / 151 schemas                                        |
-| The committed contract still matches the running API           | `pnpm --filter @nexora/contracts check`                | passing                                                                 |
-| Formatting                                                     | `pnpm format:check`                                    | passing                                                                 |
-| Formatting is idempotent, not merely clean                     | `scripts/verify-format.sh`                             | passing                                                                 |
+| Check                                                          | Command                                                | Status                                         |
+| -------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------- |
+| `platform` and `api` compile clean                             | `scripts/mvnq.sh -pl api -am compile`                  | passing, zero warnings                         |
+| All 20 Flyway migrations apply                                 | boot the API; Flyway runs at startup                   | passing, 203 tables                            |
+| Hibernate validates every entity against the migrated schema   | `spring.jpa.hibernate.ddl-auto=validate` at boot       | passing                                        |
+| Deny-by-default endpoint coverage                              | enforced at startup by `EndpointAuthorizationCoverage` | passing, 222 endpoints declared / 35 anonymous |
+| JUnit suite over the decision logic                            | `pnpm backend:test`                                    | passing, **389 tests**, 0 failures             |
+| Schema invariants                                              | `scripts/verify-schema.sh`                             | passing                                        |
+| Auth flow end to end                                           | `scripts/smoke-auth.sh`                                | passing, 48 assertions                         |
+| Passkeys / WebAuthn surface                                    | `scripts/smoke-webauthn.sh`                            | passing, 79 assertions                         |
+| Privacy and visibility end to end                              | `scripts/smoke-privacy.sh`                             | passing, 49 assertions                         |
+| Post audiences end to end                                      | `scripts/smoke-posts.sh`                               | passing, 61 assertions                         |
+| Reactions and comments end to end                              | `scripts/smoke-social.sh`                              | passing, 78 assertions                         |
+| Friend requests, follow approval, block list                   | `scripts/smoke-friends.sh`                             | passing, 128 assertions                        |
+| Route inventory in `API_SPEC.md` matches the source            | `scripts/verify-routes.sh`                             | passing, 180 routes                            |
+| Feed: outbox → drain → fan-out → ranked read                   | `scripts/smoke-feed.sh`                                | passing, 79 assertions                         |
+| Notifications: 6 event types → tray, grouping, per-pair budget | `scripts/smoke-notifications.sh`                       | passing, 82 assertions                         |
+| Media pipeline against real MinIO                              | `scripts/smoke-media.sh`                               | passing, 69 assertions                         |
+| Search: index as candidate set, gate does the work             | `scripts/smoke-search.sh`                              | passing, 74 assertions                         |
+| Moderation: intake → triage → decision → appeal                | `scripts/smoke-moderation.sh`                          | passing, 102 assertions                        |
+| Messaging: conversations, requests, unsend, receipts           | `scripts/smoke-messaging.sh`                           | passing, 101 assertions                        |
+| Admin module and the audit hash chain                          | `scripts/smoke-admin.sh`                               | passing, 88 assertions                         |
+| Realtime gateway (`/ws`)                                       | `scripts/smoke-realtime.sh`                            | passing, 55 assertions                         |
+| Data export: request → worker → real ZIP → signed download     | `scripts/smoke-export.sh`                              | passing, 54 assertions (see the caveat below)  |
+| **All of the above**                                           | `scripts/verify-all.sh`                                | 19 suites, **1181 assertions**, 0 failures     |
+| Every endpoint the web app calls exists on the server          | `scripts/verify-web-endpoints.sh`                      | passing, 54 distinct paths against 187 routes  |
+| Development seed data, twice in a row                          | `pnpm seed`                                            | passing, idempotent                            |
+| Web app builds                                                 | `pnpm --filter @nexora/web build`                      | passing                                        |
+| Web types                                                      | `pnpm typecheck`                                       | passing                                        |
+| Browser end to end, desktop + mobile viewport                  | `pnpm --filter @nexora/web test:e2e`                   | passing, **44 tests**                          |
+| Staff console end to end                                       | `pnpm --filter @nexora/admin test:e2e`                 | passing, **11 tests**                          |
+| API types generated from the API, not transcribed              | `pnpm --filter @nexora/contracts build`                | passing, 187 paths / 180 schemas               |
+| The committed contract still matches the running API           | `pnpm --filter @nexora/contracts check`                | passing                                        |
+| Formatting                                                     | `pnpm format:check`                                    | passing                                        |
+| Formatting is idempotent, not merely clean                     | `scripts/verify-format.sh`                             | passing                                        |
 
 **Caveat on `smoke-export.sh`.** Four runs against a live API. The first failed one assertion on a
 defect in the suite itself; the second reported one failure that was never attributed, because the
 suite did not then name its own failures; the third and fourth were 54/54 consecutively. It now prints
-a `failures` list with its summary, so a recurrence identifies itself. Two clean runs and one
-unexplained failure is what has been observed — not "green" — and it has not yet run inside a full
-`verify-all.sh` pass, so the 1093 figure above is deliberately left as the sixteen-suite measurement
-rather than being added to.
+a `failures` list with its summary, so a recurrence identifies itself. It has since run inside a full
+`verify-all.sh` pass and is included in the 1181 figure above, but the unexplained failure is left on
+the record: three clean runs do not retire it.
 
 It is also by far the slowest suite: two accounts, two `DataExportWorker` round trips at a one-minute
 fixed delay, so minutes rather than seconds. Shortening it would mean asserting against something other
 than the archive, which is the one thing it exists to check.
+
+### Four defects found by running the full stack together
+
+The suites and the browser tests pass individually and were each written against a working system. These
+four only appeared when everything ran at once, on a database with history, at both viewport sizes.
+
+**1. Deny-by-default was asserted in one place and contradicted in another.**
+`EndpointAuthorizationCoverage` exempts framework-owned handlers by declaring package, so the
+application started cleanly with springdoc registered and logged `Authorization coverage verified`.
+`AuthorizationInterceptor` had no such exemption and denied any handler without a declaration, so every
+request for the OpenAPI document returned `403` — under a comment in that same method claiming springdoc
+was already handled there. It is not: springdoc's document endpoint is an ordinary `@RestController` and
+arrives as a `HandlerMethod`. The startup log said the surface was fine while the runtime disagreed,
+which is worse than either behaviour alone. Both halves now consult one definition,
+`FrameworkOwnedHandlers`. Coverage is unchanged at 222 declared / 35 anonymous, which is how we know no
+product endpoint was swept into the exemption.
+
+**2. A hardcoded claim bound that the database outgrew.** `smoke-moderation.sh` claims cases from the
+shared `SEV_HIGH` queue until it reaches its own, because the queue is oldest-first and this database is
+long-lived. The bound was 15. The claimable backlog reached 18, so the suite ran out of attempts four
+cases short and reported a failure against a product that was working perfectly. Worse, it aborted the
+run early: the assertion count was 54, and once the bound was fixed the same suite reported 102 — the
+constant had been hiding 48 assertions, not just one. The bound is now measured from the queue depth, so
+"we walked the whole queue and ours was not in it" is a real signal rather than an artefact.
+
+**3. A mobile control that was visible, enabled, and unclickable.** On a 412 px viewport the signed-in
+header rendered every destination _and_ the sign-out button, duplicating the bottom navigation and
+running out of width. The `Requests` link overlapped the button and intercepted its pointer events.
+Playwright's log is precise about it — `element is visible, enabled and stable` followed by
+`<a href="/requests"> intercepts pointer events`, 86 times — and this is the worst class of broken
+control, because it looks correct and reports nothing. The destinations are now desktop-only, since the
+bottom navigation already carries them below `lg`. Two `<nav>` elements both named "Main" were present at
+once on a narrow viewport as well, offering a screen-reader user the same landmark twice; only one is in
+the tree at any width now, and sign-out moved out of the navigation landmark because ending a session is
+an action, not a destination.
+
+**4. An endpoint invisible to static analysis.** `GraphListPage` built its request as
+`/api/v1/graph/${list}/${userId}`, interpolating the _route_ segment. Both routes exist, so nothing was
+broken — but no tool can tell a segment holding a known literal from one holding an arbitrary id, so the
+call could not be checked, and an endpoint nothing can check is one that can rot unnoticed. Written out
+per branch now. This is what motivated `scripts/verify-web-endpoints.sh`, which asserts that all 54
+distinct paths the web app calls resolve against the server's own OpenAPI document. It is an existence
+check, not a behaviour test: cheap, no accounts needed, and it catches a control wired to a route nobody
+implemented — the specific thing brief §69 forbids.
+
+Two further suite failures in the same run were **not** product defects and are recorded so the next
+person does not chase them: `media` returned `500` and `export` stuck at `IN_PROGRESS` because the API
+had been started by hand rather than through `scripts/run-api.sh`, which is what exports the MinIO
+credentials that `StorageConfiguration` falls back to when no IAM role is present. Started correctly,
+both pass (69 and 54 assertions). The lesson is about the launch path, not the code — but a `500` is
+still the wrong shape for "this deployment has no storage credentials", and that is worth revisiting.
 
 The suite is now three layers, and each exists because the layer below it cannot see a particular
 class of defect.

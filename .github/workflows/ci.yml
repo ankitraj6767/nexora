@@ -10,7 +10,7 @@ name: CI
 #     - the backend compiles with zero warnings
 #     - the route inventory in docs/api/API_SPEC.md matches the source, and every
 #       handler declares an authorization annotation (static check)
-#     - the JUnit suite runs: 317 tests over the pure decision logic that the
+#     - the JUnit suite runs: 389 tests over the pure decision logic that the
 #       end-to-end suites can only observe through a composite result — the ranker's
 #       individual terms, the password folding rules, the enforcement ladder, the
 #       triage weights, the TOTP vectors, the channel grammar, the role catalogue
@@ -588,6 +588,14 @@ jobs:
           echo "::error::the API did not become healthy within 90s"
           tail -120 /tmp/boot.log
           exit 1
+
+      - name: Every endpoint the web app calls exists on the server
+        # Cheap existence check, not a behaviour test. It catches the specific failure of a control
+        # wired to a route nobody implemented — a button that cannot work, which is exactly what
+        # brief §69 forbids. Compared against the server's own OpenAPI document rather than a
+        # hand-kept list, so it cannot drift independently; the step below proves the document itself
+        # is current.
+        run: bash scripts/verify-web-endpoints.sh
 
       - name: The generated contract still matches the running API
         # packages/contracts commits the OpenAPI document so type generation works offline, which

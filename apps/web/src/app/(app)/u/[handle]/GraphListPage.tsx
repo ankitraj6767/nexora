@@ -113,9 +113,18 @@ export async function GraphListPage({ handle, list }: { handle: string; list: Li
         summary: people.get(friend.userId),
       }));
     } else {
-      const members = await api<GraphMemberView[]>(
-        `/api/v1/graph/${list}/${userId}?limit=${LIMIT}`,
-      );
+      // The path is written out per branch rather than interpolated as `/graph/${list}/…`.
+      //
+      // Interpolating the *route* segment saves a line and costs more than it saves: the endpoint
+      // stops being greppable, and `scripts/verify-web-endpoints.sh` — which checks that every path
+      // this app calls exists on the server — cannot tell a segment holding a known literal from one
+      // holding an arbitrary id, so it has to report the call as unresolvable. An endpoint that static
+      // analysis cannot see is an endpoint nothing can check.
+      const path =
+        list === 'followers'
+          ? `/api/v1/graph/followers/${userId}?limit=${LIMIT}`
+          : `/api/v1/graph/following/${userId}?limit=${LIMIT}`;
+      const members = await api<GraphMemberView[]>(path);
       // Already hydrated. Mapped into the same shape so the render has one path.
       rows = members.map((member) => ({
         userId: member.userId,

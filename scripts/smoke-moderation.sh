@@ -403,10 +403,29 @@ if [[ -n "$MOD_READY" ]]; then
   # Unwanted cases are held rather than released inside the loop. Releasing would return
   # the case to OPEN and the next claim would hand back the same oldest row forever;
   # holding them makes SKIP_LOCKED pass over them. They are released once ours is in hand.
+  # The number of attempts is MEASURED, not guessed.
+  #
+  # It used to be a hardcoded 15, which is the kind of constant that works until it quietly does
+  # not: every run of this suite leaves its skipped cases back in OPEN, so the backlog only grows.
+  # It reached 18 and the suite began failing on a product that was working perfectly — the loop
+  # simply ran out of attempts four cases before reaching its own.
+  #
+  # Counting the claimable backlog first makes the bound correct at any depth, and makes the
+  # failure message below mean what it says: "we walked the whole queue and ours was not in it" is
+  # a real signal, whereas "we walked fifteen" was an artefact of the constant.
+  OPEN_BACKLOG="$(nexora_psql_raw -tAq -c \
+    "SELECT count(*) FROM moderation_case WHERE queue_name = 'SEV_HIGH' AND status = 'OPEN'" \
+    2>/dev/null | tr -d '[:space:]')"
+  [[ "$OPEN_BACKLOG" =~ ^[0-9]+$ ]] || OPEN_BACKLOG=32
+  # Plus a margin for anything filed concurrently, and a ceiling so a runaway queue cannot turn
+  # this suite into an unbounded loop.
+  CLAIM_ATTEMPTS=$(( OPEN_BACKLOG + 4 ))
+  (( CLAIM_ATTEMPTS > 400 )) && CLAIM_ATTEMPTS=400
+
   CLAIMED_CASE=""
   LOCK_TOKEN=""
   HELD_CASES=()
-  for _ in $(seq 1 15); do
+  for _ in $(seq 1 "$CLAIM_ATTEMPTS"); do
     code="$(request POST "/api/v1/moderation/queues/SEV_HIGH/claim" '' "$T_MOD")"
     [[ "$code" == "200" ]] || break
     candidate="$(json detail.summary.caseId <<<"$(body)")"
@@ -633,7 +652,7 @@ sys.exit(0 if 'Duplicate promotional text' not in blob else 1)" < /tmp/nexora-mo
     # bound means something else is holding it, and silently reporting "nothing to claim"
     # would hide that.
     if [[ "${#HELD_CASES[@]}" -gt 0 ]]; then
-      bad "claimed ${#HELD_CASES[@]} case(s) from SEV_HIGH but never our own ($CASE_ID)"
+      bad "claimed ${#HELD_CASES[@]} of ${CLAIM_ATTEMPTS} attempt(s) from SEV_HIGH (backlog ${OPEN_BACKLOG}) but never our own ($CASE_ID)"
       for held in "${HELD_CASES[@]:-}"; do
         [[ -n "$held" ]] && request POST "/api/v1/moderation/cases/$held/release" '' "$T_MOD" >/dev/null
       done
