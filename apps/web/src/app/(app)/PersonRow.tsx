@@ -1,0 +1,92 @@
+import Link from 'next/link';
+import type { ProfileSummary } from '@/lib/types';
+import { absoluteTime, relativeTime } from '@/lib/format';
+import { Avatar } from './Avatar';
+
+/**
+ * One person in a list: followers, following, friends, requests, blocks.
+ *
+ * <h2>The unavailable branch is the interesting one</h2>
+ * Every list on the graph is a list of *ids*, and `GET /users/summaries` omits any id the viewer may not
+ * see. So a row can legitimately have no person behind it — the account is blocked in one direction,
+ * has gone private, or is gone entirely — and the three cases are indistinguishable on purpose.
+ *
+ * Rendering that as a skeleton forever, or dropping the row silently, would both be worse than saying
+ * so. Dropping it is the subtly harmful one: a friends list showing 8 rows above a count of 12 reads as
+ * a loading bug, and there is no way for the reader to learn that four of their friends are simply not
+ * visible to them right now. So the row stays, occupies its place in the count, and is honest about
+ * carrying no name.
+ *
+ * The one thing it must not do is link anywhere. There is no handle to link to, and a link built from
+ * the raw id would 404 while also putting an identifier in the URL bar.
+ */
+export function PersonRow({
+  summary,
+  /** Optional relationship timestamp — "following since", "blocked on", "asked on". */
+  since,
+  sinceLabel,
+  /** Rendered on the right: follow buttons, accept/decline, unblock. */
+  action,
+}: {
+  summary: ProfileSummary | undefined;
+  since?: string;
+  sinceLabel?: string;
+  action?: React.ReactNode;
+}) {
+  if (!summary) {
+    return (
+      <div className="flex items-center gap-12 p-12">
+        <Avatar displayName="?" size="md" />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium text-text-muted">Not available</p>
+          <p className="text-xs text-text-subtle">
+            This account is private, blocked, or no longer here.
+          </p>
+        </div>
+        {/* No action. Every control would need an account this viewer cannot address. */}
+      </div>
+    );
+  }
+
+  const name = summary.displayName ?? summary.handle;
+
+  return (
+    <div className="flex items-center gap-12 p-12">
+      <Link href={`/u/${summary.handle}`} className="nx-focusable rounded-full">
+        <Avatar displayName={name} size="md" />
+      </Link>
+
+      <div className="min-w-0 flex-1">
+        <Link
+          href={`/u/${summary.handle}`}
+          className="nx-focusable flex items-center gap-6 rounded-sm text-sm font-semibold text-text hover:underline"
+        >
+          <span className="truncate">{name}</span>
+          {summary.verified ? (
+            <span
+              title="Verified account"
+              className="shrink-0 rounded-full bg-accent px-6 text-2xs font-semibold text-text-on-accent"
+            >
+              <span aria-hidden="true">✓</span>
+              <span className="sr-only">Verified account</span>
+            </span>
+          ) : null}
+        </Link>
+        <p className="truncate text-xs text-text-muted">
+          @{summary.handle}
+          {since && sinceLabel ? (
+            <>
+              <span aria-hidden="true"> · </span>
+              {sinceLabel}{' '}
+              <time dateTime={since} title={absoluteTime(since)}>
+                {relativeTime(since)}
+              </time>
+            </>
+          ) : null}
+        </p>
+      </div>
+
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
+  );
+}

@@ -320,6 +320,10 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/notifications/unread-count`                                    | `notifications:read:own`                   |
 | POST   | `/api/v1/notifications/{notificationId}/read`                           | `notifications:write:own`                  |
 |        | **`posts`**                                                             |                                            |
+| GET    | `/api/v1/bookmarks`                                                     | `posts:bookmark:write:own`                 |
+| GET    | `/api/v1/bookmarks/collections`                                         | `posts:bookmark:write:own`                 |
+| POST   | `/api/v1/bookmarks/collections/rename`                                  | `posts:bookmark:write:own`                 |
+| GET    | `/api/v1/bookmarks/count`                                               | `posts:bookmark:write:own`                 |
 | POST   | `/api/v1/posts`                                                         | `posts:post:create`                        |
 | GET    | `/api/v1/posts/by/{authorId}`                                           | _anonymous_                                |
 | GET    | `/api/v1/posts/mine`                                                    | `posts:post:read`                          |
@@ -328,12 +332,15 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/posts/{postId}`                                                | _anonymous_                                |
 | PATCH  | `/api/v1/posts/{postId}`                                                | `posts:post:update:own`                    |
 | PATCH  | `/api/v1/posts/{postId}/audience`                                       | `posts:post:audience:write:own`            |
+| DELETE | `/api/v1/posts/{postId}/bookmark`                                       | `posts:bookmark:write:own`                 |
+| PUT    | `/api/v1/posts/{postId}/bookmark`                                       | `posts:bookmark:write:own`                 |
 |        | **`privacy`**                                                           |                                            |
 | GET    | `/api/v1/privacy/settings`                                              | `users:privacy:read:own`                   |
 | PATCH  | `/api/v1/privacy/settings`                                              | `users:privacy:write:own`                  |
 |        | **`profiles`**                                                          |                                            |
 | GET    | `/api/v1/users/me`                                                      | `users:account:read:own`                   |
 | PATCH  | `/api/v1/users/me/profile`                                              | `users:profile:write:own`                  |
+| GET    | `/api/v1/users/summaries`                                               | `users:profile:read:public`                |
 | GET    | `/api/v1/users/{handle}`                                                | _anonymous_                                |
 |        | **`reactions`**                                                         |                                            |
 | DELETE | `/api/v1/reactions/{targetType}/{targetId}`                             | `posts:reaction:write`                     |
@@ -388,7 +395,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                   |
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`       |
 
-**216 routes.** Regenerate with `scripts/list-routes.sh`.
+**223 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 

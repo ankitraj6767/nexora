@@ -238,16 +238,160 @@ been **executed and observed to work**, because those are different claims.
   stopping point rather than an oversight — the module is complete on its own terms and the UI is a separate
   piece of work — but it means "communities are built" is a statement about the API only.
 
+- `scripts/smoke-profile-summaries.sh` passes **34 assertions, 0 failures** against a live API, covering
+  the batch profile-hydration endpoint added for every surface that receives bare user ids. What it exists
+  to pin down is the omission rule: an id the viewer may not see is **absent from the response**, not
+  returned as a tombstone, so the array is routinely shorter than the request. It asserts that for a
+  `FRIENDS`-only profile and for a block in **both** directions, and asserts the mirror image too — the
+  same id becomes present once a friendship exists — because otherwise "omitted" is indistinguishable from
+  "this endpoint never returns that account".
+
+  Plus the boring half that still matters: anonymous refused with an absent-sibling `404` as the control
+  that makes the `401` mean something, self always resolvable even behind a tightened setting, duplicate
+  ids collapsing rather than being billed twice, and 101 ids refused rather than silently truncated — a
+  caller that sent 400 and got 100 would render three quarters of its list as unavailable and read that as
+  a privacy refusal.
+
+  It found the friend-request acceptance defect described below, on its way to testing something else.
+
+- **`apps/web` now has 17 routes, up from 6.** Added this session: `/u/[handle]` (profile, relationship
+  actions, author timeline), `/u/[handle]/{followers,following,friends}`, `/p/[postId]` (post detail with
+  the comment thread), `/requests` (friend and follow requests), `/search`, and
+  `/settings/{,profile,privacy,blocked,account}`.
+
+  `/u/[handle]` and `/p/[postId]` are the two that matter most, because they were **already linked** —
+  from the nav's Profile entry, from every author name and comment affordance in `PostCard`, from every
+  resolved mention in `PostBody`, and from the notification tray's "View" link. All of those 404'd.
+
+  Verified: `pnpm typecheck` clean, `pnpm format:check` clean, `pnpm build:web` succeeds, and every new
+  route resolves (307 to `/login` unauthenticated, with a nonexistent path returning 404 as the control).
+  **Not** yet covered by Playwright — the existing 44 tests still pass unchanged because nothing they
+  touch was modified, but the new screens have no E2E coverage of their own yet.
+
 **Not started at all:** Flutter app, Terraform, Kubernetes manifests, and application Dockerfiles.
-`apps/web` exists and covers auth, feed and notifications; `apps/admin` exists and covers the console's
-overview, moderation queues and cases, account search and detail, the staff roster, the role →
-permission matrix and the audit trail; `packages/design-tokens` and `packages/contracts` exist.
-`packages/validation`, `shared-types` and `analytics-events` do not.
+`apps/admin` covers the console's overview, moderation queues and cases, account search and detail, the
+staff roster, the role → permission matrix and the audit trail; `packages/design-tokens` and
+`packages/contracts` exist. `packages/validation`, `shared-types` and `analytics-events` do not.
+
+**Built on the API, with no client surface at all:** `messaging` (conversations, message requests,
+receipts, realtime fan-out), `communities` (35 routes). Neither has a nav entry, deliberately — a nav
+entry is the most confident possible promise that something exists.
+
+**No Java module at all, though the schema is in `V1009`/`V1010` and error codes are reserved:**
+`stories`, `shortvideo`, `pages`, `events`, `creators`, `analytics`, `recommendations`.
 
 ## Found during implementation
 
 Work that did not exist in the original plan, discovered by building and running the system. Each of
 these is a correctness or honesty problem, not a nice-to-have.
+
+- [x] **A friends-only account could send friend requests that nobody could accept.**
+      `FriendRequestService.accept` gated on `privacy.canViewProfile(actor, requesterId)`, and
+      `RelationshipWriteService.approveFollowRequest` did the same for the follower. `canViewProfile`
+      applies the target's discretionary `PROFILE_VISIBILITY` — so if the requester had set it to
+      `FRIENDS`, the addressee failed the gate (they are not a friend yet; accepting is the step that
+      would make them one) and got `404 USER_NOT_FOUND`. The friendship could never form. The request sat
+      in the requester's "sent" list indefinitely and the addressee saw "This account isn't available"
+      when they tapped Accept.
+
+      Third instance of the same shape, after the community-invite gate and the staff-MFA defect: a check
+      that always denies is indistinguishable from a check that works, and every negative test passed.
+      This one was worse than the invite gate, because the *incoming request row was still delivered* —
+      the product actively invited an action it then refused.
+
+      What makes the fix unambiguous is that both call sites' own javadoc states the narrower intent:
+      "a block applied in the meantime has to win". The block check was wanted; `canViewProfile` merely
+      bundles it together with the discretionary visibility level, and the level is the part that breaks
+      the flow.
+
+      Fixed by adding `PrivacyDecisionService.canCompleteMutualAction`, backed by
+      `VisibilityEvaluator.evaluateReachability` — `evaluateProfile` minus its final step, so the ordering
+      (block → unresolved → self → account state) is shared rather than re-derived. It deliberately does
+      not read `PROFILE_VISIBILITY`, because sending the request *was* the disclosure: somebody who asks to
+      be your friend has already chosen to reveal themselves to you, and re-testing whether a stranger
+      would have been allowed to see them contradicts the choice they just made. Blocks and suspensions are
+      still enforced, which is what the checks existed for.
+
+      `canViewProfile` is deliberately left in place at the three call sites where the *initiator* is
+      checking the *target* — `send`, `friendsOf`, and following — because there the discretionary setting
+      is exactly right: you should not be able to friend-request an account you cannot see.
+
+      Found by `scripts/smoke-profile-summaries.sh`, whose last leg forms a friendship specifically to
+      prove that the privacy gate rather than the endpoint decides what batch hydration returns. It failed
+      on the accept, not on the thing it was written to test. Regression-checked afterwards:
+      `smoke-privacy.sh` 49/49 and `smoke-friends.sh` 128/128, both unchanged.
+
+- [x] **Nothing in the API could turn a user id into a name.** `ProfileController` exposed only
+      `/{handle}` and `/me`, and `ProfileDirectory` is an internal port for the search index. But almost
+      every list payload carries bare ids on purpose — `socialgraph` returns ids so it need not depend on
+      `profiles`, and `notifications` stores an `actorId` rather than a denormalised name that would go
+      stale. Both are the right dependency direction, and together they left every list surface holding
+      ids it could not render.
+
+      This is why the notification tray shipped rendering **every** actor as the literal word "Someone",
+      and why the friends list, the block list and both friend-request trays had no way to draw a person.
+      It was recorded as a client-side gap; it was actually a missing endpoint.
+
+      Fixed by `GET /api/v1/users/summaries?ids=…` → `ProfileSummary`, with
+      `PrivacyDecisionService.canViewProfileBatch` doing the gating in a fixed number of queries (three
+      round trips per page, mirroring `canViewContentBatch` so the two can be read side by side — a
+      divergence between them is how a profile becomes visible on a surface where its posts are not).
+
+      The security property is that **ids the viewer may not see are omitted rather than tombstoned**, so
+      the response is routinely shorter than the request and callers must key by `userId` rather than by
+      position. A placeholder row would confirm that the id names a real account, which for a blocked or
+      private one is the disclosure the gate exists to prevent. `smoke-profile-summaries.sh` asserts that
+      omission in both block directions and for a `FRIENDS`-only profile, and then asserts the mirror
+      image — the *same* id becomes present once a friendship exists — because "omitted" would otherwise
+      be indistinguishable from "this endpoint never returns that account".
+
+      Authenticated, unlike `/{handle}`. A single profile read by handle has to be public because that is
+      how a shared link works; bulk id-to-name resolution is not a link, and it is the more useful
+      primitive for correlating a scraped id set with real accounts. Charged per id against the same
+      anti-harvesting budget as the per-handle read, because a flat cost would make 100 profiles for one
+      token strictly cheaper than 100 tokens and turn that budget into a formality.
+
+- [x] **`me` was never a reserved handle, though `GET /users/me` has always existed.** Spring's
+      PathPattern matcher prefers a literal segment over a template, so an account holding the handle `me`
+      would have been permanently unreachable through `/api/v1/users/{handle}` — its owner would have
+      silently lost their own profile page. Pre-existing, and found only because adding
+      `/users/summaries` raised the same question about that name.
+
+      Both are reserved by `V1020__reserve_route_collision_handles.sql`, in the table rather than in code,
+      for the reason that table exists: availability checks report a reserved handle as merely
+      unavailable, so the list stays non-enumerable. `ON CONFLICT DO NOTHING`, so it is safe against a
+      database where an operator has already reserved either name.
+
+      Closes the door for *new* registrations only. An account that already holds one of these keeps it
+      and stays shadowed; a migration that renamed somebody's handle without telling them would be worse
+      than the bug. Verifying that is an operational step, not done here.
+
+- [ ] **`ProfileService.label()` can never return `REQUESTED`.** `ProfileView.RelationshipLabel` declares
+      the value and the derivation has no branch that produces it — it checks friends, mutual follow,
+      follows-out, follows-in, then falls through to `NONE`. So a profile the viewer has already
+      friend-requested reports `NONE`, and a client rendering the primary button from the label alone
+      shows "Add friend", which then fails as a duplicate.
+
+      `apps/web` works around it by reading the outgoing and incoming friend-request lists on the profile
+      page, which it needs regardless: cancelling a request needs its `requestId` and accepting an incoming
+      one needs that row's id, and **neither is on `ProfileView`**. So fixing the label is necessary but
+      not sufficient — a client would still need the ids. The honest fix is probably both: a `REQUESTED`
+      branch plus the pending request id on the view, so a profile costs one call instead of three.
+
+      Left open rather than fixed because it needs a `socialgraph` read that `profiles` does not currently
+      have (`SocialGraph` has no pending-friend-request method), and adding fields to `ProfileView` means
+      regenerating `packages/contracts`.
+
+- [x] **`docs/api/API_SPEC.md` was stale by six routes before this session.** The whole `bookmarks`
+      surface — `GET /bookmarks`, `/bookmarks/collections`, `POST /bookmarks/collections/rename`,
+      `GET /bookmarks/count`, and `PUT`/`DELETE /posts/{postId}/bookmark` — was committed to the codebase
+      without regenerating the block, so the document said 216 routes and the source had 222. Caught by
+      `scripts/verify-routes.sh` while adding `/users/summaries`, and regenerated with `--fix` to 223.
+
+      Worth noting separately: those six GETs are declared with `posts:bookmark:write:own`, a *write*
+      permission gating a read. Not changed here — it is not a privilege escalation, since the same
+      account holds both — but it means a future read-only bookmark scope cannot be expressed without
+      revisiting them.
 
 - [x] **Community invitations were gated on a setting that made them unreachable.** `InviteService` used
       `WHO_CAN_ADD_TO_GROUP`, which is the obvious choice and is wrong: it defaults to `FRIENDS`, so
@@ -1160,10 +1304,80 @@ is a test that calls the function directly.
 
 ## Clients
 
-- [ ] `@nexora/design-tokens` — colours, type, spacing, radii, shadows, motion; CSS vars + Tailwind preset + Dart output
+- [x] `@nexora/design-tokens` — colours, type, spacing, radii, shadows, motion; CSS vars + Tailwind preset + Dart output
 - [ ] `@nexora/shared-types`, `@nexora/validation`, `@nexora/contracts`, `@nexora/analytics-events`
+
+      Only `@nexora/contracts` exists. `shared-types`, `validation` and `analytics-events` are empty
+      directories — not stubs, no `package.json`.
+
+      And `contracts` is under-consumed in a way worth naming, because it is the gap that already caused a
+      real bug: `apps/web/src/lib/types.ts` imports five types from it and **hand-writes** the rest —
+      `PostView`, `FeedResponse`, `EntitySpan`, `NotificationView`, `CommentView`, plus everything added
+      this session for the graph, search, reporting and account-lifecycle surfaces. Generated equivalents
+      exist for several of them. The hand-written `CommentView` was already missing five fields the server
+      sends (`viewerReaction`, `pinned`, `canReply`, `canModerate`, `editedAt`), which is exactly the drift
+      this package was created to stop; it was corrected against the Java record while building the comment
+      thread, but correcting by hand only resets the clock.
+
+      `ReportReceipt` was likewise written from a guess and then corrected against `ReportService.Receipt`
+      after checking — the guess had invented a `duplicate` field and missed `caseId`, `severity`,
+      `escalated` and `contentLimited`.
+
+      Also worth stating: `pnpm lint` has never worked in either app. There is no ESLint config in
+      `apps/web` or `apps/admin`, so `next lint` prompts interactively, and CI does not run it — CI runs
+      `format:check`, `typecheck`, `build:packages` and Playwright. `next build` prints "Skipping linting"
+      and nobody has noticed. The root `lint` script is therefore a script that cannot pass.
+
 - [ ] Web: design system, BFF cookie session, CSRF, auth screens, onboarding, feed, composer, profile, settings
-- [ ] Web: every required state per screen; `noindex` by default; SSR privacy gate for public routes
+
+      Partially done, and the remainder is named rather than implied. **Built:** design system, BFF cookie
+      session, auth screens, feed, composer, profile, post detail with comments, graph lists, requests,
+      search, and four settings screens — 17 routes. **Not built:** onboarding (registration still
+      hardcodes `region: 'IN'`, `locale: 'en-IN'`, `timezone: 'Asia/Kolkata'` because there is no screen to
+      collect them), messaging, communities, media upload, MFA at sign-in (`signIn` refuses
+      `MFA_REQUIRED` with `MFA_NOT_SUPPORTED_IN_WEB`; the admin console does implement it), and passkey
+      enrolment (driven by a Playwright test against the API, with no screen).
+
+      CSRF is not separately implemented and does not need to be for the current surface: every mutation
+      goes through a Server Action, and the session cookies are `sameSite: 'lax'`. That is a statement
+      about what exists, not a claim of general CSRF protection — a future non-Action mutation endpoint
+      would need a token.
+
+- [x] **Web: profile, post detail, graph lists, requests, search and settings.** The two that fixed
+      broken flows rather than adding new ones are `/u/[handle]` and `/p/[postId]`: both were already
+      linked — from the nav's Profile entry, from every author name and comment button in `PostCard`, from
+      every resolved mention in `PostBody`, and from the notification tray's "View" link — and both 404'd.
+
+      Three decisions worth recording:
+
+      **The profile page reads the friend-request lists, which looks like overfetching and is not.**
+      `ProfileView.relationshipLabel` cannot return `REQUESTED` (see the open item above), and more
+      importantly the request *ids* needed to cancel or accept are not on the view at all. Those lists are
+      the only way to render the friend button correctly.
+
+      **`ProfileView.canMessage` is deliberately not passed to the actions component.** The flag is real
+      and correct, and there is no messaging screen to send anybody to — so accepting it and ignoring it
+      would leave a prop that looks wired and is not.
+
+      **The privacy screen submits only changed keys.** Every key in a PATCH becomes permanently *explicit*
+      server-side, so a form that submitted all thirty would, on the first toggle, opt the user out of
+      every future default change — including ones that tighten privacy. The component holds state purely
+      to diff against the server's values, which is the entire reason it is not a plain `<form action>`.
+
+- [x] Web: every required state per screen; `noindex` by default; SSR privacy gate for public routes
+
+      Each new screen has explicit error, empty and content branches plus a `loading.tsx` skeleton, and
+      the states that are *distinct* are kept distinct rather than collapsed: a withheld graph list renders
+      as "this list is private" and not as "no followers" (the API returns `403 FOLLOWERS_LIST_PRIVATE`
+      specifically so a client can tell them apart); trending distinguishes "never computed" from "nothing
+      trending"; a person a viewer may not resolve renders as an unavailable row that still occupies its
+      place in the count, rather than being dropped so the list silently disagrees with the number above it.
+
+      `(app)/layout.tsx` sets `robots: noindex` for the whole authenticated segment. `/p/[postId]` is
+      reachable without a session, so it sets `noindex` explicitly for anything whose audience is not
+      `PUBLIC` — written out rather than inferred from "the gate would have stopped us", because that would
+      make an SEO guarantee depend on a second file staying correct.
+
 - [x] **Admin: staff login with MFA, RBAC-annotated navigation, moderation console, audit log.**
       `apps/admin` is a Next.js 15 console on port 3200: a two-step staff sign-in, an overview, the
       moderation queues and one case, account search and account detail, the staff roster, the role →

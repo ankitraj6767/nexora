@@ -96,6 +96,15 @@ run privacy bash "$REPO_ROOT/scripts/smoke-privacy.sh" "$BASE" "$APP_LOG"
 run posts   bash "$REPO_ROOT/scripts/smoke-posts.sh"   "$BASE" "$APP_LOG"
 run social  bash "$REPO_ROOT/scripts/smoke-social.sh"  "$BASE" "$APP_LOG"
 run friends bash "$REPO_ROOT/scripts/smoke-friends.sh" "$BASE" "$APP_LOG"
+# Directly after friends, because its last leg forms a friendship to prove that the profile gate
+# rather than the endpoint decides what batch hydration returns — the same territory friends covers,
+# and it reads better next to it.
+#
+# Self-contained: four accounts of its own, a block and a friendship confined to them, and a
+# per-PID body file so it does not collide with a concurrent run the way the fixed-path suites do.
+# The one piece of shared state it touches is the principal cache, which it clears rather than
+# waits out.
+run summaries bash "$REPO_ROOT/scripts/smoke-profile-summaries.sh" "$BASE" "$APP_LOG"
 run feed    bash "$REPO_ROOT/scripts/smoke-feed.sh"    "$BASE" "$APP_LOG"
 run notify  bash "$REPO_ROOT/scripts/smoke-notifications.sh" "$BASE" "$APP_LOG"
 # Communities here rather than later: it is fast (its only wait is the 1s outbox drain, for

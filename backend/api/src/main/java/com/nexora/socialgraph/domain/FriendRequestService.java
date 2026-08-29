@@ -195,7 +195,16 @@ public class FriendRequestService {
         FriendRequestEntity request = requireAddressed(actor, requestId);
         Instant now = clock.instant();
 
-        PrivacyDecision reachable = privacy.canViewProfile(actor, request.getRequesterId());
+        // canCompleteMutualAction, NOT canViewProfile. The distinction is load-bearing: the requester has
+        // already disclosed themselves to this account by asking, so their standing PROFILE_VISIBILITY must
+        // not decide whether the addressee may say yes.
+        //
+        // This was a real defect. With canViewProfile, an account whose visibility was FRIENDS could send
+        // requests that nobody could ever accept — the addressee is not yet a friend, so the gate denied
+        // with USER_NOT_FOUND and the friendship could never form. Every negative test still passed.
+        // A block or a suspension applied while the request sat pending is still enforced, which is what
+        // this check was for in the first place.
+        PrivacyDecision reachable = privacy.canCompleteMutualAction(actor, request.getRequesterId());
         if (reachable.isDenied()) {
             reachable.enforce();
         }

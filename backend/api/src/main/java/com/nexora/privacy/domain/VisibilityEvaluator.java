@@ -239,6 +239,67 @@ public class VisibilityEvaluator {
     }
 
     /**
+     * Is this account still reachable for an action it initiated?
+     *
+     * <p>{@link #evaluateProfile} minus its final step. Identical ordering — block, unresolved, self,
+     * account state — and it deliberately does <b>not</b> consult {@code PROFILE_VISIBILITY}.
+     *
+     * <h2>Why the discretionary setting must not apply here</h2>
+     * This answers a different question from "may I look at this person". It answers "may I complete
+     * something this person asked me for", and the two diverge precisely because the request itself is an
+     * act of disclosure: somebody who sends a friend request or asks to follow has already chosen to reveal
+     * themselves to this specific account. Re-checking whether their standing profile setting would have
+     * let a stranger see them contradicts the choice they just made.
+     *
+     * <p>Using {@code canViewProfile} for this was a real defect rather than a hypothetical one, and it
+     * appeared in two places. An account whose {@code PROFILE_VISIBILITY} is {@code FRIENDS} could send
+     * friend requests that <em>nobody could accept</em> — the accepter is not yet a friend, so the gate
+     * denied with {@code USER_NOT_FOUND} and the friendship could never be formed. The same held for
+     * approving a follow request. Both features were complete, correct, covered by their negative tests,
+     * and unreachable.
+     *
+     * <p>What this still enforces is what the call sites actually wanted, and what their comments said they
+     * wanted: a block applied while the request sat pending has to win, and a suspended, deactivated or
+     * deleted account cannot be transacted with. Those are not discretionary preferences — they are the
+     * conditions under which completing the action would be wrong regardless of what either party wants.
+     *
+     * @param relationship may be null; a null relationship grants nothing and blocks nothing
+     */
+    public PrivacyDecision evaluateReachability(NexoraPrincipal viewer,
+                                                AccountDirectory.Account target,
+                                                Relationship relationship) {
+        try {
+            boolean isSelf = relationship != null && relationship.self();
+
+            // Block first, and before everything else, for the same reason evaluateProfile does it: no
+            // later rule may override it.
+            if (!isSelf && relationship != null && relationship.blocked()) {
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.BLOCK, "BLOCKED_EITHER_DIRECTION");
+            }
+            if (target == null) {
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.ACCOUNT_STATE, "TARGET_UNRESOLVED");
+            }
+            if (isSelf) {
+                return PrivacyDecision.allow();
+            }
+            if (!target.state().isDiscoverable()) {
+                return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.ACCOUNT_STATE, "STATE_" + target.state().name());
+            }
+
+            return PrivacyDecision.allow();
+
+        } catch (RuntimeException e) {
+            log.error("Reachability evaluation failed for target={}; denying",
+                    target == null ? null : target.userId(), e);
+            return PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                    PrivacyDecision.Rule.NONE, "EVALUATOR_ERROR");
+        }
+    }
+
+    /**
      * Evaluates a setting-gated interaction: comment, share, tag, mention, message.
      *
      * <p>Denies with {@code DENY_FORBIDDEN} and the caller's specific code. Hiding the resource would be

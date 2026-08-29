@@ -83,6 +83,84 @@ public class PrivacyDecisionServiceImpl implements PrivacyDecisionService {
         return evaluator.evaluateProfile(viewer, target.get(), relationship, settings);
     }
 
+    /**
+     * Batch profile gate.
+     *
+     * <p>Three round trips for the whole page — relationships (six queries inside), accounts, settings —
+     * then one in-memory evaluation per id. Mirrors {@link #canViewContentBatch} deliberately: the two
+     * should be readable side by side, because a divergence between them is how a profile becomes visible
+     * on a surface where its posts are not.
+     *
+     * <p>The one residual per-id cost is {@link #enrichIfNeeded}, which issues a mutual-friend
+     * intersection for each target whose {@code PROFILE_VISIBILITY} is {@code FRIENDS_OF_FRIENDS}. That is
+     * the same tradeoff {@code canViewContentBatch} already makes and it is bounded by the page size
+     * rather than unbounded, but it is not free — a page consisting entirely of friends-of-friends
+     * accounts costs one extra query per row. Worth revisiting with a batched intersection if such pages
+     * turn out to be common; not worth pre-optimising for a level most accounts never select.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, PrivacyDecision> canViewProfileBatch(NexoraPrincipal viewer,
+                                                          Collection<UUID> targetUserIds) {
+        if (targetUserIds == null || targetUserIds.isEmpty()) {
+            return Map.of();
+        }
+
+        UUID viewerId = viewerId(viewer);
+        Set<UUID> ids = new LinkedHashSet<>(targetUserIds);
+
+        Map<UUID, Relationship> relationships = socialGraph.relationships(viewerId, ids);
+        Map<UUID, AccountDirectory.Account> targets = accounts.findAllById(ids).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        AccountDirectory.Account::userId, account -> account));
+        Map<UUID, PrivacySettings> settings = settingsOf(ids);
+
+        Map<UUID, PrivacyDecision> decisions = new HashMap<>(ids.size());
+        for (UUID id : ids) {
+            AccountDirectory.Account target = targets.get(id);
+            if (target == null) {
+                // An id with no account. Denied as not-found, identically to one the viewer may not
+                // see — a caller must not be able to tell a deleted account from a hidden one.
+                decisions.put(id, evaluator.denyUnresolved(id, ErrorCode.USER_NOT_FOUND));
+                continue;
+            }
+
+            PrivacySettings targetSettings =
+                    settings.getOrDefault(id, PrivacySettings.failClosed(id));
+            Relationship relationship = relationships.getOrDefault(
+                    id, Relationship.none(viewerId, id));
+
+            relationship = enrichIfNeeded(relationship,
+                    targetSettings.level(PrivacySetting.PROFILE_VISIBILITY));
+
+            decisions.put(id, evaluator.evaluateProfile(viewer, target, relationship, targetSettings));
+        }
+
+        return Map.copyOf(decisions);
+    }
+
+    /**
+     * Reachability for a mutual action the target initiated.
+     *
+     * <p>Two queries — account and relationship — and no settings load at all, because no discretionary
+     * setting participates in this decision. That absence is the point; see
+     * {@link VisibilityEvaluator#evaluateReachability}.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public PrivacyDecision canCompleteMutualAction(NexoraPrincipal viewer, UUID targetUserId) {
+        UUID viewerId = viewerId(viewer);
+        Optional<AccountDirectory.Account> target = accounts.findById(targetUserId);
+        if (target.isEmpty()) {
+            return evaluator.denyUnresolved(targetUserId, ErrorCode.USER_NOT_FOUND);
+        }
+
+        // No enrichIfNeeded: the mutual-friend count only ever feeds FRIENDS_OF_FRIENDS, and no level is
+        // consulted here.
+        Relationship relationship = socialGraph.relationship(viewerId, targetUserId);
+        return evaluator.evaluateReachability(viewer, target.get(), relationship);
+    }
+
     @Override
     @Transactional(readOnly = true)
     public PrivacyDecision canViewProfileField(NexoraPrincipal viewer, UUID targetUserId,

@@ -49,6 +49,49 @@ public interface PrivacyDecisionService {
     PrivacyDecision canViewProfile(NexoraPrincipal viewer, UUID targetUserId);
 
     /**
+     * Batch form of {@link #canViewProfile}, for list surfaces.
+     *
+     * <p>Resolves every target's relationship, account and settings in a fixed number of queries and
+     * returns a decision per id. This is what makes hydrating a page of bare user ids affordable:
+     * calling {@link #canViewProfile} in a loop is the N+1 the batch loaders exist to prevent, and
+     * {@code QueryCountAssertion} will fail the build over it.
+     *
+     * <p>Every id in {@code targetUserIds} appears in the result. An id that could not be resolved maps
+     * to a denial, never to a missing entry — so a caller cannot accidentally read "absent" as
+     * "permitted".
+     *
+     * <p>Needed because most graph and notification payloads carry ids and nothing else, by design:
+     * {@code socialgraph} returns user ids so that it does not have to depend on {@code profiles}. That
+     * is the right dependency direction, and it leaves the caller holding ids it cannot render. Before
+     * this existed there was no endpoint anywhere that turned a user id into a name, which is why the
+     * notification tray rendered every actor as the literal word "Someone".
+     */
+    Map<UUID, PrivacyDecision> canViewProfileBatch(NexoraPrincipal viewer,
+                                                   Collection<UUID> targetUserIds);
+
+    /**
+     * May the viewer complete an action that this account initiated?
+     *
+     * <p>Not the same question as {@link #canViewProfile}, and using that one here was a defect. This asks
+     * whether a pending friend request may be accepted or a pending follow request approved — actions where
+     * the *other* party reached out first.
+     *
+     * <p>Checks a block in either direction and the target's account state. Deliberately does <b>not</b>
+     * consult {@code PROFILE_VISIBILITY}, because sending the request was itself an act of disclosure: an
+     * account that asks to be your friend has chosen to reveal itself to you, and re-testing whether a
+     * stranger would have been allowed to see it contradicts that choice.
+     *
+     * <p>The concrete failure this exists to prevent: an account with {@code PROFILE_VISIBILITY = FRIENDS}
+     * could send friend requests that nobody was able to accept, because the accepter was not yet a friend
+     * and so failed the profile gate with {@code USER_NOT_FOUND}. The request sat in the requester's "sent"
+     * list forever and the addressee got "this account isn't available" when they tried to accept.
+     *
+     * @return allow, or a {@code USER_NOT_FOUND} denial — never a {@code 403}, because whether the other
+     *         account exists is still not something to confirm
+     */
+    PrivacyDecision canCompleteMutualAction(NexoraPrincipal viewer, UUID targetUserId);
+
+    /**
      * May the viewer see a specific field of a profile?
      *
      * <p>Separate from {@link #canViewProfile} because visibility is per-field: a profile can be public

@@ -9,6 +9,7 @@ import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacyLevel;
 import com.nexora.privacy.api.PrivacySetting;
 import com.nexora.privacy.api.PrivacySettings;
+import com.nexora.profiles.api.ProfileSummary;
 import com.nexora.profiles.api.ProfileView;
 import com.nexora.profiles.infrastructure.ProfileRepository;
 import com.nexora.socialgraph.api.Relationship;
@@ -19,7 +20,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -84,6 +91,82 @@ public class ProfileService {
     @Transactional(readOnly = true)
     public ProfileView own(NexoraPrincipal viewer) {
         return byId(viewer, viewer.userId());
+    }
+
+    /**
+     * Resolves a set of user ids to renderable summaries.
+     *
+     * <p>The batch counterpart to {@link #byHandle}, and the answer to a structural gap rather than a
+     * convenience: every list surface in the product receives bare user ids — friends, blocks, friend
+     * requests, follow requests, notification actors — and before this there was no endpoint that could
+     * turn one into a name.
+     *
+     * <h2>Denied ids are omitted, not reported</h2>
+     * An id the viewer may not see is simply absent from the result. Returning a tombstone row would
+     * confirm that the id names a real account, and the profile gate returns {@code USER_NOT_FOUND}
+     * specifically so that a hidden account and a nonexistent one are indistinguishable. A caller that
+     * receives fewer summaries than it sent ids has learned exactly what it is entitled to learn.
+     *
+     * <p>This means the result is <b>not</b> parallel to the input and callers must key by
+     * {@code userId} rather than by position. That is deliberate: a positional API would force a
+     * placeholder into every gap.
+     *
+     * <h2>Order</h2>
+     * Unspecified, and callers must not depend on it. The caller already has the ids in the order it
+     * wants them — that ordering came from its own list query — so preserving it here would be
+     * duplicating information the caller holds while implying the server chose it.
+     *
+     * @param ids at most a page worth; the controller enforces the ceiling
+     * @return one summary per visible id, in unspecified order
+     */
+    @Transactional(readOnly = true)
+    public List<ProfileSummary> summaries(NexoraPrincipal viewer, Collection<UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+
+        // Deduplicated before anything else. A caller assembling ids from a notification tray will
+        // legitimately have the same actor several times, and paying for it more than once — including in
+        // the rate-limit budget below — would penalise the common case.
+        Set<UUID> distinct = new LinkedHashSet<>(ids);
+
+        Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(viewer, distinct);
+        Set<UUID> visible = decisions.entrySet().stream()
+                .filter(entry -> entry.getValue().isAllowed())
+                .map(Map.Entry::getKey)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+
+        if (visible.isEmpty()) {
+            return List.of();
+        }
+
+        // Two batch loads for the whole page: accounts for handle and display name, profiles for the
+        // avatar and the verified flag. Neither is per-id.
+        Map<UUID, ProfileEntity> profileRows = profiles.findAllById(visible).stream()
+                .collect(java.util.stream.Collectors.toMap(ProfileEntity::getUserId, row -> row));
+
+        List<ProfileSummary> summaries = new ArrayList<>(visible.size());
+        for (AccountDirectory.Account account : accounts.findAllById(visible)) {
+            ProfileEntity row = profileRows.get(account.userId());
+            summaries.add(new ProfileSummary(
+                    account.userId(),
+                    account.handle(),
+                    account.displayName(),
+                    row == null ? null : row.getAvatarMediaId(),
+                    row != null && row.isVerified()));
+        }
+
+        if (summaries.size() < distinct.size()) {
+            // Debug rather than warn: a shortfall is the normal, correct outcome whenever a list contains
+            // somebody the viewer has blocked or who has gone private. It is logged at all because a
+            // *total* shortfall on a surface that should be populated is a useful signal during an
+            // incident.
+            log.debug("Hydrated {} of {} requested profile summaries for viewer {}",
+                    summaries.size(), distinct.size(),
+                    viewer == null || viewer.isAnonymous() ? null : viewer.userId());
+        }
+
+        return summaries;
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.nexora.profiles.web;
 
+import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.CurrentPrincipal;
@@ -7,6 +8,7 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.PermitAnonymous;
 import com.nexora.platform.security.RequiresPermission;
+import com.nexora.profiles.api.ProfileSummary;
 import com.nexora.profiles.api.ProfileView;
 import com.nexora.profiles.domain.ProfileService;
 import jakarta.validation.Valid;
@@ -16,9 +18,12 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Profile reads and self-edits.
@@ -32,6 +37,15 @@ import java.util.Optional;
 @RestController
 @RequestMapping("/api/v1/users")
 public class ProfileController {
+
+    /**
+     * Ceiling on one batch hydration request.
+     *
+     * <p>Matched to the largest page any current caller draws, not to a round number: the graph lists
+     * default to 50 and cap lower, and the notification tray reads 30. 100 leaves headroom for a page
+     * whose rows each name two accounts without letting one call walk a meaningful slice of the graph.
+     */
+    private static final int MAX_SUMMARY_IDS = 100;
 
     private final ProfileService profiles;
     private final RateLimiter rateLimiter;
@@ -71,6 +85,66 @@ public class ProfileController {
     @RequiresPermission(Permission.USERS_ACCOUNT_READ_OWN)
     public ProfileView me() {
         return profiles.own(CurrentPrincipal.require());
+    }
+
+    /**
+     * Resolves user ids to renderable summaries.
+     *
+     * <p>Exists because almost every list payload in this product carries ids and nothing else, on
+     * purpose: {@code socialgraph} returns ids so it need not depend on {@code profiles}, and
+     * {@code notifications} stores an {@code actorId} rather than a denormalised copy of a name that
+     * would go stale. Both are the right call, and both leave a client holding ids it cannot draw.
+     *
+     * <p>Before this route existed nothing in the API turned a user id into a name — only
+     * {@code /{handle}} and {@code /me} — so the friends list, the block list, both friend-request
+     * trays and the notification tray had no way to render a person. The notification tray shipped
+     * showing every actor as the literal word "Someone".
+     *
+     * <h2>Ids the viewer may not see are omitted</h2>
+     * The response can be shorter than the request, and a caller must key by {@code userId} rather
+     * than by position. A placeholder row would confirm that an id names a real account, which is
+     * exactly what the profile gate's {@code 404} exists to withhold for a blocked or private one.
+     *
+     * <h2>Why this is not anonymous, unlike {@code /{handle}}</h2>
+     * A single profile read by handle is how a shared link works, so it has to be public. Bulk
+     * id-to-name resolution is not a link — nobody arrives here from the outside — and it is the more
+     * useful primitive for correlating a scraped id set with real accounts. Requiring a session gives
+     * the abuse controls an account to attribute the traffic to.
+     *
+     * @param ids at most 100. A larger request is refused rather than silently truncated: a caller that
+     *            sent 400 ids and received 100 summaries would render three quarters of its list as
+     *            missing and read that as a privacy refusal
+     */
+    @GetMapping("/summaries")
+    @RequiresPermission(Permission.USERS_PROFILE_READ_PUBLIC)
+    public List<ProfileSummary> summaries(@RequestParam(name = "ids") List<UUID> ids) {
+        if (ids.size() > MAX_SUMMARY_IDS) {
+            throw NexoraException.validation("ids", "TOO_MANY",
+                    "Request at most " + MAX_SUMMARY_IDS + " accounts at a time.");
+        }
+
+        NexoraPrincipal viewer = CurrentPrincipal.require();
+
+        /*
+         * Charged per id, not per call.
+         *
+         * A flat cost of one would make this endpoint strictly cheaper than the per-handle read for the
+         * same information — 100 profiles for one token against 100 tokens — which would turn the
+         * anti-harvesting budget on `/{handle}` into a formality anybody could route around. The same
+         * budget is used deliberately so the two paths draw down one allowance.
+         *
+         * Fails open for the same reason the profile read does: this is anti-scraping rather than an
+         * authorization control, and the privacy gate still runs on every id regardless.
+         */
+        RateLimiter.Decision decision = rateLimiter.tryConsume(
+                RateLimitPolicy.READ_BUDGET_PROFILES,
+                RateLimiter.userKey(viewer.userId()),
+                ids.size());
+        if (!decision.allowed()) {
+            throw NexoraException.rateLimited(decision.retryAfter().toSeconds());
+        }
+
+        return profiles.summaries(viewer, ids);
     }
 
     /**

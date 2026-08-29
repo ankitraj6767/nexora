@@ -281,7 +281,12 @@ public class RelationshipWriteService {
         FollowEntity edge = follows.findPendingFor(followId, actor.userId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
-        PrivacyDecision reachable = privacy.canViewProfile(actor, edge.getFollowerId());
+        // canCompleteMutualAction, not canViewProfile, and the narrower one is what the javadoc above
+        // actually describes. canViewProfile additionally applies the requester's discretionary
+        // PROFILE_VISIBILITY, which made this method impossible to use for its purpose: a requester whose
+        // visibility was FRIENDS could never be approved, because approving is the step that has not
+        // happened yet. The block and account-state checks this comment is about are unchanged.
+        PrivacyDecision reachable = privacy.canCompleteMutualAction(actor, edge.getFollowerId());
         if (reachable.isDenied()) {
             reachable.enforce();
         }
