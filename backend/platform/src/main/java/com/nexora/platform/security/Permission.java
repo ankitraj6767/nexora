@@ -85,6 +85,16 @@ public final class Permission {
     public static final String FEED_READ_OWN = "feed:read:own";
     /** Record "not interested" / "hide" against one's own feed. */
     public static final String FEED_SIGNAL_WRITE_OWN = "feed:signal:write:own";
+    /**
+     * Report which posts were actually shown, for one's own feed.
+     *
+     * <p>Separate from {@link #FEED_SIGNAL_WRITE_OWN} because the two say opposite things about consent. A
+     * negative signal is something a person deliberately told the product; an impression is something the
+     * product observed about them. They should be revocable independently — a future "stop personalising from
+     * what I look at" setting takes this one away and leaves the other — and folding them into one permission
+     * would make that a schema change rather than a grant change.
+     */
+    public static final String FEED_IMPRESSION_WRITE_OWN = "feed:impression:write:own";
 
     // ---------------------------------------------------------------- notifications
     /**

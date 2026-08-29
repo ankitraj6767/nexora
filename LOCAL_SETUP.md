@@ -37,12 +37,21 @@ cd backend/api && mvn spring-boot:run     # http://localhost:8080
 #    Pipe the API through `tee` when you start it, because the suites read
 #    verification codes out of the log:
 #      ... spring-boot:run 2>&1 | tee /tmp/nexora-api.log
-scripts/verify-all.sh http://localhost:8080 /tmp/nexora-api.log   # 158 assertions
+scripts/verify-all.sh http://localhost:8080 /tmp/nexora-api.log   # 16 suites, 1093 assertions
 
-# --- not implemented yet ------------------------------------------------
-# pnpm install && pnpm dev:web            # http://localhost:3000
-# pnpm dev:admin                          # http://localhost:3100
-# cd apps/mobile && flutter run
+# 5. Seed a small, coherent world (see "Seeded accounts" below). Safe to re-run.
+pnpm seed
+
+# 6. Clients
+pnpm install && pnpm build:packages     # design tokens + generated API types
+pnpm dev:web                            # http://localhost:3000
+pnpm dev:admin                          # http://localhost:3200
+
+# 7. The realtime gateway, if you need /ws
+bash scripts/run-realtime.sh            # ws://localhost:8081/ws
+
+# --- does not exist yet -------------------------------------------------
+# cd apps/mobile && flutter run          # apps/mobile is empty
 ```
 
 ## A port collision will silently give you the wrong database
@@ -84,9 +93,9 @@ psql -h localhost -p 5432 -U nexora -d nexora -c "select 1"          # what your
 | Service        | Port      | Notes                                                                                                    |
 | -------------- | --------- | -------------------------------------------------------------------------------------------------------- |
 | API            | 8080      | `/api/v1`, `/swagger-ui.html`, `/actuator/health`                                                        |
-| Realtime       | 8081      | `/ws` — not implemented yet                                                                              |
-| Web            | 3000      | not implemented yet                                                                                      |
-| Admin          | 3100      | not implemented yet                                                                                      |
+| Realtime       | 8081      | `/ws`, `/actuator/health`. Serves nothing else — asserted by `scripts/smoke-realtime.sh`                 |
+| Web            | 3000      | `apps/web` — `pnpm dev:web`                                                                              |
+| Admin          | 3200      | `apps/admin`, the staff console — `pnpm dev:admin`                                                       |
 | PostgreSQL     | **55432** | `nexora` / `nexora` / `nexora_local_only`. 5432 in the compose default; `dev-up.sh` moves it — see above |
 | Redis          | **56379** | no password locally. 6379 in the compose default; `dev-up.sh` moves it                                   |
 | MinIO API      | 9000      | `nexora_minio` / `nexora_minio_local_only`                                                               |
@@ -98,23 +107,60 @@ psql -h localhost -p 5432 -U nexora -d nexora -c "select 1"          # what your
 
 ## Seeded accounts
 
-> **Status: not implemented.** `database/seeds/` is empty and there is no `pnpm bootstrap` yet. To get
-> a usable account today, register one through the API — `scripts/smoke-auth.sh` does exactly that, and
-> the verification code appears in the API console because the mail provider is `log`.
+```bash
+pnpm seed                       # or: bash scripts/seed-dev.sh [BASE_URL] [APP_LOG_PATH]
+```
 
-The intended seed set, for when the seeder lands. Password for all: `Nexora_Local_123!`
+Needs the API already running, because it drives the HTTP API rather than the database. Safe to re-run:
+handles are fixed rather than timestamped, an account that already exists is signed in instead of
+registered, and every graph and content step tolerates "already done" — so running it twice does not
+double anybody's follower count. A repeat run reports `accounts created: 0   reused: 9   problems: 0`
+and exits 0.
 
-| Handle               | Role                 | Purpose                                                       |
-| -------------------- | -------------------- | ------------------------------------------------------------- |
-| `priya`              | `USER`               | Everyday user with friends, follows, posts (`PERSONAS.md` P1) |
-| `rehan`              | `CREATOR`            | Creator with followers and short videos                       |
-| `meenakshi`          | `USER`               | Owner of a seeded community                                   |
-| `sanjay`             | `BUSINESS`           | Business account with a page                                  |
-| `vikram`             | `USER`               | Privacy-maximal settings — useful for testing denials         |
-| `blocked_user`       | `USER`               | Has blocked `priya`, for block-semantics testing              |
-| `admin@nexora.local` | `ADMIN`              | Admin console. MFA enrolment prompted on first login          |
-| `mod@nexora.local`   | `MODERATOR`          | Moderation queues, with seeded cases                          |
-| `tsa@nexora.local`   | `TRUST_SAFETY_ADMIN` | Policy and severe decisions                                   |
+**One step is not idempotent, on purpose:** the group conversation "River walk" is created again on
+every run, because a group has no natural key — two groups with the same title and members are
+legitimately different groups. Searching the inbox by title to avoid it would make a genuine duplicate
+impossible to seed deliberately, so the duplication is stated rather than worked around.
+
+It refuses to run against a non-local base URL, because it prints known passwords to the terminal.
+`NEXORA_SEED_ALLOW_REMOTE=1` overrides that, and should not be used.
+
+**Password for every account below: `nexora-dev-seed-passphrase`.** Emails are `<handle>@nexora.dev`.
+The password is deliberately long and deliberately unrelated to any handle — `PasswordPolicy` refuses a
+password containing the handle or the email local part, compared _folded_, so a handle-derived password
+fails registration outright.
+
+| Handle  | Name                | Role               | What it is for                                                                                    |
+| ------- | ------------------- | ------------------ | ------------------------------------------------------------------------------------------------- |
+| `amara` | Amara Okafor        | `USER`             | The busiest account: followers, two friends, public/followers/private posts, a DM thread, a group |
+| `bela`  | Béla Kovács         | `USER`             | Friend of `amara`; tightened privacy settings, so gates are visible                               |
+| `chen`  | Chen Wei            | `USER`             | Kept the default `WHO_CAN_MESSAGE`, so `amara`'s DM sits in a **message request**                 |
+| `dara`  | Dara Ó Súilleabháin | `USER`             | Friend of `amara`; member of the group conversation                                               |
+| `eshe`  | Eshe Ndiaye         | `USER`             | Friend of `chen`                                                                                  |
+| `farid` | Farid Haddad        | `USER`             | Follower only — the plain stranger-ish case                                                       |
+| `gita`  | Gita Raman          | `USER`             | Filed the seeded moderation report                                                                |
+| `hana`  | Hana Yoshida        | `USER`             | Subject of the seeded report                                                                      |
+| `nadia` | Nadia Farrell       | `SENIOR_MODERATOR` | The staff account, for `apps/admin`. **Enrol TOTP before using it**                               |
+
+Two things about `nadia` are deliberate and were learned by getting them wrong:
+
+- **It is a separate account from the eight.** The first version granted the role to `@hana`, who also
+  posts. `AuthorizationInterceptor` refuses a staff principal whose session carries no second factor on
+  **every** route, including `/users/me` — so on the next run that account could not do any of the
+  ordinary user things the seed needs it to do. A staff account and a content account cannot be the
+  same account.
+- **`SENIOR_MODERATOR`, not `ADMIN`.** It is the widest role usable with an authenticator app instead of
+  a passkey, so it can actually sign in to the console today. An `ADMIN` seed would be a role nobody
+  could use until hardware was enrolled.
+
+The role grant is the one step that is a SQL `INSERT` rather than an API call. That is not a shortcut:
+granting a role needs `admin:role:grant`, held only by `ADMIN`, and `ADMIN` requires a passkey — so the
+**first** staff role in any deployment comes from the database. It is the ordering
+[`docs/operations/RUNBOOKS.md`](docs/operations/RUNBOOKS.md) already prescribes. The seed clears the
+principal cache afterwards so the grant is visible immediately rather than after 30 seconds.
+
+To create an account by hand instead, register through the API — the verification code appears in the
+API console, because the local mail provider is `log`. `scripts/smoke-auth.sh` does exactly that.
 
 `NEXORA_BOOTSTRAP_ADMIN_ENABLED` is honoured **only** when `NEXORA_ENV` is `local` or `test`. The
 application refuses to start if it is `true` in staging or production.
@@ -157,31 +203,41 @@ scripts/verify-schema.sh          # schema invariants only, no API needed
 # the API. Flyway applies it at boot. Editing an applied migration changes its
 # checksum and Flyway will refuse to start - drop the volume and rebuild instead.
 
-# --- not implemented yet -----------------------------------------------
-# pnpm install && pnpm verify
-# cd backend && ./mvnw test
-# pnpm --filter @nexora/contracts generate
-# cd apps/mobile && flutter test
+# JUnit — needs no services, so this is the fastest useful signal
+pnpm backend:test                 # 317 tests across platform and api
+
+# Regenerate the API types from the running API
+pnpm --filter @nexora/contracts sync && pnpm --filter @nexora/contracts build
+pnpm --filter @nexora/contracts check   # fails if the committed copy has drifted
+
+# Browser suites. Both need the API running and NEXORA_API_LOG pointing at its log.
+NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/web test:e2e
+NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/admin test:e2e
+
+# --- does not exist yet ------------------------------------------------
+# cd backend && mvn verify        # no Testcontainers integration layer
+# cd apps/mobile && flutter test  # apps/mobile is empty
 ```
 
 ## Troubleshooting
 
-| Symptom                                                        | Cause                                                                 | Fix                                                                                 |
-| -------------------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Backend exits at startup with `CHANGE_ME` in the message       | A required secret is still a placeholder                              | Set it in `.env`. This check is deliberate                                          |
-| Backend exits with "endpoint has no authorization declaration" | A controller method lacks `@PermitAnonymous` or `@RequiresPermission` | Add the declaration. Deny-by-default is intentional (`adr/0007`)                    |
-| `Connection refused: localhost:5432`                           | Compose not up, or still starting                                     | `pnpm infra:logs`; PostgreSQL takes ~5 s                                            |
-| Flyway checksum mismatch                                       | An applied migration was edited                                       | Migrations are immutable once applied. `pnpm infra:reset`, or write a new migration |
-| `INVALID_CURSOR` while clicking around                         | A cursor from another account or endpoint, or older than 1 hour       | Expected — cursors are bound to `{principal, endpoint}` (`adr/0006`)                |
-| `404` on a post you can see in the database                    | The privacy gate denied it                                            | Expected. Check audience, block state and the viewer's relationship                 |
-| `429` on login after a few attempts                            | Rate limiter working                                                  | Wait, or `docker compose exec redis redis-cli FLUSHDB` locally                      |
-| Login fails while Redis is down                                | Security-critical limiters **fail closed** by design (`adr/0003`)     | Start Redis. This is not a bug                                                      |
-| Media stuck in `PROCESSING`                                    | Worker not running, or ffmpeg missing                                 | Start `nexora-workers`; check `NEXORA_FFMPEG_PATH`                                  |
-| MinIO `NoSuchBucket`                                           | Bootstrap did not run                                                 | `pnpm bootstrap`                                                                    |
-| Verification email never arrives                               | It is in Mailpit, not your inbox                                      | http://localhost:8025                                                               |
-| Testcontainers cannot start                                    | Docker not running, or no socket permission                           | Start Docker; on Colima set `DOCKER_HOST`                                           |
-| Flutter build fails on iOS                                     | Pods out of date                                                      | `cd apps/mobile/ios && pod install`                                                 |
-| Web shows a stale API type                                     | Contracts not regenerated                                             | `pnpm --filter @nexora/contracts generate`                                          |
+| Symptom                                                            | Cause                                                                                                                              | Fix                                                                                                |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Backend exits at startup with `CHANGE_ME` in the message           | A required secret is still a placeholder                                                                                           | Set it in `.env`. This check is deliberate                                                         |
+| Backend exits with "endpoint has no authorization declaration"     | A controller method lacks `@PermitAnonymous` or `@RequiresPermission`                                                              | Add the declaration. Deny-by-default is intentional (`adr/0007`)                                   |
+| `Connection refused: localhost:5432`                               | Compose not up, or still starting                                                                                                  | `pnpm infra:logs`; PostgreSQL takes ~5 s                                                           |
+| Flyway checksum mismatch                                           | An applied migration was edited                                                                                                    | Migrations are immutable once applied. `pnpm infra:reset`, or write a new migration                |
+| `INVALID_CURSOR` while clicking around                             | A cursor from another account or endpoint, or older than 1 hour                                                                    | Expected — cursors are bound to `{principal, endpoint}` (`adr/0006`)                               |
+| `404` on a post you can see in the database                        | The privacy gate denied it                                                                                                         | Expected. Check audience, block state and the viewer's relationship                                |
+| `429` on login after a few attempts                                | Rate limiter working                                                                                                               | Wait, or `docker compose exec redis redis-cli FLUSHDB` locally                                     |
+| Login fails while Redis is down                                    | Security-critical limiters **fail closed** by design (`adr/0003`)                                                                  | Start Redis. This is not a bug                                                                     |
+| Media stuck in `PROCESSING`                                        | Worker not running, or ffmpeg missing                                                                                              | Start `nexora-workers`; check `NEXORA_FFMPEG_PATH`                                                 |
+| MinIO `NoSuchBucket`                                               | The bucket step in `dev-up.sh` did not run or did not finish                                                                       | `pnpm infra:up` again; check `pnpm infra:logs` for the `mc mb` step                                |
+| Staff account gets `MFA_REQUIRED` on every route, even `/users/me` | Working as designed. A staff principal with no second factor in its session is refused everywhere except the routes that enrol one | Enrol TOTP for that account. Do not grant a staff role to an account you also use as a normal user |
+| Verification email never arrives                                   | It is in Mailpit, not your inbox                                                                                                   | http://localhost:8025                                                                              |
+| Testcontainers cannot start                                        | Docker not running, or no socket permission                                                                                        | Start Docker; on Colima set `DOCKER_HOST`                                                          |
+| Web shows a stale API type                                         | The committed OpenAPI document has drifted from the running API                                                                    | `pnpm --filter @nexora/contracts sync && pnpm --filter @nexora/contracts build`                    |
+| A suite fails with `HANDLE_TAKEN`                                  | Two `verify-all.sh` runs overlapped; fixture handles come from `date +%s`                                                          | Wait for the first to finish and re-run. Do not run two at once                                    |
 
 ## Running only what you need
 

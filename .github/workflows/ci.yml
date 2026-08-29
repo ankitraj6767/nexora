@@ -10,8 +10,12 @@ name: CI
 #     - the backend compiles with zero warnings
 #     - the route inventory in docs/api/API_SPEC.md matches the source, and every
 #       handler declares an authorization annotation (static check)
+#     - the JUnit suite runs: 317 tests over the pure decision logic that the
+#       end-to-end suites can only observe through a composite result — the ranker's
+#       individual terms, the password folding rules, the enforcement ladder, the
+#       triage weights, the TOTP vectors, the channel grammar, the role catalogue
 #     - the full end-to-end suite runs against real PostgreSQL and Redis:
-#       15 suites, 1020 assertions at the time of writing
+#       16 suites, 1093 assertions at the time of writing
 #     - shell scripts parse
 #
 #     - the browser end-to-end suite runs the real Next.js app, in a real browser,
@@ -24,9 +28,10 @@ name: CI
 #     - static analysis (CodeQL, java-kotlin and javascript-typescript)
 #
 #   NOT IMPLEMENTED, and deliberately absent rather than stubbed
-#     - `mvn test`: there is no JUnit suite yet. A step that ran zero tests and
-#       reported green would be worse than no step, because the badge would imply
-#       coverage that does not exist. Tracked in TODO.md.
+#     - Spring integration tests (@SpringBootTest): the `verify` job below already
+#       boots the real application against real PostgreSQL and Redis and drives it
+#       over HTTP, which is a stronger claim than a sliced context. A second, weaker
+#       harness for the same seam would cost build minutes and buy nothing.
 #     - container scanning: there are no application Dockerfiles yet, so a scan
 #       would have no subject. It is added with the image, not before it — see the
 #       rule below.
@@ -81,13 +86,56 @@ jobs:
           mvn -B --no-transfer-progress -pl api -am install -DskipTests \
             | tee /tmp/build.log
 
-      - name: Fail on compiler warnings
+      - name: JUnit suite
+        # Runs here rather than in `verify` because none of these tests touch a
+        # database or a Spring context — they exercise the decision logic directly,
+        # which is the whole reason they can say something the end-to-end suites
+        # cannot. A suite that needs no services belongs in the job that has none.
+        #
+        # platform is listed explicitly as well as api: `-pl api -am` above installed
+        # it with -DskipTests, so its own tests have not run yet.
         run: |
-          if grep -E '^\[WARNING\].*\.java' /tmp/build.log; then
+          cd backend
+          mvn -B --no-transfer-progress -pl platform,api test \
+            | tee /tmp/test.log
+
+      - name: Fail on compiler warnings
+        # Covers the test sources too, which is why it runs after the suite rather
+        # than straight after the compile: test code that compiles with warnings is
+        # still code in the repository.
+        run: |
+          if grep -E '^\[WARNING\].*\.java' /tmp/build.log /tmp/test.log; then
             echo "::error::the backend compiled with warnings; fix them or justify them in the POM"
             exit 1
           fi
           echo "no compiler warnings"
+
+      - name: The JUnit suite actually ran tests
+        # `mvn test` exits 0 when it runs nothing at all — a renamed module, a
+        # surefire include pattern that stops matching, a test class that loses its
+        # @Test imports. Green-because-empty is the failure mode this step exists to
+        # catch, and it is the reason the step below asserts a floor rather than just
+        # reading the exit code.
+        run: |
+          total=0
+          for f in $(find backend -path '*/surefire-reports/*.txt' -type f); do
+            n="$(sed -n 's/^Tests run: \([0-9]*\),.*/\1/p' "$f" | head -1)"
+            total=$((total + ${n:-0}))
+          done
+          echo "surefire reported $total test(s)"
+          if [ "$total" -lt 300 ]; then
+            echo "::error::expected at least 300 tests, surefire reported $total"
+            exit 1
+          fi
+
+      - name: Upload surefire reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: backend/*/target/surefire-reports
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Shell scripts parse
         # Cheap, and it catches the class of mistake that only shows up when a

@@ -257,8 +257,18 @@ nexora:
     pull-author-limit: 200
     backfill-posts-on-follow: 50
     cache-ttl: PT3M
+    # How long an impression marker is kept. A RETENTION PROMISE, not a tuning knob:
+    # feed_seen_marker records what somebody looked at. FeedMaintenanceWorker enforces it.
+    seen-marker-retention: ${NEXORA_FEED_SEEN_MARKER_RETENTION:P7D}
     # The floor that makes PRD.md P1 real rather than aspirational.
     min-followed-share-percent: 70
+    maintenance:
+      enabled: ${NEXORA_FEED_MAINTENANCE_ENABLED:true}
+      # Pruning is tidying and can lag. Expiring seen markers enforces the retention
+      # above, so it runs more often.
+      prune-interval-ms: ${NEXORA_FEED_PRUNE_INTERVAL_MS:900000}
+      seen-interval-ms: ${NEXORA_FEED_SEEN_INTERVAL_MS:300000}
+      initial-delay-ms: 60000
     weights:
       version: 1
       freshness: 1.0

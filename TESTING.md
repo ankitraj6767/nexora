@@ -8,39 +8,65 @@ Most of this document describes the intended suite. This section describes what 
 **run and observed to pass**, so the two are never confused. Everything below runs against real
 PostgreSQL and Redis in containers — no stubs, no mocks.
 
-| Check                                                          | Command                                                | Status                                           |
-| -------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------ |
-| `platform` and `api` compile clean                             | `scripts/mvnq.sh -pl api -am compile`                  | passing, zero warnings                           |
-| All 12 Flyway migrations apply                                 | boot the API; Flyway runs at startup                   | passing, 186 tables                              |
-| Hibernate validates every entity against the migrated schema   | `spring.jpa.hibernate.ddl-auto=validate` at boot       | passing                                          |
-| Deny-by-default endpoint coverage                              | enforced at startup by `EndpointAuthorizationCoverage` | passing, 85 endpoints declared / 19 anonymous    |
-| Schema invariants                                              | `scripts/verify-schema.sh`                             | passing                                          |
-| Auth flow end to end                                           | `scripts/smoke-auth.sh`                                | passing, 48 assertions                           |
-| Privacy and visibility end to end                              | `scripts/smoke-privacy.sh`                             | passing, 49 assertions                           |
-| Post audiences end to end                                      | `scripts/smoke-posts.sh`                               | passing, 61 assertions                           |
-| Reactions and comments end to end                              | `scripts/smoke-social.sh`                              | passing, 78 assertions                           |
-| Friend requests, follow approval, block list                   | `scripts/smoke-friends.sh`                             | passing, 128 assertions                          |
-| Route inventory in `API_SPEC.md` matches the source            | `scripts/verify-routes.sh`                             | passing, 85 routes                               |
-| Feed: outbox → drain → fan-out → ranked read                   | `scripts/smoke-feed.sh`                                | passing, 61 assertions                           |
-| Notifications: 6 event types → tray, grouping, per-pair budget | `scripts/smoke-notifications.sh`                       | passing, 82 assertions                           |
-| **All of the above**                                           | `scripts/verify-all.sh`                                | passing, **507 assertions**                      |
-| Web app builds                                                 | `pnpm --filter @nexora/web build`                      | passing, 7 routes + middleware, 105 kB shared JS |
-| Web types                                                      | `pnpm --filter @nexora/web typecheck`                  | passing                                          |
-| Browser end to end, desktop + mobile viewport                  | `pnpm --filter @nexora/web test:e2e`                   | passing, **38 tests**                            |
-| API types generated from the API, not transcribed              | `pnpm --filter @nexora/contracts build`                | passing, 70 paths / 60 schemas                   |
-| The committed contract still matches the running API           | `pnpm --filter @nexora/contracts check`                | passing                                          |
-| Formatting                                                     | `pnpm format:check`                                    | passing                                          |
+| Check                                                          | Command                                                | Status                                         |
+| -------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------- |
+| `platform` and `api` compile clean                             | `scripts/mvnq.sh -pl api -am compile`                  | passing, zero warnings                         |
+| All 19 Flyway migrations apply                                 | boot the API; Flyway runs at startup                   | passing, 203 tables                            |
+| Hibernate validates every entity against the migrated schema   | `spring.jpa.hibernate.ddl-auto=validate` at boot       | passing                                        |
+| Deny-by-default endpoint coverage                              | enforced at startup by `EndpointAuthorizationCoverage` | passing, 179 endpoints declared / 28 anonymous |
+| JUnit suite over the decision logic                            | `pnpm backend:test`                                    | passing, **317 tests**, 0 failures             |
+| Schema invariants                                              | `scripts/verify-schema.sh`                             | passing                                        |
+| Auth flow end to end                                           | `scripts/smoke-auth.sh`                                | passing, 48 assertions                         |
+| Passkeys / WebAuthn surface                                    | `scripts/smoke-webauthn.sh`                            | passing, 79 assertions                         |
+| Privacy and visibility end to end                              | `scripts/smoke-privacy.sh`                             | passing, 49 assertions                         |
+| Post audiences end to end                                      | `scripts/smoke-posts.sh`                               | passing, 61 assertions                         |
+| Reactions and comments end to end                              | `scripts/smoke-social.sh`                              | passing, 78 assertions                         |
+| Friend requests, follow approval, block list                   | `scripts/smoke-friends.sh`                             | passing, 128 assertions                        |
+| Route inventory in `API_SPEC.md` matches the source            | `scripts/verify-routes.sh`                             | passing, 179 routes                            |
+| Feed: outbox → drain → fan-out → ranked read                   | `scripts/smoke-feed.sh`                                | passing, 79 assertions                         |
+| Notifications: 6 event types → tray, grouping, per-pair budget | `scripts/smoke-notifications.sh`                       | passing, 82 assertions                         |
+| Media pipeline against real MinIO                              | `scripts/smoke-media.sh`                               | passing, 69 assertions                         |
+| Search: index as candidate set, gate does the work             | `scripts/smoke-search.sh`                              | passing, 74 assertions                         |
+| Moderation: intake → triage → decision → appeal                | `scripts/smoke-moderation.sh`                          | passing, 102 assertions                        |
+| Messaging: conversations, requests, unsend, receipts           | `scripts/smoke-messaging.sh`                           | passing, 101 assertions                        |
+| Admin module and the audit hash chain                          | `scripts/smoke-admin.sh`                               | passing, 88 assertions                         |
+| Realtime gateway (`/ws`)                                       | `scripts/smoke-realtime.sh`                            | passing, 55 assertions                         |
+| **All of the above**                                           | `scripts/verify-all.sh`                                | passing, **16 suites, 1093 assertions**        |
+| Development seed data, twice in a row                          | `pnpm seed`                                            | passing, idempotent                            |
+| Web app builds                                                 | `pnpm --filter @nexora/web build`                      | passing                                        |
+| Web types                                                      | `pnpm typecheck`                                       | passing                                        |
+| Browser end to end, desktop + mobile viewport                  | `pnpm --filter @nexora/web test:e2e`                   | passing, **44 tests**                          |
+| Staff console end to end                                       | `pnpm --filter @nexora/admin test:e2e`                 | passing, **11 tests**                          |
+| API types generated from the API, not transcribed              | `pnpm --filter @nexora/contracts build`                | passing, 152 paths / 149 schemas               |
+| The committed contract still matches the running API           | `pnpm --filter @nexora/contracts check`                | passing                                        |
+| Formatting                                                     | `pnpm format:check`                                    | passing                                        |
+| Formatting is idempotent, not merely clean                     | `scripts/verify-format.sh`                             | passing                                        |
 
-The JUnit suites in [The hard floor](#the-hard-floor) are **not yet written**. The shell
-suites exist because a running system that can be exercised end to end catches a different class
-of defect than a unit test, and it catches it earlier — both of the bugs described below were found
-this way and would have passed any reasonable unit test.
+The suite is now three layers, and each exists because the layer below it cannot see a particular
+class of defect.
 
-The Playwright suite makes the same argument one layer up. The nine shell suites drive the API
-directly and all passed while sign-in was completely broken in a browser, because the fault was in
-how the client read the login response rather than in what the server sent. A suite that never opens
-a browser cannot see that, and the five defects listed under
-[`apps/web/e2e`](#appswebe2e--playwright-38-tests-0-failures) are all of that shape.
+**JUnit (317 tests)** covers the pure decision logic: each feed-ranking term in isolation, the password
+folding rules, the enforcement ladder's deltas, the triage weights, the RFC 6238 vectors, the realtime
+channel grammar, the role → permission catalogue. These are functions whose inputs no external caller can
+vary independently, so a composite HTTP response cannot tell you which term produced it — and a term
+returning a constant is invisible in a total. It found three defects that every suite below had run past:
+a short-UUID channel-id collision, a deny-list bypass by punctuation, and an unbounded ranking term that
+made the configured weights not describe the ranking. All three are in `TODO.md`.
+
+**The shell suites** run against a real, booted system, which catches what a unit test cannot: a
+migration and an entity disagreeing, a partial index that does not cover the query, an `ON CONFLICT`
+clause on the wrong constraint, a transaction boundary in the wrong place. Both of the auth defects
+described below are of that shape and would have passed any reasonable unit test.
+
+**Playwright** makes the same argument one layer up. The shell suites drive the API directly and all
+passed while sign-in was completely broken in a browser, because the fault was in how the client read the
+login response rather than in what the server sent. The five defects listed under
+[`apps/web/e2e`](#appswebe2e--playwright-44-tests-0-failures) are all of that shape.
+
+The suite in [The hard floor](#the-hard-floor) is still **not** written. That section lists exhaustive
+authorization matrices — audience × relationship × account state — and the JUnit suite that exists does
+not include them. It is the largest remaining testing gap, and it is a different thing from "there are
+now unit tests".
 
 ### `scripts/verify-schema.sh`
 
@@ -253,10 +279,17 @@ That last row is the one that matters: it exercises browser → Next.js server �
 cookie → Spring API → PostgreSQL → outbox → drain worker → fan-out → feed read → rendered HTML.
 Nothing in the page is fixture data.
 
-### `apps/web/e2e` — Playwright, 38 tests, 0 failures
+### `apps/web/e2e` — Playwright, 44 tests, 0 failures
 
-Three specs (`accessibility`, `auth`, `feed`) run against the real API in a real browser, across a
-desktop viewport and a Pixel 7 viewport. `38 passed (54.5s)`.
+Four specs (`accessibility`, `auth`, `feed`, `passkey`) run against the real API in a real browser,
+across a desktop viewport and a Pixel 7 viewport.
+
+Three of those tests drive a Chrome **virtual authenticator** over CDP through a complete WebAuthn
+ceremony — enrol, sign in with the passkey, and assert `amr` contains `webauthn`. Real key material,
+real ES256 signatures, nothing stubbed. That is here rather than in a shell suite for a concrete
+reason: a shell script cannot produce a signature from a private key held inside an authenticator, so
+`smoke-webauthn.sh` can only assert the bookkeeping and the refusals. The positive cryptographic round
+trip needs a browser.
 
 No mocking. A mocked E2E verifies that components render a fixture, which was never the part in
 doubt; the interesting failures live in the seams — a cookie that is not stored, a field the server
@@ -316,7 +349,7 @@ technology, and that remains open.
 and defect 1 above is what that cost: a type that had been true when written, was no longer true, and
 nothing anywhere could notice.
 
-The package fetches springdoc's document from the running API (70 paths, 60 schemas), commits it so
+The package fetches springdoc's document from the running API (152 paths, 149 schemas), commits it so
 generation is reproducible without a backend, and emits types with `openapi-typescript`. Nothing in it
 is hand-written except aliases that rename — and a rename cannot silently disagree with the server,
 because if `LoginResponse` leaves the document the alias stops compiling.
@@ -352,89 +385,128 @@ Getting the document at all required fixing a real inconsistency in the authoriz
 recorded in `TODO.md`: `EndpointAuthorizationCoverage` exempted framework handlers by declaring package
 and logged a clean startup, while `AuthorizationInterceptor` had no such exemption and returned `403`
 for the same handlers — under a comment claiming springdoc was already covered there. Both now share one
-definition. Coverage is unchanged at 85 declared / 19 anonymous, so nothing of ours was swept in.
+definition. Coverage was unchanged by that fix, so nothing of ours was swept in.
 
 ### `.github/workflows/ci.yml`
 
-Four jobs. `static` compiles the backend, fails on any compiler warning, parses every shell
-script, and runs the route-inventory check — no services, so a broken PR fails in under two
-minutes. `verify` boots the application against real PostgreSQL 16 and Redis 7 service containers
-and runs `verify-all.sh`, then asserts the startup authorization-coverage line appeared and that
-the log contains no unhandled exceptions. `e2e` boots the same stack plus the Next.js app, asserts the
-committed OpenAPI contract still matches the running API, and runs the Playwright suite in headless
-Chromium. `frontend` builds `packages/*` and typechecks.
+Seven jobs.
+
+`static` compiles the backend, runs the JUnit suite, fails on any compiler warning in main **or test**
+sources, asserts surefire actually reported tests, parses every shell script, and runs the
+route-inventory check. No services, so a broken PR fails in a couple of minutes.
+
+`verify` boots the application against real PostgreSQL 16 and Redis 7 service containers and runs
+`verify-all.sh`, then asserts the startup authorization-coverage line appeared and that the log contains
+no unhandled exceptions. `e2e` boots the same stack plus the Next.js app, asserts the committed OpenAPI
+contract still matches the running API, and runs the Playwright suite in headless Chromium. `admin-e2e`
+does the same for the staff console. `frontend` builds `packages/*`, typechecks, and checks formatting
+both for cleanliness and for idempotency. `dependencies` runs OSV over the Maven and pnpm graphs plus
+`pnpm audit`; `codeql` runs `security-and-quality` over both languages.
 
 `verify` and `e2e` are separate jobs because they check different seams, and defect 1 above is the
 argument for keeping both: the API suites asserted the login response correctly and passed, while
-sign-in was completely broken in a browser.
+sign-in was completely broken in a browser. `admin-e2e` is separate from `e2e` for a sharper reason —
+the console's suite grants staff roles and clears the shared principal cache, and both suites clear a
+per-IP rate limiter between their own tests. Interleaved, they would clear it out from under each other
+and each would look like a product defect to the other.
 
-There is deliberately **no `mvn test` step**, because there is no JUnit suite. A step that ran zero
-tests and reported green would be worse than no step at all: the badge would imply coverage that
-does not exist. Dependency, SAST and container scanning are absent for the same reason — no scanner
-is configured, and a disabled scan that always passes is a false negative with a checkmark beside
-it.
+The `mvn test` step asserts a **test-count floor** as well as an exit code, because `mvn test` exits 0
+when it runs nothing at all: a renamed module, a surefire include pattern that stops matching, or a test
+class that loses its `@Test` import all produce a green step with no coverage behind it. That failure
+mode does not go away once tests exist, which is why the assertion is permanent rather than a one-off
+check that the suite was wired up.
+
+**Container scanning is still absent**, and deliberately: there are no application Dockerfiles, so a
+scan would have no subject, and a scan that always passes is a false negative with a checkmark beside it.
+It gets added with the image.
 
 Making the suites runnable in CI took a real change, not just a workflow file. All seven scripts
 reached PostgreSQL and Redis through `docker exec nexora-postgres …`, which works on a laptop
 running `scripts/dev-up.sh` and nowhere else — a GitHub Actions service container has a generated
 name. `scripts/lib/nexora-lib.sh` now resolves access at runtime, preferring a direct client and
 falling back to `docker exec`, and six byte-identical copies of `clear_rate_limits` collapsed into
-one. Verified by re-running all nine suites through the refactored path: 507 assertions, 0
-failures, unchanged.
+one. Verified by re-running every suite through the refactored path, unchanged.
+
+One constraint that is easy to violate and hard to diagnose: **two `verify-all.sh` runs must not
+overlap.** Several suites derive fixture handles from `date +%s`, so concurrent runs collide on
+registration and fail with `HANDLE_TAKEN` — which looks exactly like a product defect in whichever run
+loses. If the suites are ever deliberately parallelised, the handles need a per-run nonce.
 
 ## Commands
 
 ```bash
-# Verification that runs today
-scripts/dev-up.sh                                    # start PG + Redis + MinIO on non-colliding ports
+# Local stack, then the API and (optionally) the realtime gateway
+scripts/dev-up.sh                                    # PG + Redis + MinIO on non-colliding ports
+scripts/run-api.sh                                   # the API on :8080
+scripts/run-realtime.sh                              # the WebSocket gateway on :8081
+scripts/seed-dev.sh                                  # development seed data; safe to re-run
+
+# JUnit — no services needed, so this is the fastest useful signal
+pnpm backend:test                                    # 317 tests across platform and api
+cd backend && mvn -B -pl platform,api test           # the same thing directly
+cd backend && mvn -B -pl api test -Dtest=FeedRankerTest
+cd backend && mvn -B -pl api test -Dtest='*PasswordPolicyTest#*'
+# surefire detail, including the per-@Nested breakdown:
+#   backend/api/target/surefire-reports/*.txt
+
+# End to end against the running stack
 scripts/verify-schema.sh                             # schema invariants against the live database
-scripts/smoke-auth.sh                                # the auth flow end to end, 48 assertions
-scripts/smoke-privacy.sh                             # visibility evaluator end to end, 49 assertions
-scripts/smoke-posts.sh                               # post audiences end to end, 61 assertions
+scripts/smoke-auth.sh                                # the auth flow, 48 assertions
+scripts/smoke-webauthn.sh                            # the passkey surface, 79 assertions
+scripts/smoke-privacy.sh                             # visibility evaluator, 49 assertions
+scripts/smoke-posts.sh                               # post audiences, 61 assertions
 scripts/smoke-social.sh                              # reactions and comments, 78 assertions
-scripts/smoke-friends.sh                             # friend requests, follow approval, block list, 128 assertions
-scripts/smoke-feed.sh                                # the whole feed pipeline, 61 assertions
-scripts/smoke-notifications.sh                       # notifications end to end, 82 assertions
+scripts/smoke-friends.sh                             # friend requests, follow approval, blocks, 128 assertions
+scripts/smoke-feed.sh                                # the whole feed pipeline, 79 assertions
+scripts/smoke-notifications.sh                       # notifications, 82 assertions
+scripts/smoke-media.sh                               # the media pipeline against real MinIO, 69 assertions
+scripts/smoke-search.sh                              # search as a candidate set, 74 assertions
+scripts/smoke-moderation.sh                          # intake to appeal, 102 assertions
+scripts/smoke-messaging.sh                           # conversations and messages, 101 assertions
+scripts/smoke-admin.sh                               # the admin module and the audit chain, 88 assertions
+scripts/smoke-realtime.sh                            # the WebSocket gateway, 55 assertions
 scripts/verify-routes.sh                             # API_SPEC.md route block matches the source
-scripts/verify-all.sh                                # all nine suites, one summary
+scripts/verify-routes.sh --fix                       # regenerate that block
+scripts/verify-format.sh                             # formatting is idempotent, not merely clean
+scripts/verify-all.sh                                # every suite above, one summary — do not run two at once
 scripts/mvnq.sh -pl api -am compile                  # quiet Maven: prints only warnings and the verdict
 
-# Backend
-cd backend
-./mvnw test                                          # unit only, fast
-./mvnw verify                                        # + integration (Testcontainers: PG, Redis, MinIO)
-./mvnw test -Dtest='*ArchTest'                       # module boundaries, layers, guard purity
-./mvnw test -Dtest='*AuthorizationTest,*MatrixTest'  # the hard floor
-./mvnw -pl api test -Dtest=PostVisibilityAuthorizationTest
-
-# Web — the Playwright suite is real and runs today. Needs the API already running,
-# because Playwright cannot usefully own a Maven process that needs a migrated database first:
-#   scripts/dev-up.sh
-#   cd backend/api && mvn spring-boot:run 2>&1 | tee /tmp/nexora-api.log
-pnpm --filter @nexora/web test:e2e                   # Playwright, 38 tests, chromium + Pixel 7
+# Browser. Both need the API already running, because Playwright cannot usefully own a Maven
+# process that has to migrate a database first. NEXORA_API_LOG must point at the API's log:
+# the suites read verification codes out of it, since there is deliberately no endpoint that
+# hands one out.
+NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/web test:e2e     # 44 tests, chromium + Pixel 7
+NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/admin test:e2e   # 11 tests, staff console
 pnpm --filter @nexora/web test:e2e -- --project=chromium
-pnpm --filter @nexora/web typecheck                  # tsc --noEmit
+pnpm typecheck                                       # tsc --noEmit across every workspace
 
 # Not written yet — listed as intent, not as available commands:
 #   pnpm --filter @nexora/web test                   # Vitest unit + component
 #   pnpm --filter @nexora/web test:a11y              # axe per component
+#   cd backend && mvn verify                         # Testcontainers integration layer
+#   cd backend && mvn test -Dtest='*ArchTest'        # module boundaries, layers, guard purity
+#   cd apps/mobile && flutter test                   # there is no Flutter app
 
-# Mobile
-cd apps/mobile
-flutter test                                         # unit + widget + golden
-flutter test integration_test/                       # journeys on a device or emulator
-flutter analyze
-
-# Everything a PR gate runs
-pnpm verify && cd backend && ./mvnw verify && cd .. && pnpm lint && pnpm typecheck && pnpm test
+# What a PR gate runs today, in order of how fast it fails
+pnpm format:check && bash scripts/verify-format.sh && pnpm typecheck && \
+  pnpm backend:test && bash scripts/verify-routes.sh && \
+  bash scripts/verify-all.sh http://localhost:8080 /tmp/nexora-api.log
 ```
 
 ## The hard floor
 
 > **Status: not yet written.** This is the intended suite, listed here so it can be built against a
-> fixed target. The one entry that is live today is `EndpointAuthorizationCoverage`, which is enforced
-> at application startup rather than by a test — see the table above. Do not read this section as a
-> description of current coverage.
+> fixed target. Do not read this section as a description of current coverage — a JUnit suite exists
+> now, and it is not this one. What it covers is listed in the table above; what makes the suites below
+> different is that each enumerates a **cross-product of enums**, so adding an audience value or an
+> account state fails the build until every combination is handled. That property is the point, and no
+> test currently has it.
+>
+> Two entries are partly live by other means. `EndpointAuthorizationCoverage` is enforced at application
+> startup rather than by a test, so an undeclared endpoint cannot boot. `RolePermissionsTest` asserts the
+> role → permission catalogue's structural invariants — no role grants a permission that does not exist,
+> the WebAuthn-gated roles are exactly the ones the matrix reports, no role can grant above its own
+> ceiling — which is a slice of `RbacMatrixTest` and not a substitute for it.
 
 These fail the build regardless of coverage numbers, and are **never** skipped, quarantined or
 `@Disabled`. Weakening one is treated as a security incident, not a maintenance task.

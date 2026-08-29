@@ -134,8 +134,26 @@ public class PasswordPolicy {
      */
     private static String fold(String password) {
         String lower = password.toLowerCase(Locale.ROOT).strip();
-        StringBuilder folded = new StringBuilder(lower.length());
-        for (char ch : lower.toCharArray()) {
+
+        /*
+         * Trailing decoration is stripped BEFORE the substitutions, and that order is the whole point.
+         *
+         * It used to be stripped only afterwards, and the comment claimed "password!!!" folded to
+         * "password" — it did not. The substitution table maps '!' to 'i', so by the time the strip ran
+         * the exclamation marks had become letters: "password!!!" folded to "passwordiii", which matches
+         * no deny-list entry. Every classic weak password with trailing punctuation was therefore
+         * accepted, and the comment asserting otherwise is why nobody checked. Caught by
+         * PasswordPolicyTest.
+         *
+         * Stripped again at the end because a substitution can expose new trailing punctuation — "pass!."
+         * strips to "pass!", folds to "passi", and there is nothing left to strip; but "pass.!" strips to
+         * "pass.", which the first pass already handled. The second pass costs nothing and removes the
+         * need to reason about the interaction at all.
+         */
+        String undecorated = lower.replaceAll("[^a-z0-9]+$", "");
+
+        StringBuilder folded = new StringBuilder(undecorated.length());
+        for (char ch : undecorated.toCharArray()) {
             folded.append(switch (ch) {
                 case '4', '@' -> 'a';
                 case '3' -> 'e';
@@ -146,7 +164,6 @@ public class PasswordPolicy {
                 default -> ch;
             });
         }
-        // Trailing decoration is the other half of the same trick: "password!!!" is "password".
         return folded.toString().replaceAll("[^a-z0-9]+$", "");
     }
 

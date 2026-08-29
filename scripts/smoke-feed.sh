@@ -404,6 +404,128 @@ a=set(sys.argv[1].split()); b=set(sys.argv[2].split())
 print(len(a & b))" "$page1" "$page2")"
 check "  and does not repeat anything from page 1" 0 "$overlap" "$page1 | $page2"
 
+# --- ranking inputs that used to be constants ---------------------------
+#
+# Two of the ranker's nine terms were fed literal constants until V1019, and both
+# failures were invisible: the feed still returned a sensible-looking order because
+# freshness and relationship carried it.
+#
+#   engagementQuality read reactionCount/commentCount, and FeedService passed 0/0.
+#   contentQuality's only signal is "has any engagement", so it was pinned to its
+#   no-engagement branch by the same zeros.
+#   repetition applied a 0.8 penalty to an already-seen post, and `seen` was a
+#   hardcoded false — feed_seen_marker had no writer and no reader at all.
+#
+# These assertions are built so that reverting either fix flips an ORDER, which is
+# the only way to observe a scoring term from outside. Fresh accounts, because the
+# ones above have been blocked, hidden and befriended by this point and every one of
+# those changes a ranking input.
+#
+# Why two different authors: the repetition term also penalises a second post by an
+# author already in the page (0.35 each), which is larger than the engagement gain a
+# couple of reactions produce. Same-author ordering therefore cannot isolate
+# engagement. With one post each from two equally-followed authors, both carry
+# relationshipStrength 0.5 and zero author-repetition, so engagement and seen are the
+# only terms that differ.
+
+echo
+echo "engagement and seen markers actually reach the ranker"
+
+HANDLE_V="feedv_${SUFFIX}"
+HANDLE_P="feedp_${SUFFIX}"
+HANDLE_Q="feedq_${SUFFIX}"
+TOKEN_V="$(register_account "$HANDLE_V" "feedv_${SUFFIX}@nexora.test")" || exit 1
+TOKEN_P="$(register_account "$HANDLE_P" "feedp_${SUFFIX}@nexora.test")" || exit 1
+TOKEN_Q="$(register_account "$HANDLE_Q" "feedq_${SUFFIX}@nexora.test")" || exit 1
+request GET /api/v1/users/me "" "$TOKEN_P" >/dev/null; ID_P="$(json userId <<<"$(body)")"
+request GET /api/v1/users/me "" "$TOKEN_Q" >/dev/null; ID_Q="$(json userId <<<"$(body)")"
+ok "registered a viewer and two authors"
+clear_rate_limits
+
+code="$(request POST "/api/v1/graph/follows/$ID_P" "" "$TOKEN_V")"
+check "V follows P" 200 "$code" "$(body)"
+code="$(request POST "/api/v1/graph/follows/$ID_Q" "" "$TOKEN_V")"
+check "V follows Q" 200 "$code" "$(body)"
+
+# P posts first, so Q's post is strictly fresher. Freshness has an 8-hour half-life,
+# so two seconds is worth about 0.00005 — far less than one reaction — which is what
+# makes the flip below attributable to engagement rather than to timing.
+POST_P="$(create_post "$TOKEN_P" "P post for ranking. ${SUFFIX}" PUBLIC)"
+sleep 2
+POST_Q="$(create_post "$TOKEN_Q" "Q post for ranking. ${SUFFIX}" PUBLIC)"
+sleep "$DRAIN_WAIT"
+
+code="$(request GET /api/v1/feed "" "$TOKEN_V")"
+check "V's home feed reads" 200 "$code" "$(body)"
+order="$(ids_in_order)"
+check "  the newer post leads while neither has engagement" "$POST_Q" \
+  "$(awk '{print $1}' <<<"$order")" "$order"
+
+# Two reactions on the OLDER post. Worth about +0.073 from engagementQuality and
+# +0.12 from contentQuality crossing into its any-engagement branch — together far
+# more than the freshness gap.
+code="$(request PUT "/api/v1/reactions/POST/$POST_P" '{"reactionType":"LIKE"}' "$TOKEN_V")"
+check "V reacts to the older post" 200 "$code" "$(body)"
+code="$(request PUT "/api/v1/reactions/POST/$POST_P" '{"reactionType":"LIKE"}' "$TOKEN_Q")"
+check "  and so does Q" 200 "$code" "$(body)"
+sleep "$DRAIN_WAIT"
+
+code="$(request GET /api/v1/feed "" "$TOKEN_V")"
+order="$(ids_in_order)"
+check "  ENGAGEMENT now lifts it above the fresher one" "$POST_P" \
+  "$(awk '{print $1}' <<<"$order")" "$order"
+
+# The counts are cached on the timeline row, so the same lift must survive a plain
+# re-read with no reaction in between. If the ranker were somehow reading them live
+# this would still pass; if the cache were never written, the previous assertion
+# would already have failed. Together they pin the write and the read.
+code="$(request GET /api/v1/feed "" "$TOKEN_V")"
+check "  and again on a second read, from the cached counts" "$POST_P" \
+  "$(awk '{print $1}' <<<"$(ids_in_order)")" "$(ids_in_order)"
+
+# Now report the promoted post as seen. The repetition penalty is 0.9 x 0.8 = 0.72,
+# which is larger than the ~0.19 engagement lift, so the order must flip back.
+code="$(request POST /api/v1/feed/impressions "{\"postIds\":[\"$POST_P\"]}" "$TOKEN_V")"
+check "V reports the post as seen" 204 "$code" "$(body)"
+
+code="$(request GET /api/v1/feed "" "$TOKEN_V")"
+order="$(ids_in_order)"
+check "  SEEN pushes it back below the fresher one" "$POST_Q" \
+  "$(awk '{print $1}' <<<"$order")" "$order"
+# Deprioritised, never removed. A feed that dropped everything scrolled past would
+# empty itself on refresh, and this is the assertion that keeps the penalty a penalty.
+check "  but it is still in the feed, not filtered out" yes "$(has_post "$POST_P")" "$(body)"
+
+# Idempotent, so a client retrying a batch on a flaky connection does not double the
+# penalty for one impression.
+code="$(request POST /api/v1/feed/impressions "{\"postIds\":[\"$POST_P\",\"$POST_P\"]}" "$TOKEN_V")"
+check "reporting the same post twice is accepted" 204 "$code" "$(body)"
+
+code="$(request POST /api/v1/feed/impressions '{"postIds":[]}' "$TOKEN_V")"
+check "an empty batch is accepted, not an error" 204 "$code" "$(body)"
+
+code="$(request POST /api/v1/feed/impressions "" "$TOKEN_V")"
+check "so is no body at all" 204 "$code" "$(body)"
+
+# Bounded, because an unbounded batch is a cheap way to fill a disk with rows nobody
+# reads back. Refused rather than truncated: a client over the limit needs to know its
+# reports are incomplete.
+BIG_BATCH="$(python3 -c "
+import json, uuid
+print(json.dumps({'postIds': [str(uuid.uuid4()) for _ in range(201)]}))")"
+code="$(request POST /api/v1/feed/impressions "$BIG_BATCH" "$TOKEN_V")"
+check "an oversized batch is refused" 400 "$code" "$(body)"
+check "  as TOO_MANY, naming the field" TOO_MANY \
+  "$(python3 -c "
+import json,sys
+try: d = json.load(open('/tmp/nexora-feed-body.json'))
+except Exception: sys.exit(0)
+details = (d.get('error') or {}).get('details') or []
+print(details[0].get('code','') if details else '')")" "$(body)"
+
+code="$(request POST /api/v1/feed/impressions "{\"postIds\":[\"$POST_P\"]}")"
+check "impressions require a token" 401 "$code" "$(body)"
+
 # --- summary ------------------------------------------------------------
 
 echo

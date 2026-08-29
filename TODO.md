@@ -18,14 +18,32 @@ A checked box below means the code exists and compiles. This section records wha
 been **executed and observed to work**, because those are different claims.
 
 - `backend/platform` and `backend/api` compile with zero warnings.
-- The API boots against real PostgreSQL 16 and Redis 7. Flyway applies all 18 migrations at startup;
+- The API boots against real PostgreSQL 16 and Redis 7. Flyway applies all 19 migrations at startup;
   Hibernate then validates every entity against the resulting schema, so an entity that disagrees with
   a migration prevents boot.
-- `EndpointAuthorizationCoverage` verifies 164 endpoints (28 anonymous) at startup and throws if any
+- `EndpointAuthorizationCoverage` verifies 179 endpoints (28 anonymous) at startup and throws if any
   handler lacks a declaration. This is enforced by the process refusing to boot, not by a test.
-- `scripts/verify-schema.sh` passes: 18/18 migrations applied, 0 foreign keys crossing a module
+- `scripts/verify-schema.sh` passes: 19/19 migrations applied, 0 foreign keys crossing a module
   prefix, every table carrying a known module prefix, `security_audit_event` provably refusing
   `UPDATE` and `DELETE`.
+- The JUnit suite runs green: **317 tests, 0 failures** (`backend/platform` 27, `backend/api` 290), with
+  zero compiler warnings from the test sources. It covers the pure decision logic that the end-to-end
+  suites can only see through a composite answer — each feed-ranking term in isolation, the password
+  folding rules, the enforcement ladder's deltas, the triage weights, the RFC 6238 test vectors, the
+  realtime channel grammar and the role → permission catalogue. It found three real defects, listed
+  below. Wired into CI as a step in the `static` job, which also fails if surefire reports fewer than
+  300 tests, because `mvn test` exits 0 when it runs nothing at all.
+- `scripts/seed-dev.sh` runs green and is idempotent: a repeat run reuses all nine accounts, creates
+  none, reports zero problems and exits 0. One step is deliberately not idempotent and says so — a group
+  conversation has no natural key, so "River walk" is created again each run rather than being
+  deduplicated by title, which would make a genuine duplicate impossible to seed on purpose.
+
+  It drives the **HTTP API**, not `INSERT`s: eight accounts with verified emails, a follow graph, a
+  reciprocal friendship, posts across three audiences, reactions, comments, a direct conversation, a
+  pending message request, a group, and one moderation report. The single exception is the first staff
+  role, which has to be an `INSERT` because granting one needs `admin:role:grant` → `ADMIN` → a passkey.
+  That ordering is the product's, not a shortcut.
+
 - `scripts/smoke-webauthn.sh` passes 79 assertions covering the passkey surface: the derived capability
   flag, ceremony bookkeeping (32-byte challenges, supersede-on-restart, single-use), every refusal, and
   the reason the module exists — a role requiring a hardware factor is genuinely refused without one,
@@ -62,7 +80,7 @@ been **executed and observed to work**, because those are different claims.
   decline, reciprocal-send auto-accept, and the decline cooldown returning the same code as a settings
   refusal) plus the round trip that matters: a `FRIENDS` post and a `CLOSE_FRIENDS` post going from
   invisible, through a friendship, back to invisible after an unfriend.
-- `scripts/smoke-feed.sh` passes 61 assertions covering the whole feed pipeline: a post is appended to the
+- `scripts/smoke-feed.sh` passes 79 assertions covering the whole feed pipeline: a post is appended to the
   transactional outbox, drained by `OutboxDrainWorker`, fanned out by `FeedFanoutHandler`, and read back
   ranked — plus that narrowing a post's audience after fan-out removes it from a follower's feed, proving the
   timeline is a candidate set and not an authorization decision.
@@ -77,12 +95,12 @@ been **executed and observed to work**, because those are different claims.
   rendition URL actually serving JPEG bytes, metadata stripped by re-encoding (proved with a `tEXt` chunk
   that must be absent afterwards), gallery order surviving a round trip, and a stale asset id being dropped
   rather than failing the post.
-- `scripts/smoke-search.sh` passes 73 assertions covering people, post and hashtag search: that the index
+- `scripts/smoke-search.sh` passes 74 assertions covering people, post and hashtag search: that the index
   is a candidate set and the gate does the work (the **same** index row is invisible to a stranger and
   visible to a friend), that `PROFILE_SEARCHABILITY` takes effect with **no re-index**, that a block removes
   both directions, that a `PRIVATE` post is never indexed, that the query log cannot hold query text, and
   that the reconciliation loop indexes a new account with no event to hang off.
-- `scripts/smoke-moderation.sh` passes 101 assertions covering the whole T&S path: intake refusing a report
+- `scripts/smoke-moderation.sh` passes 102 assertions covering the whole T&S path: intake refusing a report
   on invisible content with the same 404 as a missing one, ten reports becoming one case, a withdrawal
   leaving the case open, containment hiding content before review and carrying no strike, `SKIP_LOCKED`
   giving two reviewers different cases, a vague policy rule refused, a stale lock token refused, a
@@ -100,11 +118,27 @@ been **executed and observed to work**, because those are different claims.
   removed group member grants nothing retrospective, group administration including an admin being unable to
   remove another admin, reactions on messages returning `200` where they returned `501`, blocking cutting
   messaging in both directions, and a message report producing a case with a fixed evidence window.
+- `scripts/smoke-realtime.sh` passes 55 assertions against the running gateway on `:8081`. What it asserts
+  first is the surface promise: eight API routes, including `/api/v1/users/me`, `/api/v1/posts` and
+  `/swagger-ui/index.html`, must `404` on the gateway **and** the API must still serve
+  `/api/v1/meta/status`, so the 404s mean "not here" rather than "the process is broken". That assertion
+  is first because it is the one that already failed once — `MetaController` used to live in
+  `com.nexora.platform`, which `PlatformConfiguration` scans unfiltered in every deployable, so three API
+  routes answered on the gateway.
+
+  Then the handshake refusals, subscription authorisation (a conversation the caller is not a member of
+  closes as `CONVERSATION_NOT_FOUND`, never `FORBIDDEN`), a `community:` channel closing `4403` because
+  there is no module to ask for membership rather than being accepted and silently empty, an unparseable
+  channel closing `4400`, typing and receipts, the frame-size and per-connection caps — and the one the
+  gateway exists for: a message sent over **HTTP to the API** arriving as a frame on a socket held by the
+  **gateway process**, which is what makes it one delivery path reusing `messaging` rather than a parallel
+  implementation of it.
+
 - `scripts/verify-all.sh` now compiles the backend before running anything. Every suite talks HTTP to an
   already-running API, so none of them can fail on a compile error — the process under test is built from an
   older tree and answers perfectly well while `main` does not build. That is not hypothetical: it is exactly
   how the broken `HEAD` described below went unnoticed.
-- `scripts/verify-all.sh` runs fifteen suites and all fifteen pass: **1020 assertions, 0 failures**. The
+- `scripts/verify-all.sh` runs sixteen suites and all sixteen pass: **1093 assertions, 0 failures**. The
   `moderation` isolation defect described below did not reproduce in the runs performed here, which is
   weak evidence and not a fix: it was never root-caused, so the ordering constraint stays and the entry
   stays open.
@@ -126,7 +160,7 @@ been **executed and observed to work**, because those are different claims.
   has already accepted in the same 30-second step, so a test that enrols a factor and then signs in has
   to wait out the window it just spent. ~30s per test, 4.5 minutes for the file.
 
-**Not started at all:** Flutter app, Terraform, Kubernetes manifests, the JUnit suite, and seed data.
+**Not started at all:** Flutter app, Terraform, Kubernetes manifests, and application Dockerfiles.
 `apps/web` exists and covers auth, feed and notifications; `apps/admin` exists and covers the console's
 overview, moderation queues and cases, account search and detail, the staff roster, the role →
 permission matrix and the audit trail; `packages/design-tokens` and `packages/contracts` exist.
@@ -198,8 +232,10 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [x] **CI did not exist, and the suites could not have run in it.** `.github/workflows/ci.yml` now
       builds the backend, fails on compiler warnings, parses every shell script, checks the route
       inventory, then boots the app against real PostgreSQL and Redis service containers and runs all
-      nine suites. Deliberately no `mvn test` step: there is no JUnit suite, and a green step that ran
-      zero tests is worse than no step.
+      nine suites. It had no `mvn test` step, because there was no JUnit suite and a green step that ran
+      zero tests is worse than no step. There is one now, so the step exists — and it asserts a test-count
+      floor, because the "green because it ran nothing" failure mode does not go away just because tests
+      were written once.
 - [x] **Seven verification scripts were unrunnable outside one laptop.** Each reached PostgreSQL and
       Redis via `docker exec nexora-postgres …`; a CI service container has a generated name. Extracted
       `scripts/lib/nexora-lib.sh`, which prefers a direct client and falls back to `docker exec`, and
@@ -507,17 +543,31 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [ ] **`SECURITY_ALERT` and `ENFORCEMENT_NOTICE` have no producer.** The categories exist and bypass every
       gate correctly, but `auth` does not raise one on a password change or a new-device sign-in, and there is
       no moderation module to raise the other. The security tab is real and currently always empty.
-- [ ] **The feed's engagement term contributes zero.** `FeedRanker` receives `reactionCount` and
-      `commentCount` as `0` from `FeedService`, because fetching them would be a query per candidate or a
-      join across a module boundary. The fix is to denormalise both counts onto `feed_timeline_entry` and
-      refresh them on reaction and comment events. Deliberately zero rather than guessed — a plausible
-      number from no data would look like ranking and be noise.
-- [ ] **`feed_seen_marker` is written by nothing.** `FeedRanker` takes a `seen` flag and `FeedService`
-      passes a hardcoded `false`, so the seen half of the repetition penalty is inert. Needs an impression
-      endpoint or a client-batched write.
-- [ ] **No feed prune or purge worker.** `TimelineEntryRepository.pruneToNewest` and `deleteByPost` exist
-      and nothing calls them, so timelines grow without bound and a deleted post leaves rows behind.
-      Hydration filters the deleted post out, so this is cost and page-shrinkage, not a leak.
+- [x] **The feed's engagement term contributed zero.** Fixed. `FeedRanker` was receiving `reactionCount`
+      and `commentCount` as hardcoded `0` from `FeedService`, so the term was configured, weighted,
+      documented and inert. `V1019` denormalises both counts onto `feed_timeline_entry` and
+      `FeedEngagementHandler` refreshes them from the reaction and comment events already on the outbox.
+
+      The refresh **SETs from the source count, it does not increment**, which matters: there is no
+      un-react event, so an incrementing handler would drift upward forever and never come back down. A
+      counter that can only rise is worse than no counter, because it looks like data.
+
+- [x] **`feed_seen_marker` was written by nothing.** Fixed. `FeedRanker` took a `seen` flag and
+      `FeedService` passed a hardcoded `false`, so the seen half of the repetition penalty never fired.
+      `POST /api/v1/feed/impressions` now records markers in a batch — one endpoint rather than a write per
+      rendered card — and `FeedService` reads them back for the candidate set.
+- [x] **The feed had no prune worker, and `V1006` claimed it did.** Fixed by `FeedMaintenanceWorker`. The
+      migration comment on `feed_timeline_entry` said the table was "pruned to 800 entries per user by
+      `TimelinePruneWorker`"; there was no such class. `pruneToNewest` was written, indexed for and
+      documented, and called by nothing, so every timeline grew without bound while the schema asserted
+      otherwise — a documentation defect that describes a control convincingly enough that nobody checks.
+      One transaction per viewer, not per batch, so a pathological timeline cannot roll back everyone else's.
+- [ ] **`TimelineEntryRepository.deleteByPost` is still called by nothing.** Left open deliberately, and
+      it is a `posts` gap rather than a `feed` one: `posts` publishes only `PostCreated`, so there is no
+      `PostDeleted` event to hang the purge off. A deleted post therefore leaves timeline rows behind until
+      pruning reaches them. Hydration drops the post, so the visible effect is a page one item short, not a
+      disclosure. Wire it when `posts` publishes deletion — writing a scheduled scan instead would be a
+      second, slower source of truth for something an event already knows exactly.
 - [ ] **`userInterest`, `conversationProbability`, `spamPenalty` and `safetyPenalty` are all zero.** Each
       needs a model or classifier that does not exist. The weights are configured and the terms are wired,
       so they light up when the models do. Do not describe the feed as personalised beyond recency,
@@ -694,6 +744,45 @@ these is a correctness or honesty problem, not a nice-to-have.
       bucket. Until both exist, an operator with direct database access can drop the trigger and rewrite
       history undetected. `docs/security/THREAT_MODEL.md` T-23 has been corrected to say so.
 
+### Found by the JUnit suite
+
+Three defects, each in code that eighteen end-to-end suites and two browser suites had exercised without
+complaint. That is not a gap in those suites — it is what they are for. All three are wrong _answers_ from
+a pure function whose inputs no external caller can vary independently, so the only place they are visible
+is a test that calls the function directly.
+
+- [x] **`UUID.fromString` accepts a short UUID, so one realtime channel had many spellings.**
+      `RealtimeChannel` parsed its subject id with `UUID.fromString`, which does not require 32 hex digits —
+      it zero-extends a short group, so `…-ef012345678` parses to a _different_ UUID that then formats back
+      to the canonical spelling. Two subscribers naming the same channel with a truncated id and a full one
+      would be placed in different channels; worse, a truncated id could collide with a real one. Fixed with
+      a private `parseId` that requires length 36 and a canonical round trip. Neither the gateway's own
+      smoke suite nor the browser suites could see this: both only ever send ids the server printed.
+- [x] **The password deny-list could be walked past with punctuation.** `PasswordPolicy.fold` normalises a
+      candidate before checking the deny list — lowercase, then leet substitutions, then strip trailing
+      punctuation. In that order `!` → `i` fired first, so `password!!!` folded to `passwordiii`, missed
+      the list, and was accepted. The javadoc claimed the opposite. Fixed by stripping trailing
+      `[^a-z0-9]+` **before** the substitutions as well as after.
+
+      Two related things the test pinned rather than assumed: `password` and `qwerty` are refused for
+      **length** (8, against a minimum of 10) before the deny list is ever consulted, so a test using them
+      proves nothing about the list; and `ErrorCode.PASSWORD_BREACHED` is raised with no `details`, unlike
+      the length and content refusals, which carry theirs in `details[0].code`.
+
+- [x] **One feed-ranking term was unbounded, so `application.yml`'s weights did not describe the ranking.**
+      Every other term in `FeedRanker` is normalised to 0..1 and then multiplied by its configured weight,
+      which is what makes the weight block readable as a budget. `engagementQuality` divided the summed
+      reaction and comment counts by twelve with no ceiling, and reached ~1.82 on a popular post — more
+      than the relationship term's maximum of 1.2. So the highest-weighted signal in the configuration was
+      not the most influential one at runtime, and tuning the file produced a different ranking than an
+      operator reading it would predict. Fixed by clamping the term to 1.0.
+
+      Clamping rather than retuning the weights, and rather than changing the divisor, because the property
+      worth keeping is the invariant, not any particular number. The test asserts that invariant directly —
+      each term contributes at most its own weight — using one-hot weight sets to isolate terms, since a
+      composite of ten weighted signals cannot be reasoned about from outside and a term that returns a
+      constant is invisible in the total.
+
 ---
 
 # P0
@@ -741,8 +830,23 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [x] `platform_outbox_event` (partitioned), `platform_consumed_event`, `platform_dead_letter_event`
 - [x] `featureflags_*`, `search_*`, `recommendations_*`, `communities_*`, `pages_*`, `events_*`
 - [ ] Partition-provisioning job (a missing partition breaks the audit write — see RB-08)
-- [ ] Seed data: roles, permissions, reaction types, report reasons, policy version 1
-- [ ] Synthetic development seeds: users, graph, posts, comments, reactions, messages, communities, notifications
+- [x] Reference data: reaction types (`V1005`), interest topics, runtime config defaults, feature flags and
+      moderation policy version 1 including the report-reason taxonomy (`V1011`). Roles and permissions are
+      deliberately **not** rows: `RolePermissions` is the single definition in code and
+      `EndpointAuthorizationCoverage` checks every handler against it at boot, which a table cannot do
+- [x] Synthetic development seeds: `scripts/seed-dev.sh`. Eight accounts, a follow graph, a reciprocal
+      friendship, posts across three audiences, reactions, comments, a direct conversation, one moderation
+      report, and one staff account with TOTP. Idempotent — a second run reuses what exists and reports so.
+      Communities and notifications are absent for the same reason each is elsewhere in this file: there is
+      no `communities` module, and notifications arrive on their own through the outbox once the seeded
+      follows, reactions and comments are written - Deliberately drives the **HTTP API** rather than `INSERT`ing. A SQL seed bypasses the invariants
+      that make the data usable: a post with no outbox row never reaches a feed, a follow with no counter
+      increment leaves the profile lying, a one-directional friendship row is not a friendship. The one
+      exception is the first staff role, which must be an `INSERT` because granting one requires
+      `admin:role:grant` → `ADMIN` → a passkey - Staff is a **separate** account from the eight, learned by getting it wrong: granting
+      `SENIOR_MODERATOR` to an account that also posts made `checkStaffMfa` refuse every route for it,
+      including `/users/me`, on the next run. `SENIOR_MODERATOR` rather than `ADMIN` because it is the
+      widest role reachable with TOTP instead of hardware, so the seeded credentials can actually sign in
 
 ## Auth and identity
 
@@ -891,6 +995,7 @@ these is a correctness or honesty problem, not a nice-to-have.
       `GET /auth/mfa` — both are `403 MFA_REQUIRED`, and that route is reachable without a factor only
       because of the `@PermitStaffFactorEnrolment` carve-out. The alternative was string-matching server
       prose.
+
 - [ ] Mobile: design system, go_router, Riverpod, Dio with refresh interceptor, auth + onboarding + feed + composer + profile + settings
 - [ ] Mobile: offline cache (Drift) and durable mutation queue — nothing a user typed is lost
 - [ ] Mobile: `426` forced-update handling

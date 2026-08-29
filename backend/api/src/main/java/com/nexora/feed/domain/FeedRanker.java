@@ -158,11 +158,35 @@ public class FeedRanker {
      *
      * <p>Comments are weighted higher because writing one costs more than tapping a reaction, so it is the
      * better signal of the "meaningful interaction" the product optimises for instead of time spent.
+     *
+     * <p>And it is <b>clamped</b>, which is the part that actually delivers the promise above. See the body.
      */
     private double engagementQuality(int reactions, int comments) {
         double r = Math.log1p(Math.max(0, reactions));
         double c = Math.log1p(Math.max(0, comments)) * 1.6;
-        return (r + c) / 12.0;
+
+        /*
+         * Clamped to 1, because this was the only term in the ranker that was not.
+         *
+         * `log1p` slows growth; it does not bound it. Unclamped, a post carrying 100 000 reactions and
+         * 20 000 comments scored about 1.82 here — so this one term could contribute more than the entire
+         * relationship term's maximum of 1.2, and the value was free to keep climbing with no ceiling at
+         * all. Every other term is a normalised 0..1 multiplied by its weight, and the weights in
+         * application.yml are readable as a budget only if that holds. It did not hold here, which meant
+         * the configured weights did not describe the actual influence of each signal.
+         *
+         * Found by FeedRankerTest while asserting what the paragraph above appears to claim.
+         *
+         * The clamp is reached at roughly a hundred reactions and a hundred comments — a genuinely popular
+         * post, and precisely the region where the compression argument says further growth should stop
+         * mattering. Everything below it is unchanged.
+         *
+         * What this deliberately does NOT promise: that a followed account's popular post cannot outrank a
+         * friend's quiet one. It can, and it should — the reader follows them, and the alternative is a
+         * feed that buries everything anybody is talking about behind a friend's every idle post. What is
+         * now structural is that engagement cannot exceed its configured share.
+         */
+        return Math.min(1.0, (r + c) / 12.0);
     }
 
     /**

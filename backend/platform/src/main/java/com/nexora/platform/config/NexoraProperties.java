@@ -114,6 +114,13 @@ public record NexoraProperties(
      * Feed behaviour. The fan-out threshold is configuration rather than code precisely so it can be
      * tuned under load without a deploy ({@code adr/0005}).
      */
+    /**
+     * @param seenMarkerRetention how long an impression marker is kept. Seven days, and this is a <b>privacy
+     *                            control</b> rather than a tuning knob: {@code feed_seen_marker} is a record of
+     *                            what somebody looked at, and this is the promise about how long it is held.
+     *                            {@code FeedMaintenanceWorker} enforces it. Raising it needs the same
+     *                            consideration as any other retention change
+     */
     public record Feed(
             @Min(100) int fanoutThreshold,
             @Min(50) int timelineMaxEntriesPerUser,
@@ -121,6 +128,7 @@ public record NexoraProperties(
             @Min(1) int pullAuthorLimit,
             @Min(1) int backfillPostsOnFollow,
             @NotNull Duration cacheTtl,
+            @NotNull Duration seenMarkerRetention,
             @Min(0) @Max(100) int minFollowedSharePercent,
             @NotNull FeedWeights weights
     ) {

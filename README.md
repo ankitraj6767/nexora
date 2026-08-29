@@ -66,12 +66,17 @@ git clone <repo> nexora && cd nexora
 cp .env.example .env          # local-only placeholder values
 pnpm install
 pnpm infra:up                 # postgres, redis, minio, mailpit, otel, prometheus, grafana
-pnpm bootstrap                # migrations, seeds, minio buckets
-pnpm backend:run              # http://localhost:8080
+pnpm build:packages           # design tokens and the generated API types
+bash scripts/run-api.sh       # http://localhost:8080 — Flyway migrates at boot
+pnpm seed                     # development seed data; safe to re-run
 pnpm dev:web                  # http://localhost:3000
 pnpm dev:admin                # http://localhost:3100
-cd apps/mobile && flutter run
+bash scripts/run-realtime.sh  # ws://localhost:8081/ws — optional
 ```
+
+There is no `pnpm bootstrap` step: Flyway applies migrations at boot, `pnpm seed` drives the HTTP API
+rather than the database, and the MinIO buckets are created by `pnpm infra:up`. Flutter is listed under
+requirements for the app that is planned, not one that exists — `apps/mobile` is empty.
 
 Full walkthrough, ports, seeded accounts and troubleshooting: [`LOCAL_SETUP.md`](LOCAL_SETUP.md).
 
@@ -96,9 +101,12 @@ Full set with the costs each one imposes: [`docs/product/PRD.md`](docs/product/P
 
 ## Architecture in one paragraph
 
-One Spring Boot codebase, 26 modules with [boundaries enforced by
-tests](docs/architecture/MODULE_BOUNDARIES.md) (a module may import only another module's `api`
-package; no foreign key and no JPA relationship crosses a module). Deployed as three processes that
+One Spring Boot codebase, [19 of 27 modules built](docs/IMPLEMENTATION_AUDIT.md) with
+[boundaries](docs/architecture/MODULE_BOUNDARIES.md) that say a module may import only another module's
+`api` package and that no foreign key or JPA relationship crosses a module. The foreign-key half is
+enforced — `scripts/verify-schema.sh` fails on any FK crossing a module prefix. The import half is a
+convention today: the ArchUnit suite that would check it is listed in `TESTING.md` and is not written.
+Deployed as three processes that
 share the code — `api`, `realtime`, `workers` — split by [workload
 shape](docs/architecture/adr/0009-three-deployables.md), not by domain. PostgreSQL 16 is the single
 source of truth; [Redis is a cache and never
@@ -128,14 +136,19 @@ endpoint missing its declaration **fails application startup**.
 
 ```bash
 pnpm infra:up | infra:down | infra:reset | infra:logs   # local dependencies
-pnpm bootstrap                                          # migrate + seed + buckets
-pnpm verify                                             # env parity, action pinning, doc checks
+pnpm seed                                               # development seed data; safe to re-run
+pnpm verify                                             # every end-to-end suite, one summary
+pnpm verify:schema | verify:routes | routes
 
-pnpm backend:run | backend:test | backend:build
-pnpm dev:web | dev:admin
-pnpm build | typecheck | lint | test | test:e2e
-pnpm mobile:run | mobile:test
+pnpm backend:run | backend:test | backend:build         # backend:test is 317 JUnit tests
+pnpm dev:web | dev:admin                                # :3000 and :3200
+pnpm build | build:packages | typecheck | lint | format | format:check
+pnpm test:e2e                                           # the apps/web browser suite
 ```
+
+Every command above exists and runs. There is no `pnpm bootstrap`, no `pnpm mobile:*` and no root
+`pnpm test`: Flyway migrates at boot, `apps/mobile` is empty, and the backend suite is
+`pnpm backend:test`. The full list is in [`TESTING.md`](TESTING.md).
 
 ## Contributing
 

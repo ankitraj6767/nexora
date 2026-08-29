@@ -120,7 +120,62 @@ public interface TimelineEntryRepository
     @Query("DELETE FROM TimelineEntryEntity e WHERE e.postId = :postId")
     int deleteByPost(@Param("postId") UUID postId);
 
+    /**
+     * Refreshes the cached engagement counts on every copy of one post.
+     *
+     * <h2>Set, not increment</h2>
+     * {@code SET reaction_count = :reactionCount}, taking the authoritative value, rather than
+     * {@code = reaction_count + 1}. That is the difference between a cache that self-corrects and one that
+     * drifts, and here it is not a preference — {@code reactions} publishes {@code ReactionCreated} and
+     * deliberately publishes <b>nothing</b> when a reaction is removed. An increment-driven copy would
+     * therefore climb monotonically and never come down, and every un-react would widen the gap permanently.
+     * Reading the current count and writing it means each refresh repairs whatever the last one missed, and an
+     * at-least-once redelivery is a no-op rather than a double count.
+     *
+     * <p>Native, and not JPA. This touches one row per viewer who has the post in their timeline — thousands
+     * for a popular author. Loading those entities to set an integer on each would be the same work plus a
+     * persistence context full of rows nobody reads.
+     *
+     * <p>{@code feed_timeline_entry_post_idx} exists for this statement. Every other index on the table leads
+     * with {@code user_id} or {@code author_id}, so without it this is a sequential scan of the largest table
+     * in the schema on every reaction.
+     *
+     * @return how many timeline copies were updated. Zero is normal and not an error: the post may be by an
+     *         author above the fan-out threshold, in which case only their own row exists
+     */
+    @Modifying
+    @Query(value = """
+            UPDATE feed_timeline_entry
+               SET reaction_count = :reactionCount,
+                   comment_count  = :commentCount
+             WHERE post_id = :postId
+               AND (reaction_count <> :reactionCount OR comment_count <> :commentCount)
+            """, nativeQuery = true)
+    int refreshEngagement(@Param("postId") UUID postId,
+                          @Param("reactionCount") int reactionCount,
+                          @Param("commentCount") int commentCount);
+
     long countByUserId(UUID userId);
+
+    /**
+     * Viewers whose timeline is over the cap, so the reaper has something bounded to work on.
+     *
+     * <p>A {@code GROUP BY … HAVING} over the whole table, which sounds alarming and is the cheapest honest
+     * option. The alternatives were a running count per user — a second table to keep in step with a fan-out
+     * that writes in bulk, and therefore a new way to be wrong — or pruning every user on every pass, which is
+     * an unbounded amount of work to discover that nobody needs pruning.
+     *
+     * <p>The index {@code feed_timeline_entry_chronological_idx} leads with {@code user_id}, so this is an
+     * index-only scan rather than a heap scan, and {@code LIMIT} keeps one pass bounded regardless of how far
+     * behind the reaper has fallen.
+     */
+    @Query(value = """
+            SELECT user_id FROM feed_timeline_entry
+             GROUP BY user_id
+            HAVING count(*) > :keep
+             LIMIT :limit
+            """, nativeQuery = true)
+    List<UUID> findUsersOverCap(@Param("keep") int keep, @Param("limit") int limit);
 
     /**
      * Prunes one viewer's timeline to the newest {@code keep} entries.

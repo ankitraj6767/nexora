@@ -3,6 +3,7 @@ package com.nexora.feed.domain;
 import com.nexora.feed.api.FeedKind;
 import com.nexora.feed.infrastructure.NegativeSignalRepository;
 import com.nexora.feed.infrastructure.PullAuthorRepository;
+import com.nexora.feed.infrastructure.SeenMarkerRepository;
 import com.nexora.feed.infrastructure.TimelineEntryRepository;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
@@ -80,9 +81,19 @@ public class FeedService {
     /** Window over which a {@code NOT_INTERESTED} tap still shades ranking. */
     private static final Duration NEGATIVE_SIGNAL_WINDOW = Duration.ofDays(90);
 
+    /**
+     * How many post ids one impression report may carry.
+     *
+     * <p>A page is at most {@code pageSizeMax} (100) and a client may batch a few pages before reporting, so
+     * this is generous. It is a bound rather than a validation of intent: without it, one request could insert
+     * a million rows into a table nobody reads back, which is a cheap way to fill a disk.
+     */
+    private static final int MAX_IMPRESSIONS_PER_REPORT = 200;
+
     private final TimelineEntryRepository timeline;
     private final PullAuthorRepository pullAuthors;
     private final NegativeSignalRepository negativeSignals;
+    private final SeenMarkerRepository seenMarkers;
     private final PostAccess posts;
     private final PostFeedHydration hydration;
     private final SocialGraph socialGraph;
@@ -96,6 +107,7 @@ public class FeedService {
     public FeedService(TimelineEntryRepository timeline,
                        PullAuthorRepository pullAuthors,
                        NegativeSignalRepository negativeSignals,
+                       SeenMarkerRepository seenMarkers,
                        PostAccess posts,
                        PostFeedHydration hydration,
                        SocialGraph socialGraph,
@@ -107,6 +119,7 @@ public class FeedService {
         this.timeline = timeline;
         this.pullAuthors = pullAuthors;
         this.negativeSignals = negativeSignals;
+        this.seenMarkers = seenMarkers;
         this.posts = posts;
         this.hydration = hydration;
         this.socialGraph = socialGraph;
@@ -157,9 +170,7 @@ public class FeedService {
             if (hiddenPosts.contains(entry.getPostId()) || hiddenAuthors.contains(entry.getAuthorId())) {
                 continue;
             }
-            candidates.putIfAbsent(entry.getPostId(),
-                    new Cand(entry.getPostId(), entry.getAuthorId(), entry.getPostCreatedAt(),
-                            entry.getSource()));
+            candidates.putIfAbsent(entry.getPostId(), Cand.of(entry));
         }
 
         // Pull half: large authors, fetched at read time.
@@ -174,9 +185,7 @@ public class FeedService {
                         || hiddenAuthors.contains(entry.getAuthorId())) {
                     continue;
                 }
-                candidates.putIfAbsent(entry.getPostId(),
-                        new Cand(entry.getPostId(), entry.getAuthorId(), entry.getPostCreatedAt(),
-                                entry.getSource()));
+                candidates.putIfAbsent(entry.getPostId(), Cand.of(entry));
             }
         }
 
@@ -213,6 +222,22 @@ public class FeedService {
             notInterested.put((UUID) row[0], ((Number) row[1]).intValue());
         }
 
+        /*
+         * Which of these candidates the viewer has already been shown. One query for the whole candidate set,
+         * scoped to the candidate ids rather than reading the viewer's impression history — the history is
+         * unbounded and this is sixty ids against a primary key.
+         *
+         * Batched here for the same reason the relationships are: a per-candidate lookup is the N+1 that only
+         * shows up once a real account has scrolled a few thousand posts.
+         */
+        Set<UUID> postIds = new LinkedHashSet<>();
+        for (Cand candidate : candidates) {
+            postIds.add(candidate.postId());
+        }
+        Set<UUID> seen = postIds.isEmpty()
+                ? Set.of()
+                : new HashSet<>(seenMarkers.seenAmong(viewerId, postIds));
+
         Instant now = clock.instant();
         Map<UUID, Integer> perAuthorInPage = new HashMap<>();
 
@@ -223,19 +248,25 @@ public class FeedService {
         for (Cand candidate : candidates) {
             int alreadyFromAuthor = perAuthorInPage.getOrDefault(candidate.authorId(), 0);
 
-            // Reaction and comment counts are not loaded here. Fetching them would be a query per post or a
-            // join across a module boundary; the honest options are to leave the engagement term at zero or to
-            // denormalise the counts into the timeline row. The latter is the plan and is recorded in TODO.md,
-            // so today the term contributes nothing rather than contributing a guess.
+            /*
+             * Engagement comes off the timeline row, cached there by FeedEngagementHandler. Both counts were
+             * literal zeros until that handler existed, which silenced the engagement term (weight 0.8) and
+             * pinned contentQuality to its no-engagement branch — two of nine terms, not one.
+             *
+             * They are read from the row rather than fetched because fetching is a query per candidate or a
+             * join into `posts`, and this loop runs on the hottest read path in the product. The cost of the
+             * cache is that a count can be a few seconds stale, which nudges an ordering; the counts a client
+             * renders come from hydration, which reads the post row.
+             */
             FeedRanker.Candidate input = new FeedRanker.Candidate(
                     candidate.postId(),
                     candidate.authorId(),
                     candidate.createdAt(),
                     relationships.get(candidate.authorId()),
-                    0,
-                    0,
+                    candidate.reactionCount(),
+                    candidate.commentCount(),
                     notInterested.getOrDefault(candidate.authorId(), 0),
-                    false,
+                    seen.contains(candidate.postId()),
                     alreadyFromAuthor);
 
             scored.add(new Scored(candidate.postId(), ranker.score(input, now), candidate.createdAt()));
@@ -282,13 +313,70 @@ public class FeedService {
             if (hiddenPosts.contains(entry.getPostId()) || hiddenAuthors.contains(entry.getAuthorId())) {
                 continue;
             }
-            ordered.putIfAbsent(entry.getPostId(),
-                    new Cand(entry.getPostId(), entry.getAuthorId(), entry.getPostCreatedAt(),
-                            entry.getSource()));
+            ordered.putIfAbsent(entry.getPostId(), Cand.of(entry));
         }
 
         List<UUID> ids = ordered.keySet().stream().limit(limit).toList();
         return page(kind, hydration.hydrate(viewer, ids), ordered);
+    }
+
+    // ------------------------------------------------------------------ impressions
+
+    /**
+     * Records which posts were actually shown to the viewer.
+     *
+     * <p>Feeds the ranker's repetition penalty: a post the viewer has already been given a chance to read is
+     * pushed down, never removed. {@code feed_seen_marker} had existed since {@code V1006} with no writer and
+     * no reader, so that penalty had never once applied.
+     *
+     * <h2>The post ids are not resolved through the privacy gate, deliberately</h2>
+     * Every other write on this service resolves a post id first, so that a signal cannot be recorded against
+     * something the caller cannot see and the endpoint cannot become an existence oracle. This one does not,
+     * and the difference is that a marker discloses nothing and grants nothing. It is a note that <em>this
+     * viewer</em> saw <em>this id</em>, readable only by the ranker, only for that viewer, and its only effect
+     * is to lower one of their own candidates. Reporting an id they were never shown demotes a post for
+     * themselves — a strange thing to do and not an attack. Gating would mean up to two hundred gate
+     * evaluations on a fire-and-forget write, to protect nothing.
+     *
+     * <p>What is bounded instead is volume, because that is the real abuse: the batch size is capped, so one
+     * request cannot insert an unbounded number of rows.
+     *
+     * <h2>Nothing about attention is stored</h2>
+     * The API contract mentions positions and dwell times. Neither is recorded, and that is a decision rather
+     * than an omission: dwell time is the input to optimising for time spent, which is the thing this product
+     * explicitly does not optimise for, and storing it "for later" is how it ends up in a model. A marker says
+     * only that a post was on screen.
+     *
+     * @return how many markers were new; the rest were already recorded
+     */
+    @Transactional
+    public int recordImpressions(NexoraPrincipal actor, List<UUID> postIds) {
+        UUID viewerId = actor.userId();
+
+        if (postIds == null || postIds.isEmpty()) {
+            // Not an error. A client batching impressions will occasionally flush an empty batch, and failing
+            // that would turn a no-op into an error the client has to special-case.
+            return 0;
+        }
+        if (postIds.size() > MAX_IMPRESSIONS_PER_REPORT) {
+            throw NexoraException.validation("postIds", "TOO_MANY",
+                    "Report at most %d posts at a time.".formatted(MAX_IMPRESSIONS_PER_REPORT));
+        }
+
+        // Deduplicated before the insert. A client reporting the same post twice in one batch would otherwise
+        // make `unnest` produce two rows for one key, and ON CONFLICT DO NOTHING resolves that per row —
+        // correct, but it turns a client bug into wasted work on the write path.
+        UUID[] unique = postIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toArray(UUID[]::new);
+        if (unique.length == 0) {
+            return 0;
+        }
+
+        int recorded = seenMarkers.record(viewerId, unique, clock.instant());
+        log.debug("{} reported {} impression(s), {} new", viewerId, unique.length, recorded);
+        return recorded;
     }
 
     // ------------------------------------------------------------------ negative signals
@@ -393,9 +481,21 @@ public class FeedService {
         return new Page(kind, items, next, percent, version);
     }
 
-    /** Internal candidate, before scoring. */
+    /**
+     * Internal candidate, before scoring.
+     *
+     * @param reactionCount cached on the timeline row by {@link FeedEngagementHandler}, so ranking needs no
+     *                      second query and no join into {@code posts}
+     * @param commentCount  as above
+     */
     private record Cand(UUID postId, UUID authorId, Instant createdAt,
-                        TimelineEntryEntity.Source source) {
+                        TimelineEntryEntity.Source source,
+                        int reactionCount, int commentCount) {
+
+        static Cand of(TimelineEntryEntity entry) {
+            return new Cand(entry.getPostId(), entry.getAuthorId(), entry.getPostCreatedAt(),
+                    entry.getSource(), entry.getReactionCount(), entry.getCommentCount());
+        }
     }
 
     /**

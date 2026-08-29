@@ -212,6 +212,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/feed`                                                          | `feed:read:own`                          |
 | GET    | `/api/v1/feed/following`                                                | `feed:read:own`                          |
 | GET    | `/api/v1/feed/friends`                                                  | `feed:read:own`                          |
+| POST   | `/api/v1/feed/impressions`                                              | `feed:impression:write:own`              |
 | POST   | `/api/v1/feed/signals/{signal}`                                         | `feed:signal:write:own`                  |
 |        | **`media`**                                                             |                                          |
 | PUT    | `/api/v1/media/local-upload`                                            | `media:upload:ticket:create`             |
@@ -250,6 +251,11 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | DELETE | `/api/v1/presence`                                                      | `messaging:typing:write:own`             |
 | POST   | `/api/v1/presence/heartbeat`                                            | `messaging:typing:write:own`             |
 | POST   | `/api/v1/presence/query`                                                | `messaging:conversation:list:own`        |
+|        | **`meta`**                                                              |                                          |
+| GET    | `/api/v1/meta/config`                                                   | _anonymous_                              |
+| GET    | `/api/v1/meta/minimum-versions`                                         | _anonymous_                              |
+| GET    | `/api/v1/meta/reaction-types`                                           | _anonymous_                              |
+| GET    | `/api/v1/meta/status`                                                   | _anonymous_                              |
 |        | **`moderation`**                                                        |                                          |
 | GET    | `/api/v1/account-status`                                                | `users:account:read:own`                 |
 | GET    | `/api/v1/appeals`                                                       | `appeals:appeal:read:own`                |
@@ -277,11 +283,6 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/notifications/read-all`                                        | `notifications:write:own`                |
 | GET    | `/api/v1/notifications/unread-count`                                    | `notifications:read:own`                 |
 | POST   | `/api/v1/notifications/{notificationId}/read`                           | `notifications:write:own`                |
-|        | **`platform`**                                                          |                                          |
-| GET    | `/api/v1/meta/config`                                                   | _anonymous_                              |
-| GET    | `/api/v1/meta/minimum-versions`                                         | _anonymous_                              |
-| GET    | `/api/v1/meta/reaction-types`                                           | _anonymous_                              |
-| GET    | `/api/v1/meta/status`                                                   | _anonymous_                              |
 |        | **`posts`**                                                             |                                          |
 | POST   | `/api/v1/posts`                                                         | `posts:post:create`                      |
 | GET    | `/api/v1/posts/by/{authorId}`                                           | _anonymous_                              |
@@ -350,7 +351,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                 |
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`     |
 
-**179 routes.** Regenerate with `scripts/list-routes.sh`.
+**180 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 

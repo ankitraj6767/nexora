@@ -31,6 +31,8 @@
     "infra:logs": "docker compose -f infrastructure/docker/docker-compose.yml logs -f",
     "backend:run": "cd backend/api && mvn -B spring-boot:run",
     "backend:build": "cd backend && mvn -B -pl api -am install -DskipTests",
+    "backend:test": "cd backend && mvn -B -pl api -am install -DskipTests && mvn -B -pl platform,api test",
+    "seed": "bash scripts/seed-dev.sh",
     "verify": "bash scripts/verify-all.sh",
     "verify:schema": "bash scripts/verify-schema.sh",
     "verify:routes": "bash scripts/verify-routes.sh",

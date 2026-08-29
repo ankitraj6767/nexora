@@ -88,14 +88,45 @@ public record RealtimeChannel(Kind kind, UUID id) {
 
         for (Kind candidate : Kind.values()) {
             if (candidate.prefix().equals(prefix)) {
-                try {
-                    return Optional.of(new RealtimeChannel(candidate, UUID.fromString(rest)));
-                } catch (IllegalArgumentException e) {
-                    return Optional.empty();
-                }
+                return parseId(rest).map(id -> new RealtimeChannel(candidate, id));
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Parses a UUID, requiring the canonical 8-4-4-4-12 form.
+     *
+     * <h2>Why {@code UUID.fromString} alone is not enough</h2>
+     * It is lenient in a way almost nobody expects: it splits on {@code -} and parses each group as hex, so a
+     * group shorter than its canonical width is accepted and zero-extended.
+     * {@code 018f5b7c-1234-7890-abcd-ef012345678} — eleven characters in the last group instead of twelve —
+     * parses happily into a <em>different</em> UUID than the one it looks like.
+     *
+     * <p>That is not a security hole here, because everything downstream uses the parsed value and its
+     * canonical {@link #name()}: a sloppy id resolves to one specific channel, and the subscriber still has to
+     * be authorised for it. It is an ambiguity, which is worth removing anyway — one channel with many
+     * spellings means metrics, logs and a client's own {@code SUBBED} echo disagree about what it subscribed
+     * to, and "the id in my log is not the id I sent" is a long afternoon.
+     *
+     * <p>Found by {@code RealtimeChannelTest}, which expected the short form to be refused and discovered it
+     * was not.
+     *
+     * <p>Case-insensitive, because upper-case hex is a legitimate spelling of a UUID and a client that
+     * upper-cases is not making a mistake. The parsed value is canonical either way.
+     */
+    private static Optional<UUID> parseId(String raw) {
+        if (raw.length() != 36) {
+            return Optional.empty();
+        }
+        try {
+            UUID id = UUID.fromString(raw);
+            return id.toString().equals(raw.toLowerCase(java.util.Locale.ROOT))
+                    ? Optional.of(id)
+                    : Optional.empty();
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
     }
 
     /** The wire name, which is also the Redis topic suffix. */

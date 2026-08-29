@@ -107,6 +107,7 @@ public final class RolePermissions {
 
                 Permission.FEED_READ_OWN,
                 Permission.FEED_SIGNAL_WRITE_OWN,
+                Permission.FEED_IMPRESSION_WRITE_OWN,
 
                 Permission.NOTIFICATIONS_READ_OWN,
                 Permission.NOTIFICATIONS_WRITE_OWN,

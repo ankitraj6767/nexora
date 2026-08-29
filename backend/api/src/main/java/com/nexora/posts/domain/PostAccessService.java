@@ -96,4 +96,23 @@ public class PostAccessService implements PostAccess {
                 post.getReactionCount() + post.getCommentCount(),
                 post.getCreatedAt()));
     }
+
+    /**
+     * The post's engagement counts, ungated.
+     *
+     * <p>The second method here that does not gate, for the reason set out in
+     * {@link PostAccess#engagementCounts}: the caller is the feed refreshing a ranking cache, not a viewer.
+     *
+     * <p>{@code findLive}, so a deleted post yields empty rather than zeros. The distinction matters to the
+     * caller — writing zeros for a deleted post would overwrite the real counts on timeline rows that a purge
+     * has not reached yet, and those rows are still ranked until it does.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<EngagementCounts> engagementCounts(UUID postId) {
+        return posts.findLive(postId)
+                .map(post -> new EngagementCounts(
+                        Math.max(0, post.getReactionCount()),
+                        Math.max(0, post.getCommentCount())));
+    }
 }

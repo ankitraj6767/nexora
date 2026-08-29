@@ -64,12 +64,45 @@ public interface PostAccess {
     Optional<PostSearchSnapshot> searchSnapshot(UUID postId);
 
     /**
+     * The post's current engagement counts, read <b>without</b> a privacy gate.
+     *
+     * <p>Added for {@code feed}, which caches these on its timeline rows so the ranker's engagement term has an
+     * input. Ungated for the same reason {@link #searchSnapshot} is: the caller is not a viewer. A feed module
+     * refreshing a cache has no relationships and no privacy context, and gating on its behalf would mean the
+     * counts were only ever refreshed for posts visible to nobody in particular — which is none of them.
+     *
+     * <p>Safe because a count is not a disclosure <em>here</em>. Nothing reaches a person from this: the value
+     * decides an ordering, and the post still has to pass the real gate during hydration before anybody sees it.
+     * The count a client renders comes from {@code PostView}, which is gated.
+     *
+     * <p>Deliberately not a batch method. One call per engagement event is the access pattern — the refresh is
+     * driven by {@code ReactionCreated} and {@code CommentCreated}, one post at a time — and a
+     * count-by-many-ids variant would immediately be reached for from the read path, which is the join across a
+     * module boundary the denormalisation exists to avoid.
+     *
+     * @return empty when the post is absent or deleted, so a caller can tell "no engagement" from "no post"
+     *         and skip the write instead of caching zeros over a real count
+     */
+    Optional<EngagementCounts> engagementCounts(UUID postId);
+
+    /**
      * @param postId        the resolved post
      * @param authorId      who wrote it. The comment path needs this both to address a notification and to
      *                      let the post author reply regardless of their own reply setting
      * @param replySettings the author's compose-time reply scope
      */
     record PostFacts(UUID postId, UUID authorId, PostEntity.ReplySettings replySettings) {
+    }
+
+    /**
+     * What the feed caches to rank by engagement.
+     *
+     * @param reactionCount from {@code posts_post.reaction_count}, which is itself reconciled against
+     *                      {@code reactions_counter_shard} rather than trusted absolutely. Good enough for a
+     *                      ranking term and not offered as authoritative
+     * @param commentCount  from {@code posts_post.comment_count}
+     */
+    record EngagementCounts(int reactionCount, int commentCount) {
     }
 
     /**

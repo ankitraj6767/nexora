@@ -93,6 +93,27 @@ public class FeedController {
      * there is no topic classifier — accepting it and doing nothing would be a control that lies about having
      * taught the system something.
      */
+    /**
+     * Reports which posts were shown.
+     *
+     * <p>Feeds the repetition penalty, so a post the viewer has already scrolled past does not lead the next
+     * page. Fire and forget: {@code 204}, and a client must not block rendering on it.
+     *
+     * <p>Its own permission rather than reusing the signal one, because the two say opposite things about
+     * consent — a signal is something the person told the product, an impression is something the product
+     * observed. See {@link Permission#FEED_IMPRESSION_WRITE_OWN}.
+     *
+     * <p>Positions and dwell times are deliberately not accepted. Dwell time is the input to optimising for
+     * time spent, which this product does not optimise for; accepting it "for later" is how it reaches a model.
+     */
+    @PostMapping("/impressions")
+    @RequiresPermission(Permission.FEED_IMPRESSION_WRITE_OWN)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void impressions(@RequestBody(required = false) ImpressionRequest body) {
+        feed.recordImpressions(CurrentPrincipal.require(),
+                body == null ? List.of() : body.postIds());
+    }
+
     @PostMapping("/signals/{signal}")
     @RequiresPermission(Permission.FEED_SIGNAL_WRITE_OWN)
     @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -115,6 +136,14 @@ public class FeedController {
      * @param feedKind where the signal came from, for later attribution
      */
     public record SignalRequest(UUID postId, UUID authorId, FeedKind feedKind) {
+    }
+
+    /**
+     * @param postIds the posts that were rendered into the viewport. At most 200 per report; a larger batch is
+     *                a {@code 400} rather than a silent truncation, because a client that is over the limit
+     *                needs to know its reports are incomplete
+     */
+    public record ImpressionRequest(List<UUID> postIds) {
     }
 
     /**

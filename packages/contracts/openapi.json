@@ -1467,6 +1467,18 @@
         },
         "type": "object"
       },
+      "ImpressionRequest": {
+        "properties": {
+          "postIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "LoginRequest": {
         "properties": {
           "identifier": {
@@ -5976,6 +5988,28 @@
               }
             },
             "description": "OK"
+          }
+        },
+        "tags": [
+          "feed-controller"
+        ]
+      }
+    },
+    "/api/v1/feed/impressions": {
+      "post": {
+        "operationId": "impressions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImpressionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
           }
         },
         "tags": [

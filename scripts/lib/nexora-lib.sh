@@ -113,6 +113,35 @@ nexora_clear_rate_limits() {
       "redis-cli --scan --pattern 'nexora:v1:rl:*' | xargs -r redis-cli del" >/dev/null 2>&1
 }
 
+# Drops the cached principals, so a role granted directly in the database applies
+# at once instead of after the 30-second cache TTL.
+#
+# Scoped to `nexora:v1:principal:*`, separately from the rate-limit sweep above,
+# because the two are wanted at different moments and for different reasons: rate
+# limits are cleared to make a suite re-runnable, and this is cleared to make a
+# grant visible. A single "clear everything" helper would mean every suite that
+# only needed one of them silently did both, and a suite that depended on a
+# cached principal staying cached would break for a reason nobody could see.
+#
+# The API itself invalidates this key when a role changes through the admin
+# endpoints. This is the equivalent for a grant made with an INSERT, which is how
+# the first staff role in any deployment has to be created.
+#
+# Silent on failure: a stale principal costs a wait, not a wrong answer.
+nexora_clear_principal_cache() {
+  if command -v redis-cli >/dev/null 2>&1 \
+      && redis-cli -h "$NEXORA_REDIS_HOST" -p "$NEXORA_REDIS_PORT" PING >/dev/null 2>&1; then
+    redis-cli -h "$NEXORA_REDIS_HOST" -p "$NEXORA_REDIS_PORT" --scan \
+        --pattern 'nexora:v1:principal:*' 2>/dev/null \
+      | xargs -r redis-cli -h "$NEXORA_REDIS_HOST" -p "$NEXORA_REDIS_PORT" del \
+        >/dev/null 2>&1
+    return 0
+  fi
+
+  docker exec "$NEXORA_REDIS_CONTAINER" sh -c \
+      "redis-cli --scan --pattern 'nexora:v1:principal:*' | xargs -r redis-cli del" >/dev/null 2>&1
+}
+
 nexora_redis_describe() {
   if command -v redis-cli >/dev/null 2>&1 \
       && redis-cli -h "$NEXORA_REDIS_HOST" -p "$NEXORA_REDIS_PORT" PING >/dev/null 2>&1; then

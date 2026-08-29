@@ -1060,6 +1060,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/feed/impressions": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["impressions"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/feed/signals/{signal}": {
         readonly parameters: {
             readonly query?: never;
@@ -2920,6 +2936,9 @@ export interface components {
             readonly type?: string;
             readonly verified?: boolean;
         };
+        readonly ImpressionRequest: {
+            readonly postIds?: readonly string[];
+        };
         readonly LoginRequest: {
             readonly identifier: string;
             readonly password: string;
@@ -3719,6 +3738,7 @@ export type SchemaGroupCreated = components['schemas']['GroupCreated'];
 export type SchemaGroupView = components['schemas']['GroupView'];
 export type SchemaHandleAvailabilityResponse = components['schemas']['HandleAvailabilityResponse'];
 export type SchemaHit = components['schemas']['Hit'];
+export type SchemaImpressionRequest = components['schemas']['ImpressionRequest'];
 export type SchemaLoginRequest = components['schemas']['LoginRequest'];
 export type SchemaLoginResponse = components['schemas']['LoginResponse'];
 export type SchemaMarkAllResponse = components['schemas']['MarkAllResponse'];
@@ -5524,6 +5544,28 @@ export interface operations {
                 content: {
                     readonly "*/*": components["schemas"]["FeedResponse"];
                 };
+            };
+        };
+    };
+    readonly impressions: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ImpressionRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

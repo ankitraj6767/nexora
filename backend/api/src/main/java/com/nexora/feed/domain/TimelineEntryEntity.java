@@ -74,6 +74,26 @@ public class TimelineEntryEntity {
     @Column(name = "injected_at", nullable = false, updatable = false)
     private Instant injectedAt;
 
+    /**
+     * Cached engagement, for the ranker's engagement term.
+     *
+     * <p>{@code updatable = false} like everything else here, and refreshed by a targeted native
+     * {@code UPDATE ... WHERE post_id = ?} in {@link com.nexora.feed.infrastructure.TimelineEntryRepository}
+     * rather than through JPA. Not a style choice: the refresh has to touch every viewer's copy of one post,
+     * and the entity-per-row route would load thousands of rows to change one integer on each. The write path
+     * here never loads a row at all — fan-out is an {@code INSERT ... SELECT unnest}.
+     *
+     * <p>A cache of a cache: {@code posts_post.reaction_count} is itself reconciled against
+     * {@code reactions_counter_shard} rather than trusted absolutely. That is acceptable because these two
+     * fields feed <em>ranking</em>, where being seconds stale nudges an ordering. The counts a client renders
+     * come from {@code PostView} during hydration, which reads the post row.
+     */
+    @Column(name = "reaction_count", nullable = false, updatable = false)
+    private int reactionCount;
+
+    @Column(name = "comment_count", nullable = false, updatable = false)
+    private int commentCount;
+
     protected TimelineEntryEntity() {
         // JPA
     }
@@ -114,6 +134,14 @@ public class TimelineEntryEntity {
 
     public Instant getInjectedAt() {
         return injectedAt;
+    }
+
+    public int getReactionCount() {
+        return reactionCount;
+    }
+
+    public int getCommentCount() {
+        return commentCount;
     }
 
     /** Composite key. The pair is the natural key, so a duplicate fan-out is a primary-key conflict. */
