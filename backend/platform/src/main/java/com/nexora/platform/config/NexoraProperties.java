@@ -170,6 +170,7 @@ public record NexoraProperties(
             long maxImageBytes,
             long maxVideoBytes,
             @Min(1) int maxVideoSeconds,
+            @Min(1_048_576) long maxExportArchiveBytes,
             @NotNull List<String> allowedImageTypes,
             @NotNull List<String> allowedVideoTypes
     ) {

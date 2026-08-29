@@ -301,6 +301,15 @@ nexora:
     max-image-bytes: ${NEXORA_MEDIA_MAX_IMAGE_BYTES:26214400}
     max-video-bytes: ${NEXORA_MEDIA_MAX_VIDEO_BYTES:536870912}
     max-video-seconds: ${NEXORA_MEDIA_MAX_VIDEO_SECONDS:600}
+    # Ceiling on one data-export archive, compressed. 2 GiB.
+    #
+    # A ceiling has to exist somewhere: an export's size is set by how much one person has
+    # done, and DataExportWorker refuses rather than truncating, because handing somebody a
+    # silently shortened copy of their account is the one outcome worse than telling them it
+    # failed. Set high enough that no real account reaches it — a very heavy text-and-image
+    # account produces single-digit megabytes, since media bytes are NOT in the archive (it
+    # carries the metadata and the storage keys, not the originals).
+    max-export-archive-bytes: ${NEXORA_MAX_EXPORT_ARCHIVE_BYTES:2147483648}
     # SVG is absent deliberately: it is a script container. Any SVG that enters the
     # system is rasterised (THREAT_MODEL.md section 7.11).
     #

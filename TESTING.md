@@ -8,39 +8,52 @@ Most of this document describes the intended suite. This section describes what 
 **run and observed to pass**, so the two are never confused. Everything below runs against real
 PostgreSQL and Redis in containers — no stubs, no mocks.
 
-| Check                                                          | Command                                                | Status                                         |
-| -------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------- |
-| `platform` and `api` compile clean                             | `scripts/mvnq.sh -pl api -am compile`                  | passing, zero warnings                         |
-| All 19 Flyway migrations apply                                 | boot the API; Flyway runs at startup                   | passing, 203 tables                            |
-| Hibernate validates every entity against the migrated schema   | `spring.jpa.hibernate.ddl-auto=validate` at boot       | passing                                        |
-| Deny-by-default endpoint coverage                              | enforced at startup by `EndpointAuthorizationCoverage` | passing, 179 endpoints declared / 28 anonymous |
-| JUnit suite over the decision logic                            | `pnpm backend:test`                                    | passing, **317 tests**, 0 failures             |
-| Schema invariants                                              | `scripts/verify-schema.sh`                             | passing                                        |
-| Auth flow end to end                                           | `scripts/smoke-auth.sh`                                | passing, 48 assertions                         |
-| Passkeys / WebAuthn surface                                    | `scripts/smoke-webauthn.sh`                            | passing, 79 assertions                         |
-| Privacy and visibility end to end                              | `scripts/smoke-privacy.sh`                             | passing, 49 assertions                         |
-| Post audiences end to end                                      | `scripts/smoke-posts.sh`                               | passing, 61 assertions                         |
-| Reactions and comments end to end                              | `scripts/smoke-social.sh`                              | passing, 78 assertions                         |
-| Friend requests, follow approval, block list                   | `scripts/smoke-friends.sh`                             | passing, 128 assertions                        |
-| Route inventory in `API_SPEC.md` matches the source            | `scripts/verify-routes.sh`                             | passing, 179 routes                            |
-| Feed: outbox → drain → fan-out → ranked read                   | `scripts/smoke-feed.sh`                                | passing, 79 assertions                         |
-| Notifications: 6 event types → tray, grouping, per-pair budget | `scripts/smoke-notifications.sh`                       | passing, 82 assertions                         |
-| Media pipeline against real MinIO                              | `scripts/smoke-media.sh`                               | passing, 69 assertions                         |
-| Search: index as candidate set, gate does the work             | `scripts/smoke-search.sh`                              | passing, 74 assertions                         |
-| Moderation: intake → triage → decision → appeal                | `scripts/smoke-moderation.sh`                          | passing, 102 assertions                        |
-| Messaging: conversations, requests, unsend, receipts           | `scripts/smoke-messaging.sh`                           | passing, 101 assertions                        |
-| Admin module and the audit hash chain                          | `scripts/smoke-admin.sh`                               | passing, 88 assertions                         |
-| Realtime gateway (`/ws`)                                       | `scripts/smoke-realtime.sh`                            | passing, 55 assertions                         |
-| **All of the above**                                           | `scripts/verify-all.sh`                                | passing, **16 suites, 1093 assertions**        |
-| Development seed data, twice in a row                          | `pnpm seed`                                            | passing, idempotent                            |
-| Web app builds                                                 | `pnpm --filter @nexora/web build`                      | passing                                        |
-| Web types                                                      | `pnpm typecheck`                                       | passing                                        |
-| Browser end to end, desktop + mobile viewport                  | `pnpm --filter @nexora/web test:e2e`                   | passing, **44 tests**                          |
-| Staff console end to end                                       | `pnpm --filter @nexora/admin test:e2e`                 | passing, **11 tests**                          |
-| API types generated from the API, not transcribed              | `pnpm --filter @nexora/contracts build`                | passing, 152 paths / 149 schemas               |
-| The committed contract still matches the running API           | `pnpm --filter @nexora/contracts check`                | passing                                        |
-| Formatting                                                     | `pnpm format:check`                                    | passing                                        |
-| Formatting is idempotent, not merely clean                     | `scripts/verify-format.sh`                             | passing                                        |
+| Check                                                          | Command                                                | Status                                                                  |
+| -------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------- |
+| `platform` and `api` compile clean                             | `scripts/mvnq.sh -pl api -am compile`                  | passing, zero warnings                                                  |
+| All 19 Flyway migrations apply                                 | boot the API; Flyway runs at startup                   | passing, 203 tables                                                     |
+| Hibernate validates every entity against the migrated schema   | `spring.jpa.hibernate.ddl-auto=validate` at boot       | passing                                                                 |
+| Deny-by-default endpoint coverage                              | enforced at startup by `EndpointAuthorizationCoverage` | passing, 179 endpoints declared / 28 anonymous                          |
+| JUnit suite over the decision logic                            | `pnpm backend:test`                                    | passing, **317 tests**, 0 failures                                      |
+| Schema invariants                                              | `scripts/verify-schema.sh`                             | passing                                                                 |
+| Auth flow end to end                                           | `scripts/smoke-auth.sh`                                | passing, 48 assertions                                                  |
+| Passkeys / WebAuthn surface                                    | `scripts/smoke-webauthn.sh`                            | passing, 79 assertions                                                  |
+| Privacy and visibility end to end                              | `scripts/smoke-privacy.sh`                             | passing, 49 assertions                                                  |
+| Post audiences end to end                                      | `scripts/smoke-posts.sh`                               | passing, 61 assertions                                                  |
+| Reactions and comments end to end                              | `scripts/smoke-social.sh`                              | passing, 78 assertions                                                  |
+| Friend requests, follow approval, block list                   | `scripts/smoke-friends.sh`                             | passing, 128 assertions                                                 |
+| Route inventory in `API_SPEC.md` matches the source            | `scripts/verify-routes.sh`                             | passing, 180 routes                                                     |
+| Feed: outbox → drain → fan-out → ranked read                   | `scripts/smoke-feed.sh`                                | passing, 79 assertions                                                  |
+| Notifications: 6 event types → tray, grouping, per-pair budget | `scripts/smoke-notifications.sh`                       | passing, 82 assertions                                                  |
+| Media pipeline against real MinIO                              | `scripts/smoke-media.sh`                               | passing, 69 assertions                                                  |
+| Search: index as candidate set, gate does the work             | `scripts/smoke-search.sh`                              | passing, 74 assertions                                                  |
+| Moderation: intake → triage → decision → appeal                | `scripts/smoke-moderation.sh`                          | passing, 102 assertions                                                 |
+| Messaging: conversations, requests, unsend, receipts           | `scripts/smoke-messaging.sh`                           | passing, 101 assertions                                                 |
+| Admin module and the audit hash chain                          | `scripts/smoke-admin.sh`                               | passing, 88 assertions                                                  |
+| Realtime gateway (`/ws`)                                       | `scripts/smoke-realtime.sh`                            | passing, 55 assertions                                                  |
+| Data export: request → worker → real ZIP → signed download     | `scripts/smoke-export.sh`                              | passing, 54 assertions (see the caveat below)                           |
+| **All of the above**                                           | `scripts/verify-all.sh`                                | 16 suites measured at **1093 assertions**; export not yet run inside it |
+| Development seed data, twice in a row                          | `pnpm seed`                                            | passing, idempotent                                                     |
+| Web app builds                                                 | `pnpm --filter @nexora/web build`                      | passing                                                                 |
+| Web types                                                      | `pnpm typecheck`                                       | passing                                                                 |
+| Browser end to end, desktop + mobile viewport                  | `pnpm --filter @nexora/web test:e2e`                   | passing, **44 tests**                                                   |
+| Staff console end to end                                       | `pnpm --filter @nexora/admin test:e2e`                 | passing, **11 tests**                                                   |
+| API types generated from the API, not transcribed              | `pnpm --filter @nexora/contracts build`                | passing, 153 paths / 151 schemas                                        |
+| The committed contract still matches the running API           | `pnpm --filter @nexora/contracts check`                | passing                                                                 |
+| Formatting                                                     | `pnpm format:check`                                    | passing                                                                 |
+| Formatting is idempotent, not merely clean                     | `scripts/verify-format.sh`                             | passing                                                                 |
+
+**Caveat on `smoke-export.sh`.** Four runs against a live API. The first failed one assertion on a
+defect in the suite itself; the second reported one failure that was never attributed, because the
+suite did not then name its own failures; the third and fourth were 54/54 consecutively. It now prints
+a `failures` list with its summary, so a recurrence identifies itself. Two clean runs and one
+unexplained failure is what has been observed — not "green" — and it has not yet run inside a full
+`verify-all.sh` pass, so the 1093 figure above is deliberately left as the sixteen-suite measurement
+rather than being added to.
+
+It is also by far the slowest suite: two accounts, two `DataExportWorker` round trips at a one-minute
+fixed delay, so minutes rather than seconds. Shortening it would mean asserting against something other
+than the archive, which is the one thing it exists to check.
 
 The suite is now three layers, and each exists because the layer below it cannot see a particular
 class of defect.

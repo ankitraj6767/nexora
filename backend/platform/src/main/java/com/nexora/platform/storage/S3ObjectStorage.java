@@ -261,6 +261,26 @@ public class S3ObjectStorage implements ObjectStoragePort {
     }
 
     @Override
+    public void putDerivedFile(String bucket, String key, java.nio.file.Path file, String contentType) {
+        long length;
+        try {
+            length = java.nio.file.Files.size(file);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException("Cannot size " + file + " for upload", e);
+        }
+        s3.putObject(
+                PutObjectRequest.builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .contentType(contentType)
+                        .contentLength(length)
+                        .build(),
+                // fromFile streams from the filesystem. fromBytes(Files.readAllBytes(..)) would defeat the
+                // entire reason this method exists.
+                software.amazon.awssdk.core.sync.RequestBody.fromFile(file));
+    }
+
+    @Override
     public String publicUrl(String key) {
         return cdnBaseUrl + "/" + key;
     }

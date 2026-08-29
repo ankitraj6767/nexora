@@ -1,12 +1,14 @@
 package com.nexora.users.domain;
 
 import com.nexora.identity.api.AccountDirectory;
+import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.platform.storage.ObjectStoragePort;
 import com.nexora.users.api.AccountSecurity;
 import com.nexora.users.infrastructure.DataRequestRepository;
 import org.slf4j.Logger;
@@ -16,7 +18,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -55,22 +59,57 @@ public class AccountLifecycleService {
     /** How many past requests {@link #myRequests} returns. Enough to see history, bounded so it is one page. */
     private static final int HISTORY_LIMIT = 20;
 
+    /**
+     * How long a download URL lives.
+     *
+     * <p>Fifteen minutes, which is what {@code PRIVACY_MODEL.md} §7 specifies and also happens to be
+     * {@code S3ObjectStorage}'s hard ceiling — so asking for longer would be silently clamped rather than
+     * honoured, and a comment claiming an hour would be wrong.
+     *
+     * <p>Long enough that a large archive on a slow connection finishes downloading, since the signature is
+     * checked when the request starts rather than throughout. Short enough that a URL copied out of a shared
+     * screen or a chat log is dead before anybody acts on it — which matters more here than anywhere else in the
+     * system, because this URL is a bearer capability for a complete copy of an account.
+     */
+    private static final Duration DOWNLOAD_URL_TTL = Duration.ofMinutes(15);
+
     private final DataRequestRepository requests;
     private final AccountDirectory accounts;
     private final AccountSecurity accountSecurity;
+    private final ObjectStoragePort storage;
+    private final NexoraProperties properties;
     private final Clock clock;
     private final RateLimiter rateLimiter;
 
     public AccountLifecycleService(DataRequestRepository requests,
                                    AccountDirectory accounts,
                                    AccountSecurity accountSecurity,
+                                   ObjectStoragePort storage,
+                                   NexoraProperties properties,
                                    Clock clock,
                                    RateLimiter rateLimiter) {
         this.requests = requests;
         this.accounts = accounts;
         this.accountSecurity = accountSecurity;
+        this.storage = storage;
+        this.properties = properties;
         this.clock = clock;
         this.rateLimiter = rateLimiter;
+    }
+
+    /**
+     * The bucket export archives live in.
+     *
+     * <p>Never defaults to the media bucket. That bucket is CDN-backed and world-readable by design, so putting an
+     * account archive in it would be a disclosure rather than a misconfiguration — the kind that looks like it is
+     * working perfectly.
+     */
+    private String exportsBucket() {
+        String bucket = properties.storage().exportsBucket();
+        if (bucket == null || bucket.isBlank()) {
+            throw new IllegalStateException("nexora.storage.exports-bucket is not configured");
+        }
+        return bucket;
     }
 
     // ------------------------------------------------------------------ deactivation
@@ -237,6 +276,94 @@ public class AccountLifecycleService {
         return new ExportScheduled(request.getId(), request.getStatus().name(), true);
     }
 
+    /**
+     * Mints a short-lived download URL for a finished export, after confirming the caller's password.
+     *
+     * <h2>Why a password and not the step-up the privacy model asks for</h2>
+     * {@code PRIVACY_MODEL.md} §7 specifies that this download requires a stepped-up session. It cannot, today,
+     * and shipping it would have produced an unsatisfiable control — the same defect this codebase already found
+     * in the staff MFA gate.
+     *
+     * <p>{@code MfaService#stepUp} verifies a second factor. An account with no TOTP secret and no passkey has no
+     * factor to assert, so it can never open a step-up window — and that is most accounts, since MFA is optional
+     * for an ordinary user. Requiring step-up here would mean the majority of people could request an export,
+     * watch it complete, and be refused the download with an error telling them to do something they have no way
+     * of doing. A check that always denies is indistinguishable from a check that is working, which is what makes
+     * that failure mode expensive to find.
+     *
+     * <p>So the control is a password confirmation, which every account can satisfy. It buys the property the
+     * privacy model was actually after: a stolen access token on its own is not enough to walk away with a
+     * complete copy of somebody's account. It is the same reasoning, and the same mechanism, as
+     * {@link #requestDeletion} — and for the same reason, it is metered before the hash is verified, because an
+     * Argon2 verify on a session-authenticated route is a CPU amplifier.
+     *
+     * <p>When step-up becomes universally satisfiable — a password-backed step-up, or mandatory MFA — this should
+     * become {@code stepUpMinutes = 15} on the route and the password parameter should go. Recorded in
+     * {@code TODO.md} rather than left as a silent divergence from the document.
+     *
+     * <h2>Why the URL is minted per request rather than stored</h2>
+     * {@code privacy_data_request} holds the storage <em>key</em>, never a signed URL. A signed URL is a bearer
+     * capability: whoever holds it can download a complete copy of the account, without a session, until it
+     * expires. Storing one would mean the capability outlives the check that produced it, and returning it from
+     * the request list would put it in every client's cache and every proxy log that logs response bodies.
+     *
+     * <p>So this is a separate call, it re-checks ownership, and the URL it returns lives for minutes. The cost is
+     * one extra round trip on a screen somebody visits once.
+     *
+     * <h2>Three refusals, and why one of them is not a 404</h2>
+     * A request id belonging to somebody else is {@code NOT_FOUND} — the repository scopes the lookup to the
+     * caller, so a foreign id and a nonexistent one are indistinguishable, which is the same rule the rest of the
+     * codebase follows.
+     *
+     * <p>An export that is still being produced is {@code CONFLICT}, not {@code NOT_FOUND}. Here the distinction
+     * leaks nothing (it is the caller's own request) and it is the difference between a client that polls and a
+     * client that shows an error. An expired archive is {@code GONE}, which is the one refusal a person can act
+     * on: ask again.
+     *
+     * @throws NexoraException {@code NOT_FOUND}, {@code CONFLICT} while still being produced, {@code GONE} once
+     *         the seven days have elapsed
+     */
+    @Transactional(readOnly = true)
+    public ExportDownload downloadExport(NexoraPrincipal actor, UUID requestId, String password) {
+        rateLimiter.consumeOrThrow(RateLimitPolicy.PASSWORD_CONFIRM, RateLimiter.userKey(actor.userId()));
+
+        if (!accountSecurity.confirmsPassword(actor.userId(), password)) {
+            log.info("Export download refused for {}: password confirmation failed", actor.userId());
+            throw new NexoraException(ErrorCode.INVALID_CREDENTIALS);
+        }
+
+        // Looked up after the password check, so a wrong password and an unknown request id are not
+        // distinguishable by timing or by which error arrives first.
+        DataRequestEntity request = requests.findOwnExport(requestId, actor.userId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+
+        Instant now = clock.instant();
+        if (!request.isExportDownloadable(now)) {
+            if (request.getStatus().isTerminal()) {
+                // Produced and since deleted, or refused. Either way asking again is the remedy, and GONE is the
+                // status that says so rather than implying the request never existed.
+                throw new NexoraException(ErrorCode.GONE,
+                        "That export is no longer available. You can request a new one.");
+            }
+            throw new NexoraException(ErrorCode.CONFLICT,
+                    "Your export is still being prepared. Check back shortly.");
+        }
+
+        ObjectStoragePort.PresignedRead read = storage.presignRead(
+                exportsBucket(), request.getExportObjectKey(), DOWNLOAD_URL_TTL);
+
+        log.info("Export {} download URL issued to {}", requestId, actor.userId());
+
+        return new ExportDownload(
+                requestId,
+                read.url(),
+                read.expiresAt(),
+                request.getExportExpiresAt(),
+                request.getManifestHash() == null
+                        ? null
+                        : HexFormat.of().formatHex(request.getManifestHash()));
+    }
+
     /** The caller's own export and deletion history. */
     @Transactional(readOnly = true)
     public List<RequestView> myRequests(NexoraPrincipal actor) {
@@ -278,6 +405,23 @@ public class AccountLifecycleService {
      *                client can say "already on its way" instead of implying it just started something
      */
     public record ExportScheduled(UUID requestId, String status, boolean created) {
+    }
+
+    /**
+     * @param url              a short-lived signed URL. Treated as a credential: never logged, and the record's
+     *                         {@code toString} does not print it
+     * @param urlExpiresAt     when the link stops working — minutes away
+     * @param archiveExpiresAt when the archive itself is deleted — days away. Both are returned because they mean
+     *                         different things to a client: the first decides whether to re-request a link, the
+     *                         second is what the screen tells the person
+     * @param manifestSha256   hex digest of the archive's manifest, so the person can verify what they downloaded
+     */
+    public record ExportDownload(UUID requestId, String url, Instant urlExpiresAt,
+                                 Instant archiveExpiresAt, String manifestSha256) {
+        @Override
+        public String toString() {
+            return "ExportDownload[requestId=%s, urlExpiresAt=%s]".formatted(requestId, urlExpiresAt);
+        }
     }
 
     /**

@@ -103,6 +103,17 @@ run notify  bash "$REPO_ROOT/scripts/smoke-notifications.sh" "$BASE" "$APP_LOG"
 # feedback from the eight that take two.
 run media   bash "$REPO_ROOT/scripts/smoke-media.sh"   "$BASE" "$APP_LOG"
 run search  bash "$REPO_ROOT/scripts/smoke-search.sh"  "$BASE" "$APP_LOG"
+# Export is the slowest suite in the file and is deliberately not first.
+#
+# It creates two accounts, waits for DataExportWorker to produce a real ZIP for each,
+# downloads both through signed URLs and unpacks them. Two worker round trips at a one-minute
+# fixed delay, so it is minutes rather than seconds — and there is no way to shorten it that
+# does not amount to asserting against something other than the archive.
+#
+# It runs after media and search because it exports the tables those two write. That is not a
+# dependency it relies on (its assertions are all about its own fixtures) but a leftover-heavy
+# database makes its datasets non-trivial, which is the state worth exercising.
+run export  bash "$REPO_ROOT/scripts/smoke-export.sh"  "$BASE" "$APP_LOG"
 # Moderation before messaging, and the order is load-bearing in both directions.
 #
 # It grants staff roles directly in the database and clears the principal cache to make

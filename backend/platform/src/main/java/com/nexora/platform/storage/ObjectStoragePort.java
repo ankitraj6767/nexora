@@ -113,6 +113,22 @@ public interface ObjectStoragePort {
      */
     void putDerived(String bucket, String key, byte[] bytes, String contentType);
 
+    /**
+     * Writes an already-assembled file. <b>Server-side pipeline only.</b>
+     *
+     * <p>Exists for exactly one caller: the data-export worker, which assembles an archive on disk. The
+     * byte-array variant above cannot serve it, and the reason is not tidiness. An export's size is set by how
+     * much one person has done, with no upper bound short of a product limit nobody has — so buffering it to
+     * upload it would make the memory ceiling of the whole process a function of the most active account, and
+     * the failure would surface as an {@code OutOfMemoryError} on an unrelated request thread.
+     *
+     * <p>Same justification as {@link #getBoundedForProcessing}: the caller is a worker rather than a request
+     * thread, the bytes are ours rather than a client's, and no read path calls this. The distinct name is
+     * deliberate for the same reason {@code putDerived} is not called {@code put} — a general-purpose name is an
+     * invitation for a controller to stream a request body straight into storage.
+     */
+    void putDerivedFile(String bucket, String key, java.nio.file.Path file, String contentType);
+
     /** Public CDN URL for an object. Only valid for objects whose content is genuinely public. */
     String publicUrl(String key);
 

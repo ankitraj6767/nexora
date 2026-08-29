@@ -1158,6 +1158,42 @@
         },
         "type": "object"
       },
+      "ExportDownloadRequest": {
+        "properties": {
+          "password": {
+            "maxLength": 200,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "type": "object"
+      },
+      "ExportDownloadResponse": {
+        "properties": {
+          "archiveExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "manifestSha256": {
+            "type": "string"
+          },
+          "requestId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "urlExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ExportResponse": {
         "properties": {
           "created": {
@@ -9054,6 +9090,47 @@
               }
             },
             "description": "Accepted"
+          }
+        },
+        "tags": [
+          "account-lifecycle-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/export/{requestId}/download": {
+      "post": {
+        "operationId": "downloadExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "requestId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportDownloadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportDownloadResponse"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "tags": [

@@ -12,6 +12,7 @@ import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -125,6 +126,51 @@ public class AccountLifecycleController {
     }
 
     /**
+     * Mints a short-lived download link for a finished export, after confirming the caller's password.
+     *
+     * <h2>A {@code POST} for something that reads</h2>
+     * Deliberate, and the reason is the password in the body. A {@code GET} cannot carry one without putting it in
+     * a query string, where it lands in access logs, browser history and referrers. This route is also not
+     * idempotent in the way a {@code GET} promises: each call mints a fresh capability.
+     *
+     * <h2>Why a password and not the step-up the privacy model specifies</h2>
+     * {@code PRIVACY_MODEL.md} §7 asks for a stepped-up session. Step-up requires asserting a second factor, and
+     * an ordinary account may have none — so requiring it would refuse the majority of people with an error
+     * telling them to do something they cannot do. {@code AccountLifecycleService#downloadExport} has the full
+     * argument, and {@code TODO.md} records the divergence rather than leaving it silent.
+     *
+     * <p>Separate from the request list on purpose. The URL is a bearer capability for a complete copy of the
+     * account, so it is minted per call, lives for minutes, and never appears in a list response that a client
+     * caches or a proxy logs.
+     *
+     * <p>Carries the same restricted-state carve-out as requesting the export. Somebody whose account is about to
+     * be deleted needs to be able to collect what they asked for, and a right that lets you request a copy and not
+     * download it is not a right.
+     *
+     * @throws com.nexora.platform.error.NexoraException {@code INVALID_CREDENTIALS} when the password is wrong,
+     *         {@code NOT_FOUND} for an unknown or foreign request id, {@code CONFLICT} while the archive is still
+     *         being produced, {@code GONE} once it has expired
+     */
+    @PostMapping("/export/{requestId}/download")
+    @RequiresPermission(value = Permission.USERS_ACCOUNT_EXPORT_OWN, audited = true)
+    @PermitRestrictedState(
+            value = {NexoraPrincipal.AccountState.DELETION_PENDING,
+                    NexoraPrincipal.AccountState.SUSPENDED},
+            because = "A right that lets you request a copy of your data and then refuses to hand it over is "
+                    + "not a right. Same reasoning as requesting the export.")
+    public ExportDownloadResponse downloadExport(@PathVariable UUID requestId,
+                                                 @Valid @RequestBody ExportDownloadRequest request) {
+        AccountLifecycleService.ExportDownload download =
+                lifecycle.downloadExport(CurrentPrincipal.require(), requestId, request.password());
+        return new ExportDownloadResponse(
+                download.requestId(),
+                download.url(),
+                download.urlExpiresAt(),
+                download.archiveExpiresAt(),
+                download.manifestSha256());
+    }
+
+    /**
      * The caller's export and deletion history.
      *
      * <p>This is how a client learns there is a pending deletion and when it takes effect — signing in does not
@@ -190,6 +236,34 @@ public class AccountLifecycleController {
      * @param created false when an export was already queued and this returned that one
      */
     public record ExportResponse(UUID requestId, String status, boolean created) {
+    }
+
+    /**
+     * @param password the caller's current password. See the route comment for why this is not a step-up
+     */
+    public record ExportDownloadRequest(@NotBlank @Size(max = 200) String password) {
+        /** Never prints the password. This record can reach a validation log line. */
+        @Override
+        public String toString() {
+            return "ExportDownloadRequest[password=provided]";
+        }
+    }
+
+    /**
+     * @param url              signed, and valid for minutes. Never logged
+     * @param urlExpiresAt     when the link dies
+     * @param archiveExpiresAt when the archive is deleted from storage. Different from the above by days, and it
+     *                         is the one to show the person
+     * @param manifestSha256   so they can check the archive they downloaded is the one we produced
+     */
+    public record ExportDownloadResponse(UUID requestId, String url, Instant urlExpiresAt,
+                                         Instant archiveExpiresAt, String manifestSha256) {
+        /** Never prints the URL. This record can reach a log line through a generic response interceptor. */
+        @Override
+        public String toString() {
+            return "ExportDownloadResponse[requestId=%s, urlExpiresAt=%s]"
+                    .formatted(requestId, urlExpiresAt);
+        }
     }
 
     public record RequestResponse(

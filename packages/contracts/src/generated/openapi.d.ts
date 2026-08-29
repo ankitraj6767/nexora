@@ -2388,6 +2388,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/users/me/export/{requestId}/download": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["downloadExport"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/users/me/notification-preferences": {
         readonly parameters: {
             readonly query?: never;
@@ -2833,6 +2849,19 @@ export interface components {
         };
         readonly EscalateRequest: {
             readonly note?: string;
+        };
+        readonly ExportDownloadRequest: {
+            readonly password: string;
+        };
+        readonly ExportDownloadResponse: {
+            /** Format: date-time */
+            readonly archiveExpiresAt?: string;
+            readonly manifestSha256?: string;
+            /** Format: uuid */
+            readonly requestId?: string;
+            readonly url?: string;
+            /** Format: date-time */
+            readonly urlExpiresAt?: string;
         };
         readonly ExportResponse: {
             readonly created?: boolean;
@@ -3724,6 +3753,8 @@ export type SchemaEditMessageRequest = components['schemas']['EditMessageRequest
 export type SchemaEditPostRequest = components['schemas']['EditPostRequest'];
 export type SchemaEntitySpan = components['schemas']['EntitySpan'];
 export type SchemaEscalateRequest = components['schemas']['EscalateRequest'];
+export type SchemaExportDownloadRequest = components['schemas']['ExportDownloadRequest'];
+export type SchemaExportDownloadResponse = components['schemas']['ExportDownloadResponse'];
 export type SchemaExportResponse = components['schemas']['ExportResponse'];
 export type SchemaFeedResponse = components['schemas']['FeedResponse'];
 export type SchemaFileAppealRequest = components['schemas']['FileAppealRequest'];
@@ -7714,6 +7745,32 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["ExportResponse"];
+                };
+            };
+        };
+    };
+    readonly downloadExport: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly requestId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ExportDownloadRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["ExportDownloadResponse"];
                 };
             };
         };

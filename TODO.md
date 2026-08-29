@@ -134,10 +134,41 @@ been **executed and observed to work**, because those are different claims.
   **gateway process**, which is what makes it one delivery path reusing `messaging` rather than a parallel
   implementation of it.
 
+- `scripts/smoke-export.sh` passes 54 assertions covering the data-export path end to end: a post is written,
+  an export requested, `DataExportWorker` produces a real ZIP into MinIO, and a signed URL serves it back.
+  The assertion the suite exists for is not a status code — it is that the post body written **before** the
+  request is found inside the downloaded archive, because everything else would pass against a worker that
+  produced a beautifully structured set of empty files.
+
+  It also asserts what the manifest is for: every dataset the manifest names is present, its recorded SHA-256
+  matches the bytes actually shipped, and the digest the API returned is the digest of the manifest in the
+  ZIP. Plus the refusals (wrong password `401`, another account `404` rather than `403`, anonymous `401`),
+  that the URL expiry and the archive expiry are different values, and the safety property in both
+  directions: the account that _made_ a block finds it in its own archive, and the account that _was_
+  blocked has no `blocker_id` column anywhere in its archive at all.
+
+  Slowest suite in `verify-all.sh` by a wide margin: two accounts, two worker round trips at a one-minute
+  fixed delay, so minutes rather than seconds. There is no way to shorten that which does not amount to
+  asserting against something other than the archive.
+
 - `scripts/verify-all.sh` now compiles the backend before running anything. Every suite talks HTTP to an
   already-running API, so none of them can fail on a compile error — the process under test is built from an
   older tree and answers perfectly well while `main` does not build. That is not hypothetical: it is exactly
   how the broken `HEAD` described below went unnoticed.
+- `scripts/verify-all.sh` now runs **seventeen** suites (`export` added). The sixteen that existed before
+  were last measured at **1093 assertions, 0 failures**; `smoke-export.sh` adds 54.
+
+  Its run history, stated exactly, because a new suite's stability is worth more than its headline: four
+  runs against a live API. The first failed one assertion on a real defect in the suite itself (it read
+  `postId` from a response whose field is `id`). The second reported one failure that was **never
+  attributed** — the shell tooling in use was returning stale output and the suite did not then name its own
+  failures. The third and fourth were 54/54, consecutively, with no change between them and the second other
+  than the summary now printing a `failures` array. So a recurrence will identify itself, and until then the
+  honest reading is "two clean runs and one unexplained failure", not "green".
+
+  Treat "seventeen suites, 1147 assertions" as arithmetic rather than a measurement until the export suite
+  has run inside a full `verify-all.sh` pass. It has not.
+
 - `scripts/verify-all.sh` runs sixteen suites and all sixteen pass: **1093 assertions, 0 failures**. The
   `moderation` isolation defect described below did not reproduce in the runs performed here, which is
   weak evidence and not a fix: it was never root-caused, so the ordering constraint stays and the entry
@@ -957,7 +988,81 @@ is a test that calls the function directly.
 - [ ] Two-person approval enforced on a permanent ban at decision time. Today the ban applies and
       `moderation_decision.confirmed_at` stays null until somebody confirms, which
       `findAwaitingConfirmation` surfaces — the control is visible but not blocking
-- [ ] Data export (NDJSON + HTML index + manifest + README of omissions)
+- [x] **Data export (NDJSON + HTML index + manifest + README of omissions).** Built. `AccountExport` is a
+      per-module participant port mirroring `AccountErasure`; sixteen modules implement it,
+      `DataExportWorker` runs them into a ZIP on disk, uploads it to the exports bucket, and
+      `POST /users/me/export/{id}/download` mints a 15-minute signed URL after a password confirmation.
+      `scripts/smoke-export.sh`: **54 assertions, 0 failures**, including that a post written before the
+      request is found inside the downloaded archive.
+
+      This was a **black hole, not a missing feature**, which is why it came first.
+      `AccountLifecycleService.requestExport` had recorded a row and returned since it was written;
+      `findDueExports` and `findExpiredExports` were both written and called by nothing; the service's own
+      class comment named a `DataExportWorker` that did not exist. So the endpoint accepted a request,
+      answered `202`, showed the person a queued row, and produced nothing, forever. A right that appears
+      to work is one nobody escalates.
+
+      Four decisions worth reading, because each is the opposite of the obvious one:
+
+      **Columns are an explicit allow-list and there is deliberately no `SELECT *`.** `SELECT *` would make
+      each participant two lines and keep working as the schema grew — which is the danger, because the day
+      somebody adds a hash-shaped column to an exported table it lands in an archive we hand out and nothing
+      fails. The allow-list fails the other way, by omitting a new column silently, so
+      `TableExporter.assertColumnsExist` makes *that* loud: `AccountExportCoverage` checks every declaration
+      against `information_schema` at boot, and the worker re-checks before writing and fails the export with
+      a stated reason rather than shipping a short one. It logs rather than refusing to boot, because a
+      drifted export declaration is a gap in a data right and taking the API down for the whole user base is
+      the worse outcome — unlike a missing authorization declaration, which is a hole somebody can walk
+      through now.
+
+      **Coverage is checked by pairing against erasure.** The two answer the same question from opposite ends,
+      so a module that erases and exports nothing is usually keeping data it will not disclose. Running the
+      pairing check found exactly that in three modules: `search` erased a search history nothing exported,
+      `security` erased the sign-in-attempt log — including the *failed* attempts, which is the half people
+      actually need — and `feed` erased the impression log that `seenMarkerRetention`'s own comment already
+      calls a privacy control. All three now export.
+
+      **The archive is assembled on disk, and the storage port grew one method for it.** An export's size is
+      set by how much one person has done, so buffering it to upload would make the memory ceiling of the
+      whole process a function of the most active account, surfacing as an `OutOfMemoryError` on an unrelated
+      request thread. `ObjectStoragePort.putDerivedFile` streams from the filesystem; `TableExporter` streams
+      out of PostgreSQL with a fetch size and **throws if called outside a transaction**, because the driver
+      silently ignores the fetch size with autocommit on and buffers the whole result set with no error.
+
+      **An oversized export is refused, never truncated.** Handing somebody a silently shortened copy of
+      their account is worse than telling them it failed: they cannot tell a dataset stops early and would
+      reasonably conclude the missing part never existed.
+
+      One gap it closed that it also created: an export archive is a whole account in one ZIP, and
+      `MediaAccountErasure` only clears the uploads and media buckets. `UserSettingsAccountErasure` now
+      deletes the exports prefix too, verifies it is empty, and clears `export_object_key` on the retained
+      request row — keeping `manifest_hash`, which is 32 bytes and the only way to confirm an archive
+      somebody downloaded before the deletion is the one we produced.
+
+      Divergences from `docs/security/PRIVACY_MODEL.md` §6.1 are recorded there in a new "As built"
+      subsection rather than left silent. The load-bearing one: the document specifies a **stepped-up**
+      session for the download, and `MfaService.stepUp` verifies a second factor that an ordinary account may
+      not have — so requiring it would refuse most people with an error telling them to do something they
+      cannot do. That is the unsatisfiable-control failure already found once in the staff MFA gate. A
+      password confirmation buys the same property and every account can satisfy it.
+
+- [ ] **Media originals are not in the export archive.** The largest incomplete part of it. The archive
+      carries each asset's metadata, alt text, dimensions and SHA-256, and states the absence as an omission
+      in `README.txt` and `index.html` rather than letting somebody believe a file listing their photos
+      contains them. Closing it means streaming each original out of the media bucket into the ZIP, which
+      makes the worker move bytes proportional to an account's whole upload history and forces the size
+      ceiling to be reconsidered. Presigned URLs are **not** a substitute: they expire in minutes, so an
+      archive of them is an archive of dead links.
+- [ ] **No multi-part export, so a very large account is refused rather than split.** `PRIVACY_MODEL.md`
+      §6.1 specifies `export.part01.zip…` and says no export is refused for size. Above
+      `nexora.limits.max-export-archive-bytes` (2 GiB) one is, with a reason naming the support address. No
+      real account approaches the ceiling today because media bytes are not in the archive, so this becomes
+      urgent at the same moment the entry above is closed.
+- [ ] **No email when an export is ready, and no audit row for a download.** In-app only, via
+      `GET /users/me/data-requests`. The email is the usual blocker (no provider). The audit row is not:
+      `@RequiresPermission(audited = true)` is declared on both export routes and nothing yet writes
+      `security_audit_event`, which is the pre-existing gap recorded further up this file — a download of a
+      complete account copy is exactly the event that most needs to be in it.
 - [ ] Account deletion 9-step saga, idempotent and resumable, with deletion-replay registration
 
 ## Clients

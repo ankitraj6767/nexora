@@ -74,6 +74,33 @@ public interface DataRequestRepository extends JpaRepository<DataRequestEntity, 
     List<DataRequestEntity> findDueExports(Limit limit);
 
     /**
+     * Exports that started and did not finish.
+     *
+     * <p>Necessary because {@link #findDueExports} matches {@code VERIFIED} only, so the moment an export moves to
+     * {@code IN_PROGRESS} it leaves that queue. Without this query a pod dying mid-export would strand the request
+     * in a state no schedule looks at — the person's row would say "in progress" forever, which is precisely the
+     * silent-black-hole failure the export worker was written to end.
+     *
+     * <p>Safe to restart from the beginning: producing an archive writes nothing to the account, and the object
+     * key is derived from the request id, so a second run replaces the first object rather than orphaning it.
+     */
+    @Query("""
+            SELECT r FROM DataRequestEntity r
+            WHERE r.requestType = 'EXPORT' AND r.status = 'IN_PROGRESS'
+              AND r.startedAt < :stalledBefore
+            ORDER BY r.startedAt
+            """)
+    List<DataRequestEntity> findStalledExports(@Param("stalledBefore") Instant stalledBefore, Limit limit);
+
+    /** One export by id, scoped to its owner, so a foreign request id is indistinguishable from a missing one. */
+    @Query("""
+            SELECT r FROM DataRequestEntity r
+            WHERE r.id = :requestId AND r.userId = :userId AND r.requestType = 'EXPORT'
+            """)
+    Optional<DataRequestEntity> findOwnExport(@Param("requestId") UUID requestId,
+                                              @Param("userId") UUID userId);
+
+    /**
      * Deletions that started and did not finish.
      *
      * <p>The saga is resumable, so a crash mid-deletion leaves a row in {@code IN_PROGRESS} that must be picked

@@ -195,6 +195,22 @@ public class DataRequestEntity {
     }
 
     /**
+     * Forgets where the archive was, once it has been deleted from storage.
+     *
+     * <p>{@code manifestHash} is deliberately <b>kept</b>. The archive is gone, but somebody who downloaded it
+     * within the seven days still has it, and the whole point of storing the hash was so they could ask us what
+     * it was and compare. Clearing it would destroy the only evidence that the copy in their possession is the
+     * copy we produced — and would do so for no gain, since a 32-byte digest is not a copy of anything.
+     *
+     * <p>{@code exportExpiresAt} is cleared, because it is what {@code isExportDownloadable} reads and a stale
+     * date on a row with no object is a row that advertises a download that 404s.
+     */
+    public void clearExport() {
+        this.exportObjectKey = null;
+        this.exportExpiresAt = null;
+    }
+
+    /**
      * Cancels the request at its owner's request.
      *
      * <p>The whole reason the grace period exists. Only valid while {@link Status#isCancellable()}; once the

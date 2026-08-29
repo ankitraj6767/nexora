@@ -77,6 +77,7 @@ public final class PropertiesFixture {
                 8L * 1024 * 1024,
                 512L * 1024 * 1024,
                 600,
+                2L * 1024 * 1024 * 1024,
                 List.of("image/jpeg", "image/png", "image/webp"),
                 List.of("video/mp4"));
     }

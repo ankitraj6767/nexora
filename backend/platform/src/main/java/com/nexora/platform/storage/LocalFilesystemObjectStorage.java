@@ -198,6 +198,19 @@ public class LocalFilesystemObjectStorage implements ObjectStoragePort {
     }
 
     @Override
+    public void putDerivedFile(String bucket, String key, Path file, String contentType) {
+        Path path = resolve(bucket, key);
+        try {
+            Files.createDirectories(path.getParent());
+            // Copy rather than move: the caller owns the source and deletes its own work directory. A move
+            // would leave the worker's cleanup deleting a path that is now the stored object.
+            Files.copy(file, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Write failed", e);
+        }
+    }
+
+    @Override
     public String publicUrl(String key) {
         return cdnBaseUrl + "/" + key;
     }

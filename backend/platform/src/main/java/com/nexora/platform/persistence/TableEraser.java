@@ -144,6 +144,40 @@ public class TableEraser {
         return updated;
     }
 
+    /**
+     * {@code UPDATE table SET each of columns = NULL WHERE ownerColumn = userId}.
+     *
+     * <p>Distinct from {@link #nullifyBy}, and the difference is which column identifies the row.
+     * {@code nullifyBy} clears a column that <em>is</em> the reference to the account, on a row belonging to
+     * somebody else. This clears <em>other</em> columns on a row that belongs to the account and is being kept.
+     *
+     * <p>The case it exists for is a retained row that points at something destroyed. A deletion keeps
+     * {@code privacy_data_request} as proof the deletion happened, but the export archive it names has just been
+     * deleted from object storage — so the row must stop naming it, or it advertises a download that cannot
+     * happen and leaves a key a future storage sweep would try to interpret.
+     *
+     * @return rows updated, counted once per row rather than once per column
+     */
+    public int clearColumnsBy(String table, List<String> columns, String ownerColumn, UUID userId) {
+        requireIdentifier(table);
+        requireIdentifier(ownerColumn);
+        if (columns == null || columns.isEmpty()) {
+            throw new IllegalArgumentException("At least one column to clear is required");
+        }
+        columns.forEach(TableEraser::requireIdentifier);
+
+        String assignments = columns.stream()
+                .map(column -> column + " = NULL")
+                .collect(java.util.stream.Collectors.joining(", "));
+
+        int updated = jdbc.update(
+                "UPDATE " + table + " SET " + assignments + " WHERE " + ownerColumn + " = ?", userId);
+        if (updated > 0) {
+            log.debug("Cleared {} on {} row(s) of {}", columns, updated, table);
+        }
+        return updated;
+    }
+
     /** Counts what is left, so a participant can verify its own work rather than assume it. */
     public long countBy(String table, String column, UUID userId) {
         requireIdentifier(table);
