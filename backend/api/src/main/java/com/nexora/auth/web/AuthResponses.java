@@ -155,18 +155,34 @@ public final class AuthResponses {
             boolean totpEnrolled,
             long recoveryCodesRemaining,
             List<String> methods,
+            int webauthnCredentials,
             boolean webauthnAvailable
     ) {
         /**
-         * @param webauthnConfigured comes from configuration, and is false in this build. Surfaced so a
-         *                           client can hide the passkey option rather than show a button that
-         *                           returns {@code 501}
+         * @param webauthnConfigured whether this deployment can run a ceremony at all. Derived from
+         *                           {@code NexoraProperties.Webauthn#configured()} rather than a
+         *                           standalone flag, so it cannot claim passkeys are available while the
+         *                           relying-party id is unset. Surfaced so a client hides the button
+         *                           instead of showing one that returns {@code 501}
+         * @param webauthnCredentials how many keys the caller has enrolled. Distinct from the flag above:
+         *                           "passkeys work here" and "you have one" are different facts, and a
+         *                           client needs both to choose between "Add a passkey" and "Manage
+         *                           passkeys"
          */
-        public static MfaStatusResponse of(MfaService.MfaStatus status, boolean webauthnConfigured) {
+        public static MfaStatusResponse of(MfaService.MfaStatus status, boolean webauthnConfigured,
+                                           int webauthnCredentials) {
+            java.util.List<String> methods = new java.util.ArrayList<>(status.methods());
+            if (webauthnCredentials > 0) {
+                // Kept in step with LoginService.availableSecondFactors on purpose: a status screen that
+                // lists the factors differently from the ones login will actually accept is worse than
+                // one that lists none.
+                methods.add(0, "webauthn");
+            }
             return new MfaStatusResponse(
                     status.totpEnrolled(),
                     status.recoveryCodesRemaining(),
-                    List.copyOf(status.methods()),
+                    List.copyOf(methods),
+                    webauthnCredentials,
                     webauthnConfigured);
         }
     }

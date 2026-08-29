@@ -87,6 +87,11 @@ echo
 run schema  bash "$REPO_ROOT/scripts/verify-schema.sh"
 run routes  bash "$REPO_ROOT/scripts/verify-routes.sh"
 run auth    bash "$REPO_ROOT/scripts/smoke-auth.sh"    "$BASE" "$APP_LOG"
+# Directly after auth, and before anything that grants a staff role. The suite grants ADMIN to its
+# own account to prove the hardware-factor gate is real, and clears the principal cache to make the
+# grant visible — so it must not be interleaved with another suite that is relying on a cached
+# principal of its own.
+run webauthn bash "$REPO_ROOT/scripts/smoke-webauthn.sh" "$BASE" "$APP_LOG"
 run privacy bash "$REPO_ROOT/scripts/smoke-privacy.sh" "$BASE" "$APP_LOG"
 run posts   bash "$REPO_ROOT/scripts/smoke-posts.sh"   "$BASE" "$APP_LOG"
 run social  bash "$REPO_ROOT/scripts/smoke-social.sh"  "$BASE" "$APP_LOG"

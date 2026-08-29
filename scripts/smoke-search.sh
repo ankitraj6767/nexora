@@ -184,6 +184,20 @@ else
   bad "account never appeared in search (reconciliation loop not indexing)"
 fi
 
+# Wait for C as well, and not as belt-and-braces: the assertions below assert on A *and*
+# C, and waiting only for A made this suite depend on the two accounts landing in the same
+# reconciliation batch. They usually did, which is the worst kind of dependency — it held
+# until the number of accounts in the development database changed, and then failed as
+# "C missed" plus a cascading "C did not come back", both of which read as a broken
+# searchability setting rather than as a precondition the suite never established.
+#
+# Anything that asserts on a document must wait for that document.
+if wait_indexed "$TOKEN" "$HANDLE_C" "$TOKEN_B"; then
+  ok "the second account is indexed too"
+else
+  bad "C never appeared in search (reconciliation loop not indexing)"
+fi
+
 code="$(request GET "/api/v1/search/users?q=$HANDLE_A" '' "$TOKEN_B")"
 check "exact handle search" 200 "$code" "$(body)"
 hits_contain "$HANDLE_A" && ok "  finds the account by exact handle" || bad "  exact handle missed"

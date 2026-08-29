@@ -10,6 +10,7 @@ import com.nexora.auth.domain.RegistrationService;
 import com.nexora.auth.domain.SessionService;
 import com.nexora.auth.domain.TokenIssuer;
 import com.nexora.auth.domain.VerificationService;
+import com.nexora.auth.domain.WebauthnService;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
@@ -18,6 +19,7 @@ import com.nexora.platform.security.CurrentPrincipal;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.PermitAnonymous;
+import com.nexora.platform.security.PermitStaffFactorEnrolment;
 import com.nexora.platform.security.RequiresPermission;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -67,6 +69,12 @@ public class AuthController {
     private final PasswordService passwords;
     private final AccountDirectory accounts;
     private final RateLimiter rateLimiter;
+    /**
+     * Only for {@code GET /auth/mfa}, which reports how many keys the caller has enrolled.
+     *
+     * <p>The ceremonies themselves live in {@link WebauthnController}; this controller does not run one.
+     */
+    private final WebauthnService webauthn;
     private final NexoraProperties properties;
 
     public AuthController(RegistrationService registration,
@@ -78,6 +86,7 @@ public class AuthController {
                           PasswordService passwords,
                           AccountDirectory accounts,
                           RateLimiter rateLimiter,
+                          WebauthnService webauthn,
                           NexoraProperties properties) {
         this.registration = registration;
         this.verification = verification;
@@ -88,6 +97,7 @@ public class AuthController {
         this.passwords = passwords;
         this.accounts = accounts;
         this.rateLimiter = rateLimiter;
+        this.webauthn = webauthn;
         this.properties = properties;
     }
 
@@ -213,6 +223,9 @@ public class AuthController {
 
     @PostMapping("/logout")
     @RequiresPermission(Permission.AUTH_SESSION_REVOKE_OWN)
+    @PermitStaffFactorEnrolment(because = "Ending your own session must never be refused. A staff account "
+            + "that cannot sign out because it has not signed in strongly enough is left holding a live "
+            + "session it has no way to close, which is worse than the state the check is protecting.")
     @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.NO_CONTENT)
     public void logout() {
         sessionService.signOut(CurrentPrincipal.require());
@@ -301,10 +314,14 @@ public class AuthController {
 
     @GetMapping("/mfa")
     @RequiresPermission(Permission.USERS_ACCOUNT_READ_OWN)
+    @PermitStaffFactorEnrolment(because = "Reports the caller's own factor status and nothing else. A "
+            + "staff account short of a factor has to be able to read which factors it has and which "
+            + "the platform supports, or it cannot tell what to enrol.")
     public AuthResponses.MfaStatusResponse mfaStatus() {
         return AuthResponses.MfaStatusResponse.of(
                 mfa.status(CurrentPrincipal.require()),
-                properties.providers().webauthnConfigured());
+                properties.webauthn().configured(),
+                webauthn.list(CurrentPrincipal.require()).size());
     }
 
     /**
@@ -315,6 +332,9 @@ public class AuthController {
      */
     @PostMapping("/mfa/totp")
     @RequiresPermission(value = Permission.AUTH_MFA_ENROLL_OWN, audited = true)
+    @PermitStaffFactorEnrolment(because = "This is how the first TOTP factor is enrolled. Gating it on "
+            + "already having a factor means a staff account signing in with a password alone can never "
+            + "enrol one, which leaves the account permanently unusable rather than protected.")
     public AuthResponses.TotpEnrolmentResponse beginTotp() {
         MfaService.TotpEnrolment enrolment = mfa.beginTotpEnrolment(CurrentPrincipal.require());
         return new AuthResponses.TotpEnrolmentResponse(
@@ -325,6 +345,9 @@ public class AuthController {
 
     @PostMapping("/mfa/totp/confirm")
     @RequiresPermission(value = Permission.AUTH_MFA_ENROLL_OWN, audited = true)
+    @PermitStaffFactorEnrolment(because = "The second half of first-factor enrolment. Reachable for the "
+            + "same reason as beginning it — and pointless to allow the start of a ceremony that cannot "
+            + "be finished.")
     public AuthResponses.RecoveryCodesResponse confirmTotp(
             @Valid @RequestBody AuthRequests.CodeRequest request) {
         return AuthResponses.RecoveryCodesResponse.of(
@@ -355,6 +378,9 @@ public class AuthController {
     /** Re-asserts a factor, opening the step-up window for sensitive actions. */
     @PostMapping("/step-up")
     @RequiresPermission(Permission.AUTH_STEPUP_PERFORM)
+    @PermitStaffFactorEnrolment(because = "Asserting a factor is how the check comes to be satisfied. "
+            + "This route consumes a factor and grants nothing else, so refusing it for want of a factor "
+            + "is circular.")
     public AuthResponses.StepUpResponse stepUp(
             @Valid @RequestBody AuthRequests.CodeRequest request) {
 

@@ -29,6 +29,13 @@
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
         </dependency>
 
+        <!-- WebAuthn ceremony verification. See the version comment in the parent pom for why this
+             is a dependency and not our own code. -->
+        <dependency>
+            <groupId>com.webauthn4j</groupId>
+            <artifactId>webauthn4j-core</artifactId>
+        </dependency>
+
         <!-- Integration tests run against real PostgreSQL and Redis. No H2, no embedded Redis:
              they diverge exactly where we depend on Postgres (tsvector, partitioning,
              FOR UPDATE SKIP LOCKED). See docs/testing/TEST_STRATEGY.md section 14 rule 5. -->

@@ -4,6 +4,7 @@ import com.nexora.auth.infrastructure.CredentialRepository;
 import com.nexora.auth.infrastructure.MfaChallengeRepository;
 import com.nexora.auth.infrastructure.RecoveryCodeRepository;
 import com.nexora.auth.infrastructure.TotpRepository;
+import com.nexora.auth.infrastructure.WebauthnCredentialRepository;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.crypto.Hashing;
 import com.nexora.platform.error.ErrorCode;
@@ -69,6 +70,14 @@ public class LoginService {
     private final PasswordHasher passwordHasher;
     private final TotpRepository totp;
     private final RecoveryCodeRepository recoveryCodes;
+    /**
+     * Read directly rather than through {@code WebauthnService}.
+     *
+     * <p>{@code WebauthnService} needs {@link #completeLogin} to open a session after an assertion, so
+     * depending on it from here would close a bean cycle. Only one question is asked of it — "does this
+     * account hold a key" — which is a repository question, so the repository is the right collaborator.
+     */
+    private final WebauthnCredentialRepository webauthnCredentials;
     private final MfaChallengeRepository mfaChallenges;
     private final TokenIssuer tokenIssuer;
     private final RateLimiter rateLimiter;
@@ -81,6 +90,7 @@ public class LoginService {
                         PasswordHasher passwordHasher,
                         TotpRepository totp,
                         RecoveryCodeRepository recoveryCodes,
+                        WebauthnCredentialRepository webauthnCredentials,
                         MfaChallengeRepository mfaChallenges,
                         TokenIssuer tokenIssuer,
                         RateLimiter rateLimiter,
@@ -92,6 +102,7 @@ public class LoginService {
         this.passwordHasher = passwordHasher;
         this.totp = totp;
         this.recoveryCodes = recoveryCodes;
+        this.webauthnCredentials = webauthnCredentials;
         this.mfaChallenges = mfaChallenges;
         this.tokenIssuer = tokenIssuer;
         this.rateLimiter = rateLimiter;
@@ -286,11 +297,22 @@ public class LoginService {
      */
     private Set<String> availableSecondFactors(UUID userId) {
         java.util.Set<String> factors = new java.util.LinkedHashSet<>();
+
+        // WebAuthn first, because a client renders these in order and a passkey is both stronger and
+        // less work for the user than copying a six-digit code.
+        if (webauthnCredentials.hasCredential(userId)) {
+            factors.add("webauthn");
+        }
         if (totp.hasConfirmedTotp(userId)) {
             factors.add("totp");
         }
         if (!factors.isEmpty() && recoveryCodes.countUnused(userId) > 0) {
             // Only offered alongside a real factor. Recovery codes are a fallback, not a factor.
+            //
+            // Note this is reachable with `webauthn` present and `totp` absent, which is correct: the
+            // codes were issued when TOTP was enrolled and survive its removal, so they remain a real
+            // way in. What must never happen is recovery codes standing alone, and the emptiness check
+            // above is what prevents that.
             factors.add("recovery-code");
         }
         return Set.copyOf(factors);

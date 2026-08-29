@@ -41,6 +41,24 @@
         <testcontainers.version>1.20.4</testcontainers.version>
         <jackson.version>2.18.2</jackson.version>
         <!--
+          WebAuthn server-side verification. A dependency rather than our own code, deliberately:
+          the ceremony is CBOR decoding, COSE key parsing and ES256/RS256/EdDSA signature checks over
+          a concatenation whose exact byte layout is the security property. Every one of those is easy
+          to implement in a way that passes a happy-path test and accepts a forged assertion, and a
+          bug there is a silent authentication bypass on the three roles that require a hardware
+          factor. Pinned exactly for the same reason awssdk is.
+
+          Deliberately NOT the latest (0.31.9). The 0.31 line moved to Jackson 3 (`tools.jackson`),
+          whose Jackson-2 compatibility shim loads `com.fasterxml.jackson.annotation.JsonSerializeAs`
+          — a class that does not exist in the jackson-annotations 2.18.2 that Spring Boot 3.4.1 pins.
+          The result is not a compile error but a NoClassDefFoundError at bean construction, i.e. the
+          application builds and then does not start. Fixing it forward would mean either running two
+          Jackson majors in one process or overriding the Jackson version Spring Boot is tested
+          against, to serve one dependency. 0.30.3 is the last release on Jackson 2 and has the API
+          this integration uses. Revisit when Spring Boot itself moves to Jackson 3.
+        -->
+        <webauthn4j.version>0.30.3.RELEASE</webauthn4j.version>
+        <!--
           AWS SDK v2, used for exactly one thing: presigning S3 requests. Pinned rather than
           ranged because a transitive bump in a signing library changes generated signatures,
           and "uploads started failing yesterday" is not a debugging session anybody wants.
@@ -72,6 +90,11 @@
                 <groupId>org.bouncycastle</groupId>
                 <artifactId>bcprov-jdk18on</artifactId>
                 <version>${bouncycastle.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.webauthn4j</groupId>
+                <artifactId>webauthn4j-core</artifactId>
+                <version>${webauthn4j.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

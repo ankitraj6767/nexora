@@ -66,7 +66,23 @@ public class AuthorizationInterceptor implements HandlerInterceptor {
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         if (!(handler instanceof HandlerMethod handlerMethod)) {
-            // Static resources, the error dispatcher, springdoc. Not our concern.
+            // Static resources and the error dispatcher, which arrive as a ResourceHttpRequestHandler
+            // rather than a method. Not our concern.
+            return true;
+        }
+
+        // Framework-contributed handlers, consulting the same definition EndpointAuthorizationCoverage
+        // uses so the two cannot disagree.
+        //
+        // This check was missing, and its absence is the second occurrence of the exact defect
+        // FrameworkOwnedHandlers was written to end. The comment above used to read "Static resources,
+        // the error dispatcher, springdoc. Not our concern." — but springdoc's document endpoint is an
+        // ordinary @RestController and therefore *is* a HandlerMethod, so it fell straight through to
+        // the deny below. Startup reported a clean bill of health, the comment asserted springdoc was
+        // handled here, and GET /api/v1/openapi.json returned 403 the whole time. The only thing that
+        // surfaced it was `pnpm --filter @nexora/contracts check` failing to fetch the document.
+        if (FrameworkOwnedHandlers.isFrameworkOwned(handlerMethod.getBeanType())) {
+            record("frameworkOwned", "ALLOWED");
             return true;
         }
 
@@ -99,7 +115,7 @@ public class AuthorizationInterceptor implements HandlerInterceptor {
         }
 
         checkAccountState(principal, request, handlerMethod);
-        checkStaffMfa(principal);
+        checkStaffMfa(principal, handlerMethod, request);
 
         if (requiresPermission != null) {
             checkPermissions(principal, requiresPermission);
@@ -150,20 +166,53 @@ public class AuthorizationInterceptor implements HandlerInterceptor {
         }
     }
 
-    private void checkStaffMfa(NexoraPrincipal principal) {
+    private void checkStaffMfa(NexoraPrincipal principal, HandlerMethod handlerMethod,
+                               HttpServletRequest request) {
         if (!principal.isStaff()) {
             return;
         }
-        if (!principal.mfaSatisfied()) {
+
+        boolean satisfied = principal.mfaSatisfied();
+        boolean needsWebauthn = principal.roles().stream().anyMatch(Role::requiresWebauthn);
+        boolean webauthnSatisfied = principal.webauthnSatisfied();
+
+        if (satisfied && (!needsWebauthn || webauthnSatisfied)) {
+            return;
+        }
+
+        // The route is short of a factor. Before refusing, check whether this is one of the routes by
+        // which a factor is obtained — because refusing those is a deadlock, not a control. See
+        // PermitStaffFactorEnrolment for the full argument.
+        PermitStaffFactorEnrolment carveOut =
+                findAnnotation(handlerMethod, PermitStaffFactorEnrolment.class);
+        if (carveOut != null) {
+            // Logged at WARN rather than DEBUG, and counted under its own outcome. A privileged account
+            // enrolling its first factor is a real operational event: it is the one moment at which a
+            // stolen password is sufficient for staff access, so it must not be silent. A carve-out that
+            // never fires is dead code; one that fires constantly means roles are being granted before
+            // factors are enrolled, which is the ordering the runbook exists to prevent.
+            log.warn("Staff factor check waived for actor={} route={} (amr satisfied={}, "
+                            + "webauthn required={}, webauthn satisfied={}) — {}",
+                    principal.userId(), routeOf(request), satisfied, needsWebauthn, webauthnSatisfied,
+                    carveOut.because());
+            record("staffMfa", "ALLOWED_FACTOR_ENROLMENT");
+            return;
+        }
+
+        if (!satisfied) {
             record("staffMfa", "DENIED");
             throw new NexoraException(ErrorCode.MFA_REQUIRED);
         }
-        boolean needsWebauthn = principal.roles().stream().anyMatch(Role::requiresWebauthn);
-        if (needsWebauthn && !principal.webauthnSatisfied()) {
-            record("staffWebauthn", "DENIED");
-            throw new NexoraException(ErrorCode.MFA_REQUIRED,
-                    "This role requires a security key or passkey.");
-        }
+
+        record("staffWebauthn", "DENIED");
+        throw new NexoraException(ErrorCode.MFA_REQUIRED,
+                "This role requires a security key or passkey.");
+    }
+
+    /** The matched route template, for a log line. Falls back to the raw URI. */
+    private static String routeOf(HttpServletRequest request) {
+        Object template = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+        return template instanceof String pattern ? pattern : request.getRequestURI();
     }
 
     private void checkPermissions(NexoraPrincipal principal, RequiresPermission declaration) {

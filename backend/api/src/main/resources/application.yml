@@ -352,7 +352,20 @@ nexora:
     # hidden in the clients and the endpoint returns 501 - it does not pretend to work.
     google-oauth-configured: false
     apple-sign-in-configured: false
-    webauthn-configured: false
+
+  # WebAuthn / passkeys. See NexoraProperties.Webauthn for why none of these has a default.
+  #
+  # rp-id must be a registrable domain suffix of every origin listed, and the origins must be exact
+  # (scheme, host, port). Two origins locally because the web app and the staff console are separate
+  # apps on separate ports and both authenticate against one relying party.
+  webauthn:
+    rp-id: ${NEXORA_WEBAUTHN_RP_ID:localhost}
+    rp-name: ${NEXORA_WEBAUTHN_RP_NAME:Nexora}
+    origins: ${NEXORA_WEBAUTHN_ORIGINS:http://localhost:3000,http://localhost:3100,http://localhost:3200,http://localhost:3201}
+    timeout: 120s
+    # A hardware factor that only proves possession is not a second factor. The three roles gated on
+    # WebAuthn are gated on user verification, so this stays true.
+    require-user-verification: true
 
   bootstrap:
     admin-enabled: ${NEXORA_BOOTSTRAP_ADMIN_ENABLED:false}

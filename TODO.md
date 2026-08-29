@@ -73,7 +73,7 @@ been **executed and observed to work**, because those are different claims.
   creation being idempotent from either side (the defect it guards against splits a history in half and looks
   like a UI glitch), a non-member getting `404` rather than `403` on every conversation surface, a stranger's
   first message being **stored and not delivered** into a silent request queue, acceptance releasing the
-  backlog with one notification and declining being silent *and* permanent, an unsend actually clearing the
+  backlog with one notification and declining being silent _and_ permanent, an unsend actually clearing the
   body when read back through the ordinary history endpoint, "delete for me" hiding a message for one
   participant while the other still sees their own copy, read receipts being reciprocal in both directions
   while the reader's own unread badge still clears, history bounded below by `joined_at` so re-adding a
@@ -224,6 +224,7 @@ these is a correctness or honesty problem, not a nice-to-have.
       path**, not that a `moderation_safety_label` row exists. A row assertion would have passed: the row
       was right, the ordering was right, and the content was still visible. This is the clearest example
       so far of why the suites assert observable behaviour rather than state.
+
 - [x] **A content removal declared a strike and issued none.** `Action.defaultStrikeWeight` returns 1 for
       `CONTENT_REMOVAL`; `EnforcementService.apply` gated strike issuance on `isAccountAction()`, which a
       content action is not. The ladder said a removal costs a strike and the enforcement silently
@@ -270,9 +271,10 @@ these is a correctness or honesty problem, not a nice-to-have.
       the run reports nothing. CI does build the backend, so this was caught the moment a build was actually
       attempted. Nothing in the local verification path attempts one, which is why `scripts/verify-all.sh`
       now compiles first.
+
 - [x] **`smoke-moderation.sh` was not isolated, and adding a twelfth suite proved it.** It claimed from the
-      shared `SEV_HIGH` queue, took whatever arrived, and then asserted on the post *it* had created and the
-      standing of *its own* author — which only holds when the case handed out is the one the suite filed. The
+      shared `SEV_HIGH` queue, took whatever arrived, and then asserted on the post _it_ had created and the
+      standing of _its own_ author — which only holds when the case handed out is the one the suite filed. The
       queue is oldest-first and the development database is long-lived, so cases from earlier runs, and any
       other suite filing a severity-4 report, are older and get handed out first.
 
@@ -285,6 +287,7 @@ these is a correctness or honesty problem, not a nice-to-have.
       (releasing inside the loop would return the oldest case to `OPEN` and be handed the same row forever)
       and releasing them once its own is in hand. Every original assertion survives, including `SKIP_LOCKED`.
       Verified by running the suite alone against the polluted database: 101/101.
+
 - [ ] **`smoke-moderation.sh` has a second isolation defect that is not root-caused.** After the claim fix
       above, it passes standalone and passes twice consecutively against the same polluted database. Inside
       `scripts/verify-all.sh`, with `smoke-messaging.sh` running before it, it reproducibly fails the same
@@ -303,6 +306,7 @@ these is a correctness or honesty problem, not a nice-to-have.
       Worth noting the failures are all *readings of the wrong subject*, which is why this is filed as a test
       defect rather than a product one; that judgement should be re-tested, because the alternative reading is
       an enforcement path that writes a strike the account-status surface cannot see.
+
 - [ ] **No dependency, SAST or container scanning.** Brief §37 and §53 require them. Nothing is
       configured, and CI has no step for it rather than a step that always passes.
 - [ ] **The audit hash chain has no verifier and no off-account archive.** Enforcement actions now write
@@ -416,9 +420,10 @@ these is a correctness or honesty problem, not a nice-to-have.
       removes it from Hibernate's write statements and **not** from schema validation. Fixed with
       `@JdbcTypeCode(SqlTypes.JSON)` plus `columnDefinition`. Third occurrence of this family after
       `moderation_decision.content_refs` and `moderation_appeal.evidence_refs`.
+
 - [x] **An unsend could not clear the message body, and the failure looked like success.**
-      `messaging_message_has_content` (V1007) requires `body IS NOT NULL OR media_asset_id IS NOT NULL OR
-      kind = 'SYSTEM'`, which is right for sending and wrong for unsending: "delete for everyone" must clear
+      `messaging_message_has_content` (V1007) requires a row to carry a body, a media asset or the
+      `SYSTEM` kind, which is right for sending and wrong for unsending: "delete for everyone" must clear
       both, and the constraint refused the row.
 
       What makes this worth recording is how it presented. `MessageService.deleteForEveryone` ran to
@@ -432,8 +437,9 @@ these is a correctness or honesty problem, not a nice-to-have.
       fix: keeping the body and hiding it in the projection would have meant claiming a deletion we had not
       performed, and writing a placeholder body would have meant fabricating a message attributed to a real
       person.
+
 - [x] **A declined message request stopped refusing once the decliner left the conversation.**
-      `MessageRequestService.decline` marks the request `DECLINED` *and* makes the decliner leave, so the
+      `MessageRequestService.decline` marks the request `DECLINED` _and_ makes the decliner leave, so the
       conversation has no active recipient. `resolveDeliverability` keyed its lookup on the single active
       recipient, found none, fell through to the "nobody to deliver to" branch and reported the message as
       **deliverable**. The decline held for `openDirect` and silently stopped holding for `send` — which is
@@ -654,7 +660,7 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [x] `scripts/smoke-messaging.sh`: **101 assertions, 0 failures**
 - [ ] **No realtime gateway yet.** `backend/realtime` is still a one-file skeleton. Everything above is
       HTTP: send, history, receipts, typing and presence all work through REST, and typing/presence are
-      pollable. So messaging is *functional* and not yet *live* — a client sees a new message on its next
+      pollable. So messaging is _functional_ and not yet _live_ — a client sees a new message on its next
       poll rather than instantly. `NexoraRealtimeApplication`'s javadoc is the spec to build to, and the
       module is deliberately shaped for it: writes arriving over a frame must go through these same services,
       so there is exactly one write path

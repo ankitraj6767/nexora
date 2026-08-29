@@ -1,6 +1,132 @@
 {
   "components": {
     "schemas": {
+      "AccountStatus": {
+        "properties": {
+          "activeStrikeWeight": {
+            "format": "double",
+            "type": "number"
+          },
+          "activeStrikes": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "inGoodStanding": {
+            "type": "boolean"
+          },
+          "nextStrikeExpiry": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "notices": {
+            "items": {
+              "$ref": "#/components/schemas/Notice"
+            },
+            "type": "array"
+          },
+          "restrictions": {
+            "items": {
+              "$ref": "#/components/schemas/ActiveRestriction"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ActiveRestriction": {
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AddMembersRequest": {
+        "properties": {
+          "memberIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "memberIds"
+        ],
+        "type": "object"
+      },
+      "AllowedCredential": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "transports": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "AltTextRequest": {
+        "properties": {
+          "altText": {
+            "maxLength": 1000,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AssertionOptions": {
+        "properties": {
+          "allowCredentials": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedCredential"
+            },
+            "type": "array"
+          },
+          "challenge": {
+            "type": "string"
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "userVerification": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AssertionRequest": {
+        "properties": {
+          "mfaTicket": {
+            "maxLength": 128,
+            "minLength": 0,
+            "type": "string"
+          },
+          "response": {
+            "maxLength": 20000,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "mfaTicket",
+          "response"
+        ],
+        "type": "object"
+      },
       "BlockedView": {
         "properties": {
           "since": {
@@ -23,6 +149,107 @@
             "type": "boolean"
           },
           "verifiedAgeAssurance": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "CaseDetail": {
+        "properties": {
+          "assignedToYou": {
+            "type": "boolean"
+          },
+          "minimumRole": {
+            "type": "string"
+          },
+          "policyVersion": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "priorDecisions": {
+            "items": {
+              "$ref": "#/components/schemas/PriorDecision"
+            },
+            "type": "array"
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/ReportedDetail"
+            },
+            "type": "array"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/SubjectContext"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/CaseSummary"
+          }
+        },
+        "type": "object"
+      },
+      "CaseSummary": {
+        "properties": {
+          "caseId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "distinctReporters": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "escalated": {
+            "type": "boolean"
+          },
+          "overdue": {
+            "type": "boolean"
+          },
+          "priorityScore": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "queueName": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "severity": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "slaDeadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "targetId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "targetType": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CategoryView": {
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "email": {
+            "type": "boolean"
+          },
+          "inApp": {
+            "type": "boolean"
+          },
+          "push": {
             "type": "boolean"
           }
         },
@@ -71,6 +298,22 @@
           "currentPassword",
           "newPassword"
         ],
+        "type": "object"
+      },
+      "ClaimedCase": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/CaseDetail"
+          },
+          "lockExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lockToken": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ClientConfig": {
@@ -281,6 +524,61 @@
         },
         "type": "object"
       },
+      "ConversationView": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "lastMessage": {
+            "$ref": "#/components/schemas/MessageView"
+          },
+          "lastMessageAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "mutedUntil": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "notificationLevel": {
+            "type": "string"
+          },
+          "ownRole": {
+            "type": "string"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/components/schemas/Participant"
+            },
+            "type": "array"
+          },
+          "request": {
+            "$ref": "#/components/schemas/RequestState"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "unreadCapped": {
+            "type": "boolean"
+          },
+          "unreadCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "CountResponse": {
         "properties": {
           "count": {
@@ -324,6 +622,27 @@
         ],
         "type": "object"
       },
+      "CreateGroupRequest": {
+        "properties": {
+          "memberIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "memberIds",
+          "title"
+        ],
+        "type": "object"
+      },
       "CreatePostRequest": {
         "properties": {
           "allowReshare": {
@@ -357,6 +676,15 @@
             "minLength": 0,
             "type": "string"
           },
+          "mediaAssetIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          },
           "replySettings": {
             "enum": [
               "EVERYONE",
@@ -365,6 +693,153 @@
               "MENTIONED",
               "NO_ONE"
             ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateTicketRequest": {
+        "properties": {
+          "byteSize": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "contentType": {
+            "maxLength": 100,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "contentType"
+        ],
+        "type": "object"
+      },
+      "DeactivateResponse": {
+        "properties": {
+          "sessionsEnded": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "signedOutEverywhere": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "DecideAppealRequest": {
+        "properties": {
+          "note": {
+            "maxLength": 2000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "outcome": {
+            "maxLength": 16,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "DecideRequest": {
+        "properties": {
+          "action": {
+            "maxLength": 48,
+            "minLength": 0,
+            "type": "string"
+          },
+          "durationSeconds": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "lockToken": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "policyRule": {
+            "maxLength": 120,
+            "minLength": 0,
+            "type": "string"
+          },
+          "rationale": {
+            "maxLength": 2000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "strikeDelta": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "supersedesDecisionId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "lockToken",
+          "policyRule"
+        ],
+        "type": "object"
+      },
+      "Decided": {
+        "properties": {
+          "appealId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "originalReversed": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DeletionRequest": {
+        "properties": {
+          "password": {
+            "maxLength": 200,
+            "minLength": 0,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "type": "object"
+      },
+      "DeletionResponse": {
+        "properties": {
+          "deactivatedNow": {
+            "type": "boolean"
+          },
+          "effectiveAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "requestId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EditMessageRequest": {
+        "properties": {
+          "body": {
+            "maxLength": 4000,
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -415,6 +890,31 @@
         },
         "type": "object"
       },
+      "EscalateRequest": {
+        "properties": {
+          "note": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ExportResponse": {
+        "properties": {
+          "created": {
+            "type": "boolean"
+          },
+          "requestId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "FeedResponse": {
         "properties": {
           "followedSharePercent": {
@@ -437,6 +937,78 @@
           "rankingVersion": {
             "format": "int32",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "FileAppealRequest": {
+        "properties": {
+          "decisionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "statement": {
+            "maxLength": 2000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "structuredReason": {
+            "maxLength": 48,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "decisionId"
+        ],
+        "type": "object"
+      },
+      "FileReportRequest": {
+        "properties": {
+          "alsoBlock": {
+            "type": "boolean"
+          },
+          "detail": {
+            "maxLength": 2000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 48,
+            "minLength": 0,
+            "type": "string"
+          },
+          "sourceSurface": {
+            "maxLength": 48,
+            "minLength": 0,
+            "type": "string"
+          },
+          "targetId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "targetType": {
+            "maxLength": 24,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "targetId",
+          "targetType"
+        ],
+        "type": "object"
+      },
+      "Filed": {
+        "properties": {
+          "appealId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "slaDeadline": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "type": "object"
@@ -479,6 +1051,37 @@
           "userId": {
             "format": "uuid",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GraphMemberView": {
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GroupCreated": {
+        "properties": {
+          "conversation": {
+            "$ref": "#/components/schemas/ConversationView"
+          },
+          "omittedMembers": {
+            "format": "int32",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -537,6 +1140,40 @@
         },
         "type": "object"
       },
+      "Hit": {
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "matchedTerms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "popularity": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "LoginRequest": {
         "properties": {
           "identifier": {
@@ -564,6 +1201,9 @@
           "newDevice": {
             "type": "boolean"
           },
+          "reactivated": {
+            "type": "boolean"
+          },
           "status": {
             "type": "string"
           },
@@ -578,6 +1218,135 @@
           "marked": {
             "format": "int32",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "MarkReadRequest": {
+        "properties": {
+          "throughMessageId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "throughMessageId"
+        ],
+        "type": "object"
+      },
+      "MediaView": {
+        "properties": {
+          "altText": {
+            "type": "string"
+          },
+          "blurhash": {
+            "type": "string"
+          },
+          "contentType": {
+            "type": "string"
+          },
+          "durationMs": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "failureCode": {
+            "type": "string"
+          },
+          "height": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "renditions": {
+            "items": {
+              "$ref": "#/components/schemas/Rendition"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "string"
+          },
+          "width": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "MessageView": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "conversationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "deletedForEveryone": {
+            "type": "boolean"
+          },
+          "editedFlag": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "media": {
+            "items": {
+              "$ref": "#/components/schemas/MediaView"
+            },
+            "type": "array"
+          },
+          "ownReaction": {
+            "type": "string"
+          },
+          "pendingReview": {
+            "type": "boolean"
+          },
+          "reactionCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "readBy": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "replyPreview": {
+            "$ref": "#/components/schemas/MessageView"
+          },
+          "replyToMessageId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "senderDisplayName": {
+            "type": "string"
+          },
+          "senderHandle": {
+            "type": "string"
+          },
+          "senderId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "sentAt": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "type": "object"
@@ -636,6 +1405,44 @@
           },
           "webauthnAvailable": {
             "type": "boolean"
+          },
+          "webauthnCredentials": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Mine": {
+        "properties": {
+          "appealId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decidedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decisionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "outcomeNote": {
+            "type": "string"
+          },
+          "slaDeadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -652,6 +1459,64 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "MuteRequest": {
+        "properties": {
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Notice": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "appealable": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decisionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "enforcementId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "policyRule": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "NotificationLevelRequest": {
+        "properties": {
+          "level": {
+            "enum": [
+              "ALL",
+              "MENTIONS",
+              "NONE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "level"
+        ],
         "type": "object"
       },
       "NotificationView": {
@@ -688,10 +1553,112 @@
         },
         "type": "object"
       },
+      "OpenDirectRequest": {
+        "properties": {
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "userId"
+        ],
+        "type": "object"
+      },
+      "Outcome": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "awaitingConfirmation": {
+            "type": "boolean"
+          },
+          "decisionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "labelsApplied": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "policyRule": {
+            "type": "string"
+          },
+          "restrictionsApplied": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "strikeIssued": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "Participant": {
+        "properties": {
+          "admin": {
+            "type": "boolean"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "joinedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "left": {
+            "type": "boolean"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PasswordChangedResponse": {
         "properties": {
           "otherSessionsEnded": {
             "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Pending": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "caseId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decisionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "policyRule": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PendingCountResponse": {
+        "properties": {
+          "pending": {
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -775,6 +1742,12 @@
           "locationName": {
             "type": "string"
           },
+          "media": {
+            "items": {
+              "$ref": "#/components/schemas/MediaView"
+            },
+            "type": "array"
+          },
           "reactionCount": {
             "format": "int32",
             "type": "integer"
@@ -788,6 +1761,60 @@
           },
           "viewerReaction": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Presence": {
+        "properties": {
+          "lastSeen": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "visible": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "PresenceQueryRequest": {
+        "properties": {
+          "userIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "userIds"
+        ],
+        "type": "object"
+      },
+      "PriorDecision": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decisionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "policyRule": {
+            "type": "string"
+          },
+          "reversed": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -864,6 +1891,59 @@
         },
         "type": "object"
       },
+      "QueueSummary": {
+        "properties": {
+          "depth": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "hourlyCeiling": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "overdue": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "queueName": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Queued": {
+        "properties": {
+          "appealId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decisionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "overdue": {
+            "type": "boolean"
+          },
+          "slaDeadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "structuredReason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ReactRequest": {
         "properties": {
           "reactionType": {
@@ -907,6 +1987,71 @@
           "sortOrder": {
             "format": "int32",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ReadResponse": {
+        "properties": {
+          "receiptsWritten": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ReasonOption": {
+        "properties": {
+          "isCatchAll": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ReasonRequest": {
+        "properties": {
+          "reason": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Receipt": {
+        "properties": {
+          "caseId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "contentLimited": {
+            "type": "boolean"
+          },
+          "escalated": {
+            "type": "boolean"
+          },
+          "reportId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "severity": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Recent": {
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "searchedAt": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "type": "object"
@@ -994,6 +2139,89 @@
         ],
         "type": "object"
       },
+      "RegisteredCredential": {
+        "properties": {
+          "backedUp": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "userVerificationCapable": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "RegistrationOptions": {
+        "properties": {
+          "algorithms": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "challenge": {
+            "type": "string"
+          },
+          "excludeCredentials": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "rpName": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "userDisplayName": {
+            "type": "string"
+          },
+          "userHandle": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "userVerification": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RegistrationRequest": {
+        "properties": {
+          "label": {
+            "maxLength": 120,
+            "minLength": 0,
+            "type": "string"
+          },
+          "response": {
+            "maxLength": 20000,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "response"
+        ],
+        "type": "object"
+      },
       "RelationshipResponse": {
         "properties": {
           "closeFriend": {
@@ -1010,6 +2238,119 @@
           },
           "muted": {
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "RenameRequest": {
+        "properties": {
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "Rendition": {
+        "properties": {
+          "byteSize": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "height": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "variant": {
+            "type": "string"
+          },
+          "width": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ReportedDetail": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "withdrawn": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "RequestResponse": {
+        "properties": {
+          "cancellable": {
+            "type": "boolean"
+          },
+          "completedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "downloadExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "downloadable": {
+            "type": "boolean"
+          },
+          "effectiveAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "failureReason": {
+            "type": "string"
+          },
+          "requestId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RequestState": {
+        "properties": {
+          "incoming": {
+            "type": "boolean"
+          },
+          "requestId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1071,6 +2412,62 @@
         ],
         "type": "object"
       },
+      "ResponseOnlyRequest": {
+        "properties": {
+          "response": {
+            "maxLength": 20000,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "response"
+        ],
+        "type": "object"
+      },
+      "SearchResults": {
+        "properties": {
+          "degraded": {
+            "type": "boolean"
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SendMessageRequest": {
+        "properties": {
+          "body": {
+            "maxLength": 4000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "clientId": {
+            "maxLength": 64,
+            "minLength": 0,
+            "type": "string"
+          },
+          "mediaAssetId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "replyToMessageId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SendRequest": {
         "properties": {
           "message": {
@@ -1094,6 +2491,21 @@
               "DECLINED",
               "CANCELLED"
             ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Sent": {
+        "properties": {
+          "delivered": {
+            "type": "boolean"
+          },
+          "message": {
+            "$ref": "#/components/schemas/MessageView"
+          },
+          "requestId": {
+            "format": "uuid",
             "type": "string"
           }
         },
@@ -1258,6 +2670,72 @@
         },
         "type": "object"
       },
+      "SubjectContext": {
+        "properties": {
+          "activeStrikeWeight": {
+            "format": "double",
+            "type": "number"
+          },
+          "distinctRecentReporters": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "priorCases": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "visibleStrikes": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Submitted": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reportId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "targetType": {
+            "type": "string"
+          },
+          "withdrawn": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "TicketRequest": {
+        "properties": {
+          "mfaTicket": {
+            "maxLength": 128,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "mfaTicket"
+        ],
+        "type": "object"
+      },
       "TokenResponse": {
         "properties": {
           "accessToken": {
@@ -1298,6 +2776,58 @@
           },
           "secret": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Trending": {
+        "properties": {
+          "computedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/TrendingTerm"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "TrendingTerm": {
+        "properties": {
+          "computedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "term": {
+            "type": "string"
+          },
+          "volume": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "TypingResponse": {
+        "properties": {
+          "userIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "UnreadCountResponse": {
+        "properties": {
+          "conversations": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -1379,6 +2909,41 @@
         },
         "type": "object"
       },
+      "UpdateRequest": {
+        "properties": {
+          "categories": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "type": "object"
+          },
+          "clearQuietHours": {
+            "type": "boolean"
+          },
+          "previewMode": {
+            "maxLength": 16,
+            "minLength": 0,
+            "type": "string"
+          },
+          "quietHoursEnd": {
+            "format": "int32",
+            "maximum": 23,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quietHoursStart": {
+            "format": "int32",
+            "maximum": 23,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "UpdateSettingsRequest": {
         "properties": {
           "changes": {
@@ -1386,6 +2951,35 @@
               "type": "object"
             },
             "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "UploadTicket": {
+        "properties": {
+          "assetId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "method": {
+            "type": "string"
+          },
+          "ticketId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1422,6 +3016,37 @@
           "email"
         ],
         "type": "object"
+      },
+      "View": {
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryView"
+            },
+            "type": "array"
+          },
+          "customised": {
+            "type": "boolean"
+          },
+          "emailAvailable": {
+            "type": "boolean"
+          },
+          "previewMode": {
+            "type": "string"
+          },
+          "pushAvailable": {
+            "type": "boolean"
+          },
+          "quietHoursEnd": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "quietHoursStart": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
       }
     }
   },
@@ -1431,6 +3056,89 @@
   },
   "openapi": "3.0.1",
   "paths": {
+    "/api/v1/account-status": {
+      "get": {
+        "operationId": "accountStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountStatus"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "appeal-controller"
+        ]
+      }
+    },
+    "/api/v1/appeals": {
+      "get": {
+        "operationId": "mine_1",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Mine"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "appeal-controller"
+        ]
+      },
+      "post": {
+        "operationId": "file_1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileAppealRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Filed"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "appeal-controller"
+        ]
+      }
+    },
     "/api/v1/auth/handle-available": {
       "get": {
         "operationId": "handleAvailable",
@@ -1741,7 +3449,7 @@
     },
     "/api/v1/auth/register": {
       "post": {
-        "operationId": "register",
+        "operationId": "register_1",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1903,7 +3611,7 @@
     },
     "/api/v1/auth/step-up": {
       "post": {
-        "operationId": "stepUp",
+        "operationId": "stepUp_1",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1961,6 +3669,213 @@
         ]
       }
     },
+    "/api/v1/auth/webauthn/assertion": {
+      "post": {
+        "operationId": "assertion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssertionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "webauthn-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/webauthn/assertion/options": {
+      "post": {
+        "operationId": "assertionOptions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssertionOptions"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "webauthn-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/webauthn/credentials": {
+      "get": {
+        "operationId": "credentials",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RegisteredCredential"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "webauthn-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/webauthn/credentials/{credentialId}": {
+      "delete": {
+        "operationId": "removeCredential",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "credentialId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "webauthn-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/webauthn/registration": {
+      "post": {
+        "operationId": "register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisteredCredential"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "webauthn-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/webauthn/registration/options": {
+      "post": {
+        "operationId": "registrationOptions",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationOptions"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "webauthn-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/webauthn/step-up": {
+      "post": {
+        "operationId": "stepUp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResponseOnlyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "webauthn-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/webauthn/step-up/options": {
+      "post": {
+        "operationId": "stepUpOptions",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssertionOptions"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "webauthn-controller"
+        ]
+      }
+    },
     "/api/v1/comments/controls": {
       "get": {
         "operationId": "controls",
@@ -2011,7 +3926,7 @@
     },
     "/api/v1/comments/{commentId}": {
       "delete": {
-        "operationId": "delete_1",
+        "operationId": "delete_2",
         "parameters": [
           {
             "in": "path",
@@ -2088,6 +4003,768 @@
         ]
       }
     },
+    "/api/v1/conversations": {
+      "get": {
+        "operationId": "inbox",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConversationView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/direct": {
+      "post": {
+        "operationId": "openDirect",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenDirectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/group": {
+      "post": {
+        "operationId": "createGroup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupCreated"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/unread-count": {
+      "get": {
+        "operationId": "unreadCount_1",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadCountResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}": {
+      "get": {
+        "operationId": "get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      },
+      "patch": {
+        "operationId": "rename",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/leave": {
+      "post": {
+        "operationId": "leave",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/members": {
+      "post": {
+        "operationId": "addMembers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddMembersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupCreated"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/members/{memberId}": {
+      "delete": {
+        "operationId": "removeMember",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "memberId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/members/{memberId}/promote": {
+      "post": {
+        "operationId": "promote",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "memberId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/messages": {
+      "get": {
+        "operationId": "history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MessageView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      },
+      "post": {
+        "operationId": "send_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sent"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/messages/{messageId}": {
+      "delete": {
+        "operationId": "deleteForEveryone",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "messageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      },
+      "patch": {
+        "operationId": "edit_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "messageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/messages/{messageId}/delivered": {
+      "post": {
+        "operationId": "markDelivered",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "messageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/messages/{messageId}/hide": {
+      "post": {
+        "operationId": "deleteForSelf",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "messageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/mute": {
+      "patch": {
+        "operationId": "mute_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/notification-level": {
+      "patch": {
+        "operationId": "notificationLevel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationLevelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/read": {
+      "post": {
+        "operationId": "markRead_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversationId}/typing": {
+      "delete": {
+        "operationId": "stopTyping",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      },
+      "get": {
+        "operationId": "typing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/TypingResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      },
+      "post": {
+        "operationId": "startTyping",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
     "/api/v1/feed": {
       "get": {
         "operationId": "home",
@@ -2131,7 +4808,7 @@
     },
     "/api/v1/feed/following": {
       "get": {
-        "operationId": "following",
+        "operationId": "following_1",
         "parameters": [
           {
             "in": "query",
@@ -2519,6 +5196,94 @@
         ]
       }
     },
+    "/api/v1/graph/followers/{targetId}": {
+      "get": {
+        "operationId": "followers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "targetId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GraphMemberView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "graph-controller"
+        ]
+      }
+    },
+    "/api/v1/graph/following/{targetId}": {
+      "get": {
+        "operationId": "following",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "targetId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GraphMemberView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "graph-controller"
+        ]
+      }
+    },
     "/api/v1/graph/follows/{targetId}": {
       "delete": {
         "operationId": "unfollow",
@@ -2706,7 +5471,7 @@
     },
     "/api/v1/graph/friend-requests/{requestId}/accept": {
       "post": {
-        "operationId": "accept",
+        "operationId": "accept_1",
         "parameters": [
           {
             "in": "path",
@@ -2730,7 +5495,7 @@
     },
     "/api/v1/graph/friend-requests/{requestId}/decline": {
       "post": {
-        "operationId": "decline",
+        "operationId": "decline_1",
         "parameters": [
           {
             "in": "path",
@@ -3004,6 +5769,259 @@
         ]
       }
     },
+    "/api/v1/media/tickets": {
+      "post": {
+        "operationId": "createTicket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadTicket"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "media-controller"
+        ]
+      }
+    },
+    "/api/v1/media/{assetId}": {
+      "delete": {
+        "operationId": "delete_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "assetId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "media-controller"
+        ]
+      },
+      "get": {
+        "operationId": "read_4",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "assetId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "media-controller"
+        ]
+      }
+    },
+    "/api/v1/media/{assetId}/alt-text": {
+      "patch": {
+        "operationId": "setAltText",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "assetId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AltTextRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "media-controller"
+        ]
+      }
+    },
+    "/api/v1/media/{assetId}/complete": {
+      "post": {
+        "operationId": "complete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "assetId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "media-controller"
+        ]
+      }
+    },
+    "/api/v1/message-requests": {
+      "get": {
+        "operationId": "pending",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConversationView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-request-controller"
+        ]
+      }
+    },
+    "/api/v1/message-requests/count": {
+      "get": {
+        "operationId": "count",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingCountResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-request-controller"
+        ]
+      }
+    },
+    "/api/v1/message-requests/{requestId}/accept": {
+      "post": {
+        "operationId": "accept",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "requestId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-request-controller"
+        ]
+      }
+    },
+    "/api/v1/message-requests/{requestId}/decline": {
+      "post": {
+        "operationId": "decline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "requestId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "message-request-controller"
+        ]
+      }
+    },
     "/api/v1/meta/config": {
       "get": {
         "operationId": "config",
@@ -3087,6 +6105,413 @@
         },
         "tags": [
           "meta-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/appeals": {
+      "get": {
+        "operationId": "queue",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Queued"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "appeal-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/appeals/{appealId}/assign": {
+      "post": {
+        "operationId": "assign",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "appealId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "appeal-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/appeals/{appealId}/decision": {
+      "post": {
+        "operationId": "decide_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "appealId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideAppealRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Decided"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "appeal-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/cases/mine": {
+      "get": {
+        "operationId": "mine_3",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CaseSummary"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "moderation-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/cases/{caseId}": {
+      "get": {
+        "operationId": "read_3",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "caseId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseDetail"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "moderation-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/cases/{caseId}/decision": {
+      "post": {
+        "operationId": "decide",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "caseId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Outcome"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "moderation-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/cases/{caseId}/escalate": {
+      "post": {
+        "operationId": "escalate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "caseId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EscalateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "moderation-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/cases/{caseId}/release": {
+      "post": {
+        "operationId": "release",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "caseId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "moderation-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/decisions/awaiting-confirmation": {
+      "get": {
+        "operationId": "awaitingConfirmation",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Pending"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "moderation-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/decisions/{decisionId}/confirm": {
+      "post": {
+        "operationId": "confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "decisionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "moderation-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/queues": {
+      "get": {
+        "operationId": "queues",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/QueueSummary"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "moderation-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/queues/{queueName}/cases": {
+      "get": {
+        "operationId": "peek",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "queueName",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CaseSummary"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "moderation-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/queues/{queueName}/claim": {
+      "post": {
+        "operationId": "claim",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "queueName",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimedCase"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "moderation-controller"
         ]
       }
     },
@@ -3327,7 +6752,7 @@
     },
     "/api/v1/posts/mine": {
       "get": {
-        "operationId": "mine",
+        "operationId": "mine_2",
         "parameters": [
           {
             "in": "query",
@@ -3437,7 +6862,7 @@
         ]
       },
       "get": {
-        "operationId": "read_1",
+        "operationId": "read_2",
         "parameters": [
           {
             "in": "path",
@@ -3672,9 +7097,68 @@
         ]
       }
     },
+    "/api/v1/presence": {
+      "delete": {
+        "operationId": "goOffline",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
+    "/api/v1/presence/heartbeat": {
+      "post": {
+        "operationId": "heartbeat",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
+    "/api/v1/presence/query": {
+      "post": {
+        "operationId": "presenceOf",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresenceQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/Presence"
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
     "/api/v1/privacy/settings": {
       "get": {
-        "operationId": "read",
+        "operationId": "read_1",
         "responses": {
           "200": {
             "content": {
@@ -3692,7 +7176,7 @@
         ]
       },
       "patch": {
-        "operationId": "update",
+        "operationId": "update_1",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3922,6 +7406,399 @@
         ]
       }
     },
+    "/api/v1/reports": {
+      "get": {
+        "operationId": "mine",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Submitted"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "report-controller"
+        ]
+      },
+      "post": {
+        "operationId": "file",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "report-controller"
+        ]
+      }
+    },
+    "/api/v1/reports/reasons": {
+      "get": {
+        "operationId": "reasons",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReasonOption"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "report-controller"
+        ]
+      }
+    },
+    "/api/v1/reports/{reportId}": {
+      "delete": {
+        "operationId": "withdraw",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reportId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "report-controller"
+        ]
+      }
+    },
+    "/api/v1/search": {
+      "get": {
+        "operationId": "searchAll",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResults"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "search-controller"
+        ]
+      }
+    },
+    "/api/v1/search/hashtags": {
+      "get": {
+        "operationId": "searchHashtags",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResults"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "search-controller"
+        ]
+      }
+    },
+    "/api/v1/search/posts": {
+      "get": {
+        "operationId": "searchPosts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResults"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "search-controller"
+        ]
+      }
+    },
+    "/api/v1/search/recent": {
+      "delete": {
+        "operationId": "clearRecent",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "search-controller"
+        ]
+      },
+      "get": {
+        "operationId": "recent",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Recent"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "search-controller"
+        ]
+      }
+    },
+    "/api/v1/search/trending": {
+      "get": {
+        "operationId": "trending",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "country",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Trending"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "search-controller"
+        ]
+      }
+    },
+    "/api/v1/search/users": {
+      "get": {
+        "operationId": "searchUsers",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResults"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "search-controller"
+        ]
+      }
+    },
+    "/api/v1/search/users/suggest": {
+      "get": {
+        "operationId": "suggestUsers",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 8,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResults"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "search-controller"
+        ]
+      }
+    },
     "/api/v1/users/me": {
       "get": {
         "operationId": "me",
@@ -3939,6 +7816,167 @@
         },
         "tags": [
           "profile-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/data-requests": {
+      "get": {
+        "operationId": "myRequests",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RequestResponse"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "account-lifecycle-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/deactivate": {
+      "post": {
+        "operationId": "deactivate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeactivateResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "account-lifecycle-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/deletion": {
+      "delete": {
+        "operationId": "cancelDeletion",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "account-lifecycle-controller"
+        ]
+      },
+      "post": {
+        "operationId": "requestDeletion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeletionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          }
+        },
+        "tags": [
+          "account-lifecycle-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/export": {
+      "post": {
+        "operationId": "requestExport",
+        "responses": {
+          "202": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          }
+        },
+        "tags": [
+          "account-lifecycle-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/notification-preferences": {
+      "get": {
+        "operationId": "read",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/View"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "notification-preference-controller"
+        ]
+      },
+      "patch": {
+        "operationId": "update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/View"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "notification-preference-controller"
         ]
       }
     },

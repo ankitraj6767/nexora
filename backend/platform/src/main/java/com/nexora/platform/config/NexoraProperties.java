@@ -33,6 +33,7 @@ public record NexoraProperties(
         @NotNull Cursor cursor,
         @NotNull Secrets secrets,
         @NotNull Providers providers,
+        @NotNull Webauthn webauthn,
         @NotNull Bootstrap bootstrap
 ) {
 
@@ -209,9 +210,57 @@ public record NexoraProperties(
             @NotBlank String search,
             @NotBlank String eventsTransport,
             boolean googleOauthConfigured,
-            boolean appleSignInConfigured,
-            boolean webauthnConfigured
+            boolean appleSignInConfigured
     ) {
+        // No webauthnConfigured here on purpose. It used to live in this record as a hand-set boolean,
+        // which made it a second source of truth that could disagree with whether an RP id and origin
+        // were actually present — and a `true` there with no rp-id would advertise passkeys to clients
+        // and then fail every ceremony. Ask Webauthn#configured() instead; it reads the settings the
+        // ceremony genuinely needs.
+    }
+
+    /**
+     * WebAuthn relying-party settings.
+     *
+     * <h2>Why these three values are not optional</h2>
+     * {@code rpId} and {@code origins} are the anti-phishing property of WebAuthn, not configuration
+     * detail. The authenticator scopes the credential to {@code rpId} and signs over the origin it saw;
+     * the server refuses an assertion whose origin is not one it published. Get either wrong — a
+     * wildcard origin, an {@code rpId} broader than the site — and the ceremony still succeeds while
+     * the guarantee it exists to provide is gone. So there is no default: an unset value leaves the
+     * capability {@linkplain #configured() off}, which is honest, rather than guessing {@code localhost}
+     * and being silently wrong in production.
+     *
+     * @param rpId            the relying-party id: a registrable domain suffix of every origin below.
+     *                        {@code localhost} for local development
+     * @param rpName          shown by the platform's own passkey UI, so it must be the product name
+     * @param origins         the exact origins permitted to run a ceremony, scheme and port included.
+     *                        A list because web and admin are different origins against one RP
+     * @param timeout         how long a client is told it may take. Advisory to the browser; the
+     *                        server's own expiry on the challenge row is what actually binds
+     * @param requireUserVerification whether an assertion must prove the *user* was verified (PIN or
+     *                        biometric) rather than merely that the key was present. True, because the
+     *                        roles gated on WebAuthn are gated on a second factor and possession alone
+     *                        is not one
+     */
+    public record Webauthn(
+            String rpId,
+            String rpName,
+            List<String> origins,
+            @NotNull Duration timeout,
+            boolean requireUserVerification
+    ) {
+
+        /**
+         * Whether a ceremony can actually be run.
+         *
+         * <p>Derived rather than declared. Every surface that offers a passkey button asks this, so a
+         * deployment without an RP id hides the button instead of showing one that fails.
+         */
+        public boolean configured() {
+            return rpId != null && !rpId.isBlank()
+                    && origins != null && !origins.isEmpty();
+        }
     }
 
     /** Local/test-only bootstrap admin. Refused outright in staging and production. */

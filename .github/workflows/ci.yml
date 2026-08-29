@@ -15,13 +15,19 @@ name: CI
 #     - shell scripts parse
 #
 #     - the browser end-to-end suite runs the real Next.js app, in a real browser,
-#       against the real API: 38 tests across a desktop and a mobile viewport
+#       against the real API: 41 tests across a desktop and a mobile viewport,
+#       including a full WebAuthn ceremony against a virtual authenticator
+#
+#     - dependency scanning (OSV, over both the Maven and pnpm dependency graphs)
+#     - static analysis (CodeQL, java-kotlin and javascript-typescript)
 #
 #   NOT IMPLEMENTED, and deliberately absent rather than stubbed
 #     - `mvn test`: there is no JUnit suite yet. A step that ran zero tests and
 #       reported green would be worse than no step, because the badge would imply
 #       coverage that does not exist. Tracked in TODO.md.
-#     - dependency / SAST / container scanning: no scanner is configured.
+#     - container scanning: there are no application Dockerfiles yet, so a scan
+#       would have no subject. It is added with the image, not before it — see the
+#       rule below.
 #     - staging deploy: there is nowhere to deploy to yet.
 #
 # Adding a job here before the thing it checks exists is how a pipeline starts
@@ -235,6 +241,125 @@ jobs:
           name: api-log
           path: /tmp/boot.log
           retention-days: 7
+
+  # --------------------------------------------------------------------------
+  # Dependency vulnerabilities. Brief §37 and §53.
+  #
+  # OSV rather than OWASP Dependency-Check: OSV reads the Maven and pnpm graphs from
+  # one tool, needs no NVD API key, and does not spend six minutes downloading a CVE
+  # database on every run. Dependency-Check's false-positive rate on transitive
+  # Spring artefacts is also high enough that the job gets muted, which is the worst
+  # outcome for a security gate.
+  #
+  # This job can fail the build. That is the point — a scanner that only warns is a
+  # scanner nobody reads. When a finding has no fix available, the response is an
+  # explicit, dated entry in osv-scanner.toml with a reason, not a removed step.
+  # --------------------------------------------------------------------------
+  dependencies:
+    name: Dependency scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        # The lockfile alone is enough for OSV, but `pnpm audit` needs the tree
+        # resolved, and installing here keeps both scanners reading the same graph.
+        run: pnpm install --frozen-lockfile
+
+      - name: Scan the Maven and pnpm dependency graphs
+        uses: google/osv-scanner-action/osv-scanner-action@v2.0.2
+        with:
+          # Explicit paths rather than a recursive scan of the repo: a recursive scan
+          # also walks node_modules and every target/ directory, which turns a
+          # ten-second job into a several-minute one and reports the same finding
+          # once per copy.
+          scan-args: |-
+            --lockfile=./pnpm-lock.yaml
+            --lockfile=pom.xml:./backend/pom.xml
+            --lockfile=pom.xml:./backend/platform/pom.xml
+            --lockfile=pom.xml:./backend/api/pom.xml
+            --lockfile=pom.xml:./backend/realtime/pom.xml
+            --lockfile=pom.xml:./backend/workers/pom.xml
+
+      - name: pnpm audit
+        # Overlaps with OSV on purpose. They disagree in both directions — OSV has
+        # better Maven coverage, the npm advisory database is occasionally faster on
+        # JS-specific advisories — and for a security gate two sources that
+        # sometimes disagree is a feature.
+        run: pnpm audit --audit-level=high
+
+  # --------------------------------------------------------------------------
+  # Static analysis. Brief §37 and §53.
+  #
+  # CodeQL over both languages. Worth having specifically for the classes of bug this
+  # codebase is most exposed to and that no end-to-end suite can see: a tainted value
+  # reaching a query, a path that skips an authorization check on one branch, an
+  # unvalidated redirect.
+  # --------------------------------------------------------------------------
+  codeql:
+    name: Static analysis (CodeQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    permissions:
+      # CodeQL uploads its results to the repository's code-scanning view. Without
+      # this the analyse step fails at the very end, having done all the work.
+      security-events: write
+      contents: read
+      actions: read
+
+    strategy:
+      # One language per job. A failure in one analysis should still produce the
+      # other's results, rather than losing both.
+      fail-fast: false
+      matrix:
+        language: [java-kotlin, javascript-typescript]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          # security-and-quality over the default security-extended: the quality
+          # queries catch the resource leaks and ignored return values that the
+          # compiler-warning gate does not.
+          queries: security-and-quality
+
+      - name: Build the backend for analysis
+        # An explicit build rather than autobuild. Autobuild guesses, and it guesses
+        # wrong on a multi-module reactor where the api module needs platform
+        # installed first — producing an analysis of a fraction of the code and
+        # reporting success.
+        if: matrix.language == 'java-kotlin'
+        run: |
+          cd backend
+          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:${{ matrix.language }}
 
   # --------------------------------------------------------------------------
   # Frontend. Runs only when there is something to build, so an empty apps/

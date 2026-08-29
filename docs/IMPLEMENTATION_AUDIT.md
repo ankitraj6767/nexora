@@ -13,27 +13,46 @@ that column is not pedantry. Verification counts come from `scripts/verify-all.s
 
 ## Headline
 
-|                                               | Count                                                                                                                                       |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Phase 0 architecture documents                | **20 / 20 built**                                                                                                                            |
-| Backend modules (brief §4 lists 27)           | **16 built**, 11 not started                                                                                                                 |
-| HTTP routes                                   | **128**, all authorization-declared, verified at startup                                                                                     |
-| Verified assertions (`scripts/verify-all.sh`) | **750 across 12 suites, 0 failures**                                                                                                         |
-| Flyway migrations / tables                    | **14 / 186**, 0 cross-module foreign keys                                                                                                    |
-| Client applications                           | **1 of 4** — `apps/web` covers auth, feed and notifications. `admin`, `mobile`, `creator-studio` empty                                        |
-| Shared packages                               | **2 of 5** — `design-tokens` and `contracts` built; `validation`, `shared-types`, `analytics-events` empty                                    |
-| CI/CD                                         | **built** — build, warnings, shell parse, route drift, end-to-end suites, Playwright. Still no `mvn test` (no JUnit suite) and no scanners     |
-| JUnit test suite                              | **not started** — verification is shell-based end-to-end today                                                                               |
+|                                               | Count                                                                                                                             |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Phase 0 architecture documents                | **20 / 20 built**                                                                                                                 |
+| Backend modules (brief §4 lists 27)           | **16 built**, 11 not started                                                                                                      |
+| HTTP endpoints                                | **164** (28 anonymous), all authorization-declared, verified at startup                                                           |
+| Verified assertions (`scripts/verify-all.sh`) | **932 across 14 suites, 0 failures**                                                                                              |
+| Browser tests (Playwright)                    | **41**, including a full WebAuthn ceremony against a Chrome virtual authenticator                                                 |
+| Flyway migrations                             | **18**, 0 cross-module foreign keys                                                                                               |
+| Client applications                           | **1 of 4** — `apps/web` covers auth, feed and notifications. `admin`, `mobile`, `creator-studio` empty                            |
+| Shared packages                               | **2 of 5** — `design-tokens` and `contracts` built; `validation`, `shared-types`, `analytics-events` empty                        |
+| CI/CD                                         | **built** — build, warnings, shell parse, route drift, end-to-end suites, Playwright, **dependency scan (OSV) and SAST (CodeQL)** |
+| JUnit test suite                              | **not started** — verification is shell- and browser-based end to end today                                                       |
 
 The backend remains ahead of the clients. `apps/web` exists and is Playwright-tested, but most of what
 the backend can do has no interface yet.
 
-### Modules built since the last revision of this document
+### Built since the last revision of this document
 
-`media` (§12), `search` (§21), and `moderation` + `reports` + `appeals` (§28) are now built and
-end-to-end verified. Each is described in its own section below. Three defects found by building them
-are recorded in "Found during implementation", and all three were the same shape: a control that
-existed in the schema and was reachable by no code path.
+`media` (§12), `search` (§21), `moderation` + `reports` + `appeals` (§28) and `messaging` (§19) are
+built and end-to-end verified. Each is described in its own section below.
+
+**WebAuthn / passkeys (§6)** is now built, and it is worth separating what was added from what was
+discovered, because the second was the larger problem.
+
+_Added:_ `V1018` (`auth_webauthn_challenge`, plus the credential columns a real registration produces),
+`WebauthnService`, `WebauthnController` (8 routes), and the wiring that makes `webauthn` an offered
+second factor. A completed assertion opens the session with `amr = {pwd, webauthn}`.
+
+_Discovered:_ building the ceremonies was **not sufficient** to make the three WebAuthn-gated roles
+usable. `AuthorizationInterceptor.checkStaffMfa` ran before permissions on every authenticated route,
+including the routes by which a factor is obtained — so an `ADMIN` with `amr = {pwd, otp}` was refused
+on `/auth/webauthn/registration/options` and `/auth/webauthn/step-up/options`, the only two routes that
+could ever put `webauthn` into its `amr`. There was no sequence of requests by which the policy could be
+satisfied. Fixed with `@PermitStaffFactorEnrolment`, a named carve-out from that one gate on exactly the
+routes that report, add or assert a factor, asserted in both directions.
+
+That is the same shape as the three defects recorded previously — a control that reads as working and is
+reachable by no code path — except one level up: here the _policy_ was unsatisfiable rather than a single
+stage being inert. It is the strongest argument yet for the rule these suites follow, which is to assert
+that a right is **usable** and not merely that its absence is refused.
 
 ## Phase 0 — product foundation (brief §70, §75)
 
@@ -55,10 +74,10 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 
 | Item                       | Status          | Note                                                                                                                                                            |
 | -------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Monorepo                   | built           | pnpm workspace; `apps/web`, `packages/design-tokens` and `packages/contracts` populated, the other six directories empty                                          |
+| Monorepo                   | built           | pnpm workspace; `apps/web`, `packages/design-tokens` and `packages/contracts` populated, the other six directories empty                                        |
 | PostgreSQL + migrations    | built           | 14 Flyway migrations, 186 tables, applied at boot                                                                                                               |
 | Redis                      | built           | cache, rate limits, sessions; documented fail-open/fail-closed per limiter                                                                                      |
-| Spring Boot backend        | built           | 5 Maven modules, 314 Java files (`platform` 60, `api` 252, `realtime` 1, `workers` 1)                                                                             |
+| Spring Boot backend        | built           | 5 Maven modules, 314 Java files (`platform` 60, `api` 252, `realtime` 1, `workers` 1)                                                                           |
 | Authentication             | built           | see §6 below                                                                                                                                                    |
 | RBAC                       | built           | deny-by-default enforced at **startup**, not only by test                                                                                                       |
 | Error system               | built           | `ErrorCode` catalogue, request-correlated, no stack traces to clients                                                                                           |
@@ -95,16 +114,16 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 | Not interested / hide post / hide author                       | built           | hard filters before ranking; hide-topic is 501, not a silent no-op                                         |
 | Transactional outbox drain                                     | built           | `OutboxDrainWorker`, at-least-once, `SKIP_LOCKED`, bounded retries                                         |
 | Feed seen-markers (`feed_seen_marker`)                         | scaffolded      | table exists; the repetition penalty reads a hardcoded `false` for `seen`                                  |
-| **Image upload / media pipeline**                              | built           | brief §12. Presigned PUT, pinned length + type, worker, rendition ladder. `smoke-media.sh`, 69 assertions   |
-| **Search**                                                     | built           | brief §21. People, posts, hashtags, autocomplete, recent, trending. `smoke-search.sh`, 73 assertions        |
+| **Image upload / media pipeline**                              | built           | brief §12. Presigned PUT, pinned length + type, worker, rendition ladder. `smoke-media.sh`, 69 assertions  |
+| **Search**                                                     | built           | brief §21. People, posts, hashtags, autocomplete, recent, trending. `smoke-search.sh`, 73 assertions       |
 | **Notifications (in-app)**                                     | built           | 6 event types → tray, grouping, per-pair budget. `smoke-notifications.sh`, 82 assertions                   |
 | Push notifications                                             | **not started** | no provider; `device_token` and `delivery` tables deliberately left unwritten                              |
 | Notification preferences                                       | **not started** | permission granted, no endpoint; the per-pair budget is the only volume control                            |
 | Security-alert producers                                       | scaffolded      | the category bypasses every gate correctly and **nothing raises one**, so the security tab is always empty |
-| **Reporting**                                                  | built           | brief §28. 32-reason taxonomy, dedupe, triage, containment. `smoke-moderation.sh`, 101 assertions            |
-| **Moderation review + enforcement**                            | built           | Queue claim via `SKIP_LOCKED`, lock tokens, decision with rule citation, ladder, strikes, appeals            |
-| **Audit logging**                                              | partial         | Enforcement actions write `security_audit_event` with a per-shard hash chain. **No verifier, no archive**    |
-| **Admin moderation UI**                                        | **not started** | brief §29; `apps/admin` is empty. The API it needs exists                                                    |
+| **Reporting**                                                  | built           | brief §28. 32-reason taxonomy, dedupe, triage, containment. `smoke-moderation.sh`, 101 assertions          |
+| **Moderation review + enforcement**                            | built           | Queue claim via `SKIP_LOCKED`, lock tokens, decision with rule citation, ladder, strikes, appeals          |
+| **Audit logging**                                              | partial         | Enforcement actions write `security_audit_event` with a per-shard hash chain. **No verifier, no archive**  |
+| **Admin moderation UI**                                        | **not started** | brief §29; `apps/admin` is empty. The API it needs exists                                                  |
 | **Messaging**                                                  | **not started** | brief §19; Phase 3                                                                                         |
 | **Settings screens**                                           | **not started** | backend settings exist; no client                                                                          |
 | Account deletion                                               | scaffolded      | brief §58; columns and states exist, no workflow                                                           |
@@ -144,7 +163,17 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
 - **No legal-compliance claim** for India, EU, UK or US.
 - **No scalability claim.** Nothing has been load-tested.
 - **Breached-password checking is a local ~150-entry deny-list**, not a corpus lookup.
-- **Phone/SMS OTP, Google OAuth, Apple Sign In and passkeys are not implemented.** Email only.
+- **Phone/SMS OTP, Google OAuth and Apple Sign In are not implemented.** Email and passkeys only.
+- **Passkey attestation provenance is not verified.** The ceremony is verified in full — origin, RP id,
+  challenge, user verification, signature — but `createNonStrictWebAuthnManager` accepts `none` and
+  self-attestation, so Nexora does not know _which vendor_ made a given authenticator. That is a
+  deliberate product choice rather than an omission: a trust-anchor list would refuse most real
+  passkeys to buy a guarantee there is no policy about. `aaguid` is recorded, so a policy can be added
+  without a migration.
+- **A non-advancing signature counter is accepted.** Only a counter going _backwards_ is treated as a
+  cloned authenticator. Every synced passkey reports `0` forever, so refusing a non-increasing counter
+  would reject mainstream passkeys on second use — which is the most likely way an implementation of
+  this table locks people out.
 - **No video.** `POST /media/tickets` returns `501` for every video type. There is no transcoder, and
   accepting the upload to leave the asset in `PROCESSING` forever would present a missing feature as a
   slow one after the user had already paid for the upload.
@@ -164,15 +193,28 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
 
 ## Next, in priority order
 
-1. **`apps/admin`** — the moderation API is built and has no console. A queue nobody can work is a queue,
-   and this is now the largest gap between capability and product.
-2. **The JUnit suite** (brief §51). Everything is verified end-to-end by shell today, which is real and
-   is not a substitute: there is no unit test of the enforcement ladder, the triage scorer or the
-   evaluator's 360-case matrix, and those are where a subtle wrong answer would hide.
-3. Dependency, SAST and container scanning in CI (brief §37, §53) — no scanner is configured.
-4. **`users`**: notification preferences, follower/following lists, account deletion saga, data export.
-   All P0 in the brief and all currently absent.
-5. **`messaging`** + the realtime gateway (brief §19, Phase 3).
+1. **`apps/admin`** — the moderation API is built and has no console, and staff auth now works end to
+   end, so nothing blocks it. A queue nobody can work is a queue. This is the largest gap between
+   capability and product.
+
+   Note what it also needs: the entire `admin:*` permission namespace is catalogued in `Permission` and
+   reachable by **zero routes**. User search, account-state writes, staff listing, role grant/revoke,
+   audit-log read and any dashboard metric do not exist as endpoints. A console needs that module built
+   first, so "build the admin app" is really two pieces of work and the backend one is the larger.
+
+2. **The realtime gateway** (brief §19, Phase 3). `backend/realtime` is still a one-file skeleton and
+   `backend/realtime/pom.xml` depends only on `nexora-platform` — so it cannot reach the `messaging`
+   services its own javadoc promises to reuse. Adding `nexora-api` as a dependency is the same move
+   `nexora-workers` already makes; the second consequence is that `@SpringBootApplication` would then
+   component-scan every `@RestController`, so the scan has to be narrowed to keep the promise that it
+   "serves `/ws` and nothing else".
+3. **The JUnit suite** (brief §51). Everything is verified end to end by shell and browser today, which
+   is real and is not a substitute: there is no unit test of the enforcement ladder, the triage scorer or
+   the evaluator's 360-case matrix, and those are where a subtle wrong answer would hide.
+4. **`users`**: account deletion saga and data export. Both P0 in the brief. (Notification preferences
+   and follower/following lists are built — this list previously said otherwise.)
+5. Container scanning, once there is an application image to scan (brief §37, §53). Dependency scanning
+   and SAST are now in CI.
 6. Notification follow-ups in `TODO.md`: preferences, a partition-maintenance job (only five months of
    partitions exist, so inserts fail past the newest), and a producer for `SECURITY_ALERT`.
 7. Feed follow-ups in `TODO.md`: denormalise reaction/comment counts into the timeline row so the

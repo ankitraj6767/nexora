@@ -1,0 +1,34 @@
+# Documented exceptions to the dependency scan.
+#
+# The `dependencies` job in .github/workflows/ci.yml fails the build on a known
+# vulnerability. That is deliberate: a scanner that only warns is a scanner nobody reads.
+#
+# When a finding has no fix available, the response is an entry here — never a removed
+# step and never a lowered severity threshold. Each entry must carry:
+#
+#   id      the OSV identifier (GHSA-… or CVE-…)
+#   reason  why it does not apply to Nexora, or what compensating control is in place,
+#           and what would have to change for it to start applying
+#
+# An entry with a vague reason ("false positive", "not exploitable") is worse than no
+# entry, because the next person cannot re-evaluate it and will leave it alone forever.
+# Say which code path is or is not reached.
+#
+# Review cadence: every entry is re-checked when its ecosystem's next minor lands, and the
+# whole file at each release. An ignore that has outlived its reason is an unpatched
+# vulnerability with a note attached.
+#
+# Example of the shape expected:
+#
+#   [[IgnoredVulns]]
+#   id = "GHSA-xxxx-xxxx-xxxx"
+#   ignoreUntil = 2026-12-31
+#   reason = """
+#   Affects <library>'s XML external-entity handling, reached only through its
+#   SAXParser entry point. Nexora uses <library> exclusively for <thing> via
+#   <specific class>, which does not construct a parser. Starts applying if anything
+#   begins parsing user-supplied XML — grep for <marker> before removing this.
+#   """
+
+# No exceptions currently. The file exists so that adding one is an obvious, reviewable
+# change rather than an argument about whether the gate should be there at all.
