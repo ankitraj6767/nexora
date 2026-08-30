@@ -644,3 +644,227 @@ export interface Presence {
   lastSeen?: string;
   visible: boolean;
 }
+
+// ---------------------------------------------------------------------------- communities
+
+/**
+ * The platform's generic page envelope — `platform/pagination/Page`.
+ *
+ * <h2>Three different envelopes exist in this API and they are easy to confuse</h2>
+ * `communities` uses **all three**: `Page<T>` for discovery, "mine", the roster and the join-request queue; a
+ * **bare array** for search, rules, announcements, invitations, own join requests, bans and the moderation log;
+ * and a single object elsewhere. `messaging` uses bare arrays throughout and `feed` has its own shape. There is
+ * no rule to infer, so each endpoint's envelope is recorded on the function that calls it.
+ *
+ * `totalCount` is serialised even when null (`@JsonInclude(ALWAYS)`), which is deliberate: it distinguishes "no
+ * count was computed" from "the count is zero". Only the roster and the join-request queue populate it.
+ */
+export interface Page<T> {
+  items: T[];
+  /** Absent or null at the end of the list. */
+  nextCursor?: string | null;
+  /** Null on most endpoints. Never treat null as zero. */
+  totalCount?: number | null;
+}
+
+export type CommunityVisibility = 'PUBLIC' | 'RESTRICTED' | 'PRIVATE';
+
+/** `MEMBER` < `MODERATOR` < `OWNER`. No role outranks itself. */
+export type CommunityRole = 'MEMBER' | 'MODERATOR' | 'OWNER';
+
+/**
+ * A community as one viewer sees it — `communities/api/CommunityView`.
+ *
+ * <h2>The four viewer fields are why one type serves every surface</h2>
+ * Discovery, the community page and "my communities" all return this. The alternative — a lean discovery view
+ * and a rich member view — means the client has to know which it is holding, and the bug that follows is a join
+ * button rendered for somebody who is already a member.
+ *
+ * `viewerRequestPending` is genuinely distinct from `viewerRole == null`: one means "ask to join", the other
+ * means "waiting". `viewerBanned` is surfaced rather than hidden, because somebody who cannot rejoin is
+ * entitled to know that instead of watching a button fail.
+ *
+ * `canRead` is the field that prevents probing. It says whether the roster and announcements will succeed, so a
+ * client decides from it rather than issuing a request and interpreting a 403.
+ */
+export interface CommunityView {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  visibility: CommunityVisibility;
+  category?: string;
+  avatarMediaId?: string;
+  coverMediaId?: string;
+  /** A bare user id. Needs `/users/summaries` to render as a person. */
+  ownerId: string;
+  memberCount: number;
+  /**
+   * Always 0 today. Posting into a community is not wired — `posts_post.community_id` exists and nothing
+   * writes it — so this must not be rendered as though it were a real count.
+   */
+  postCount: number;
+  approvalRequired: boolean;
+  postApprovalRequired: boolean;
+  memberInviteEnabled: boolean;
+  /** Absent for a non-member or a signed-out reader. */
+  viewerRole?: CommunityRole;
+  viewerRequestPending: boolean;
+  viewerBanned: boolean;
+  canRead: boolean;
+  quarantined: boolean;
+  createdAt: string;
+}
+
+/**
+ * One roster entry — `CommunityMemberView`.
+ *
+ * Deliberately thin: no bio, location, workplace, email or follower count. `handle` and `displayName` are
+ * present here, unlike most list payloads in this product — but there is no avatar, so a roster showing one
+ * would need to hydrate.
+ *
+ * Note rows whose account no longer resolves are **dropped** from the page entirely, which is why a roster page
+ * can be shorter than the requested limit while `nextCursor` is still set.
+ */
+export interface CommunityMemberView {
+  userId: string;
+  handle?: string;
+  displayName?: string;
+  role: CommunityRole;
+  joinedAt: string;
+}
+
+/**
+ * One join request — `JoinRequestView`.
+ *
+ * `handle` and `displayName` are **null** when the account no longer resolves, rather than the row being
+ * dropped the way a roster entry is. Same projector, different behaviour, so this must be typed as nullable
+ * even though the roster's equivalent is usually present.
+ *
+ * `message` is populated on the moderator queue and on the caller's own list.
+ */
+export interface JoinRequestView {
+  id: string;
+  communityId: string;
+  userId: string;
+  handle?: string;
+  displayName?: string;
+  message?: string;
+  state: 'PENDING' | 'APPROVED' | 'DENIED' | 'CANCELLED';
+  /** A bare user id, absent while pending. */
+  decidedBy?: string;
+  createdAt: string;
+  decidedAt?: string;
+}
+
+/**
+ * One invitation the caller has received — `CommunityInviteView`.
+ *
+ * Carries enough of the community to render a card without a second call, which matters because the invitation
+ * may be to a `PRIVATE` community the caller cannot otherwise read at all — fetching it by id would 404.
+ */
+export interface CommunityInviteView {
+  id: string;
+  communityId: string;
+  communitySlug: string;
+  communityName: string;
+  communityVisibility: CommunityVisibility;
+  communityMemberCount: number;
+  /** A bare user id. `inviterHandle` is present but there is no display name or avatar. */
+  inviterId: string;
+  inviterHandle?: string;
+  state: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED';
+  createdAt: string;
+}
+
+/**
+ * One rule — `CommunityRuleView`.
+ *
+ * **Render `sortOrder`, never the array index.** Removing a rule does not renumber the others, deliberately:
+ * past moderation decisions cite rules by position, so renumbering would make a decision that said "removed
+ * under rule 3" point at a different rule. Gaps in the sequence are expected and correct.
+ */
+export interface CommunityRuleView {
+  id: string;
+  sortOrder: number;
+  title: string;
+  description?: string;
+}
+
+/**
+ * One announcement — `CommunityAnnouncementView`.
+ *
+ * The only content surface a community has, because posting into one is not implemented. Capped at 20 per
+ * community server-side, newest first, and there is no cursor.
+ *
+ * `pinnedUntil` is a **client-side prominence hint**: the server does not filter expired pins out of the list,
+ * so a client that treats it as a filter will show nothing where the server intended everything.
+ */
+export interface CommunityAnnouncementView {
+  id: string;
+  communityId: string;
+  /** Null for every announcement today — it would point at a community post, which cannot exist yet. */
+  postId?: string;
+  body: string;
+  /** A bare user id. `createdByHandle` is present; there is no display name or avatar. */
+  createdBy: string;
+  createdByHandle?: string;
+  pinnedUntil?: string;
+  createdAt: string;
+}
+
+/**
+ * One ban — `MembershipService.BanView`.
+ *
+ * Both `userId` and `bannedBy` are bare ids with no handle at all, so this list is unrenderable without
+ * `/users/summaries`.
+ *
+ * The list deliberately **includes lapsed bans**, distinguished by `active`, because a repeat pattern is
+ * usually the most relevant thing about somebody. `expiresAt` absent means indefinite. Expiry is evaluated at
+ * query time rather than by a job, so `active` is authoritative and a client must not recompute it from
+ * `expiresAt` against its own clock.
+ */
+export interface CommunityBanView {
+  userId: string;
+  reason?: string;
+  bannedBy: string;
+  createdAt: string;
+  expiresAt?: string;
+  active: boolean;
+}
+
+/** One moderation-log entry. `actorId` and `targetId` are bare ids needing hydration. */
+export interface CommunityLogEntryView {
+  id: string;
+  actorId: string;
+  action: string;
+  targetType?: string;
+  targetId?: string;
+  /** A note between co-moderators. Never shown to the subject. */
+  reason?: string;
+  createdAt: string;
+}
+
+/**
+ * `POST /api/v1/communities/{id}/join` — `MembershipService.JoinOutcome`.
+ *
+ * One shape, two variants, and the client **must branch on `state`** rather than inferring from
+ * `approvalRequired`: the setting can change between rendering the button and pressing it, so the server
+ * decides and the response says which happened. `community` is populated only for `JOINED` and `requestId`
+ * only for `REQUESTED`, so reading the wrong one yields null rather than something plausible.
+ */
+export interface JoinOutcome {
+  state: 'JOINED' | 'REQUESTED';
+  community?: CommunityView;
+  requestId?: string;
+}
+
+/** `POST /api/v1/communities/{id}/invites`. */
+export interface InviteCreated {
+  inviteId: string;
+}
+
+/** `GET /api/v1/communities/invites/count`. */
+export interface InviteCount {
+  pending: number;
+}

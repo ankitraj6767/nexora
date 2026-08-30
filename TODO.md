@@ -12,10 +12,16 @@ Phase 3's gateway now exists, so the phase marker has moved. Read that narrowly:
 module with a smoke suite and no user interface, and a community you cannot post in is a container rather
 than a place. Both gaps are itemised below.
 
-**`messaging` now has a client.** `apps/web` gained five routes — inbox, conversation, conversation details
-and group administration, message requests, and a new-conversation picker — plus a Playwright suite of six
-tests that run in both viewports. So the phase-3 marker is no longer only an API claim for messaging. It
-still is for `communities`, which remains 44 backend files with nothing rendering them.
+**`messaging` and `communities` now both have clients.** `apps/web` went from 18 routes to 30:
+
+- five for messaging — inbox, conversation, conversation details and group administration, message requests,
+  and a new-conversation picker;
+- seven for communities — discovery and search, create, invitations, the community page, the roster,
+  moderation, and owner settings.
+
+Both are covered by Playwright in two viewports. So "phase 5 — communities" is no longer an API-only claim.
+What remains true is the narrower part of the original note: **a community still cannot be posted into.**
+Announcements are its only content surface, and that gap is unchanged and itemised below.
 
 Two corrections to earlier editions of this file, because it was wrong in ways that mattered:
 
@@ -61,10 +67,14 @@ been **executed and observed to work**, because those are different claims.
   after the platform change above.
 - `scripts/seed-dev.sh` runs green and idempotent: 9 accounts reused, 0 created, **0 problems**.
 - `apps/web`: `pnpm typecheck`, `pnpm lint` and `pnpm format` all exit 0, and `pnpm build:web` succeeds
-  with **23 routes** (up from 18).
-- The web Playwright suite is **56 tests, all passing** (chromium plus a Pixel 7 viewport) — the 44 that
-  existed plus 12 for messaging. The 44 were re-run unchanged after the navigation gained a Messages
-  entry, because a shared layout change is exactly the kind of edit that breaks unrelated tests.
+  with **30 routes** (up from 18).
+- The web Playwright suite is **74 tests** (chromium plus a Pixel 7 viewport) — the 44 that existed, plus 12
+  for messaging and 18 for communities. The originals were re-run unchanged after each navigation change,
+  because a shared layout edit is exactly the kind that breaks unrelated tests: adding the Messages entry
+  produced two strict-mode locator failures in the new suites alone.
+- `scripts/smoke-communities.sh` was **not** re-run this session. The communities work is client-only, so the
+  module's own 154 assertions are unaffected — but that is a reasoned expectation rather than a measurement,
+  and it should be stated as such.
 - `EndpointAuthorizationCoverage` verifies 215 endpoints (35 anonymous) at startup and throws if any
   handler lacks a declaration. This is enforced by the process refusing to boot, not by a test. The
   `communities` module added 35 of those and 7 of the anonymous ones; the count is cross-checked against
@@ -336,9 +346,9 @@ exist. A previous edition of this file listed every one of those as absent; none
 simply never recorded. Note that "exists" here means the files are present and typecheck — it is **not** a
 claim that the Terraform has been applied or the manifests deployed.
 
-**Built on the API, with no client surface at all:** `communities` — 44 backend files, 35 routes, 154
-passing smoke assertions, and nothing in any app that calls them. No nav entry, deliberately: a nav entry
-is the most confident possible promise that something exists.
+**Built on the API, with no client surface at all:** nothing, for the first time. `communities` now has a web
+client too — see below. The remaining unreachable surfaces are individual endpoints rather than whole modules,
+and each is itemised in its module's section.
 
 `messaging` is no longer in that category. `apps/web` now has `/messages`, `/messages/[conversationId]`,
 `/messages/[conversationId]/details`, `/messages/requests` and `/messages/new`, a Messages nav entry, and a
@@ -443,6 +453,31 @@ these is a correctness or honesty problem, not a nice-to-have.
 
       Found by the Playwright suite, not by reasoning. The API suite cannot see it — the accept succeeded
       every time.
+
+- [x] **Adding a nav entry broke every click target on mobile, and the error blamed the wrong thing.** The
+      mobile bottom navigation was `justify-around` with `flex-1` per item, which silently depended on there
+      being few enough destinations to fit. Adding Communities made eight, and at a 412px phone width eight
+      labels do not fit — so the nav grew past the viewport and took the whole page with it.
+
+      The symptom was not a layout complaint. Playwright reported *"element is not stable"* on a "Create
+      community" button that is plainly visible and enabled in the failure screenshot, because the page was
+      horizontally overflowing and the layout kept shifting as it scrolled to reach the button. Two tests failed
+      that way and both looked like flaky waits; the screenshot is what identified it, showing the bottom nav
+      rendered as `omeSearchMessagesCommunitiesNotificationsRequestsProfileSettings` running off both edges.
+
+      **Second occurrence of the same mistake in the same file.** The header nav previously ran out of width and
+      put the Requests link on top of the sign-out button, making it unclickable while looking fine — recorded
+      further down. The fix there was to hide the header nav below `lg`, which cannot be the fix here, because
+      this *is* the small-screen navigation.
+
+      Fixed by containing the overflow rather than avoiding it: `overflow-x-auto` on the nav with `shrink-0` and
+      a tap-sized minimum per item, so the row scrolls and the **page** never exceeds the viewport regardless of
+      how many destinations are added. That is the property that actually matters — a scrollable nav is a mild
+      compromise, a horizontally scrolling page breaks the position of every element on it.
+
+      A curated subset of five would be the nicer answer and is deliberately not done: every destination on that
+      list is currently reachable *only* from it on a phone, so dropping three would make them unreachable.
+      Doing it properly needs a "More" surface, which is its own piece of work.
 
 - [x] **The inbox derived its next cursor from a filtered list.** `/messages` removes incoming pending
       requests from the array before rendering, and the first version took `before` from the last
@@ -2331,19 +2366,45 @@ is a test that calls the function directly.
         by the community, so it must never be cited as evidence in a platform enforcement decision. Staff
         quarantine is supported by the schema (`quarantined_at`, `quarantine_case_id`) and there is no
         endpoint that sets it.
-      - **No client.** Nothing in `apps/web` or `apps/admin` calls any of it.
+      - ~~**No client.**~~ There is one now — see the item below.
 
-- [ ] **A web client for `communities`.** Now the single largest gap between what the API does and what a
-      user can reach, since `messaging` got one. Needs: discovery, a community page honouring all three
-      visibility behaviours (`PUBLIC` readable, `RESTRICTED` publishing name/description/rules while refusing
-      roster and announcements with `403`, `PRIVATE` answering `404` by id _and_ by slug with the same code as
-      a slug that was never registered), the roster, rules, join/leave, invitations, and the moderation
-      surface. The three-way visibility rule is the part to get right: a `403` where a `404` belongs confirms
-      a private community exists, which for a support group is the entire harm.
+- [x] **A web client for `communities`.** Seven routes in `apps/web`: `/communities` (discovery, search and
+      "your communities"), `/communities/new`, `/communities/invites`, `/c/[slug]`, `/c/[slug]/members`,
+      `/c/[slug]/moderation` and `/c/[slug]/manage`. Plus a Communities nav entry and 9 Playwright tests run in
+      two viewports.
 
-      Deliberately not started in the same pass as the messaging client. A nav entry is the most confident
-      possible promise that something exists, and shipping half a visibility rule is worse than shipping
-      none — `smoke-communities.sh` asserts 154 properties that a UI can contradict one at a time.
+      The three-way visibility rule is asserted **from a browser**, which is the point of testing it again at
+      all: it is a property a UI can contradict one case at a time while every API assertion stays green.
+
+      - `PRIVATE` is asserted by comparing the rendered page against a slug that was never registered and
+        requiring the two to be **identical**. That is stronger than asserting a 404, because it also catches a
+        page that 404s with a distinguishable message — and it asserts the name and description appear nowhere in
+        the body.
+      - `RESTRICTED` is asserted in both directions: name, description and rules present; roster preview absent;
+        and `/c/[slug]/members` rendering "Members are visible to members" rather than failing, because a link
+        can be shared or followed after somebody leaves.
+      - `PUBLIC` is asserted to show the roster and announcements to a non-member.
+
+      Also covered: the join outcome coming from the server's `state` rather than from the button's label
+      (`JOINED` vs `REQUESTED`), the approval queue end to end across two sessions, a plain member being refused
+      both `/moderation` and `/manage` with the server's deliberate 403-not-404 distinction preserved, and rule
+      numbering surviving a removal.
+
+      `CommunityView.canRead` decides whether the contents are fetched at all, rather than issuing the request
+      and interpreting a 403. That avoids a guaranteed-failing request on every restricted community and keeps
+      the authorization decision on the server where `adr/0007` puts it.
+
+      **Deliberately not built, and the distinction matters:**
+
+      - _Decisions._ No ban-duration picker (the API takes `expiresAt`; sending indefinite matches the server's
+        own reasoning for not defaulting to a duration). No pin-date control on announcements (the server does
+        not filter expired pins, so the control's only effect would be a line of text elsewhere — it would
+        misrepresent itself). No reorder for rules (the API exposes no way to change `sortOrder`).
+      - _Gaps._ Editing a rule (`PATCH /rules/{id}` exists and nothing calls it). Inviting somebody to a
+        community (the endpoint is wired in the action layer and no UI calls it, so `memberInviteEnabled` is a
+        setting with no surface). Naming the community on the "requests you have sent" list —
+        `JoinRequestView` carries a `communityId` and no name or slug, so that row cannot say which community it
+        is for without a new field on the endpoint.
 
 - [ ] **Community posts.** The gap that keeps a community a container rather than a place.
       `posts_post.community_id` and `communities_community.post_approval_required` both exist in the schema

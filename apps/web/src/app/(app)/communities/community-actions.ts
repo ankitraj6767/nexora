@@ -1,0 +1,547 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { api, ApiError } from '@/lib/api';
+import type {
+  CommunityAnnouncementView,
+  CommunityRuleView,
+  CommunityView,
+  CommunityVisibility,
+  InviteCreated,
+  JoinOutcome,
+} from '@/lib/types';
+import type { ActionResult } from '../actions';
+
+/**
+ * Community mutations.
+ *
+ * Same contract as the rest of this app: a result object, never a throw, because an uncaught throw in a Server
+ * Action renders Next's error boundary — turning "this community reviews join requests" into a full-page crash.
+ *
+ * <h2>Denials here are shaped by visibility, and that is not uniform</h2>
+ * Unlike `messaging`, where every refusal is a 404, this module deliberately uses both:
+ *
+ *   - `PRIVATE` → **404** for a non-member, identical to a slug that was never registered. Guessing the slug of
+ *     a private support group must be indistinguishable from guessing one that does not exist.
+ *   - `RESTRICTED` → **403** on contents. The community, its description and its rules are public on purpose, so
+ *     an honest refusal is better; a 404 would make its own join button undiscoverable.
+ *   - member-but-not-moderator → **403**, never 404: they already know the community exists.
+ *
+ * So a caller that collapses these into one message is discarding information the server went to some trouble to
+ * shape. Each action below surfaces the server's own message, which is written for exactly this purpose.
+ */
+
+function failure(error: unknown, fallback: string): ActionResult {
+  if (error instanceof ApiError) {
+    return { ok: false, error: error.message, code: error.code };
+  }
+  return { ok: false, error: fallback };
+}
+
+/**
+ * Refreshes the surfaces a community change can affect.
+ *
+ * Keyed by slug because that is what the page routes on, while every write API is keyed by id — so both are
+ * passed. Discovery is revalidated too: member counts order it, so joining a community changes its position.
+ */
+function refresh(slug?: string) {
+  revalidatePath('/communities');
+  if (slug) {
+    revalidatePath(`/c/${slug}`);
+  }
+}
+
+// ------------------------------------------------------------------ membership
+
+/**
+ * Joins a community, or files a request to.
+ *
+ * <h2>The response says which happened, and the client must not guess</h2>
+ * One endpoint, two outcomes, decided server-side by `approvalRequired`. The setting can change between
+ * rendering the button and pressing it, so the server decides and `state` reports it. Returning it unchanged is
+ * the whole job of this action — a caller that inferred "requested" from `approvalRequired` would eventually
+ * tell somebody they were waiting when they were already in.
+ */
+export async function joinCommunity(
+  communityId: string,
+  slug: string,
+  message?: string,
+): Promise<ActionResult & { state?: 'JOINED' | 'REQUESTED' }> {
+  try {
+    const outcome = await api<JoinOutcome>(`/api/v1/communities/${communityId}/join`, {
+      method: 'POST',
+      // A body only when there is a message. The endpoint takes an optional body, and sending
+      // `{message: undefined}` would serialise to `{}` — harmless, but sending nothing is closer to the intent.
+      ...(message && message.trim() !== '' ? { body: { message: message.trim() } } : {}),
+    });
+    refresh(slug);
+    return { ok: true, state: outcome.state };
+  } catch (error) {
+    return failure(error, 'We could not join that community.');
+  }
+}
+
+/**
+ * Leaves a community.
+ *
+ * The owner is refused with a 422 carrying a field error (`ownership` / `TRANSFER_FIRST`) whose message is
+ * directly presentable: leaving would strand the community with an `owner_id` nobody can act as, so no member
+ * could ever change its settings again. Surfaced as-is rather than reworded.
+ */
+export async function leaveCommunity(communityId: string, slug: string): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}/leave`, { method: 'POST' });
+    refresh(slug);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not leave that community.');
+  }
+}
+
+/** Withdraws the caller's own pending join request. Keyed by request id, not community id. */
+export async function withdrawJoinRequest(requestId: string, slug?: string): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/join-requests/${requestId}`, { method: 'DELETE' });
+    refresh(slug);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not withdraw that request.');
+  }
+}
+
+// ------------------------------------------------------------------ creation and settings
+
+/**
+ * Creates a community and navigates to it.
+ *
+ * The slug is validated server-side against `^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$` and **rejected rather than
+ * repaired** — a silently corrected address is one somebody has already shared. So the field error comes back
+ * for the form to render, and this action does not try to normalise anything first.
+ */
+export async function createCommunity(input: {
+  slug: string;
+  name: string;
+  description?: string;
+  visibility: CommunityVisibility;
+  category?: string;
+  approvalRequired: boolean;
+  memberInviteEnabled: boolean;
+}): Promise<ActionResult> {
+  let created: CommunityView;
+  try {
+    created = await api<CommunityView>('/api/v1/communities', {
+      method: 'POST',
+      body: {
+        slug: input.slug.trim(),
+        name: input.name.trim(),
+        ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+        visibility: input.visibility,
+        ...(input.category?.trim() ? { category: input.category.trim() } : {}),
+        // Sent explicitly rather than omitted. The server coerces null to false for approvalRequired and to
+        // *true* for memberInviteEnabled, so omitting them would mean two different defaults from one form.
+        approvalRequired: input.approvalRequired,
+        memberInviteEnabled: input.memberInviteEnabled,
+      },
+    });
+  } catch (error) {
+    return failure(error, 'We could not create that community.');
+  }
+
+  revalidatePath('/communities');
+  redirect(`/c/${created.slug}`);
+}
+
+/**
+ * Updates settings. Owner only.
+ *
+ * <h2>Every field is "leave it alone" when absent, never "clear it"</h2>
+ * That is the server's contract and it has a consequence worth stating: there is no way to clear a description
+ * through this endpoint. A caller that sends `description: ''` sets it to an empty string, which is a different
+ * thing from unset, and this action passes that through rather than pretending either is a deletion.
+ *
+ * The slug is deliberately not updatable — changing it would break every link anybody has shared, and the old
+ * address would either 404 or become claimable by somebody else.
+ */
+export async function updateCommunity(
+  communityId: string,
+  slug: string,
+  changes: {
+    name?: string;
+    description?: string;
+    category?: string;
+    visibility?: CommunityVisibility;
+    approvalRequired?: boolean;
+    memberInviteEnabled?: boolean;
+  },
+): Promise<ActionResult> {
+  try {
+    await api<CommunityView>(`/api/v1/communities/${communityId}`, {
+      method: 'PATCH',
+      body: changes,
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/manage`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not save those settings.');
+  }
+}
+
+/**
+ * Closes the community. Owner only.
+ *
+ * A soft delete, and the slug is never released — reusing it would let somebody claim the address of a community
+ * people already hold links to. Worth saying in the confirmation copy, because "delete" usually implies the name
+ * becomes available again.
+ */
+export async function closeCommunity(communityId: string): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}`, { method: 'DELETE' });
+  } catch (error) {
+    return failure(error, 'We could not close that community.');
+  }
+
+  revalidatePath('/communities');
+  redirect('/communities');
+}
+
+/**
+ * Hands the community to another member. Owner only.
+ *
+ * The outgoing owner is demoted to `MODERATOR`, not `MEMBER` — so the page they land on afterwards still shows
+ * moderation tools, which is intended and worth not being surprised by. The heir must already be an active
+ * member; a non-member comes back as a field error on `newOwnerId`.
+ */
+export async function transferOwnership(
+  communityId: string,
+  slug: string,
+  newOwnerId: string,
+): Promise<ActionResult> {
+  try {
+    await api<CommunityView>(`/api/v1/communities/${communityId}/owner`, {
+      method: 'POST',
+      body: { newOwnerId },
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/manage`);
+    revalidatePath(`/c/${slug}/members`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not transfer ownership.');
+  }
+}
+
+// ------------------------------------------------------------------ rules
+
+export async function addRule(
+  communityId: string,
+  slug: string,
+  title: string,
+  description?: string,
+): Promise<ActionResult> {
+  if (title.trim() === '') {
+    return { ok: false, error: 'A rule needs a title.' };
+  }
+  try {
+    await api<CommunityRuleView>(`/api/v1/communities/${communityId}/rules`, {
+      method: 'POST',
+      body: {
+        title: title.trim(),
+        ...(description?.trim() ? { description: description.trim() } : {}),
+      },
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/manage`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not add that rule.');
+  }
+}
+
+/**
+ * Removes a rule.
+ *
+ * The remaining rules are **not** renumbered, and that is deliberate rather than an oversight to work around in
+ * the UI: past moderation decisions cite rules by position, so renumbering would make a decision that said
+ * "removed under rule 3" point at a different rule. A gap in the numbering is cosmetic; a decision that
+ * misquotes its own grounds is not. So the UI renders `sortOrder` and never an array index.
+ */
+export async function removeRule(
+  communityId: string,
+  slug: string,
+  ruleId: string,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}/rules/${ruleId}`, { method: 'DELETE' });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/manage`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not remove that rule.');
+  }
+}
+
+// ------------------------------------------------------------------ announcements
+
+/**
+ * Posts an announcement. Moderator or owner.
+ *
+ * Announcements are the community's only content surface, because posting into a community is not implemented —
+ * `posts_post.community_id` exists in the schema and nothing writes it. Capped at 20 per community server-side.
+ */
+export async function postAnnouncement(
+  communityId: string,
+  slug: string,
+  body: string,
+): Promise<ActionResult> {
+  if (body.trim() === '') {
+    return { ok: false, error: 'Write something first.' };
+  }
+  try {
+    await api<CommunityAnnouncementView>(`/api/v1/communities/${communityId}/announcements`, {
+      method: 'POST',
+      // `pinnedUntil` is deliberately not sent. Omitting it pins the announcement until a moderator removes it,
+      // which is the sensible default; offering a date picker without also filtering expired pins — which the
+      // server does not do — would produce a control whose effect is invisible.
+      body: { body: body.trim() },
+    });
+    refresh(slug);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not post that announcement.');
+  }
+}
+
+export async function removeAnnouncement(
+  communityId: string,
+  slug: string,
+  announcementId: string,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}/announcements/${announcementId}`, {
+      method: 'DELETE',
+    });
+    refresh(slug);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not remove that announcement.');
+  }
+}
+
+// ------------------------------------------------------------------ moderation
+
+export async function approveJoinRequest(
+  communityId: string,
+  slug: string,
+  requestId: string,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}/join-requests/${requestId}/approve`, {
+      method: 'POST',
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/moderation`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not approve that request.');
+  }
+}
+
+/**
+ * Denies a join request.
+ *
+ * The applicant is **not notified**, deliberately — a denial notification turns a quiet "no" into a prompt to
+ * try again from another account. It is also not a permanent bar: re-applying is allowed, because a community's
+ * answer can change and the alternative is a shadow ban nobody chose. The `reason` is a note for co-moderators
+ * and is never shown to the subject.
+ */
+export async function denyJoinRequest(
+  communityId: string,
+  slug: string,
+  requestId: string,
+  reason?: string,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}/join-requests/${requestId}/deny`, {
+      method: 'POST',
+      ...(reason?.trim() ? { body: { reason: reason.trim() } } : {}),
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/moderation`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not deny that request.');
+  }
+}
+
+/**
+ * Removes a member without banning them. Moderator or owner.
+ *
+ * A moderator cannot remove another moderator or the owner — the rank comparison is strict, so no role outranks
+ * itself. Without that rule two moderators can remove each other and whoever taps first controls the community.
+ * Removal is separate from banning so a community can clear out a mistaken member without permanently excluding
+ * them; conflating the two makes every removal maximal.
+ */
+export async function removeMember(
+  communityId: string,
+  slug: string,
+  memberId: string,
+  reason?: string,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}/members/${memberId}`, {
+      method: 'DELETE',
+      ...(reason?.trim() ? { body: { reason: reason.trim() } } : {}),
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/members`);
+    revalidatePath(`/c/${slug}/moderation`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not remove that member.');
+  }
+}
+
+/**
+ * Promotes or demotes a member. Owner only.
+ *
+ * `OWNER` cannot be assigned here — the server refuses it with a field error pointing at ownership transfer,
+ * because assigning it would produce two rows claiming ownership while the `owner_id` column named one of them,
+ * which the owner gate then refuses for both.
+ */
+export async function assignRole(
+  communityId: string,
+  slug: string,
+  memberId: string,
+  role: 'MEMBER' | 'MODERATOR',
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}/members/${memberId}/role`, {
+      method: 'PUT',
+      body: { role },
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/members`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not change that role.');
+  }
+}
+
+/**
+ * Bans an account. Moderator or owner.
+ *
+ * Removes any current membership in the same transaction — a ban that left the membership intact would be a
+ * label with no effect until the person happened to leave, and the moderator would reasonably believe they had
+ * acted. Also withdraws any pending join request, so the queue stops offering a decision already made.
+ *
+ * No expiry is sent, so the ban is indefinite. That matches the server's own reasoning for not defaulting to
+ * one: a time-boxed ban is usually the right reach, but defaulting to it would silently expire bans a moderator
+ * meant to be permanent. A duration picker needs a surface that can explain the difference.
+ */
+export async function banMember(
+  communityId: string,
+  slug: string,
+  userId: string,
+  reason?: string,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}/bans`, {
+      method: 'POST',
+      body: {
+        userId,
+        ...(reason?.trim() ? { reason: reason.trim() } : {}),
+      },
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/members`);
+    revalidatePath(`/c/${slug}/moderation`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not ban that account.');
+  }
+}
+
+/**
+ * Lifts a ban. Moderator or owner.
+ *
+ * Does **not** restore membership, and the confirmation copy says so: rejoining is the person's decision, and
+ * re-admitting them silently would put somebody back into a community they may no longer want to be in — without
+ * them ever being told the ban was lifted.
+ */
+export async function unbanMember(
+  communityId: string,
+  slug: string,
+  userId: string,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/${communityId}/bans/${userId}`, { method: 'DELETE' });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/moderation`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not lift that ban.');
+  }
+}
+
+// ------------------------------------------------------------------ invitations
+
+/**
+ * Invites somebody to a community.
+ *
+ * <h2>Two refusals worth wording carefully</h2>
+ * `GROUP_ADD_NOT_PERMITTED` means the invitee's own `WHO_CAN_MESSAGE` setting declines unsolicited contact from
+ * the caller. The gate is the messaging one rather than the group-add one on purpose — an invitation is strictly
+ * less intrusive than a direct message, and gating on `WHO_CAN_ADD_TO_GROUP` (which defaults to `FRIENDS`) made
+ * the feature dead by default for every account on the platform.
+ *
+ * A plain `FORBIDDEN` on an existing row means the invitee already **declined** an invitation to this community.
+ * That is permanent and applies to everybody, because the uniqueness key is (community, invitee) and does not
+ * include the inviter. It is the anti-nag rule, and it costs something real: a member cannot invite a person
+ * another member already invited.
+ */
+export async function inviteToCommunity(
+  communityId: string,
+  slug: string,
+  userId: string,
+): Promise<ActionResult> {
+  try {
+    await api<InviteCreated>(`/api/v1/communities/${communityId}/invites`, {
+      method: 'POST',
+      body: { userId },
+    });
+    refresh(slug);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not send that invitation.');
+  }
+}
+
+export async function acceptInvite(inviteId: string): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/invites/${inviteId}/accept`, { method: 'POST' });
+    revalidatePath('/communities');
+    revalidatePath('/communities/invites');
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not accept that invitation.');
+  }
+}
+
+/**
+ * Declines an invitation.
+ *
+ * Silent to the inviter, and permanent for that community from anybody. Worth stating in the confirmation copy
+ * for the same reason a declined message request is: this is not a "not now".
+ */
+export async function declineInvite(inviteId: string): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/communities/invites/${inviteId}/decline`, { method: 'POST' });
+    revalidatePath('/communities');
+    revalidatePath('/communities/invites');
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not decline that invitation.');
+  }
+}

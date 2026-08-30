@@ -1,0 +1,198 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import type { Metadata } from 'next';
+import { api, ApiError } from '@/lib/api';
+import type { CommunityMemberView, CommunityView, Page } from '@/lib/types';
+import { absoluteTime, relativeTime } from '@/lib/format';
+import { canAdminister, canModerate, memberCountLabel, roleLabel } from '@/lib/communities';
+import { Avatar } from '../../../Avatar';
+import { MemberActions } from './MemberActions';
+
+export const metadata: Metadata = { title: 'Members' };
+
+const PAGE_SIZE = 30;
+
+/**
+ * The roster.
+ *
+ * <h2>A short page does not mean the end of the list</h2>
+ * The server computes "has more" from the row count *before* dropping members whose account no longer resolves in
+ * the directory, so a page can legitimately come back shorter than the limit with `nextCursor` still set. Paging
+ * must therefore be driven by `nextCursor` alone. This is the opposite of the messaging convention, where a short
+ * page *is* the signal — worth stating, because applying the wrong one here silently truncates a roster.
+ *
+ * <h2>Why the roster needs content access and the community page does not</h2>
+ * A roster is a list of real people, and for a `RESTRICTED` community "who is in here" is exactly what membership
+ * protects. So this endpoint answers 403 to a non-member of a restricted community even though the community page
+ * itself renders fine. The link to here is only offered to members, and the 403 is handled anyway — a link can be
+ * shared, bookmarked, or followed after leaving.
+ */
+export default async function MembersPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ cursor?: string }>;
+}) {
+  const { slug } = await params;
+  const { cursor } = await searchParams;
+
+  let community: CommunityView;
+  try {
+    community = await api<CommunityView>(`/api/v1/communities/by-slug/${encodeURIComponent(slug)}`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      notFound();
+    }
+    throw error;
+  }
+
+  const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
+  if (cursor) {
+    query.set('cursor', cursor);
+  }
+
+  let roster: Page<CommunityMemberView> | null = null;
+  let refused = false;
+  try {
+    roster = await api<Page<CommunityMemberView>>(
+      `/api/v1/communities/${community.id}/members?${query}`,
+    );
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403) {
+      // Restricted and the viewer is not a member, or quarantined. An explanation, not an error.
+      refused = true;
+    } else if (error instanceof ApiError && error.status === 404) {
+      notFound();
+    } else {
+      throw error;
+    }
+  }
+
+  const moderator = canModerate(community);
+  const owner = canAdminister(community);
+
+  return (
+    <section aria-labelledby="roster-heading" className="space-y-16">
+      <div className="flex items-center gap-12">
+        <Link
+          href={`/c/${community.slug}`}
+          aria-label="Back to the community"
+          className="nx-btn-ghost px-8"
+        >
+          <span aria-hidden="true">←</span>
+        </Link>
+        <div className="min-w-0">
+          <h1 id="roster-heading" className="truncate text-xl font-bold text-text">
+            Members
+          </h1>
+          <p className="truncate text-xs text-text-muted">
+            {community.name}
+            <span aria-hidden="true"> · </span>
+            {/*
+              `totalCount` is the community's maintained counter and is populated on this endpoint. Preferred over
+              `items.length`, which is one page. Falls back to the view's own count rather than to zero — the two
+              come from the same column, so they agree.
+            */}
+            {memberCountLabel(roster?.totalCount ?? community.memberCount)}
+          </p>
+        </div>
+      </div>
+
+      {refused ? (
+        <div className="nx-card p-24 text-center">
+          <p className="text-sm font-medium text-text">Members are visible to members</p>
+          <p className="mx-auto mt-8 max-w-prose text-xs text-text-muted">
+            This community keeps its member list for people who have joined.
+          </p>
+          <Link href={`/c/${community.slug}`} className="nx-btn-secondary mt-16">
+            Back to the community
+          </Link>
+        </div>
+      ) : null}
+
+      {roster && roster.items.length === 0 ? (
+        <p className="nx-card p-24 text-center text-sm text-text-muted">
+          {cursor ? 'No more members on this page.' : 'No members to show.'}
+        </p>
+      ) : null}
+
+      {roster && roster.items.length > 0 ? (
+        <ul className="nx-card divide-y divide-border">
+          {roster.items.map((member) => {
+            const name = member.displayName ?? member.handle ?? 'Account unavailable';
+            return (
+              <li key={member.userId} className="flex items-center gap-12 p-12">
+                {member.handle ? (
+                  <Link href={`/u/${member.handle}`} className="nx-focusable rounded-full">
+                    <Avatar displayName={name} size="md" />
+                  </Link>
+                ) : (
+                  <Avatar displayName="?" size="md" />
+                )}
+
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-6 text-sm font-semibold text-text">
+                    {member.handle ? (
+                      <Link
+                        href={`/u/${member.handle}`}
+                        className="nx-focusable truncate rounded-sm hover:underline"
+                      >
+                        {name}
+                      </Link>
+                    ) : (
+                      <span className="truncate text-text-muted">{name}</span>
+                    )}
+                    {member.role !== 'MEMBER' ? (
+                      <span className="shrink-0 rounded-full bg-accent-subtle px-6 text-2xs font-semibold text-accent-text">
+                        {roleLabel(member.role)}
+                      </span>
+                    ) : null}
+                  </p>
+                  <p className="truncate text-xs text-text-muted">
+                    {member.handle ? `@${member.handle}` : 'This account is no longer available'}
+                    <span aria-hidden="true"> · </span>
+                    joined{' '}
+                    <time dateTime={member.joinedAt} title={absoluteTime(member.joinedAt)}>
+                      {relativeTime(member.joinedAt)}
+                    </time>
+                  </p>
+                </div>
+
+                {/*
+                  Controls are offered only where the server will accept them.
+
+                  The rank rule is strict — no role outranks itself — so a moderator may act on a `MEMBER` and
+                  nobody else, while an owner may act on a `MODERATOR` too. Offering the control more widely would
+                  produce a 403 on a row plainly visible on screen, and offering it on the viewer's own row would
+                  produce a 422 (leaving is a different endpoint with different consequences).
+                */}
+                {moderator && member.role !== 'OWNER' && (owner || member.role === 'MEMBER') ? (
+                  <MemberActions
+                    communityId={community.id}
+                    slug={community.slug}
+                    memberId={member.userId}
+                    memberName={name}
+                    role={member.role}
+                    canAssignRoles={owner}
+                  />
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+
+      {roster?.nextCursor ? (
+        <nav aria-label="Pagination" className="flex justify-center">
+          <Link
+            href={`/c/${community.slug}/members?cursor=${encodeURIComponent(roster.nextCursor)}`}
+            className="nx-btn-secondary"
+          >
+            More members
+          </Link>
+        </nav>
+      ) : null}
+    </section>
+  );
+}

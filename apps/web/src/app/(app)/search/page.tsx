@@ -274,19 +274,40 @@ function SearchRow({ hit }: { hit: SearchHit }) {
   }
 
   /*
-   * COMMUNITY, PAGE and EVENT are declared in the Hit type and can be returned by the index, but none
-   * of them has a page in this app — `communities` has 35 backend routes and no UI at all, and `pages`
-   * and `events` have no Java module. So the row renders as text rather than as a link to a 404.
+   * PAGE and EVENT are declared in the Hit type and can in principle be returned by the index, but neither has a
+   * Java module, so nothing writes those documents and nothing here can link to them. They render as text rather
+   * than as a link to a 404.
    *
-   * Not dropped: a result the server found and the client silently hides is worse, because the person
-   * searching concludes the thing does not exist.
+   * Not dropped: a result the server found and the client silently hides is worse, because the person searching
+   * concludes the thing does not exist.
+   *
+   * COMMUNITY is a different case now that `/c/[slug]` exists — but it is still not linkable from here, because a
+   * `SearchHit` carries an `id` and no slug, and the community page routes on the slug. Community search has its
+   * own endpoint (`/api/v1/communities/search`) which returns whole `CommunityView`s including the slug, and
+   * `/communities` uses it. So the honest thing is to point people at that rather than fabricate a link. Recorded
+   * in TODO.md: universal search does not index communities at all today, so this branch is currently unreachable
+   * for that type.
    */
+  if (hit.type === 'COMMUNITY') {
+    return (
+      <Link
+        href={`/communities?q=${encodeURIComponent(hit.title ?? '')}`}
+        className="nx-focusable block p-12 hover:bg-surface-hover"
+      >
+        <p className="text-sm text-text">{hit.title ?? 'Community'}</p>
+        {hit.snippet ? (
+          <p className="mt-2 line-clamp-2 text-xs text-text-muted">{hit.snippet}</p>
+        ) : null}
+        <p className="mt-4 text-xs text-text-subtle">Community — search communities</p>
+      </Link>
+    );
+  }
+
   return (
     <div className="p-12">
       <p className="text-sm text-text">{hit.title ?? hit.snippet ?? 'Result'}</p>
       <p className="mt-4 text-xs text-text-subtle">
-        {hit.type === 'COMMUNITY' ? 'Community' : hit.type === 'PAGE' ? 'Page' : 'Event'} — not
-        browsable yet
+        {hit.type === 'PAGE' ? 'Page' : 'Event'} — not browsable yet
       </p>
     </div>
   );

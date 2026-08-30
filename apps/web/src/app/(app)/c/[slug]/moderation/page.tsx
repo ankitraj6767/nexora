@@ -1,0 +1,374 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import type { Metadata } from 'next';
+import { api, ApiError } from '@/lib/api';
+import type {
+  CommunityBanView,
+  CommunityLogEntryView,
+  CommunityView,
+  JoinRequestView,
+  Page,
+} from '@/lib/types';
+import { absoluteTime, relativeTime } from '@/lib/format';
+import { hydratePeople, personName } from '@/lib/people';
+import { Avatar } from '../../../Avatar';
+import { JoinRequestActions } from './JoinRequestActions';
+import { UnbanButton } from './UnbanButton';
+
+export const metadata: Metadata = { title: 'Moderation' };
+
+/**
+ * A community's moderation surface: the join queue, the ban list, and the log.
+ *
+ * <h2>Three envelopes again, and two of them are bare arrays</h2>
+ * The join queue is `Page<JoinRequestView>` with a real cursor and a populated `totalCount`; the ban list and the
+ * moderation log are **bare arrays** with a `limit` and no cursor at all. So the queue can be paged and the other
+ * two are bounded views that say so, rather than offering a "more" control with nowhere to send it.
+ *
+ * <h2>The queue is oldest-first</h2>
+ * Deliberately, unlike almost every other list in this product. A join queue is work to be done, and the person
+ * who has waited longest should be decided first — so this page does not re-sort it and does not present it as a
+ * feed.
+ *
+ * <h2>Why hydration is unavoidable here</h2>
+ * `BanView` carries `userId` and `bannedBy` as bare ids with no handle at all, and every log row carries
+ * `actorId` and `targetId` the same way. Without `/users/summaries` this screen is a list of UUIDs. Join requests
+ * are the exception — they carry `handle` and `displayName` already, though both are null when the account no
+ * longer resolves, so that case still needs handling.
+ *
+ * Ids the viewer may not see are **omitted** from the hydration response rather than tombstoned, so a missing
+ * entry means "not available to you" and is rendered as such rather than retried.
+ */
+export default async function ModerationPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ cursor?: string }>;
+}) {
+  const { slug } = await params;
+  const { cursor } = await searchParams;
+
+  let community: CommunityView;
+  try {
+    community = await api<CommunityView>(`/api/v1/communities/by-slug/${encodeURIComponent(slug)}`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      notFound();
+    }
+    throw error;
+  }
+
+  const queueQuery = new URLSearchParams({ limit: '20' });
+  if (cursor) {
+    queueQuery.set('cursor', cursor);
+  }
+
+  let queue: Page<JoinRequestView> | null = null;
+  let bans: CommunityBanView[] | null = null;
+  let log: CommunityLogEntryView[] | null = null;
+  let refused = false;
+
+  try {
+    [queue, bans, log] = await Promise.all([
+      api<Page<JoinRequestView>>(`/api/v1/communities/${community.id}/join-requests?${queueQuery}`),
+      api<CommunityBanView[]>(`/api/v1/communities/${community.id}/bans?limit=25`),
+      api<CommunityLogEntryView[]>(`/api/v1/communities/${community.id}/moderation-log?limit=25`),
+    ]);
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+      /*
+       * A member who is not a moderator gets 403, and a non-member of a private community would have 404'd on the
+       * community fetch above. Both render the same refusal here, because from this page's point of view they mean
+       * the same thing: these tools are not yours. Note the server deliberately uses 403 rather than 404 for a
+       * member — they already know the community exists, so hiding it from them would be incoherent.
+       */
+      refused = true;
+    } else {
+      throw error;
+    }
+  }
+
+  // One hydration pass for every bare id on the page, deduplicated by the helper.
+  const people = await hydratePeople([
+    ...(bans ?? []).flatMap((ban) => [ban.userId, ban.bannedBy]),
+    ...(log ?? []).flatMap((entry) => [entry.actorId, entry.targetId ?? '']),
+  ]);
+
+  if (refused) {
+    return (
+      <section className="space-y-16">
+        <Header slug={community.slug} name={community.name} />
+        <div className="nx-card p-24 text-center">
+          <p className="text-sm font-medium text-text">Moderation tools are for moderators</p>
+          <p className="mx-auto mt-8 max-w-prose text-xs text-text-muted">
+            Only this community&rsquo;s moderators and owner can review join requests, manage bans,
+            or read the moderation log.
+          </p>
+          <Link href={`/c/${community.slug}`} className="nx-btn-secondary mt-16">
+            Back to the community
+          </Link>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="space-y-24">
+      <Header slug={community.slug} name={community.name} />
+
+      {/* ------------------------------------------------------------- join queue */}
+
+      <section aria-labelledby="queue-heading" className="space-y-8">
+        <div className="flex items-center gap-12">
+          <h2 id="queue-heading" className="text-base font-semibold text-text">
+            Join requests
+          </h2>
+          {/*
+            `totalCount` is the count of *pending* requests and is populated on this endpoint, so it is the honest
+            number to show beside the heading — unlike `items.length`, which is one page of it.
+          */}
+          {queue?.totalCount ? (
+            <span className="rounded-full bg-accent-subtle px-8 py-2 text-2xs font-semibold text-accent-text">
+              {queue.totalCount} waiting
+            </span>
+          ) : null}
+        </div>
+
+        {!community.approvalRequired ? (
+          <p className="text-xs text-text-subtle">
+            This community accepts anyone, so requests only appear here if that setting is turned
+            on.
+          </p>
+        ) : null}
+
+        {queue && queue.items.length === 0 ? (
+          <p className="nx-card p-24 text-center text-sm text-text-muted">
+            {cursor ? 'No more requests.' : 'Nothing waiting.'}
+          </p>
+        ) : null}
+
+        {queue && queue.items.length > 0 ? (
+          <ul className="nx-card divide-y divide-border">
+            {queue.items.map((request) => {
+              const name = request.displayName ?? request.handle ?? 'Account unavailable';
+              return (
+                <li key={request.id} className="space-y-8 p-12">
+                  <div className="flex items-start gap-12">
+                    <Avatar displayName={request.handle ? name : '?'} size="md" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-text">
+                        {request.handle ? (
+                          <Link
+                            href={`/u/${request.handle}`}
+                            className="nx-focusable rounded-sm hover:underline"
+                          >
+                            {name}
+                          </Link>
+                        ) : (
+                          // Kept rather than dropped: the request is still real and still needs deciding, even
+                          // though the account behind it can no longer be rendered.
+                          <span className="text-text-muted">{name}</span>
+                        )}
+                      </p>
+                      <p className="truncate text-xs text-text-muted">
+                        {request.handle
+                          ? `@${request.handle}`
+                          : 'This account is no longer available'}
+                        <span aria-hidden="true"> · </span>
+                        asked{' '}
+                        <time dateTime={request.createdAt} title={absoluteTime(request.createdAt)}>
+                          {relativeTime(request.createdAt)}
+                        </time>
+                      </p>
+                      {request.message ? (
+                        <p className="mt-6 whitespace-pre-wrap break-words rounded-md bg-surface-sunken p-8 text-xs text-text">
+                          {request.message}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <JoinRequestActions
+                    communityId={community.id}
+                    slug={community.slug}
+                    requestId={request.id}
+                    applicantName={name}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+
+        {queue?.nextCursor ? (
+          <nav aria-label="Pagination" className="flex justify-center">
+            <Link
+              href={`/c/${community.slug}/moderation?cursor=${encodeURIComponent(queue.nextCursor)}`}
+              className="nx-btn-secondary"
+            >
+              Older requests
+            </Link>
+          </nav>
+        ) : null}
+      </section>
+
+      {/* ------------------------------------------------------------- bans */}
+
+      <section aria-labelledby="bans-heading" className="space-y-8">
+        <h2 id="bans-heading" className="text-base font-semibold text-text">
+          Bans
+        </h2>
+        <p className="text-xs text-text-subtle">
+          {/*
+            The inclusion of expired bans is deliberate on the server's part — a repeat pattern is usually the most
+            relevant thing about somebody — so it is explained rather than filtered out here.
+          */}
+          Includes bans that have expired, so you can see if somebody has been banned before.
+        </p>
+
+        {bans && bans.length === 0 ? (
+          <p className="nx-card p-24 text-center text-sm text-text-muted">Nobody is banned.</p>
+        ) : null}
+
+        {bans && bans.length > 0 ? (
+          <ul className="nx-card divide-y divide-border">
+            {bans.map((ban) => {
+              const subject = people.get(ban.userId);
+              const moderator = people.get(ban.bannedBy);
+              return (
+                <li key={ban.userId} className="flex items-start gap-12 p-12">
+                  <Avatar displayName={personName(subject)} size="md" />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-6 text-sm font-semibold text-text">
+                      {subject ? (
+                        <Link
+                          href={`/u/${subject.handle}`}
+                          className="nx-focusable truncate rounded-sm hover:underline"
+                        >
+                          {personName(subject)}
+                        </Link>
+                      ) : (
+                        <span className="truncate text-text-muted">{personName(subject)}</span>
+                      )}
+                      {/*
+                        `active` is authoritative and is not recomputed from `expiresAt` against the browser's
+                        clock — the server evaluates expiry at query time, and a client that disagreed would show a
+                        ban as lifted while it was still in force.
+                      */}
+                      {ban.active ? (
+                        <span className="shrink-0 rounded-full bg-danger-subtle px-6 text-2xs font-semibold text-danger">
+                          Active
+                        </span>
+                      ) : (
+                        <span className="shrink-0 rounded-full border border-border px-6 text-2xs text-text-muted">
+                          Expired
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-xs text-text-muted">
+                      banned{' '}
+                      <time dateTime={ban.createdAt} title={absoluteTime(ban.createdAt)}>
+                        {relativeTime(ban.createdAt)}
+                      </time>
+                      {moderator ? <> by {personName(moderator)}</> : null}
+                      <span aria-hidden="true"> · </span>
+                      {ban.expiresAt ? (
+                        <>
+                          until{' '}
+                          <time dateTime={ban.expiresAt} title={absoluteTime(ban.expiresAt)}>
+                            {absoluteTime(ban.expiresAt)}
+                          </time>
+                        </>
+                      ) : (
+                        'no end date'
+                      )}
+                    </p>
+                    {ban.reason ? <p className="mt-4 text-xs text-text">{ban.reason}</p> : null}
+                  </div>
+
+                  {ban.active ? (
+                    <UnbanButton
+                      communityId={community.id}
+                      slug={community.slug}
+                      userId={ban.userId}
+                      subjectName={personName(subject)}
+                    />
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+      </section>
+
+      {/* ------------------------------------------------------------- log */}
+
+      <section aria-labelledby="log-heading" className="space-y-8">
+        <h2 id="log-heading" className="text-base font-semibold text-text">
+          Moderation log
+        </h2>
+
+        {log && log.length === 0 ? (
+          <p className="nx-card p-24 text-center text-sm text-text-muted">Nothing logged yet.</p>
+        ) : null}
+
+        {log && log.length > 0 ? (
+          <ul className="nx-card divide-y divide-border">
+            {log.map((entry) => {
+              const actor = people.get(entry.actorId);
+              const target = entry.targetId ? people.get(entry.targetId) : undefined;
+              return (
+                <li key={entry.id} className="p-12">
+                  <p className="text-xs text-text">
+                    <span className="font-semibold">{personName(actor)}</span>{' '}
+                    {/*
+                      The raw action name is shown rather than mapped to prose. The enum is open — the server adds
+                      constants — and a lookup table that silently fell through to "did something" would hide new
+                      action types from the moderators who most need to see them. Lower-cased and de-underscored is
+                      as far as it is safe to go without inventing meaning.
+                    */}
+                    <span className="text-text-muted">
+                      {entry.action.toLowerCase().replace(/_/g, ' ')}
+                    </span>
+                    {target ? (
+                      <>
+                        {' '}
+                        <span className="font-semibold">{personName(target)}</span>
+                      </>
+                    ) : null}
+                  </p>
+                  <p className="mt-2 text-2xs text-text-subtle">
+                    <time dateTime={entry.createdAt} title={absoluteTime(entry.createdAt)}>
+                      {relativeTime(entry.createdAt)}
+                    </time>
+                    {entry.reason ? <> · {entry.reason}</> : null}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+
+        <p className="text-xs text-text-subtle">
+          Showing the most recent 25. This log is the community&rsquo;s own record and is separate
+          from Nexora platform enforcement.
+        </p>
+      </section>
+    </section>
+  );
+}
+
+function Header({ slug, name }: { slug: string; name: string }) {
+  return (
+    <div className="flex items-center gap-12">
+      <Link href={`/c/${slug}`} aria-label="Back to the community" className="nx-btn-ghost px-8">
+        <span aria-hidden="true">←</span>
+      </Link>
+      <div className="min-w-0">
+        <h1 className="truncate text-xl font-bold text-text">Moderation</h1>
+        <p className="truncate text-xs text-text-muted">{name}</p>
+      </div>
+    </div>
+  );
+}

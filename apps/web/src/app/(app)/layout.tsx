@@ -48,14 +48,15 @@ export default async function AppLayout({ children }: { children: React.ReactNod
    * the Profile link shipped before `/u/[handle]` did, so the one destination unique to this nav was a
    * 404 for anybody who clicked it.
    *
-   * Messages is now present because `/messages` is. `Communities` is still absent for exactly the old
-   * reason — 35 backend routes and no screen — and a nav entry is the most confident possible promise
-   * that something exists, so it goes in when the screens do. Tracked in TODO.md.
+   * Messages and Communities are both present now, because `/messages` and `/communities` both exist.
+   * Nothing in this list is aspirational: a nav entry is the most confident possible promise that
+   * something exists, so an entry goes in when its screens do and not before.
    */
   const navigation = [
     { href: '/feed', label: 'Home' },
     { href: '/search', label: 'Search' },
     { href: '/messages', label: 'Messages' },
+    { href: '/communities', label: 'Communities' },
     { href: '/notifications', label: 'Notifications' },
     { href: '/requests', label: 'Requests' },
     // `handle` is optional in the generated type because springdoc cannot infer non-nullability from
@@ -138,16 +139,40 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         </main>
       </div>
 
-      {/* Mobile bottom navigation. Brief §41. */}
+      {/*
+        Mobile bottom navigation. Brief §41.
+
+        <h2>Why this scrolls instead of dividing the width evenly</h2>
+        It used to be `justify-around` with `flex-1` on each item, which silently depended on there being few
+        enough destinations to fit. Adding Communities made eight, and at a 412px phone width eight labels do not
+        fit — so the row grew past the viewport and took the whole page with it. Every element on the page then sat
+        at an x-position outside the viewport, which is why the failure did not look like a layout bug at all:
+        Playwright reported "element is not stable" on a button that is plainly visible in the screenshot, because
+        the layout kept shifting as it scrolled to reach it.
+
+        This is the second time the same mistake has been made in this file. The header nav previously ran out of
+        width and put the Requests link on top of the sign-out button, making it unclickable while looking fine —
+        which is recorded a few lines up. The fix there was to hide the header nav below `lg`; the fix here cannot
+        be, because this *is* the small-screen navigation.
+
+        So the overflow is contained rather than avoided: `overflow-x-auto` keeps it inside the nav, and
+        `shrink-0` with a tap-sized minimum stops the labels from being crushed into each other. The page is
+        never wider than the viewport again regardless of how many destinations are added, which is the property
+        that actually matters — a scrollable nav is a mild compromise, a horizontally scrolling page is broken.
+
+        A curated subset of five would be the nicer answer and is not done here, because every destination on this
+        list is currently reachable *only* from it on a phone. Dropping three would make them unreachable, which
+        is worse than a nav that scrolls. Recorded in TODO.md.
+      */}
       <nav
         aria-label="Main"
-        className="sticky bottom-0 z-header flex h-nav items-center justify-around border-t border-border bg-surface lg:hidden"
+        className="sticky bottom-0 z-header flex h-nav items-center gap-2 overflow-x-auto border-t border-border bg-surface px-4 lg:hidden"
       >
         {navigation.map((item) => (
           <Link
             key={item.href}
             href={item.href}
-            className="nx-focusable flex min-h-tap flex-1 items-center justify-center rounded-md text-xs font-medium text-text-muted"
+            className="nx-focusable flex min-h-tap min-w-tap shrink-0 flex-1 items-center justify-center rounded-md px-8 text-xs font-medium text-text-muted"
           >
             {item.label}
           </Link>
