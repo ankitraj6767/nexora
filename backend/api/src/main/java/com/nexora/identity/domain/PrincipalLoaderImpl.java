@@ -129,7 +129,8 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
                         : NexoraPrincipal.TrustLevel.T0,
                 user.getAgeBand() == null
                         ? NexoraPrincipal.AgeBand.ADULT_18_PLUS
-                        : user.getAgeBand());
+                        : user.getAgeBand(),
+                user.getLocale());
 
         writeCache(toCache);
 
@@ -182,7 +183,11 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
             Set<String> permissions,
             NexoraPrincipal.AccountState state,
             NexoraPrincipal.TrustLevel trustLevel,
-            NexoraPrincipal.AgeBand ageBand) {
+            NexoraPrincipal.AgeBand ageBand,
+            String locale) {
+
+        /** Field count of the current format. Bumped whenever a field is added below. */
+        private static final int FIELD_COUNT = 6;
 
         String serialise() {
             return String.join(FIELD_SEPARATOR,
@@ -190,14 +195,23 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
                     String.join(LIST_SEPARATOR, permissions),
                     state.name(),
                     trustLevel.name(),
-                    ageBand.name());
+                    ageBand.name(),
+                    // Never null here: the column is NOT NULL, and a null would collapse the field
+                    // count and make the entry unreadable rather than merely locale-less.
+                    locale == null ? "" : locale);
         }
 
         static CachedPrincipal deserialise(UUID userId, String raw) {
             String[] parts = raw.split(FIELD_SEPARATOR, -1);
-            if (parts.length != 5) {
+            if (parts.length != FIELD_COUNT) {
                 // Treated as a miss rather than an error: an unreadable cache entry must never
                 // deny a request.
+                //
+                // This is also what makes adding a field safe during a rolling deploy. An entry
+                // written by the previous release has one fewer field, so a new instance reads it as a
+                // miss and falls through to PostgreSQL — correct, slightly slower, and self-healing
+                // within the 30 s TTL. The alternative, padding short entries with defaults, would
+                // silently serve every account the default locale for the length of the deploy.
                 return null;
             }
             Set<Role> roles = parts[0].isEmpty()
@@ -214,7 +228,8 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
                     permissions,
                     NexoraPrincipal.AccountState.valueOf(parts[2]),
                     NexoraPrincipal.TrustLevel.valueOf(parts[3]),
-                    NexoraPrincipal.AgeBand.valueOf(parts[4]));
+                    NexoraPrincipal.AgeBand.valueOf(parts[4]),
+                    parts[5].isEmpty() ? null : parts[5]);
         }
 
         NexoraPrincipal toPrincipal(UUID sessionId, Instant lastStepUpAt) {
@@ -230,7 +245,8 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
                     // authenticated is a property of the session, not of the account.
                     Set.of(),
                     lastStepUpAt,
-                    null);
+                    null,
+                    locale);
         }
     }
 

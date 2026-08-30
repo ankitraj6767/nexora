@@ -1,0 +1,189 @@
+##############################################################################
+# Realtime — the WebSocket gateway.
+#
+# Differs from api in the ways a long-lived-connection workload has to:
+#   * a much longer terminationGracePeriodSeconds, because a rolling deploy has to
+#     let connections finish rather than cutting them
+#   * a lower MaxRAMPercentage, because per-connection memory is off-heap
+#   * a PodDisruptionBudget that permits less voluntary disruption
+#   * no /var/export volume; it holds no export worker
+##############################################################################
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: realtime
+  labels:
+    app.kubernetes.io/name: realtime
+    app.kubernetes.io/part-of: nexora
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: realtime
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: realtime
+        app.kubernetes.io/part-of: nexora
+    spec:
+      serviceAccountName: nexora
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # 300s, ten times the API's. A WebSocket is a long-lived connection to one pod,
+      # so a graceful deploy has to wait for clients to drift off rather than closing
+      # them. Clients reconnect with backoff, so this bounds the disruption; it does
+      # not eliminate it, and pretending otherwise would need session migration the
+      # gateway does not implement.
+      terminationGracePeriodSeconds: 300
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: realtime
+      containers:
+        - name: realtime
+          image: nexora/realtime:placeholder
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8081
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: SPRING_APPLICATION_NAME
+              value: realtime
+            - name: NEXORA_OUTBOX_DRAIN_ENABLED
+              value: 'false'
+            - name: NEXORA_MEDIA_PROCESSING_ENABLED
+              value: 'false'
+            - name: JAVA_TOOL_OPTIONS
+              # 70, not the API's 75. A gateway holding tens of thousands of idle
+              # connections spends an unusual share of its memory outside the heap —
+              # one thread stack and one direct ByteBuffer per connection. Sizing the
+              # heap as aggressively as the API's leaves too little for those and
+              # produces a native OOM, which writes no heap dump and is therefore far
+              # harder to diagnose than a heap one.
+              value: >-
+                -XX:MaxRAMPercentage=70.0
+                -XX:+UseContainerSupport
+                -XX:+ExitOnOutOfMemoryError
+                -XX:+HeapDumpOnOutOfMemoryError
+                -XX:HeapDumpPath=/tmp
+                -Duser.timezone=UTC
+          envFrom:
+            - configMapRef:
+                name: nexora-config
+            - secretRef:
+                name: nexora-secrets
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          startupProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              memory: 2Gi
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: realtime
+  labels:
+    app.kubernetes.io/name: realtime
+    app.kubernetes.io/part-of: nexora
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: realtime
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+  # Sticky by client IP. Not for correctness — subscriptions live in Redis, so any
+  # pod can serve any client. It is for the handshake: a client reconnecting to the
+  # same pod reuses a warm path, and without stickiness a reconnect storm after a
+  # deploy spreads across every pod at once.
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 3600
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: realtime
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: realtime
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+    scaleDown:
+      # Half an hour, far longer than the API's ten minutes. Scaling in terminates a
+      # pod, and terminating a gateway pod disconnects every client on it. The cost of
+      # holding a mostly-idle pod is trivial next to a reconnect storm nobody asked
+      # for.
+      stabilizationWindowSeconds: 1800
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: realtime
+spec:
+  # Stricter than the API's floor of 1. Any voluntary eviction here costs every
+  # client on that pod a reconnect, so a node drain should move one pod at a time.
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: realtime

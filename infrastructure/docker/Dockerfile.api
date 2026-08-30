@@ -1,0 +1,155 @@
+# Nexora API — the request-serving deployable.
+#
+# Build from the repository root, not from this directory:
+#   docker build -f infrastructure/docker/Dockerfile.api -t nexora/api:dev .
+#
+# ==============================================================================================
+# Why the base images are pinned by digest and not by tag
+# ==============================================================================================
+# A tag is a mutable pointer. `eclipse-temurin:21-jdk-jammy` is a different image today than it was
+# last month, so a tag-pinned build is not reproducible and a supply-chain compromise of the tag is
+# invisible in the diff. A digest is the content hash, so these two lines are the only place the
+# contents of the build environment and the runtime can change, and changing them is a reviewable
+# commit.
+#
+# The cost is that digests must be refreshed deliberately. `scripts/verify.sh` asserts every FROM in
+# this directory carries an @sha256: so a tag cannot creep back in, and Dependabot updates them.
+#
+# Refresh with:
+#   crane digest gcr.io/distroless/java21-debian12:nonroot
+# or without crane:
+#   curl -sI https://gcr.io/v2/distroless/java21-debian12/manifests/nonroot \
+#     -H 'Accept: application/vnd.oci.image.index.v1+json' | grep -i docker-content-digest
+#
+# ==============================================================================================
+# Stage 1 — build
+# ==============================================================================================
+# eclipse-temurin:21-jdk-jammy
+FROM eclipse-temurin@sha256:ce5767b7222312d42395f5bab033cd91f09e44032a2f21bdfd7b5b912dbe1e77 AS build
+
+# Maven is installed rather than using a maven:* base image, because the maven images carry a JDK we
+# would then be pinning twice — once for the wrapper's JDK and once for ours — and they diverge.
+ARG MAVEN_VERSION=3.9.9
+ARG MAVEN_SHA512=a555254d6b53d267965a3404ecb14e53c3827c09c3b94b5678835887ab404556bfaf78dcfe03ba76fa2508649dca8531c74bca4d5846513522404d48e8c4ac8b
+
+WORKDIR /build
+
+# Checksum-verified, because an unverified tarball fetched over the network defeats the point of
+# pinning the base image at all.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl ca-certificates; \
+    rm -rf /var/lib/apt/lists/*; \
+    curl -fsSL -o /tmp/maven.tar.gz \
+      "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"; \
+    echo "${MAVEN_SHA512}  /tmp/maven.tar.gz" | sha512sum -c -; \
+    mkdir -p /opt/maven; \
+    tar -xzf /tmp/maven.tar.gz -C /opt/maven --strip-components=1; \
+    rm /tmp/maven.tar.gz
+ENV PATH="/opt/maven/bin:${PATH}"
+
+# POMs first, then `dependency:go-offline`, then sources. This is the layer that makes rebuilds fast:
+# a source change does not invalidate the dependency download, which is by far the slowest step.
+# Copied module by module because a single `COPY backend/ .` would put the sources in the same layer
+# as the POMs and defeat the whole arrangement.
+COPY backend/pom.xml ./pom.xml
+COPY backend/platform/pom.xml ./platform/pom.xml
+COPY backend/api/pom.xml ./api/pom.xml
+COPY backend/realtime/pom.xml ./realtime/pom.xml
+COPY backend/workers/pom.xml ./workers/pom.xml
+
+# `|| true`: go-offline cannot resolve the reactor's own inter-module dependencies before the modules
+# are built, so it always reports a failure for them. The real resolution happens in the package step
+# below, which does fail properly. Without this the layer can never succeed.
+RUN --mount=type=cache,target=/root/.m2/repository \
+    mvn -B --no-transfer-progress -pl api -am dependency:go-offline || true
+
+COPY backend/platform/src ./platform/src
+COPY backend/api/src ./api/src
+
+# -DskipTests deliberately. Tests run in CI against real PostgreSQL and Redis; running them here would
+# either need those services inside the build (they are not there) or silently skip the ones that
+# matter. A build that "passes tests" by running only the ones that need nothing is worse than one
+# that does not claim to.
+RUN --mount=type=cache,target=/root/.m2/repository \
+    mvn -B --no-transfer-progress -pl api -am package -DskipTests
+
+# Extract the fat jar into layers. Spring Boot's layertools splits dependencies (which change rarely)
+# from application classes (which change every commit), so a normal deploy ships a few hundred KB
+# instead of ~60 MB.
+WORKDIR /build/api/target
+RUN set -eux; \
+    java -Djarmode=layertools -jar nexora-api-*-app.jar extract --destination /layers
+
+# ==============================================================================================
+# Stage 2 — runtime
+# ==============================================================================================
+# gcr.io/distroless/java21-debian12:nonroot
+#
+# Distroless: a JRE, glibc and CA certificates. No shell, no package manager, no coreutils. So a
+# remote-code-execution foothold has nothing to pivot with — no `sh` to spawn, no `curl` to stage a
+# payload, no `apt` to install one. It also removes essentially the whole OS CVE surface, which is
+# what most container scan findings actually are.
+#
+# `:nonroot` runs as uid 65532. Stated as a tag rather than a USER line so the default is safe even if
+# somebody removes the USER directive below.
+FROM gcr.io/distroless/java21-debian12@sha256:7e37784d94dccbf5ccb195c73b295f5ad00cd266512dfbac12eb9c3c28f8077d
+
+# Order matters: least-frequently-changed layer first, so the Docker cache is useful.
+COPY --from=build /layers/dependencies/ ./
+COPY --from=build /layers/spring-boot-loader/ ./
+COPY --from=build /layers/snapshot-dependencies/ ./
+COPY --from=build /layers/application/ ./
+
+# Redundant with the :nonroot tag, and kept anyway: it makes the guarantee visible here rather than
+# something a reader has to know about the base image, and it survives a base-image swap.
+USER 65532:65532
+
+# ---------------------------------------------------------------------------------------------
+# Read-only root filesystem
+# ---------------------------------------------------------------------------------------------
+# Enforced by the runtime (`readOnlyRootFilesystem: true` in the Kubernetes securityContext, and
+# `--read-only` for docker run), not by anything in this file — a Dockerfile cannot make its own
+# filesystem read-only.
+#
+# Two things therefore need writable volumes mounted, and both are listed in the deployment manifests:
+#   /tmp        — the JVM writes hsperfdata here, and Tomcat wants a temp directory
+#   /var/export — DataExportWorker assembles an export ZIP on disk before uploading it, because
+#                 buffering it in memory would make the process's memory ceiling a function of the
+#                 most active account
+#
+# Declared as VOLUME so `docker run --read-only` works without extra flags and so the requirement is
+# discoverable from `docker inspect` rather than only from a Kubernetes manifest.
+VOLUME ["/tmp", "/var/export"]
+
+EXPOSE 8080
+
+# ---------------------------------------------------------------------------------------------
+# JVM flags
+# ---------------------------------------------------------------------------------------------
+# MaxRAMPercentage=75 because the JVM's default of 25% of the container limit wastes three quarters of
+# the memory the pod is paying for. 75 rather than higher to leave headroom for metaspace, thread
+# stacks, direct buffers and the JIT's own allocations, none of which are in the heap.
+#
+# ExitOnOutOfMemoryError because a JVM that has exhausted its heap does not recover — it enters a loop
+# of full GCs serving nothing, stays "up" as far as a TCP health check is concerned, and holds its
+# place in the load balancer. Exiting hands the problem to the orchestrator, which can actually fix it
+# by restarting.
+#
+# UseContainerSupport is on by default in Java 21 and stated explicitly because it is load-bearing:
+# without it the JVM reads the host's CPU and memory rather than the cgroup's.
+ENV JAVA_TOOL_OPTIONS="\
+-XX:MaxRAMPercentage=75.0 \
+-XX:+UseContainerSupport \
+-XX:+ExitOnOutOfMemoryError \
+-XX:+HeapDumpOnOutOfMemoryError \
+-XX:HeapDumpPath=/tmp \
+-Djava.security.egd=file:/dev/urandom \
+-Duser.timezone=UTC"
+
+# No HEALTHCHECK. There is no shell and no curl to run one with, and the orchestrator's own probe
+# against /actuator/health is the check that decides whether traffic arrives — a second, weaker one
+# here would only ever disagree with it. The Kubernetes manifests define readiness and liveness.
+
+# JarLauncher, not `java -jar`: the layers above are an exploded application, not a jar.
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]

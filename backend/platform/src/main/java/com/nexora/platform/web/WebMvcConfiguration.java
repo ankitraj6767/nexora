@@ -1,5 +1,6 @@
 package com.nexora.platform.web;
 
+import com.nexora.platform.i18n.LocaleNegotiator;
 import com.nexora.platform.security.AuthorizationInterceptor;
 import com.nexora.platform.security.CurrentPrincipal;
 import com.nexora.platform.security.NexoraPrincipal;
@@ -14,7 +15,6 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Registers the authorization interceptor and the {@link NexoraPrincipal} argument resolver.
@@ -77,17 +77,15 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
      * <p>{@code Accept-Language} is honoured for anonymous callers; for an authenticated user the
      * account's stored locale wins, because a person's language preference should not change because
      * they borrowed someone's browser.
+     *
+     * <p>This was an {@code AcceptHeaderLocaleResolver} carrying the paragraph above, which it could
+     * not implement — such a resolver never sees a principal, so the account preference had never once
+     * been honoured while the comment said it was. {@link LocaleNegotiator} implements the documented
+     * order, and the supported set now comes from {@link com.nexora.platform.i18n.SupportedLocale}
+     * rather than being listed a second time here where it could drift from the bundles on disk.
      */
     @org.springframework.context.annotation.Bean
     public org.springframework.web.servlet.LocaleResolver localeResolver() {
-        org.springframework.web.servlet.i18n.AcceptHeaderLocaleResolver resolver =
-                new org.springframework.web.servlet.i18n.AcceptHeaderLocaleResolver();
-        resolver.setDefaultLocale(Locale.forLanguageTag("en-IN"));
-        resolver.setSupportedLocales(List.of(
-                Locale.forLanguageTag("en"),
-                Locale.forLanguageTag("en-IN"),
-                Locale.forLanguageTag("hi"),
-                Locale.forLanguageTag("hi-IN")));
-        return resolver;
+        return new LocaleNegotiator();
     }
 }

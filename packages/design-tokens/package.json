@@ -23,9 +23,11 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/emit-css.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "tsc -p tsconfig.json --noEmit"
+    "lint": "eslint ."
   },
   "devDependencies": {
+    "@nexora/eslint-config": "workspace:*",
+    "eslint": "9.18.0",
     "typescript": "5.7.3"
   }
 }

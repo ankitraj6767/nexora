@@ -1,0 +1,66 @@
+# What the Docker build context must not carry.
+#
+# Two reasons, and the second is the important one.
+#
+# Speed: the build context is tarred and sent to the daemon before any layer is evaluated. Without this
+# file that includes every node_modules tree, both .next directories and every Maven target — hundreds
+# of megabytes, on every build, none of which is used by any Dockerfile here.
+#
+# Safety: anything in the context can be COPYed, and a future `COPY . .` added by somebody in a hurry
+# would put it in a layer. A layer is public if the image is. So .env, any key material and the local
+# object-storage tree are excluded here rather than trusted not to be copied — the exclusion is the
+# control, not the reviewer.
+
+# ----------------------------------------------------------------- secrets and local state
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+**/secrets/
+.aws/
+.kube/
+
+# Local MinIO / filesystem object storage. Contains real uploads in a developer's tree.
+storage/
+uploads/
+var/
+
+# ----------------------------------------------------------------- build output
+**/target/
+**/node_modules/
+**/.next/
+**/dist/
+**/build/
+**/*.tsbuildinfo
+**/coverage/
+**/playwright-report/
+**/test-results/
+
+# ----------------------------------------------------------------- version control and tooling
+.git/
+.github/
+.gitignore
+.idea/
+.vscode/
+*.iml
+
+# ----------------------------------------------------------------- things no image needs
+# The frontend apps are built and deployed separately (Vercel or a static bucket), so nothing in
+# apps/ is part of a backend image.
+apps/
+docs/
+database/
+infrastructure/terraform/
+infrastructure/kubernetes/
+scripts/
+*.md
+!README.md
+
+# The compose file and its config are for local development and are read by the docker CLI, not by a
+# build. Excluding them keeps a stray COPY from baking a local Prometheus config into an image.
+infrastructure/docker/docker-compose.yml
+infrastructure/docker/prometheus.yml
+infrastructure/docker/otel-collector-config.yaml

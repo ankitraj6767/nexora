@@ -107,7 +107,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 principal.ageBand(),
                 claims.authMethods(),
                 principal.lastStepUpAt(),
-                principal.breakGlassSessionId());
+                principal.breakGlassSessionId(),
+                principal.locale());
     }
 
     private static Optional<String> extractBearerToken(HttpServletRequest request) {

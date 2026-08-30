@@ -27,7 +27,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["search_1"];
+        readonly get: operations["search_2"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -91,7 +91,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["roster"];
+        readonly get: operations["roster_1"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -107,7 +107,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["search"];
+        readonly get: operations["search_1"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -676,6 +676,70 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/bookmarks": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["list_1"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/bookmarks/collections": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["collections"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/bookmarks/collections/rename": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["rename"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/bookmarks/count": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["count_2"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/comments/controls": {
         readonly parameters: {
             readonly query?: never;
@@ -717,7 +781,7 @@ export interface paths {
         };
         readonly get?: never;
         readonly put?: never;
-        readonly post: operations["approve"];
+        readonly post: operations["approve_1"];
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -738,6 +802,454 @@ export interface paths {
         readonly options?: never;
         readonly head?: never;
         readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["discover"];
+        readonly put?: never;
+        readonly post: operations["create_2"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/by-slug/{slug}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["getBySlug"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/invites": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["inbox_1"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/invites/count": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["count_1"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/invites/{inviteId}/accept": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["accept_2"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/invites/{inviteId}/decline": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["decline_2"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/join-requests/mine": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["myJoinRequests"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/join-requests/{requestId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["cancelJoinRequest"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/mine": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["mine_4"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/search": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["search"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["get_1"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["close"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch: operations["update_2"];
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/announcements": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["announcements"];
+        readonly put?: never;
+        readonly post: operations["announce"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/announcements/{announcementId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["removeAnnouncement"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/bans": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["bans"];
+        readonly put?: never;
+        readonly post: operations["ban"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/bans/{userId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["unban"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/invites": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["invite"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/join": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["join"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/join-requests": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["queue_1"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/join-requests/{requestId}/approve": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["approve"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/join-requests/{requestId}/deny": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["deny"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/leave": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["leave_1"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/members": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["roster"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/members/{memberId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["removeMember_1"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/members/{memberId}/role": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["assignRole"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/moderation-log": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["moderationLog"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/owner": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["transferOwnership"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/rules": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["rules"];
+        readonly put?: never;
+        readonly post: operations["addRule"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/communities/{communityId}/rules/{ruleId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["removeRule"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch: operations["updateRule"];
         readonly trace?: never;
     };
     readonly "/api/v1/conversations": {
@@ -817,7 +1329,7 @@ export interface paths {
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
-        readonly patch: operations["rename"];
+        readonly patch: operations["rename_1"];
         readonly trace?: never;
     };
     readonly "/api/v1/conversations/{conversationId}/leave": {
@@ -2020,6 +2532,22 @@ export interface paths {
         readonly patch: operations["changeAudience"];
         readonly trace?: never;
     };
+    readonly "/api/v1/posts/{postId}/bookmark": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["save"];
+        readonly post?: never;
+        readonly delete: operations["remove"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/posts/{postId}/comments": {
         readonly parameters: {
             readonly query?: never;
@@ -2436,6 +2964,22 @@ export interface paths {
         readonly patch: operations["updateOwn"];
         readonly trace?: never;
     };
+    readonly "/api/v1/users/summaries": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["summaries"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/users/{handle}": {
         readonly parameters: {
             readonly query?: never;
@@ -2518,6 +3062,11 @@ export interface components {
         readonly AltTextRequest: {
             readonly altText?: string;
         };
+        readonly AnnouncementRequest: {
+            readonly body: string;
+            /** Format: date-time */
+            readonly pinnedUntil?: string;
+        };
         readonly AssertionOptions: {
             readonly allowCredentials?: readonly components["schemas"]["AllowedCredential"][];
             readonly challenge?: string;
@@ -2554,6 +3103,25 @@ export interface components {
             readonly targetType?: string;
             /** Format: uuid */
             readonly targetUserId?: string;
+        };
+        readonly BanRequest: {
+            /** Format: date-time */
+            readonly expiresAt?: string;
+            readonly reason?: string;
+            /** Format: uuid */
+            readonly userId: string;
+        };
+        readonly BanView: {
+            readonly active?: boolean;
+            /** Format: uuid */
+            readonly bannedBy?: string;
+            /** Format: date-time */
+            readonly createdAt?: string;
+            /** Format: date-time */
+            readonly expiresAt?: string;
+            readonly reason?: string;
+            /** Format: uuid */
+            readonly userId?: string;
         };
         readonly BlockedView: {
             /** Format: date-time */
@@ -2691,6 +3259,12 @@ export interface components {
         readonly CodeRequest: {
             readonly code: string;
         };
+        readonly CollectionView: {
+            /** Format: int64 */
+            readonly count?: number;
+            readonly isDefault?: boolean;
+            readonly name?: string;
+        };
         readonly CommentControlsResponse: {
             readonly blockedKeywords?: readonly string[];
             readonly holdForReviewFrom?: string;
@@ -2726,6 +3300,89 @@ export interface components {
             readonly replyCount?: number;
             readonly state?: string;
             readonly viewerReaction?: string;
+        };
+        readonly CommunityAnnouncementView: {
+            readonly body?: string;
+            /** Format: uuid */
+            readonly communityId?: string;
+            /** Format: date-time */
+            readonly createdAt?: string;
+            /** Format: uuid */
+            readonly createdBy?: string;
+            readonly createdByHandle?: string;
+            /** Format: uuid */
+            readonly id?: string;
+            /** Format: date-time */
+            readonly pinnedUntil?: string;
+            /** Format: uuid */
+            readonly postId?: string;
+        };
+        readonly CommunityInviteView: {
+            /** Format: uuid */
+            readonly communityId?: string;
+            /** Format: int64 */
+            readonly communityMemberCount?: number;
+            readonly communityName?: string;
+            readonly communitySlug?: string;
+            /** @enum {string} */
+            readonly communityVisibility?: "PUBLIC" | "RESTRICTED" | "PRIVATE";
+            /** Format: date-time */
+            readonly createdAt?: string;
+            /** Format: uuid */
+            readonly id?: string;
+            readonly inviterHandle?: string;
+            /** Format: uuid */
+            readonly inviterId?: string;
+            readonly state?: string;
+        };
+        readonly CommunityMemberView: {
+            readonly displayName?: string;
+            readonly handle?: string;
+            /** Format: date-time */
+            readonly joinedAt?: string;
+            /** @enum {string} */
+            readonly role?: "MEMBER" | "MODERATOR" | "OWNER";
+            /** Format: uuid */
+            readonly userId?: string;
+        };
+        readonly CommunityRuleView: {
+            readonly description?: string;
+            /** Format: uuid */
+            readonly id?: string;
+            /** Format: int32 */
+            readonly sortOrder?: number;
+            readonly title?: string;
+        };
+        readonly CommunityView: {
+            readonly approvalRequired?: boolean;
+            /** Format: uuid */
+            readonly avatarMediaId?: string;
+            readonly canRead?: boolean;
+            readonly category?: string;
+            /** Format: uuid */
+            readonly coverMediaId?: string;
+            /** Format: date-time */
+            readonly createdAt?: string;
+            readonly description?: string;
+            /** Format: uuid */
+            readonly id?: string;
+            /** Format: int64 */
+            readonly memberCount?: number;
+            readonly memberInviteEnabled?: boolean;
+            readonly name?: string;
+            /** Format: uuid */
+            readonly ownerId?: string;
+            readonly postApprovalRequired?: boolean;
+            /** Format: int64 */
+            readonly postCount?: number;
+            readonly quarantined?: boolean;
+            readonly slug?: string;
+            readonly viewerBanned?: boolean;
+            readonly viewerRequestPending?: boolean;
+            /** @enum {string} */
+            readonly viewerRole?: "MEMBER" | "MODERATOR" | "OWNER";
+            /** @enum {string} */
+            readonly visibility?: "PUBLIC" | "RESTRICTED" | "PRIVATE";
         };
         readonly ContactDetails: {
             readonly email?: string;
@@ -2769,6 +3426,17 @@ export interface components {
             readonly body: string;
             /** Format: uuid */
             readonly parentCommentId?: string;
+        };
+        readonly CreateCommunityRequest: {
+            readonly approvalRequired?: boolean;
+            readonly category?: string;
+            readonly description?: string;
+            readonly memberInviteEnabled?: boolean;
+            readonly name: string;
+            readonly postApprovalRequired?: boolean;
+            readonly slug: string;
+            /** @enum {string} */
+            readonly visibility?: "PUBLIC" | "RESTRICTED" | "PRIVATE";
         };
         readonly CreateGroupRequest: {
             readonly memberIds: readonly string[];
@@ -2968,6 +3636,58 @@ export interface components {
         readonly ImpressionRequest: {
             readonly postIds?: readonly string[];
         };
+        readonly InviteCount: {
+            /** Format: int64 */
+            readonly pending?: number;
+        };
+        readonly InviteCreated: {
+            /** Format: uuid */
+            readonly inviteId?: string;
+        };
+        readonly InviteRequest: {
+            /** Format: uuid */
+            readonly userId: string;
+        };
+        readonly JoinOutcome: {
+            readonly community?: components["schemas"]["CommunityView"];
+            /** Format: uuid */
+            readonly requestId?: string;
+            readonly state?: string;
+        };
+        readonly JoinRequest: {
+            readonly message?: string;
+        };
+        readonly JoinRequestView: {
+            /** Format: uuid */
+            readonly communityId?: string;
+            /** Format: date-time */
+            readonly createdAt?: string;
+            /** Format: date-time */
+            readonly decidedAt?: string;
+            /** Format: uuid */
+            readonly decidedBy?: string;
+            readonly displayName?: string;
+            readonly handle?: string;
+            /** Format: uuid */
+            readonly id?: string;
+            readonly message?: string;
+            readonly state?: string;
+            /** Format: uuid */
+            readonly userId?: string;
+        };
+        readonly LogEntryView: {
+            readonly action?: string;
+            /** Format: uuid */
+            readonly actorId?: string;
+            /** Format: date-time */
+            readonly createdAt?: string;
+            /** Format: uuid */
+            readonly id?: string;
+            readonly reason?: string;
+            /** Format: uuid */
+            readonly targetId?: string;
+            readonly targetType?: string;
+        };
         readonly LoginRequest: {
             readonly identifier: string;
             readonly password: string;
@@ -3142,6 +3862,34 @@ export interface components {
             /** Format: int64 */
             readonly totalAccounts?: number;
         };
+        readonly PageCommunityMemberView: {
+            readonly empty?: boolean;
+            readonly items?: readonly components["schemas"]["CommunityMemberView"][];
+            readonly nextCursor?: string;
+            /** Format: int64 */
+            readonly totalCount?: number;
+        };
+        readonly PageCommunityView: {
+            readonly empty?: boolean;
+            readonly items?: readonly components["schemas"]["CommunityView"][];
+            readonly nextCursor?: string;
+            /** Format: int64 */
+            readonly totalCount?: number;
+        };
+        readonly PageJoinRequestView: {
+            readonly empty?: boolean;
+            readonly items?: readonly components["schemas"]["JoinRequestView"][];
+            readonly nextCursor?: string;
+            /** Format: int64 */
+            readonly totalCount?: number;
+        };
+        readonly PagePostView: {
+            readonly empty?: boolean;
+            readonly items?: readonly components["schemas"]["PostView"][];
+            readonly nextCursor?: string;
+            /** Format: int64 */
+            readonly totalCount?: number;
+        };
         readonly Participant: {
             readonly admin?: boolean;
             readonly displayName?: string;
@@ -3207,6 +3955,7 @@ export interface components {
             readonly replySettings?: string;
             /** Format: int32 */
             readonly shareCount?: number;
+            readonly viewerBookmarked?: boolean;
             readonly viewerReaction?: string;
         };
         readonly Presence: {
@@ -3226,6 +3975,15 @@ export interface components {
             readonly decisionId?: string;
             readonly policyRule?: string;
             readonly reversed?: boolean;
+        };
+        readonly ProfileSummary: {
+            /** Format: uuid */
+            readonly avatarMediaId?: string;
+            readonly displayName?: string;
+            readonly handle?: string;
+            /** Format: uuid */
+            readonly userId?: string;
+            readonly verified?: boolean;
         };
         readonly ProfileView: {
             readonly avatarBlurhash?: string;
@@ -3375,7 +4133,12 @@ export interface components {
             readonly muted?: boolean;
         };
         readonly RenameRequest: {
-            readonly title: string;
+            readonly from: string;
+            readonly to: string;
+        };
+        readonly RenamedResponse: {
+            /** Format: int32 */
+            readonly moved?: number;
         };
         readonly Rendition: {
             /** Format: int64 */
@@ -3469,6 +4232,25 @@ export interface components {
             readonly justification?: string;
             /** @enum {string} */
             readonly role?: "USER" | "CREATOR" | "BUSINESS" | "SUPPORT" | "MODERATOR" | "SENIOR_MODERATOR" | "TRUST_SAFETY_ADMIN" | "ANALYST" | "OPERATIONS_ADMIN" | "ADMIN" | "SUPER_ADMIN" | "SERVICE_ACCOUNT";
+        };
+        readonly RoleRequest: {
+            /** @enum {string} */
+            readonly role: "MEMBER" | "MODERATOR" | "OWNER";
+        };
+        readonly RuleRequest: {
+            readonly description?: string;
+            readonly title?: string;
+        };
+        readonly SaveRequest: {
+            readonly collection?: string;
+        };
+        readonly Saved: {
+            readonly collection?: string;
+            readonly created?: boolean;
+            /** Format: uuid */
+            readonly postId?: string;
+            /** Format: date-time */
+            readonly savedAt?: string;
         };
         readonly SearchResults: {
             readonly degraded?: boolean;
@@ -3614,6 +4396,10 @@ export interface components {
             readonly provisioningUri?: string;
             readonly secret?: string;
         };
+        readonly TransferOwnershipRequest: {
+            /** Format: uuid */
+            readonly newOwnerId: string;
+        };
         readonly Trending: {
             /** Format: date-time */
             readonly computedAt?: string;
@@ -3636,6 +4422,20 @@ export interface components {
         readonly UnreadResponse: {
             /** Format: int64 */
             readonly unread?: number;
+        };
+        readonly UpdateCommunityRequest: {
+            readonly approvalRequired?: boolean;
+            /** Format: uuid */
+            readonly avatarMediaId?: string;
+            readonly category?: string;
+            /** Format: uuid */
+            readonly coverMediaId?: string;
+            readonly description?: string;
+            readonly memberInviteEnabled?: boolean;
+            readonly name?: string;
+            readonly postApprovalRequired?: boolean;
+            /** @enum {string} */
+            readonly visibility?: "PUBLIC" | "RESTRICTED" | "PRIVATE";
         };
         readonly UpdateControlsRequest: {
             readonly blockedKeywords?: readonly string[];
@@ -3717,9 +4517,12 @@ export type SchemaAdminAccount = components['schemas']['AdminAccount'];
 export type SchemaAdminSession = components['schemas']['AdminSession'];
 export type SchemaAllowedCredential = components['schemas']['AllowedCredential'];
 export type SchemaAltTextRequest = components['schemas']['AltTextRequest'];
+export type SchemaAnnouncementRequest = components['schemas']['AnnouncementRequest'];
 export type SchemaAssertionOptions = components['schemas']['AssertionOptions'];
 export type SchemaAssertionRequest = components['schemas']['AssertionRequest'];
 export type SchemaAuditEntry = components['schemas']['AuditEntry'];
+export type SchemaBanRequest = components['schemas']['BanRequest'];
+export type SchemaBanView = components['schemas']['BanView'];
 export type SchemaBlockedView = components['schemas']['BlockedView'];
 export type SchemaCapabilities = components['schemas']['Capabilities'];
 export type SchemaCaseDetail = components['schemas']['CaseDetail'];
@@ -3733,13 +4536,20 @@ export type SchemaChangeStateRequest = components['schemas']['ChangeStateRequest
 export type SchemaClaimedCase = components['schemas']['ClaimedCase'];
 export type SchemaClientConfig = components['schemas']['ClientConfig'];
 export type SchemaCodeRequest = components['schemas']['CodeRequest'];
+export type SchemaCollectionView = components['schemas']['CollectionView'];
 export type SchemaCommentControlsResponse = components['schemas']['CommentControlsResponse'];
 export type SchemaCommentView = components['schemas']['CommentView'];
+export type SchemaCommunityAnnouncementView = components['schemas']['CommunityAnnouncementView'];
+export type SchemaCommunityInviteView = components['schemas']['CommunityInviteView'];
+export type SchemaCommunityMemberView = components['schemas']['CommunityMemberView'];
+export type SchemaCommunityRuleView = components['schemas']['CommunityRuleView'];
+export type SchemaCommunityView = components['schemas']['CommunityView'];
 export type SchemaContactDetails = components['schemas']['ContactDetails'];
 export type SchemaConversationView = components['schemas']['ConversationView'];
 export type SchemaCountResponse = components['schemas']['CountResponse'];
 export type SchemaCountsResponse = components['schemas']['CountsResponse'];
 export type SchemaCreateCommentRequest = components['schemas']['CreateCommentRequest'];
+export type SchemaCreateCommunityRequest = components['schemas']['CreateCommunityRequest'];
 export type SchemaCreateGroupRequest = components['schemas']['CreateGroupRequest'];
 export type SchemaCreatePostRequest = components['schemas']['CreatePostRequest'];
 export type SchemaCreateTicketRequest = components['schemas']['CreateTicketRequest'];
@@ -3770,6 +4580,13 @@ export type SchemaGroupView = components['schemas']['GroupView'];
 export type SchemaHandleAvailabilityResponse = components['schemas']['HandleAvailabilityResponse'];
 export type SchemaHit = components['schemas']['Hit'];
 export type SchemaImpressionRequest = components['schemas']['ImpressionRequest'];
+export type SchemaInviteCount = components['schemas']['InviteCount'];
+export type SchemaInviteCreated = components['schemas']['InviteCreated'];
+export type SchemaInviteRequest = components['schemas']['InviteRequest'];
+export type SchemaJoinOutcome = components['schemas']['JoinOutcome'];
+export type SchemaJoinRequest = components['schemas']['JoinRequest'];
+export type SchemaJoinRequestView = components['schemas']['JoinRequestView'];
+export type SchemaLogEntryView = components['schemas']['LogEntryView'];
 export type SchemaLoginRequest = components['schemas']['LoginRequest'];
 export type SchemaLoginResponse = components['schemas']['LoginResponse'];
 export type SchemaMarkAllResponse = components['schemas']['MarkAllResponse'];
@@ -3788,6 +4605,10 @@ export type SchemaNotificationView = components['schemas']['NotificationView'];
 export type SchemaOpenDirectRequest = components['schemas']['OpenDirectRequest'];
 export type SchemaOutcome = components['schemas']['Outcome'];
 export type SchemaOverview = components['schemas']['Overview'];
+export type SchemaPageCommunityMemberView = components['schemas']['PageCommunityMemberView'];
+export type SchemaPageCommunityView = components['schemas']['PageCommunityView'];
+export type SchemaPageJoinRequestView = components['schemas']['PageJoinRequestView'];
+export type SchemaPagePostView = components['schemas']['PagePostView'];
 export type SchemaParticipant = components['schemas']['Participant'];
 export type SchemaPasswordChangedResponse = components['schemas']['PasswordChangedResponse'];
 export type SchemaPending = components['schemas']['Pending'];
@@ -3797,6 +4618,7 @@ export type SchemaPostView = components['schemas']['PostView'];
 export type SchemaPresence = components['schemas']['Presence'];
 export type SchemaPresenceQueryRequest = components['schemas']['PresenceQueryRequest'];
 export type SchemaPriorDecision = components['schemas']['PriorDecision'];
+export type SchemaProfileSummary = components['schemas']['ProfileSummary'];
 export type SchemaProfileView = components['schemas']['ProfileView'];
 export type SchemaQueueSummary = components['schemas']['QueueSummary'];
 export type SchemaQueued = components['schemas']['Queued'];
@@ -3816,6 +4638,7 @@ export type SchemaRegistrationOptions = components['schemas']['RegistrationOptio
 export type SchemaRegistrationRequest = components['schemas']['RegistrationRequest'];
 export type SchemaRelationshipResponse = components['schemas']['RelationshipResponse'];
 export type SchemaRenameRequest = components['schemas']['RenameRequest'];
+export type SchemaRenamedResponse = components['schemas']['RenamedResponse'];
 export type SchemaRendition = components['schemas']['Rendition'];
 export type SchemaReportedDetail = components['schemas']['ReportedDetail'];
 export type SchemaRequestResponse = components['schemas']['RequestResponse'];
@@ -3827,6 +4650,10 @@ export type SchemaResponseOnlyRequest = components['schemas']['ResponseOnlyReque
 export type SchemaRevokedResponse = components['schemas']['RevokedResponse'];
 export type SchemaRoleDescription = components['schemas']['RoleDescription'];
 export type SchemaRoleGrant = components['schemas']['RoleGrant'];
+export type SchemaRoleRequest = components['schemas']['RoleRequest'];
+export type SchemaRuleRequest = components['schemas']['RuleRequest'];
+export type SchemaSaveRequest = components['schemas']['SaveRequest'];
+export type SchemaSaved = components['schemas']['Saved'];
 export type SchemaSearchResults = components['schemas']['SearchResults'];
 export type SchemaSendMessageRequest = components['schemas']['SendMessageRequest'];
 export type SchemaSendRequest = components['schemas']['SendRequest'];
@@ -3847,11 +4674,13 @@ export type SchemaSubmitted = components['schemas']['Submitted'];
 export type SchemaTicketRequest = components['schemas']['TicketRequest'];
 export type SchemaTokenResponse = components['schemas']['TokenResponse'];
 export type SchemaTotpEnrolmentResponse = components['schemas']['TotpEnrolmentResponse'];
+export type SchemaTransferOwnershipRequest = components['schemas']['TransferOwnershipRequest'];
 export type SchemaTrending = components['schemas']['Trending'];
 export type SchemaTrendingTerm = components['schemas']['TrendingTerm'];
 export type SchemaTypingResponse = components['schemas']['TypingResponse'];
 export type SchemaUnreadCountResponse = components['schemas']['UnreadCountResponse'];
 export type SchemaUnreadResponse = components['schemas']['UnreadResponse'];
+export type SchemaUpdateCommunityRequest = components['schemas']['UpdateCommunityRequest'];
 export type SchemaUpdateControlsRequest = components['schemas']['UpdateControlsRequest'];
 export type SchemaUpdateProfileRequest = components['schemas']['UpdateProfileRequest'];
 export type SchemaUpdateRequest = components['schemas']['UpdateRequest'];
@@ -3882,7 +4711,7 @@ export interface operations {
             };
         };
     };
-    readonly search_1: {
+    readonly search_2: {
         readonly parameters: {
             readonly query?: {
                 readonly actorId?: string;
@@ -3972,7 +4801,7 @@ export interface operations {
             };
         };
     };
-    readonly roster: {
+    readonly roster_1: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -3992,7 +4821,7 @@ export interface operations {
             };
         };
     };
-    readonly search: {
+    readonly search_1: {
         readonly parameters: {
             readonly query: {
                 readonly q: string;
@@ -4895,6 +5724,94 @@ export interface operations {
             };
         };
     };
+    readonly list_1: {
+        readonly parameters: {
+            readonly query?: {
+                readonly collection?: string;
+                readonly limit?: number;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PagePostView"];
+                };
+            };
+        };
+    };
+    readonly collections: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["CollectionView"][];
+                };
+            };
+        };
+    };
+    readonly rename: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RenameRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["RenamedResponse"];
+                };
+            };
+        };
+    };
+    readonly count_2: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CountResponse"];
+                };
+            };
+        };
+    };
     readonly controls: {
         readonly parameters: {
             readonly query?: never;
@@ -4959,7 +5876,7 @@ export interface operations {
             };
         };
     };
-    readonly approve: {
+    readonly approve_1: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -4998,6 +5915,818 @@ export interface operations {
                     readonly [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    readonly discover: {
+        readonly parameters: {
+            readonly query?: {
+                readonly category?: string;
+                readonly limit?: number;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageCommunityView"];
+                };
+            };
+        };
+    };
+    readonly create_2: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["CreateCommunityRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description Created */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CommunityView"];
+                };
+            };
+        };
+    };
+    readonly getBySlug: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly slug: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CommunityView"];
+                };
+            };
+        };
+    };
+    readonly inbox_1: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["CommunityInviteView"][];
+                };
+            };
+        };
+    };
+    readonly count_1: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["InviteCount"];
+                };
+            };
+        };
+    };
+    readonly accept_2: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly inviteId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly decline_2: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly inviteId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly myJoinRequests: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["JoinRequestView"][];
+                };
+            };
+        };
+    };
+    readonly cancelJoinRequest: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly requestId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly mine_4: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageCommunityView"];
+                };
+            };
+        };
+    };
+    readonly search: {
+        readonly parameters: {
+            readonly query: {
+                readonly q: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["CommunityView"][];
+                };
+            };
+        };
+    };
+    readonly get_1: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CommunityView"];
+                };
+            };
+        };
+    };
+    readonly close: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly update_2: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["UpdateCommunityRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CommunityView"];
+                };
+            };
+        };
+    };
+    readonly announcements: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["CommunityAnnouncementView"][];
+                };
+            };
+        };
+    };
+    readonly announce: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["AnnouncementRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description Created */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CommunityAnnouncementView"];
+                };
+            };
+        };
+    };
+    readonly removeAnnouncement: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+                readonly announcementId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly bans: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["BanView"][];
+                };
+            };
+        };
+    };
+    readonly ban: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["BanRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly unban: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+                readonly userId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly invite: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["InviteRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description Created */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["InviteCreated"];
+                };
+            };
+        };
+    };
+    readonly join: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["JoinRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["JoinOutcome"];
+                };
+            };
+        };
+    };
+    readonly queue_1: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageJoinRequestView"];
+                };
+            };
+        };
+    };
+    readonly approve: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+                readonly requestId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly deny: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+                readonly requestId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ReasonRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly leave_1: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly roster: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageCommunityMemberView"];
+                };
+            };
+        };
+    };
+    readonly removeMember_1: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+                readonly memberId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ReasonRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly assignRole: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+                readonly memberId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RoleRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly moderationLog: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["LogEntryView"][];
+                };
+            };
+        };
+    };
+    readonly transferOwnership: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["TransferOwnershipRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CommunityView"];
+                };
+            };
+        };
+    };
+    readonly rules: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["CommunityRuleView"][];
+                };
+            };
+        };
+    };
+    readonly addRule: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RuleRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description Created */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CommunityRuleView"];
+                };
+            };
+        };
+    };
+    readonly removeRule: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+                readonly ruleId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly updateRule: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly communityId: string;
+                readonly ruleId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RuleRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CommunityRuleView"];
+                };
             };
         };
     };
@@ -5114,7 +6843,7 @@ export interface operations {
             };
         };
     };
-    readonly rename: {
+    readonly rename_1: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -7083,6 +8812,52 @@ export interface operations {
             };
         };
     };
+    readonly save: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly postId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["SaveRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Saved"];
+                };
+            };
+        };
+    };
+    readonly remove: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly postId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     readonly thread: {
         readonly parameters: {
             readonly query?: {
@@ -7839,6 +9614,28 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["ProfileView"];
+                };
+            };
+        };
+    };
+    readonly summaries: {
+        readonly parameters: {
+            readonly query: {
+                readonly ids: readonly string[];
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["ProfileSummary"][];
                 };
             };
         };

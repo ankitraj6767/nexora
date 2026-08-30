@@ -2,6 +2,7 @@
 
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
+import { formString, formStringRaw } from '@/lib/form';
 import { setSession, clearSession, toSessionTokens } from '@/lib/session';
 import type { LoginResponse } from '@/lib/types';
 
@@ -42,8 +43,10 @@ export interface AuthFormState {
 }
 
 export async function signIn(_previous: AuthFormState, formData: FormData): Promise<AuthFormState> {
-  const identifier = String(formData.get('identifier') ?? '').trim();
-  const password = String(formData.get('password') ?? '');
+  const identifier = formString(formData, 'identifier');
+  // formStringRaw, not formString: leading or trailing whitespace can be part of a password, and
+  // trimming it here would silently reject a correct one with "that password is incorrect".
+  const password = formStringRaw(formData, 'password');
 
   if (!identifier || !password) {
     return { error: 'Enter your email or username and your password.' };
@@ -91,8 +94,10 @@ export async function completeMfa(
   previous: AuthFormState,
   formData: FormData,
 ): Promise<AuthFormState> {
-  const ticket = String(formData.get('mfaTicket') ?? '');
-  const code = String(formData.get('code') ?? '').trim();
+  const ticket = formString(formData, 'mfaTicket');
+  // Trimmed deliberately: authenticator apps and password managers routinely paste a code with a
+  // trailing space, and refusing that reads to the user as "the code is wrong".
+  const code = formString(formData, 'code');
 
   if (!ticket) {
     return { error: 'That sign-in attempt expired. Start again.' };

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
+import { formInteger, formString } from '@/lib/form';
 import { DURATION_REQUIRED, type DecisionAction, type DecisionOutcome } from '@/lib/types';
 
 export interface DecisionState {
@@ -27,12 +28,14 @@ export interface DecisionState {
  * the form say "re-claim this case" instead.
  */
 export async function decide(_previous: DecisionState, formData: FormData): Promise<DecisionState> {
-  const caseId = String(formData.get('caseId') ?? '');
-  const lockToken = String(formData.get('lockToken') ?? '');
-  const action = String(formData.get('action') ?? '') as DecisionAction;
-  const policyRule = String(formData.get('policyRule') ?? '').trim();
-  const rationale = String(formData.get('rationale') ?? '').trim();
-  const durationValue = String(formData.get('durationSeconds') ?? '').trim();
+  // formString, not String(formData.get(...) ?? ''). FormData.get returns `string | File | null`, so the
+  // old form was well typed and could still put the literal "[object Object]" into a policy citation or
+  // an audit rationale for any request that sent a file part. See lib/form.ts.
+  const caseId = formString(formData, 'caseId');
+  const lockToken = formString(formData, 'lockToken');
+  const action = formString(formData, 'action') as DecisionAction;
+  const policyRule = formString(formData, 'policyRule');
+  const rationale = formString(formData, 'rationale');
 
   if (!caseId || !lockToken) {
     return {
@@ -61,13 +64,16 @@ export async function decide(_previous: DecisionState, formData: FormData): Prom
 
   let durationSeconds: number | undefined;
   if (DURATION_REQUIRED.includes(action)) {
-    const parsed = Number(durationValue);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
+    // formInteger returns null for absent, non-numeric and unsafe values alike, so the guard below
+    // covers all of them. It also refuses "12abc" and "1e5", which Number() and parseInt each accept in
+    // their own different and wrong way.
+    const parsed = formInteger(formData, 'durationSeconds');
+    if (parsed === null || parsed <= 0) {
       return {
         error: `${action} needs a duration. A temporary action with no end is a permanent one nobody chose.`,
       };
     }
-    durationSeconds = Math.floor(parsed);
+    durationSeconds = parsed;
   }
 
   try {

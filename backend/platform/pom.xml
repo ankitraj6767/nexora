@@ -69,6 +69,33 @@
             <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
 
+        <!--
+          Distributed tracing. Two artifacts, and the split is worth knowing:
+
+          micrometer-tracing-bridge-otel maps Micrometer's Observation API onto OpenTelemetry spans, so
+          the instrumentation Spring Boot already emits (HTTP server, RestClient, JDBC via the
+          DataSource wrapper) produces spans without any of our code importing an OTel type. That
+          matters for module boundaries: nothing outside platform.observability should know which
+          tracing vendor is in use.
+
+          opentelemetry-exporter-otlp is the wire format. OTLP rather than a Jaeger or Zipkin exporter
+          because the collector in infrastructure/docker already speaks it, and because it is the one
+          protocol every managed backend accepts — so changing vendors later is a URL change rather
+          than a dependency change.
+
+          Versions are managed by the Spring Boot BOM. Pinning them here would silently override a set
+          that Boot tests together, and the tracing artifacts are unusually sensitive to that because
+          the bridge and the SDK share internal API.
+        -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-otel</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-core</artifactId>

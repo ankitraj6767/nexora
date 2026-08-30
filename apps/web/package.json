@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "lint": "next lint",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui"
   },
@@ -19,7 +20,9 @@
     "react-dom": "19.0.0"
   },
   "devDependencies": {
+    "@nexora/eslint-config": "workspace:*",
     "@playwright/test": "1.49.1",
+    "eslint": "9.18.0",
     "@types/node": "22.10.7",
     "@types/react": "19.0.7",
     "@types/react-dom": "19.0.3",

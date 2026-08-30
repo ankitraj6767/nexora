@@ -1,0 +1,139 @@
+##############################################################################
+# Workers — background jobs: outbox drain, feed fan-out, media pipeline, exports.
+#
+# No Service and no HorizontalPodAutoscaler, and both absences are deliberate:
+#
+#   No Service, because nothing calls it. It reaches out to PostgreSQL, Redis and
+#   S3, and the only inbound traffic it needs is the kubelet's probes, which do not
+#   require a Service. Creating one would publish an endpoint somebody could route
+#   to.
+#
+#   No HPA, because queue depth is the right signal and no metric publishes it yet.
+#   Scaling on CPU would add workers when a media transcode is busy, which is when
+#   adding workers helps least. The replica count is fixed until the outbox exposes
+#   its depth — recorded as TODO(infra) rather than approximated.
+#
+# More than one replica is safe: OutboxDrainWorker claims rows with
+# FOR UPDATE SKIP LOCKED, so two instances never process the same row.
+##############################################################################
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workers
+  labels:
+    app.kubernetes.io/name: workers
+    app.kubernetes.io/part-of: nexora
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: workers
+  strategy:
+    # Recreate, not RollingUpdate. A worker holds no connections and serves no
+    # traffic, so surging is pointless — and a rolling update would briefly run the
+    # old and new image together, which for a job that writes derived state means two
+    # versions of the fan-out logic running at once. A few seconds of no workers is
+    # invisible; the outbox is durable and drains when they come back.
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: workers
+        app.kubernetes.io/part-of: nexora
+    spec:
+      serviceAccountName: nexora
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # 120s. Longer than the API's 30 because a worker may be mid-way through
+      # assembling an export archive or transcoding, and killing it there leaves a
+      # partial object in S3 plus a row claiming the job is in progress.
+      terminationGracePeriodSeconds: 120
+      containers:
+        - name: workers
+          image: nexora/workers:placeholder
+          imagePullPolicy: IfNotPresent
+          ports:
+            # The actuator only. Not exposed through any Service; present so the
+            # kubelet can probe it and Prometheus can scrape it.
+            - name: actuator
+              containerPort: 8090
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: SPRING_APPLICATION_NAME
+              value: workers
+            # The only deployable where these are true. This is the whole reason the
+            # three services exist separately.
+            - name: NEXORA_OUTBOX_DRAIN_ENABLED
+              value: 'true'
+            - name: NEXORA_MEDIA_PROCESSING_ENABLED
+              value: 'true'
+            - name: JAVA_TOOL_OPTIONS
+              # 60, the lowest of the three. This deployable deliberately moves large
+              # objects through native memory — ZIP streams, media buffers and the
+              # filesystem I/O behind them. Its working set is not the heap, and
+              # growing the heap at the expense of everything else would trade a
+              # diagnosable heap OOM for an undiagnosable native one.
+              value: >-
+                -XX:MaxRAMPercentage=60.0
+                -XX:+UseContainerSupport
+                -XX:+ExitOnOutOfMemoryError
+                -XX:+HeapDumpOnOutOfMemoryError
+                -XX:HeapDumpPath=/tmp
+                -Duser.timezone=UTC
+          envFrom:
+            - configMapRef:
+                name: nexora-config
+            - secretRef:
+                name: nexora-secrets
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: export
+              mountPath: /var/export
+          startupProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: actuator
+            periodSeconds: 5
+            failureThreshold: 60
+          # No readinessProbe. Readiness controls Service membership, and there is no
+          # Service — so a readiness probe here would compute an answer nothing reads.
+          # Liveness is what matters: a wedged worker is one that has stopped draining
+          # the outbox, and nothing else will notice.
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: actuator
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 4Gi
+            limits:
+              memory: 4Gi
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: export
+          # Load-bearing rather than convenient. DataExportWorker streams an archive
+          # to disk precisely so it does not buffer it in memory — buffering would make
+          # the process's memory ceiling a function of the most active account and
+          # surface as an OutOfMemoryError on an unrelated thread.
+          #
+          # 8Gi rather than the API's 4Gi: this is the pod that actually assembles them,
+          # and it may have more than one in flight.
+          emptyDir:
+            sizeLimit: 8Gi

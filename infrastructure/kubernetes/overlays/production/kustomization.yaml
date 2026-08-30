@@ -1,0 +1,40 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: nexora
+
+resources:
+  - ../../base
+
+images:
+  - name: nexora/api
+    newName: nexora/api
+    newTag: placeholder
+  - name: nexora/realtime
+    newName: nexora/realtime
+    newTag: placeholder
+  - name: nexora/workers
+    newName: nexora/workers
+    newTag: placeholder
+
+# The base already defaults to the production profile, so this overlay is deliberately
+# thin: it sets the IAM role and raises the ceilings. Anything else appearing here
+# should be treated as a signal that the base has drifted towards staging's values.
+patches:
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: api
+    patch: |
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+      - op: replace
+        path: /spec/maxReplicas
+        value: 20
+  - target:
+      kind: ServiceAccount
+      name: nexora
+    patch: |
+      - op: replace
+        path: /metadata/annotations/eks.amazonaws.com~1role-arn
+        value: "arn:aws:iam::000000000000:role/nexora-production-pod"

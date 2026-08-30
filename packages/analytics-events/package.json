@@ -1,0 +1,20 @@
+{
+  "name": "@nexora/analytics-events",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The typed analytics event catalogue. Schema only — there is no ingestion endpoint yet.",
+  "type": "module",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@nexora/eslint-config": "workspace:*",
+    "eslint": "9.18.0",
+    "typescript": "5.7.3"
+  }
+}

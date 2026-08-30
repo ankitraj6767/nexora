@@ -141,6 +141,12 @@ function CommentComposer({
         rows={parentCommentId ? 2 : 3}
         // No maxLength: it truncates a paste silently, which loses text without saying so.
         className="nx-input resize-y"
+        /* eslint-disable-next-line jsx-a11y/no-autofocus -- Only auto-focused when this composer mounts
+           in response to the user pressing Reply (see the call site), never on page load; the rule cannot
+           tell those apart. Focusing the field a user just asked for is what WAI-ARIA recommends — the
+           objection to autoFocus is focus moving before a screen reader has announced the page, which
+           cannot happen here because the page is already announced. Block comment rather than `//`
+           because a line directive applies to the next *line*, which would be another comment. */
         autoFocus={autoFocus}
       />
 
@@ -391,6 +397,9 @@ function CommentItem({ postId, comment }: { postId: string; comment: CommentView
                 postId={postId}
                 parentCommentId={comment.id}
                 onDone={() => setReplying(false)}
+                /* eslint-disable-next-line jsx-a11y/no-autofocus -- Reached only when `replying` is true,
+                   i.e. the user has just pressed Reply. Focus-on-interaction, not focus-on-load; see the
+                   fuller note in CommentComposer. */
                 autoFocus
               />
             ) : null}

@@ -86,7 +86,7 @@ async function readVerificationCode(email: string): Promise<string> {
       const blocks = log.split('MAIL (log provider)');
       for (const block of blocks.reverse()) {
         if (block.includes(email)) {
-          const match = block.match(/code = (\d{6})/);
+          const match = /code = (\d{6})/.exec(block);
           if (match?.[1]) {
             return match[1];
           }

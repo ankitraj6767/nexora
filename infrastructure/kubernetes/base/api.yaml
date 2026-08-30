@@ -1,0 +1,243 @@
+##############################################################################
+# API — the request-serving deployable.
+#
+# This file is where the security posture the Dockerfile *describes* is actually
+# enforced. A Dockerfile cannot make its own filesystem read-only, cannot drop
+# capabilities and cannot set a seccomp profile; those are runtime settings, and
+# they are here.
+##############################################################################
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: nexora
+spec:
+  # No `replicas` here, deliberately. The HorizontalPodAutoscaler below owns it, and
+  # setting both means every `kubectl apply` resets the replica count to this number
+  # and then the HPA scales back up — a visible, pointless oscillation on every
+  # deploy. The overlays set a floor through the HPA's minReplicas instead.
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # A surge of 1 and unavailable of 0: capacity never drops below the current
+      # replica count during a deploy. maxUnavailable > 0 would be cheaper and would
+      # mean a deploy and a traffic spike together are a capacity shortfall.
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        app.kubernetes.io/part-of: nexora
+    spec:
+      serviceAccountName: nexora
+      # Pod-level security context. Set here as well as on the container so that a
+      # sidecar added later inherits it rather than defaulting to root.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # 30s: long enough for in-flight requests to finish after the preStop sleep
+      # below. Anything shorter and a rolling deploy returns 502s to requests that
+      # were already accepted.
+      terminationGracePeriodSeconds: 30
+      # Spread across zones rather than nodes. Node anti-affinity alone still allows
+      # every replica in one AZ, which is the failure that actually happens.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: api
+      containers:
+        - name: api
+          # Overlays replace the tag with a commit SHA. Never `latest`: it makes a
+          # deployment unreproducible and a rollback impossible, because there is no
+          # earlier tag to return to.
+          image: nexora/api:placeholder
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: SPRING_APPLICATION_NAME
+              value: api
+            # Only the workers deployable runs the scheduled jobs. Running them here
+            # too would double every fan-out and every media pass.
+            - name: NEXORA_OUTBOX_DRAIN_ENABLED
+              value: 'false'
+            - name: NEXORA_MEDIA_PROCESSING_ENABLED
+              value: 'false'
+            - name: JAVA_TOOL_OPTIONS
+              value: >-
+                -XX:MaxRAMPercentage=75.0
+                -XX:+UseContainerSupport
+                -XX:+ExitOnOutOfMemoryError
+                -XX:+HeapDumpOnOutOfMemoryError
+                -XX:HeapDumpPath=/tmp
+                -Duser.timezone=UTC
+          envFrom:
+            - configMapRef:
+                name: nexora-config
+            # Created by External Secrets Operator or the Secrets Store CSI driver
+            # from Secrets Manager. No Secret manifest lives in this repository — a
+            # Secret in git is a secret in git.
+            - secretRef:
+                name: nexora-secrets
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: export
+              mountPath: /var/export
+          # Three probes, and they are three different questions.
+          #
+          # startup:   "has it finished booting?" Flyway applies migrations at
+          #            startup, so a cold start against a fresh database is
+          #            legitimately slow. Without this, the liveness probe would kill
+          #            the pod mid-migration and retry forever.
+          # readiness: "should it receive traffic?" Fails on a lost database
+          #            connection, which takes the pod out of the Service without
+          #            restarting it — correct, because restarting does not fix a
+          #            database outage and a restart loop makes recovery slower.
+          # liveness:  "is it wedged?" Deliberately the shallowest check. If liveness
+          #            also tested the database, an outage would restart every pod
+          #            simultaneously and turn a dependency failure into a total one.
+          startupProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # The gap this closes: on termination, kubelet sends SIGTERM and the
+              # endpoint removal propagates to every kube-proxy asynchronously. For a
+              # second or two the pod is shutting down and still receiving traffic.
+              # Sleeping first means the pod stays healthy until it has been removed
+              # from every routing table, and only then begins shutting down.
+              #
+              # `sleep` is not available — the image is distroless. Spring Boot's own
+              # graceful shutdown handles the drain, and this is the pre-drain pause;
+              # expressed as an httpGet against the actuator rather than an exec,
+              # because there is no shell to exec.
+              httpGet:
+                path: /actuator/health/readiness
+                port: http
+          resources:
+            # requests == limits for memory, deliberately. Memory is not
+            # compressible: a pod over its request but under its limit is a pod the
+            # scheduler has over-committed, and the resolution is an OOMKill of
+            # whichever pod happens to allocate next. Equal values mean Guaranteed
+            # QoS and no surprise eviction.
+            #
+            # CPU has no limit, also deliberately. A CPU limit throttles via CFS
+            # quota, and a JVM throttled mid-request sees latency spikes that look
+            # exactly like a slow database. The request guarantees a share; the
+            # absence of a limit lets a burst finish.
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              memory: 2Gi
+      volumes:
+        # Both emptyDir, because readOnlyRootFilesystem is true and the JVM must be
+        # able to write hsperfdata and a heap dump.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: export
+          # Sized for one export archive plus headroom. brief §55's
+          # max-export-archive-bytes is 2 GiB, and an oversized export is refused
+          # rather than truncated — so this bound is the one that makes the refusal
+          # happen at the documented ceiling rather than as a disk-full error.
+          emptyDir:
+            sizeLimit: 4Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: nexora
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    # CPU is used here and NOT in the ECS equivalent, and the difference is a
+    # limitation rather than a change of mind. The ECS service scales on
+    # ALBRequestCountPerTarget, which is the better signal for an IO-bound JVM. The
+    # equivalent here is requests-per-second from the ingress, which needs a metrics
+    # adapter that is not part of a base cluster — so CPU is the honest placeholder
+    # until one exists, and it is a lagging indicator.
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+    scaleDown:
+      # Ten minutes. Removing capacity during a lull is how a service loses what it
+      # needs two minutes later, and a spare pod is cheap next to a latency spike.
+      stabilizationWindowSeconds: 600
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+spec:
+  # minAvailable, not maxUnavailable: expressed as a floor so that scaling the
+  # deployment up does not silently widen how much voluntary disruption is allowed.
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api

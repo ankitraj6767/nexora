@@ -59,7 +59,7 @@ export function Composer() {
   return (
     <form ref={formRef} action={formAction} className="nx-card p-16">
       <label htmlFor="composer-body" className="sr-only">
-        What's happening?
+        What&rsquo;s happening?
       </label>
       <textarea
         id="composer-body"

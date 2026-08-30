@@ -2,7 +2,7 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import { hydratePeople } from '@/lib/people';
-import type { BlockedView } from '@/lib/types';
+import type { BlockedView, ProfileSummary } from '@/lib/types';
 import { PersonRow } from '../../PersonRow';
 import { UnblockButton } from './UnblockButton';
 
@@ -40,7 +40,12 @@ export default async function BlockedPage() {
 
   // Attempted anyway. Some blocked accounts may still resolve depending on how the gate orders its
   // checks, and a name is better than "Not available" whenever one is available.
-  const people = blocks ? await hydratePeople(blocks.map((block) => block.userId)) : new Map();
+  // Typed explicitly. A bare `new Map()` infers `Map<any, any>`, which made every `people.get(...)`
+  // below an `any` and silently switched off type checking on the row props — the exact hole brief §78
+  // forbids, found by the linter the first time it ran.
+  const people: Map<string, ProfileSummary> = blocks
+    ? await hydratePeople(blocks.map((block) => block.userId))
+    : new Map<string, ProfileSummary>();
 
   return (
     <div className="space-y-16">

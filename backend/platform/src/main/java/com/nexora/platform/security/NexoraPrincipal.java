@@ -23,6 +23,11 @@ import java.util.UUID;
  *                      actually used to authenticate, which is what MFA and step-up checks read
  * @param lastStepUpAt  when a factor was last re-asserted; {@code null} means never
  * @param breakGlassSessionId non-null only inside an activated {@code SUPER_ADMIN} session
+ * @param locale        the account's stored language tag, e.g. {@code hi-IN}. Carried here rather than
+ *                      fetched by {@code LocaleNegotiator} because the principal is already loaded and
+ *                      cached once per request, so this is the one place the value is free. May be
+ *                      {@code null} for the anonymous principal and for a row written before the
+ *                      column existed; {@code SupportedLocale.parse} treats both as "no preference"
  */
 public record NexoraPrincipal(
         UUID userId,
@@ -34,7 +39,8 @@ public record NexoraPrincipal(
         AgeBand ageBand,
         Set<String> authMethods,
         Instant lastStepUpAt,
-        UUID breakGlassSessionId
+        UUID breakGlassSessionId,
+        String locale
 ) {
 
     public enum AccountState {
@@ -206,7 +212,10 @@ public record NexoraPrincipal(
         return new NexoraPrincipal(
                 null, null, Set.of(), Set.of(),
                 AccountState.ACTIVE, TrustLevel.T0, AgeBand.ADULT_18_PLUS,
-                Set.of(), null, null);
+                // Locale is null rather than the default: "this caller has expressed no preference" and
+                // "this caller prefers en-IN" are different facts, and LocaleNegotiator has to be able
+                // to tell them apart to know whether Accept-Language should decide.
+                Set.of(), null, null, null);
     }
 
     public boolean isAnonymous() {

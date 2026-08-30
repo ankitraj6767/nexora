@@ -101,7 +101,7 @@ export default async function SearchPage({
             The server went out of its way to make those distinguishable rather than backfilling from raw
             popularity, so the UI honours the distinction instead of rendering both as an empty list.
           */}
-          {!trending || !trending.computedAt ? (
+          {!trending?.computedAt ? (
             <p className="nx-card p-24 text-center text-sm text-text-muted">
               Trending is not available yet. It appears once the platform has enough activity to
               compute it.

@@ -1,0 +1,92 @@
+# Nexora Workers — the background job deployable (outbox drain, feed fan-out, media pipeline, exports).
+#
+# Build from the repository root:
+#   docker build -f infrastructure/docker/Dockerfile.workers -t nexora/workers:dev .
+#
+# The rationale for every choice below is in Dockerfile.api and is not repeated. This file states only
+# what differs.
+#
+# What differs:
+#   * builds `-pl workers -am`, which pulls in api because the domain modules live there (adr/0009)
+#   * no classifier on the jar, as with realtime
+#   * EXPOSES only the actuator port, and serves no product traffic
+#   * needs /var/export, because DataExportWorker assembles an archive on disk
+
+# eclipse-temurin:21-jdk-jammy
+FROM eclipse-temurin@sha256:ce5767b7222312d42395f5bab033cd91f09e44032a2f21bdfd7b5b912dbe1e77 AS build
+
+ARG MAVEN_VERSION=3.9.9
+ARG MAVEN_SHA512=a555254d6b53d267965a3404ecb14e53c3827c09c3b94b5678835887ab404556bfaf78dcfe03ba76fa2508649dca8531c74bca4d5846513522404d48e8c4ac8b
+
+WORKDIR /build
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl ca-certificates; \
+    rm -rf /var/lib/apt/lists/*; \
+    curl -fsSL -o /tmp/maven.tar.gz \
+      "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"; \
+    echo "${MAVEN_SHA512}  /tmp/maven.tar.gz" | sha512sum -c -; \
+    mkdir -p /opt/maven; \
+    tar -xzf /tmp/maven.tar.gz -C /opt/maven --strip-components=1; \
+    rm /tmp/maven.tar.gz
+ENV PATH="/opt/maven/bin:${PATH}"
+
+COPY backend/pom.xml ./pom.xml
+COPY backend/platform/pom.xml ./platform/pom.xml
+COPY backend/api/pom.xml ./api/pom.xml
+COPY backend/realtime/pom.xml ./realtime/pom.xml
+COPY backend/workers/pom.xml ./workers/pom.xml
+
+RUN --mount=type=cache,target=/root/.m2/repository \
+    mvn -B --no-transfer-progress -pl workers -am dependency:go-offline || true
+
+COPY backend/platform/src ./platform/src
+COPY backend/api/src ./api/src
+COPY backend/workers/src ./workers/src
+
+RUN --mount=type=cache,target=/root/.m2/repository \
+    mvn -B --no-transfer-progress -pl workers -am package -DskipTests
+
+WORKDIR /build/workers/target
+RUN set -eux; \
+    java -Djarmode=layertools -jar nexora-workers-*.jar extract --destination /layers
+
+# gcr.io/distroless/java21-debian12:nonroot
+FROM gcr.io/distroless/java21-debian12@sha256:7e37784d94dccbf5ccb195c73b295f5ad00cd266512dfbac12eb9c3c28f8077d
+
+COPY --from=build /layers/dependencies/ ./
+COPY --from=build /layers/spring-boot-loader/ ./
+COPY --from=build /layers/snapshot-dependencies/ ./
+COPY --from=build /layers/application/ ./
+
+USER 65532:65532
+
+# /var/export is load-bearing here rather than merely convenient: DataExportWorker streams an account's
+# archive to disk precisely so it does not buffer it in memory, because an export's size is set by how
+# much one person has done — buffering would make the process's memory ceiling a function of the most
+# active account and surface as an OutOfMemoryError on an unrelated request thread.
+#
+# It must be a real volume with real capacity, not an emptyDir sized for logs. The Kubernetes manifest
+# sets a sizeLimit; brief §55's max-export-archive-bytes (2 GiB) is the number it has to accommodate.
+VOLUME ["/tmp", "/var/export"]
+
+# The actuator only. This deployable is not behind the load balancer and serves no product traffic —
+# it is reachable for /actuator/health and /actuator/prometheus and nothing else. Exposing 8080 here
+# would invite somebody to route to it.
+EXPOSE 8090
+
+# MaxRAMPercentage is 60, the lowest of the three, because this is the one deployable that deliberately
+# moves large objects through native memory: layertools-extracted media buffers, ZIP streams, and the
+# filesystem I/O behind them. The heap is not where its working set lives, and starving the rest to
+# grow it would trade a diagnosable heap OOM for an undiagnosable native one.
+ENV JAVA_TOOL_OPTIONS="\
+-XX:MaxRAMPercentage=60.0 \
+-XX:+UseContainerSupport \
+-XX:+ExitOnOutOfMemoryError \
+-XX:+HeapDumpOnOutOfMemoryError \
+-XX:HeapDumpPath=/tmp \
+-Djava.security.egd=file:/dev/urandom \
+-Duser.timezone=UTC"
+
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]

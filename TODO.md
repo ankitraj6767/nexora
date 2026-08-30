@@ -32,13 +32,26 @@ been **executed and observed to work**, because those are different claims.
 - `scripts/verify-schema.sh` passes: 19/19 migrations applied, 0 foreign keys crossing a module
   prefix, every table carrying a known module prefix, `security_audit_event` provably refusing
   `UPDATE` and `DELETE`.
-- The JUnit suite runs green: **416 tests, 0 failures** (`backend/platform` 27, `backend/api` 389), with
-  zero compiler warnings from the test sources. It covers the pure decision logic that the end-to-end
-  suites can only see through a composite answer — each feed-ranking term in isolation, the password
-  folding rules, the enforcement ladder's deltas, the triage weights, the RFC 6238 test vectors, the
-  realtime channel grammar and the role → permission catalogue. It found three real defects, listed
-  below. Wired into CI as a step in the `static` job, which also fails if surefire reports fewer than
-  300 tests, because `mvn test` exits 0 when it runs nothing at all.
+- The JUnit suite runs green: **740 tests, 0 failures** (`backend/platform` 351, `backend/api` 389), with
+  zero compiler warnings from the test sources, and `mvn install` reporting zero `[WARNING]` and zero
+  `[ERROR]` lines across all five modules.
+
+  324 of those are new, and they cover the six `platform` primitives that had been listed as P0 gaps —
+  `cache`, `i18n`, `text.BoundedRegex`, `http.SafeHttpClient`, `idempotency` and `observability`. Three of
+  them found something rather than merely confirming the code:
+
+  - the cache-namespace catalogue test caught an inconsistency in its own design (it asserted
+    `RELATIONSHIP` held the global minimum TTL, which `UNREAD_COUNT` at 30 s does not permit; the real
+    invariant is that the namespace a privacy decision is read from is never staler than the namespaces
+    whose disclosure it gates);
+  - `BoundedRegexTest` failed against a **wrong premise** and produced the measurement table above —
+    Java 21 has defused the textbook ReDoS family, and the shape that still matters is a backreference;
+  - `ErrorCopyCoverageTest` found two error codes with no copy at all. It covers the pure decision logic that the end-to-end
+    suites can only see through a composite answer — each feed-ranking term in isolation, the password
+    folding rules, the enforcement ladder's deltas, the triage weights, the RFC 6238 test vectors, the
+    realtime channel grammar and the role → permission catalogue. It found three real defects, listed
+    below. Wired into CI as a step in the `static` job, which also fails if surefire reports fewer than
+    300 tests, because `mvn test` exits 0 when it runs nothing at all.
 
   The newest 99 of those cover `communities`: the three visibility predicates and the invariants between them
   (secret implies undiscoverable, world-readable implies not secret), the role ladder including the diagonal —
@@ -1062,7 +1075,25 @@ is a test that calls the function directly.
 - [x] `platform.error` — `ErrorCode` enum, exception hierarchy, `ProblemMapper` producing the canonical envelope
 - [x] `platform.web` — strict Jackson (reject unknown properties), request/response conventions
 - [x] `platform.logging` — JSON encoder, MDC propagation, `Redactor` field deny-list
-- [ ] `platform.observability` — Micrometer, OTel bridge, correlation ids in spans
+- [x] `platform.observability` — Micrometer common tags, OTel bridge (`micrometer-tracing-bridge-otel` +
+      `opentelemetry-exporter-otlp`), correlation id on spans, SLO histogram buckets on
+      `http.server.requests`, and a **cardinality guard**.
+
+      The guard is the part worth reading, because it prevents the most common way an observability
+      change causes an outage. Prometheus keeps one series per distinct label combination, so tagging a
+      metric with `requestId` or `userId` is unbounded growth that ends with the metrics backend out of
+      memory — and it looks entirely reasonable in review. So there are two mechanical controls rather
+      than a convention: a named deny-list of ~24 identifier-shaped tag keys that are **stripped** (not
+      rejected — losing one tag leaves a usable metric, dropping the meter loses the measurement), and a
+      10,000-series-per-name cap as a backstop for the identifier nobody has invented yet.
+
+      `RequestIdSpanHandler` puts the correlation id on spans via `addHighCardinalityKeyValue`, which
+      Micrometer routes to the tracing backend only. The low/high distinction is one word apart in the
+      API and does very different things; the test asserts `getLowCardinalityKeyValues()` is empty
+      specifically so swapping them fails rather than silently landing on every metric.
+
+      Also added `RequestContext.route()`, which had a setter and no getter.
+
 - [x] `platform.time.Clock` injection (no test may sleep)
 - [x] `platform.config` — `SecretString`, Secrets Manager / SSM property sources, production fail-fast checks
 - [x] `platform.branding` — the only place the product name and brand values are read
@@ -1071,16 +1102,175 @@ is a test that calls the function directly.
 - [x] `platform.pagination` — `SignedCursor` bound to `{principalId, endpointId, filterHash}`, 1-hour TTL, two-key rotation
 - [x] `platform.ratelimit` — Redis Lua token bucket, `CompositeKeyLimiter`, `ReadBudgetLimiter`, documented fail-open/closed per call site
 - [x] `platform.event` — outbox append (`DomainEventPublisher`, throws if called outside a transaction)
-- [ ] `OutboxDrainWorker` with `FOR UPDATE SKIP LOCKED`, `@IdempotentConsumer`
+- [x] `OutboxDrainWorker` with `FOR UPDATE SKIP LOCKED`, `@IdempotentConsumer` — this box was stale; the
+      worker exists in `platform.event` and `scripts/smoke-feed.sh` exercises it end to end
 - [x] `platform.storage` — `ObjectStoragePort`, `S3ObjectStorage`, `LocalFilesystemObjectStorage`
-- [ ] `platform.cache` — `CachePort`, typed namespaced keys, TTL required at every call site
+- [x] `platform.cache` — `CachePort`, typed namespaced keys, TTL required at every call site
+
+      The TTL is on the **namespace declaration**, not on a `put` parameter. Brief §33 asks for "a TTL at
+      every call site"; the literal reading is a `Duration` argument, which is weaker than it looks
+      because an argument can be handed `Duration.ZERO` or a year by somebody debugging. `CachePort`
+      takes no `Duration` anywhere, so a cache write without a TTL is unrepresentable. It also makes
+      §33's *other* requirement checkable: all nine namespaces state their key shape, source of truth,
+      invalidation trigger and failure behaviour in one enum a reviewer can read end to end.
+
+      **Reads fail open, evictions fail loud.** This asymmetry is the load-bearing decision. A read that
+      cannot reach Redis costs a database query, so `getOrLoad` calls the loader and the request succeeds
+      (brief §50: posting keeps working when Redis is down). An eviction that cannot reach Redis is a
+      different class of event — the reason something is being evicted is usually that it just became
+      wrong, so a dropped eviction is a **disclosure with a timer on it**. `evict` therefore throws and
+      callers are expected to fail the transaction. `RELATIONSHIP`'s 60-second TTL exists to bound the
+      one case this cannot cover: the process dying between commit and eviction.
+
+      Absence caching is opt-in per namespace, because a negative entry on `HANDLE_TO_ID` is exactly the
+      bug where a just-registered handle cannot be found. TTLs are jittered ±12.5% deterministically, so
+      a fan-out that warms ten thousand profiles does not miss on all ten thousand one TTL later.
+
+      `RedisCache` stores JSON, never JDK serialisation — over a shared Redis the latter is a remote code
+      execution primitive, and switching to Spring's default `RedisTemplate` would look like a
+      performance tweak. `evictNamespace` uses `SCAN`, never `KEYS`, which would block Redis for every
+      other user including the rate limiter that fails closed on login.
+
+      `InMemoryCache` exists so the contract can be tested without sleeping (injected `Clock`) and so the
+      degraded path is honest. It serialises rather than sharing references, because a cache handing the
+      same mutable list to two callers diverges only in production.
+
 - [x] `platform.text` — `LinearScanner` (linear scan, no regex on user input, code-point offsets)
       and `SimHash` (64-bit, 3-word shingles, for near-duplicate signals only)
-- [ ] `platform.text.BoundedRegex` — not written. Nothing currently runs a regex over user input,
-      which is why it has not been needed; it must exist before anything does
-- [ ] `platform.http.SafeHttpClient` — SSRF-hardened, resolve-then-pin, redirect revalidation
-- [ ] `platform.idempotency` — `Idempotency-Key` handling scoped `{actorId, route, key}`
-- [ ] `platform.i18n` — message resolution, locale negotiation
+- [x] `platform.text.BoundedRegex` — bounded by a deterministic **step budget**, not a timeout and not a
+      thread. The input is wrapped in a `CharSequence` that counts every `charAt` and throws once
+      `max(10_000, length × 200)` reads are spent; a backtracking engine re-reads on every retry, so
+      runaway matching burns the budget immediately while a linear match uses about one read per
+      character.
+
+      A step count rather than a wall-clock deadline because a deadline makes the verdict depend on
+      machine load — a pattern that is safe under light load becomes a refusal under heavy load, exactly
+      when refusals hurt most — and because a step count can be asserted in a unit test. No thread,
+      because `Future.cancel` cannot interrupt `Matcher.find` (it does not check the interrupt flag), so
+      the "cancelled" task keeps a core busy: that design leaks a thread per attack request, which is a
+      worse denial of service than the one it fixes.
+
+      An exhausted budget **throws** and must never be read as "no match". Half of these patterns are
+      deny-lists, so "could not finish deciding" and "this input is fine" are opposite answers; returning
+      `false` would let an attacker bypass every deny-list by sending expensive input.
+
+      **A measured correction to the premise.** The first draft used `^(a+)+$` on the textbook grounds
+      that nested quantifiers backtrack exponentially, and the tests failed in three milliseconds with no
+      abort. On Temurin 21.0.9 the engine's loop optimisations defuse that family — measured, with a
+      counting `CharSequence`, against *n* `a`s plus a non-matching character:
+
+      | pattern | n=16 | n=20 | n=24 | growth |
+      | --- | --- | --- | --- | --- |
+      | `^(a+)+$` | 270 | 372 | 490 | quadratic |
+      | `^(a*)*b$` | 307 | 463 | 651 | quadratic |
+      | `^(a\|ab)+c$` | 66 | 82 | 98 | linear |
+      | `^(a+)+\1$` | 263,951 | 4,223,415 | >50,000,000 | **exponential** |
+
+      What Java has not defused is a **backreference**: `\1` forces re-verification of captured text on
+      every retry, which cannot be memoised. So the tests use that shape, and they *also* assert the
+      quadratic patterns are still allowed through — a budget tuned to catch `(a+)+` would reject real
+      content. Two consequences for anyone editing this: do not remove the budget because "Java fixed
+      ReDoS" (it fixed one family), and do not tune it against `(a+)+`.
+
+- [x] `platform.http.SafeHttpClient` — SSRF-hardened, with redirect revalidation, and **honest about what
+      it does not do**.
+
+      Controls, in order: scheme allow-list (`https` only by default — `file:///etc/passwd` is the
+      cheapest SSRF there is); refusal of credentials in the authority; a port allow-list (a public IP on
+      6379 is somebody's Redis); resolution with **every** returned address checked, not the first,
+      because a name with one public and one loopback A record is a deliberate bypass and which one comes
+      back first is not ours to control; manual redirect following with all controls re-run per hop,
+      which is where most real SSRF chains live; and hard size and time ceilings.
+
+      `AddressPolicy` is a separate, pure, network-free class holding the CIDR table, because that is
+      where the security actually lives and it is fully unit-testable. It does not use the JDK's
+      `isSiteLocalAddress` and friends, which are insufficient in three ways worth knowing:
+      `Inet6Address.isSiteLocalAddress()` tests the RFC-3879-deprecated `fec0::/10` and returns **false**
+      for real IPv6 private space `fc00::/7`; there is no helper for `100.64.0.0/10` CGNAT, where cloud
+      providers put internal services; and none for NAT64 `64:ff9b::/96`, which is a direct route to an
+      IPv4 address including a loopback one. IPv4-mapped and IPv4-compatible IPv6 forms are unwrapped
+      before classification, so `::ffff:127.0.0.1` is not loopback wearing a v6 shape.
+
+      **It does not defeat DNS rebinding, and must not be described as doing so.** Genuine
+      resolve-then-pin means connecting to the address you checked. The JDK's `HttpClient` owns its own
+      resolution and exposes no hook to supply one, so between our check and its connect there is a second
+      lookup we do not control. Closing that in pure Java means either a process-wide
+      `jdk.httpclient.allowRestrictedHeaders=host` to override `Host` while connecting to an IP literal,
+      or hand-writing HTTP/1.1 over an `SSLSocket` including certificate and hostname verification — a
+      much larger and more dangerous piece of code than the one it replaces. So the residual risk is
+      accepted and named: the window is sub-millisecond, and **the real control is the network** —
+      restricted egress and IMDSv2 with a hop limit of 1. This class is defence in depth on top of that,
+      not a substitute for it.
+
+- [x] `platform.idempotency` — `Idempotency-Key` handling scoped `{actorId, route, key}`, **failing
+      closed**, which is the opposite of `CachePort`.
+
+      The cache degrades to the database because a miss costs latency. This cannot: the entire purpose of
+      an idempotency record is to stop a second execution of something with a side effect. If the store is
+      unreachable and the operation runs anyway, the guarantee is gone at precisely the moment clients are
+      retrying — the same network wobble produced the retry *and* took Redis away. So an outage surfaces
+      as `IDEMPOTENCY_UNAVAILABLE` (503) and the operation does not run.
+
+      The scope includes actor and route because a client-supplied key is a guess, not a namespace. Without
+      the actor, two clients that both send `"1"` share an entry and the second is served the first's
+      stored response — a cross-account disclosure through a request header. Without the route, a
+      `POST /posts` can be answered with the stored result of a `POST /reports`. The storage key is a hash
+      of a **length-prefixed** encoding, because `route="a", key="b:c"` and `route="a:b", key="c"` join to
+      the same string and `:` is an allowed key character.
+
+      Four outcomes, not two. `IN_PROGRESS` is the subtle one: two concurrent requests with the same key is
+      the normal shape of a double-tap, and neither "execute it" nor "replay a response that does not exist
+      yet" is available. `MISMATCH` (same key, different body) is answered `409` rather than executed —
+      executing would mean the key protected nothing, replaying would answer a question nobody asked. The
+      request fingerprint is recorded at **reservation** time rather than at completion, so a mismatch is
+      caught while the first request is still running instead of being hidden behind "in progress".
+
+      Two TTLs: 60 s for a reservation, so a process that dies mid-operation does not leave the key claimed
+      for the whole retention window and refuse every retry; 24 h for a completed response, which is the
+      replay window a mobile client can rely on. `abandon` on failure exists for the same reason — without
+      it one transient failure becomes a minutes-long outage for that client.
+
+- [x] `platform.i18n` — message resolution and locale negotiation, plus a Hindi bundle.
+
+      **This closed a documentation defect, not just a gap.** The `localeResolver` bean was an
+      `AcceptHeaderLocaleResolver` whose javadoc read "for an authenticated user the account's stored
+      locale wins, because a person's language preference should not change because they borrowed
+      someone's browser". An accept-header resolver has no access to a principal and reads only the
+      header, so that had never once happened while the comment said it did. `LocaleNegotiator` now
+      implements the documented order: account locale → `Accept-Language` → `en-IN`.
+
+      Getting the account's locale onto the request cost nothing new: `NexoraPrincipal` gained an
+      eleventh component and `PrincipalLoaderImpl` one more field in its delimited cache format, both on
+      a path that was already loaded and cached once per request. The cache's field count went 5 → 6, and
+      an entry written by the previous release now reads as a **miss** and falls through to PostgreSQL —
+      correct, marginally slower, self-healing within the 30 s TTL. Padding short entries with defaults
+      would instead have served every account the default locale for the length of a rolling deploy.
+
+      `Accept-Language` parsing is bounded to 20 entries because the header is attacker-controlled and
+      unbounded, and `q=0` is honoured as a refusal rather than a weak preference. `setLocale` throws:
+      a writable resolver would be a second, undocumented way to mutate a user preference, reachable
+      from a GET with no authorization declaration anywhere near it.
+
+      `SupportedLocale` is an enum rather than a config property, because a supported locale is a claim
+      that translated copy exists — a configurable list lets somebody add `fr` and have the application
+      answer French requests with English text and no error anywhere.
+
+- [x] **`ErrorCopyCoverageTest` — the build gate `ErrorCode`'s javadoc claimed and nobody had written.**
+      That javadoc says "`ErrorCodeDocumentationTest` fails the build if an enum constant is missing from
+      that table". No such class existed, so the gate had never run — and two codes had in fact drifted:
+      `ALREADY_FRIENDS` and `FRIEND_REQUEST_NOT_FOUND` were in the enum with no entry in
+      `errors.properties`, silently falling back to the enum's built-in default. Both are now present.
+
+      The test asserts every `ErrorCode` has copy in every bundle, that no bundle has orphan keys (dead
+      copy left by a rename), that no message names an internal component or claims a capability we lack,
+      that Hindi is stored as Devanagari rather than ASCII escapes (an escaped bundle is unreviewable, so
+      translation errors survive review indefinitely), and that Hindi actually **differs** from English —
+      which is the assertion that catches a bundle created by copying the English one, the mistake most
+      likely to be made under time pressure.
+
+      Note there is deliberately no `errors_en.properties`: `errors.properties` *is* the English copy, so
+      an unmatched locale resolves to English rather than to nothing, with no duplicate file to keep in
+      step.
 
 ## Database
 
@@ -1305,10 +1495,49 @@ is a test that calls the function directly.
 ## Clients
 
 - [x] `@nexora/design-tokens` — colours, type, spacing, radii, shadows, motion; CSS vars + Tailwind preset + Dart output
-- [ ] `@nexora/shared-types`, `@nexora/validation`, `@nexora/contracts`, `@nexora/analytics-events`
+- [x] `@nexora/shared-types`, `@nexora/validation`, `@nexora/contracts`, `@nexora/analytics-events` — all
+      four now exist and typecheck. The three new ones were empty directories with no `package.json`.
 
-      Only `@nexora/contracts` exists. `shared-types`, `validation` and `analytics-events` are empty
-      directories — not stubs, no `package.json`.
+      The line that decided what goes where: `contracts` is **generated** from the server's OpenAPI
+      document and describes endpoint shapes, so nothing may be hand-written in it. These three hold what
+      no endpoint defines and the server therefore cannot describe. The test is "if the server changed,
+      would this type be wrong?" — if yes it belongs in `contracts`; if it would merely be *unused*, it
+      belongs here.
+
+      **`shared-types`** — branded identifiers, `Cursor`, `IsoTimestamp`, the `ActionResult` envelope and
+      a `Page<T>`. The brands matter because every id in this system is a uuid7 string, so the compiler
+      cannot tell a post id from a user id, and every function taking two of them has a silent
+      argument-order bug available to it. That is not hypothetical here: the moderation and privacy paths
+      pass ids in order-significant pairs constantly (viewer/target, blocker/blocked, reporter/subject),
+      and getting one backwards is an authorization bug that passes review because both arguments look
+      identical. `Page<T>` documents on the type that `nextCursor` absent means the end but a **short page
+      does not** — the privacy gate drops items during hydration, and assuming otherwise silently
+      truncates every list in the product.
+
+      **`validation`** — and the important decision is what it refuses to contain. Structural rules are
+      mirrored (the handle charset and shape are a canonical product decision compiled into the server,
+      changed only by a migration). Numeric limits are **not**: `postBodyMaxChars`, password min/max and
+      the rest are deployment configuration already published by `GET /api/v1/meta/config`, so the
+      validators take them as arguments. A caller cannot accidentally validate against a stale hardcoded
+      number because there is no hardcoded number to reach for. `countCharacters` iterates code points
+      rather than using `.length`, because the server counts code points and a composer using UTF-16
+      units disagrees with it on any emoji — showing a count that refuses a post the server would accept.
+      Password composition rules are deliberately absent: they measurably push people towards
+      `Password1!` and away from passphrases.
+
+      **`analytics-events`** — the brief §46 catalogue as a discriminated union, so `video_25_percent`
+      without a `videoId` and a `positionMs` does not compile. `track(name: string, props: object)` is the
+      usual shape and cannot be reviewed: a typo creates an event that silently never appears in a
+      dashboard. Two privacy properties are structural rather than advisory: **no event carries content**
+      (a search event has `queryLength` and `resultCount`, never the query), and consent is a client
+      *hint* that the server must re-verify, because the flag is attacker-controlled and a long-open tab
+      may hold a preference the user has since revoked. Negative signals (`post_hidden`,
+      `negative_feedback`) are first-class, because brief §47 requires counter-metrics and a ranking
+      change that raises engagement while doubling the hide rate is invisible without them.
+
+      **Status: `analytics-events` is a schema and nothing sends these yet.** There is no ingestion
+      endpoint, so the default transport discards events and logs one warning saying so. Stated here and
+      in the package, per brief §69.
 
       And `contracts` is under-consumed in a way worth naming, because it is the gap that already caused a
       real bug: `apps/web/src/lib/types.ts` imports five types from it and **hand-writes** the rest —
@@ -1323,10 +1552,64 @@ is a test that calls the function directly.
       after checking — the guess had invented a `duplicate` field and missed `caseId`, `severity`,
       `escalated` and `contentLimited`.
 
-      Also worth stating: `pnpm lint` has never worked in either app. There is no ESLint config in
-      `apps/web` or `apps/admin`, so `next lint` prompts interactively, and CI does not run it — CI runs
-      `format:check`, `typecheck`, `build:packages` and Playwright. `next build` prints "Skipping linting"
-      and nobody has noticed. The root `lint` script is therefore a script that cannot pass.
+      ~~Also worth stating: `pnpm lint` has never worked in either app.~~ **Fixed.** See the
+      `@nexora/eslint-config` entry below.
+
+- [x] **`@nexora/eslint-config` — `pnpm lint` works, for the first time.**
+
+      It had never run. Both apps declared `"lint": "next lint"` with no ESLint dependency and no config
+      file, so `next lint` fell through to its interactive first-run setup — which prompts, which means it
+      hangs rather than fails. CI consequently never ran it, `next build` printed "Skipping linting", and
+      the root `lint` script was one that could not pass. `packages/design-tokens` declared
+      `"lint": "tsc --noEmit"`, which is what its `typecheck` already did, so it reported success while
+      linting nothing.
+
+      Now: ESLint 9 flat config in `packages/eslint-config`, consumed by both apps plus `contracts` and
+      `design-tokens`, all running `eslint .`, wired into CI's `frontend` job after `typecheck`. A package
+      rather than root devDependencies because pnpm does not hoist — a root devDependency is not resolvable
+      from `apps/web`, so the shape that looks simpler does not work.
+
+      Type-aware rules are on, which is the only way brief §78's "no `any`, no suppressed errors" is
+      enforceable rather than aspirational. `no-floating-promises` is the most valuable of them: a floating
+      promise in a Server Action is a mutation whose failure nobody observes — the action reports success
+      and the write did not happen.
+
+      **It found 57 problems on first run, and triaging them was the real work.** Three categories:
+
+      - **Genuine defects, fixed.** `settings/blocked/page.tsx` had a bare `new Map()` inferring
+        `Map<any, any>`, which switched off type checking on every row prop downstream. And 11 occurrences
+        of `String(formData.get(x) ?? '')` across four admin action files: `FormData.get` is typed
+        `string | File | null`, so that idiom is well typed and produces the literal `"[object Object]"`
+        for any request carrying a file part under that name. The values affected were a case id, a lock
+        token, an enforcement action, a **policy rule citation** and a **moderator's rationale** — two of
+        which land in an audit row, where `"[object Object]"` is an unfalsifiable entry. Fixed with
+        `apps/admin/src/lib/form.ts`, which treats a non-string entry as absent so the caller's existing
+        "missing field" branch handles it. It deliberately offers `formString` (trimmed) and
+        `formStringRaw` (not), because trimming a password would reject a correct one and trimming a
+        pasted TOTP code is required.
+      - **A rule I was wrong to enable, removed.** `consistent-type-definitions` flagged 43 existing
+        `interface` declarations. `interface` vs `type` is a genuine toss-up, the codebase had already
+        settled, and rewriting 43 working declarations to match a preference introduced with the linter is
+        diff noise that would have buried the findings above.
+      - **False positives, suppressed narrowly with the reason.** `no-autofocus` on the reply composer —
+        it is focused when it mounts in response to the user pressing Reply, which is
+        focus-on-interaction and what WAI-ARIA recommends; the rule cannot distinguish that from
+        focus-on-page-load. Backdrop-click dismissal on a `<dialog>` opened with `showModal()`, where
+        Escape, focus trapping and inert background content are already provided by the platform.
+        `label-has-associated-control` on a styled radio row, where the accessible text is three levels
+        deep and the rule's default search depth is two.
+
+        The autoFocus on the admin users **search** page was removed rather than suppressed, because
+        there the rule is right: that page renders a results table, so focusing the input on load moves
+        focus before either the heading or the results are announced.
+
+      Two mistakes of my own worth recording, because both produce a config that appears to work:
+      spreading `tseslint.configs.disableTypeChecked` and then declaring `rules` **replaces** its rules
+      object rather than extending it, silently re-enabling every type-aware rule; and flat config resolves
+      by order, so exemptions placed before `eslint-config-next` — which matches every file — are
+      overridden. The first showed up as ESLint crashing while type-checking `eslint.config.mjs` itself.
+      Also: `eslint-disable-next-line` applies to the next *line*, so a directive followed by more comment
+      lines suppresses nothing and is then reported as an unused directive; those are block comments now.
 
 - [ ] Web: design system, BFF cookie session, CSRF, auth screens, onboarding, feed, composer, profile, settings
 
@@ -1415,10 +1698,232 @@ is a test that calls the function directly.
 ## Infrastructure and CI
 
 - [x] Docker Compose: PostgreSQL 16, Redis 7, MinIO, Mailpit, OTel collector, Prometheus, Grafana
-- [ ] Dockerfiles for api / realtime / workers (distroless, non-root, read-only root, pinned by digest)
-- [ ] `scripts/bootstrap.sh`, `scripts/verify.sh` (asserts `.env.example` parity and SHA-pinned actions)
+- [x] Dockerfiles for api / realtime / workers — distroless, non-root, read-only root, pinned by digest.
+
+      Multi-stage, with the runtime stage on `gcr.io/distroless/java21-debian12:nonroot` — a JRE, glibc
+      and CA certificates, no shell and no package manager. So an RCE foothold has nothing to pivot
+      with: no `sh` to spawn, no `curl` to stage a payload, no `apt` to install one. It also removes
+      most of what a container scan actually reports, which is base-OS CVEs.
+
+      Both bases are pinned by **real digests**, fetched from the registries rather than written from
+      memory. A tag is a mutable pointer, so a tag-pinned build is not reproducible and a compromised
+      tag is invisible in a diff. `scripts/verify.sh` asserts every `FROM` carries an `@sha256:` so a
+      tag cannot creep back in.
+
+      Spring Boot's `layertools` splits dependencies from application classes, so an ordinary deploy
+      ships a few hundred KB rather than ~60 MB. Maven is installed with a verified SHA-512 rather than
+      taken from a `maven:*` base image, which would pin a second JDK that then diverges from ours.
+
+      Read-only root is **not** claimed by the Dockerfile, because a Dockerfile cannot make its own
+      filesystem read-only — it is set by the runtime, and the two writable paths (`/tmp`, and
+      `/var/export` for the export worker's on-disk ZIP assembly) are declared as `VOLUME` so
+      `docker run --read-only` works and so the requirement is discoverable from `docker inspect`.
+
+      `MaxRAMPercentage` differs per deployable and the reasons are workload-specific, not caution:
+      75 for api; 70 for realtime, because a gateway holding tens of thousands of idle WebSockets spends
+      an unusual share of memory *off*-heap on thread stacks and direct buffers, and starving that
+      produces a native OOM with no heap dump; 60 for workers, which deliberately moves large objects
+      through native memory. `ExitOnOutOfMemoryError` on all three, because a JVM that has exhausted its
+      heap does not recover — it loops in full GCs, stays "up" to a TCP health check, and holds its place
+      in the load balancer.
+
+      **Not built.** The Docker daemon is not running in this environment, so none of these has produced
+      an image here. The `containers` CI job builds all three and then asserts the three properties that
+      are easy to lose in a rebase: that the image runs as uid 65532, that `/bin/sh` is **absent** (a
+      base-image swap to alpine for a `HEALTHCHECK` would silently undo the whole point), and that it
+      starts on a read-only root filesystem. Then Trivy scans it, failing only on fixable CRITICAL/HIGH —
+      an unfixable finding in a base image is real but no pull request can act on it, and a gate that
+      cannot be satisfied is one somebody deletes.
+
+- [x] `scripts/bootstrap.sh`, `scripts/verify.sh` — and `verify.sh` found four real classes of problem
+      on its first run.
+
+      `bootstrap.sh` performs LOCAL_SETUP.md rather than describing it, checks tool **versions** not just
+      presence (Java 17 fails on a record pattern with a bare syntax error; `docker` on PATH with no
+      daemon behind it is the most common local failure and every later step then fails obscurely), and
+      is idempotent so it doubles as the way to diagnose a broken environment. `--check` verifies
+      prerequisites and changes nothing.
+
+      It reports rather than merges a `.env` that has drifted from `.env.example`, because `.env` holds
+      local edits a setup script must not overwrite. It deliberately does **not** background the API to
+      run the seed: a script that starts a server leaves a process nobody owns and no log anybody can
+      read.
+
+      `verify.sh` makes nine assertions about the repository as a set of files — things no compiler or
+      test can check. What it found:
+
+      - **24 undocumented environment variables**, including `NEXORA_CURSOR_SIGNING_KEY`. That one is
+        *required*: cursors are signed and bound to `{principalId, endpointId, filterHash}`, so a
+        deployer following `.env.example` would have started a system where every paginated endpoint
+        fails. All 24 are now documented with a placeholder and a reason.
+      - **Five unpinned third-party GitHub Actions.** A third-party action runs with access to the
+        workflow's secrets, so `@v4` is a mutable tag on somebody else's repository. All are now pinned
+        to real 40-character SHAs, fetched from the API. First-party `actions/*` and `github/*` are
+        accepted at a major tag because GitHub controls them.
+      - **A broken action reference.** `aquasecurity/trivy-action@0.28.0` — the tag is `v0.28.0`, so that
+        step would have failed at runtime. The pinning check caught it before it ever ran.
+      - **Six scripts without the executable bit**, including `verify-format.sh`, which CI invokes via
+        `bash` and so happened to work.
+
+      Two bugs in the checker itself, both found by running it: it treated a commented-out
+      `# NEXORA_COOKIE_SECURE=false` as undeclared (that is how this file documents an optional
+      variable, so it is documentation) and reported fifteen false positives; and it stripped whitespace
+      before removing the trailing `# v4` comment, gluing the comment onto the SHA so every correctly
+      pinned action was reported as unpinned. A checker with false positives is a checker that gets
+      ignored, which makes both of those worth more than a footnote.
+
+      It also found that `.gitignore` was ignoring `.terraform.lock.hcl`. That file should be
+      **committed**: it pins each provider's version and its per-platform checksums, so committing it is
+      what makes a build reproducible and turns a compromised provider release into a checksum mismatch
+      rather than a silent upgrade. Fixed, along with adding `*.tfplan` — a plan file records what will
+      be written, which includes resolved secret values.
+
 - [ ] CI: format, lint, typecheck, backend unit/arch/integration/**authorization**, api-contract + oasdiff, web unit + a11y, mobile analyze, security scan, e2e-critical
-- [ ] Terraform: VPC, ALB, ECS, RDS, ElastiCache, S3, CloudFront, WAF, Secrets Manager, IAM
+
+      Partially done, and the remainder is named. **Added:** `Lint` (see `@nexora/eslint-config`),
+      `Repository hygiene` (`verify.sh`), an `infrastructure` job (`tofu fmt -check`, `validate` across
+      every module and environment, Checkov), and a `containers` job (build all three images, assert
+      non-root / no-shell / read-only-root, Trivy scan with SARIF upload).
+
+      **Still missing:** a dedicated authorization test job — the property is currently enforced by
+      `EndpointAuthorizationCoverage` refusing to boot and asserted from the log, which is real but is
+      not the same as the negative tests brief §52 asks for; `oasdiff`, so a breaking API change is
+      caught rather than merely a drifted document; web unit tests and an automated a11y assertion (the
+      Playwright a11y spec exists but nothing runs axe over every route); `flutter analyze`, which has
+      no subject yet.
+
+- [x] Terraform: VPC, ALB, ECS, RDS, ElastiCache, S3, CloudFront, WAF, Secrets Manager, IAM.
+
+      Four modules (`network`, `data`, `storage`, `compute`) and two environments. **All six validate**
+      (`tofu validate`, OpenTofu 1.12.6 with AWS provider 5.100.0) and `tofu fmt -recursive -check`
+      passes. `validate` earned its place immediately: it caught `name_prefix` on
+      `aws_elasticache_parameter_group`, which does not support it — `aws_db_parameter_group` does, which
+      is precisely why the mistake is easy to make and hard to see.
+
+      **Not applied.** No AWS account has run this, so nothing here is evidence that an apply succeeds.
+      `README.md` in that directory says so, and the two genuinely account-specific values (an ACM
+      certificate ARN and a CLOUDFRONT-scope WAF ACL in us-east-1) are marked `TODO(infra)` in place
+      rather than filled with a placeholder that would fail at apply with a misleading message.
+
+      The decisions worth reading, because each is the opposite of the common default:
+
+      **Three subnet tiers, not two.** The usual public/private split puts the database in the same
+      subnet as the application, so a compromised task can reach the database *and* the internet. The
+      isolated tier has no `0.0.0.0/0` route at all, in either direction — that **absence** is the
+      control, so an exfiltration attempt fails at the routing table rather than at a security group
+      somebody might later widen.
+
+      **Task egress is enumerated, not "allow all".** This is the control that makes
+      `platform.http.SafeHttpClient`'s documented inability to defeat DNS rebinding acceptable: a task
+      can reach 443, the data tier and the VPC resolver, and nothing else. VPC endpoints for S3, ECR,
+      Secrets Manager, KMS, logs and CloudWatch exist so that narrowness is possible — without them
+      every task needs broad outbound HTTPS just to pull an image.
+
+      **Two IAM roles per task, never one.** The execution role fetches secrets before the container
+      starts; the task role is what application code runs as and can reach S3 only. Collapsing them is
+      the common shortcut and it hands application code the ability to read every secret in the account.
+
+      **`maxmemory-policy = allkeys-lru`**, and this is the load-bearing line in the data module. The
+      default `volatile-lru` evicts only keys with a TTL — which looks right, until you notice that
+      idempotency reservations and rate-limit buckets also carry TTLs, so Redis would be free to evict a
+      reservation currently protecting an in-flight write, or a login limiter currently holding off a
+      credential-stuffing run. `noeviction` is worse: writes fail, and both of those subsystems fail
+      closed, so the product stops accepting logins.
+
+      **Autoscaling on request count, not CPU.** A JVM serving IO-bound requests becomes latency-bound
+      waiting on PostgreSQL and Redis long before it becomes CPU-bound, so CPU is a lagging indicator and
+      scaling on it adds capacity after users have noticed. Scale out in 60s, in after 600s — removing
+      capacity during a lull is how a service loses what it needs two minutes later.
+
+      **`skip_final_snapshot = false` and `deletion_protection = true`, in staging too.** A staging
+      database still holds a week of test data somebody is midway through using, and `terraform destroy`
+      in the wrong directory is exactly the accident this prevents. Relatedly, environments are separate
+      **directories** rather than workspaces: workspaces share one backend and one variable file, so an
+      apply in the wrong workspace is one mistyped word from production and the only guard is a habit.
+
+      **Passwords are generated in Terraform, never passed as variables.** A password in a variable is a
+      password in the plan output and in whatever CI log printed it. `random_bytes` for the 32-byte keys,
+      stored in Secrets Manager, with `ignore_changes` on the secret value — regenerating
+      `data_encryption_key` would lock every enrolled user out of their second factor (TOTP seeds are
+      sealed with it and there is no re-encryption path yet), and a new `contact_lookup_pepper` would
+      make every existing contact hash unmatchable, so nobody could be found by email or phone again.
+
+- [x] Kubernetes manifests validated in CI (staged for Phase 4, not deployed).
+
+      Kustomize base plus staging and production overlays. **Verified**: both overlays build
+      (`kustomize build`) and every resource in the built output passes `kubeconform -strict` against
+      Kubernetes 1.31.0 — **18 resources, 18 valid, 0 errors** for each. `kubeconform` and `kustomize`
+      were installed to make that a measurement rather than an assertion.
+
+      **Not applied.** The deployment target is ECS Fargate, and brief §98 says not to run Kubernetes
+      without a need — the trigger is written down in `SCALING_STRATEGY.md` Phase 4 and none of its
+      conditions is met.
+
+      Why keep validated-but-unapplied manifests at all: **this is where the security posture the
+      Dockerfiles describe is actually enforced.** `readOnlyRootFilesystem`, `runAsNonRoot`, dropped
+      capabilities and `seccompProfile` are runtime settings that no Dockerfile can set. Having them here
+      means the image work and the runtime that enforces it were designed together, and CI asserts both
+      halves — the `containers` job checks the image has no shell and runs as 65532; this job checks all
+      three workloads in both overlays carry the four required settings and grant none of `runAsUser: 0`,
+      `privileged`, `hostNetwork`, `hostPID`. A schema check cannot do that, because `runAsNonRoot: false`
+      is valid YAML.
+
+      Decisions worth reading:
+
+      **Three probes answering three different questions.** `startupProbe` with a 300 s budget because
+      Flyway applies migrations at boot, so a cold start against a fresh database is legitimately slow and
+      a liveness probe would otherwise kill the pod mid-migration, forever. `readinessProbe` fails on a
+      lost database connection, which removes the pod from the Service *without* restarting it — correct,
+      because a restart does not fix a database outage and a restart loop makes recovery slower.
+      `livenessProbe` is deliberately the shallowest: if it also tested the database, an outage would
+      restart every pod at once and turn a dependency failure into a total one.
+
+      **`requests == limits` for memory, and no CPU limit at all.** Memory is not compressible, so a pod
+      over its request but under its limit is one the scheduler has over-committed, resolved by OOMKilling
+      whichever pod allocates next; equal values mean Guaranteed QoS. A CPU limit throttles through CFS
+      quota, and a JVM throttled mid-request produces latency spikes indistinguishable from a slow
+      database — so the request guarantees a share and the absent limit lets a burst finish.
+
+      **No `replicas` on the api and realtime Deployments.** The HPA owns it. Setting both means every
+      `kubectl apply` resets the count and the HPA scales back up, which is a visible oscillation on every
+      deploy.
+
+      **`terminationGracePeriodSeconds` differs 30 / 300 / 120.** The gateway's is ten times the API's
+      because a WebSocket is a long-lived connection to one pod and a deploy has to let clients drift off
+      rather than cutting them. Workers get 120 because one may be mid-way through assembling an export
+      archive, and killing it there leaves a partial object in S3 plus a row claiming the job is running.
+
+      **Workers have no Service and no HPA, and `strategy: Recreate`.** No Service because nothing calls
+      it — creating one would publish an endpoint somebody could route to. No HPA because queue depth is
+      the right signal and no metric publishes it yet; scaling on CPU would add workers when a transcode
+      is busy, which is when adding them helps least (`TODO(infra)`). `Recreate` because a rolling update
+      would briefly run two versions of the fan-out logic at once, and a few seconds with no workers is
+      invisible since the outbox is durable.
+
+      **The staging overlay lowers the realtime PodDisruptionBudget to 1.** A `minAvailable: 2` against a
+      single replica can never be satisfied, so the eviction API refuses every node drain and a cluster
+      upgrade stalls with no obvious cause.
+
+      **NetworkPolicy is default-deny with DNS granted separately**, and the egress `ipBlock` excludes
+      `169.254.0.0/16` — the metadata service, where one unauthenticated GET on a pre-IMDSv2 node returns
+      node role credentials. That exclusion is the highest-value line in the file, and it is why egress is
+      an `ipBlock` rather than a selector: RDS and ElastiCache are outside the cluster, so no pod selector
+      can describe them. Stated in the file: a NetworkPolicy is enforced by the CNI, so on a cluster whose
+      CNI does not implement them every one of these is silently inert — confirming CNI support is a step
+      in the Phase 4 runbook, not an assumption.
+
+      **`automountServiceAccountToken: false`.** These pods watch nothing and create nothing, so a mounted
+      token is only a credential an RCE could use to enumerate the cluster. The namespace also enforces the
+      `restricted` Pod Security Standard, which catches a manifest added later without a security context —
+      the realistic failure, because nobody strips a securityContext from an existing file but everybody
+      forgets one in a new file.
+
+      No `Secret` manifest exists anywhere here. Secrets arrive as `nexora-secrets`, created by External
+      Secrets Operator from Secrets Manager; a Secret in git is a secret in git. The ConfigMap generator
+      deliberately keeps its name hash so a config change rolls the pods — without it, editing a value
+      updates the ConfigMap and every pod keeps the old one until something unrelated restarts it, which
+      is a change that appears applied and is not.
+
 - [ ] Backup configuration + monitoring per `docs/operations/DISASTER_RECOVERY.md` §6
 - [ ] Kubernetes manifests validated in CI (staged for Phase 4, not deployed)
 

@@ -1,0 +1,80 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: nexora
+
+resources:
+  - ../../base
+
+# Image tags are set here, not in the base. A commit SHA, never `latest`: `latest`
+# makes a deployment unreproducible and a rollback impossible, because there is no
+# earlier tag to return to. A deploy pipeline runs
+# `kustomize edit set image nexora/api=...:<sha>`.
+images:
+  - name: nexora/api
+    newName: nexora/api
+    newTag: placeholder
+  - name: nexora/realtime
+    newName: nexora/realtime
+    newTag: placeholder
+  - name: nexora/workers
+    newName: nexora/workers
+    newTag: placeholder
+
+# Staging runs the staging Spring profile. Everything security-bearing is left at the
+# base's value on purpose — staging that is more permissive than production is staging
+# that cannot find an authorization bug.
+configMapGenerator:
+  - name: nexora-config
+    behavior: merge
+    literals:
+      - SPRING_PROFILES_ACTIVE=staging
+      - NEXORA_ENV=STAGING
+
+patches:
+  # Smaller everywhere, and one replica of each. Note this only lowers resources and
+  # counts; it does not relax a securityContext, a NetworkPolicy or a probe.
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: api
+    patch: |
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: realtime
+    patch: |
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2
+  # A PodDisruptionBudget of minAvailable 2 against 1 replica blocks every node drain
+  # forever — the budget can never be satisfied, so the eviction API refuses and a
+  # cluster upgrade stalls with no obvious cause. Lowered to match the replica count.
+  - target:
+      kind: PodDisruptionBudget
+      name: realtime
+    patch: |
+      - op: replace
+        path: /spec/minAvailable
+        value: 1
+  - target:
+      kind: Deployment
+      name: workers
+    patch: |
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: ServiceAccount
+      name: nexora
+    patch: |
+      - op: replace
+        path: /metadata/annotations/eks.amazonaws.com~1role-arn
+        value: "arn:aws:iam::000000000000:role/nexora-staging-pod"

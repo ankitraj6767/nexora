@@ -1,0 +1,58 @@
+# Nexora — Kubernetes manifests
+
+## Status: staged for Phase 4, not deployed
+
+These exist so that the eventual move off ECS is a reviewed diff rather than a rewrite under pressure.
+Nothing here has been applied to a cluster. The running deployment target is ECS Fargate — see
+`infrastructure/terraform` and `docs/architecture/adr/0001-modular-monolith.md`.
+
+Brief §98 is explicit: do not run Kubernetes without a need. The trigger for switching is written down
+in `docs/architecture/SCALING_STRATEGY.md` Phase 4, and none of its conditions is met.
+
+`kubeconform` validates every manifest in CI against the upstream schemas, so these cannot rot into
+YAML that would be rejected by a real API server. That is the only claim made about them. Validation is
+not an apply: it proves the shapes are correct, not that the workload runs.
+
+## Why keep them at all, unapplied
+
+Two reasons that outweigh the cost of an unused directory.
+
+The manifests are where the security posture the Dockerfiles _describe_ is actually enforced.
+`readOnlyRootFilesystem`, `runAsNonRoot`, dropped capabilities and `seccompProfile` cannot be set by a
+Dockerfile — they are runtime settings. Having them written down here means the container work and the
+runtime that enforces it were designed together, and the CI assertions in the `containers` job
+(`no shell`, `uid 65532`, `starts read-only`) exist precisely so the image and these manifests cannot
+drift apart.
+
+They also record the parts of the ECS design that are genuinely platform-specific, so a future migration
+can see what has to be re-solved rather than discovering it: the realtime gateway's connection draining,
+the workers' need for a writable volume sized for an export archive, and the fact that only one
+deployable may run the scheduled jobs.
+
+## Layout
+
+```
+kubernetes/
+├── base/                    Kustomize base. No environment values.
+│   ├── kustomization.yaml
+│   ├── namespace.yaml
+│   ├── serviceaccount.yaml
+│   ├── networkpolicy.yaml   default-deny, then explicit allows
+│   ├── api.yaml             Deployment + Service + HPA + PDB
+│   ├── realtime.yaml        Deployment + Service + HPA + PDB
+│   └── workers.yaml         Deployment only. No Service, no HPA.
+└── overlays/
+    ├── staging/
+    └── production/
+```
+
+## Usage
+
+```bash
+kubectl kustomize overlays/staging | kubeconform -strict -summary -
+kubectl kustomize overlays/staging | kubectl apply --dry-run=server -f -   # needs a cluster
+```
+
+Secrets are **not** here. They come from Secrets Manager via External Secrets Operator or the AWS
+Secrets Store CSI driver; a `Secret` manifest in git is a secret in git. The `secretRef` names below
+point at objects a cluster operator creates.

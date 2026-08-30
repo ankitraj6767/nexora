@@ -163,6 +163,16 @@ export function ReportDialog({
         Report
       </button>
 
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions --
+          The backdrop click below is a mouse-only convenience layered on top of keyboard dismissal that
+          already works: the dialog is opened with showModal(), so the platform provides Escape, focus
+          trapping and inert background content itself (see the note at the top of this file). Adding a key
+          handler would either duplicate Escape or bind dismissal to some other key nobody expects. The
+          rule cannot see the native behaviour, so this is a false positive rather than a gap.
+
+          The directive sits here, on the line before the element, because jsx-a11y reports these two
+          rules against the *element* rather than against the offending attribute — placing it next to
+          onClick suppressed nothing and was itself reported as an unused directive. */}
       <dialog
         ref={dialogRef}
         onClose={() => setOpen(false)}

@@ -1,0 +1,20 @@
+{
+  "name": "@nexora/shared-types",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-cutting types that are not part of any single API response: branded ids, cursors, and the action-result envelope.",
+  "type": "module",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@nexora/eslint-config": "workspace:*",
+    "eslint": "9.18.0",
+    "typescript": "5.7.3"
+  }
+}

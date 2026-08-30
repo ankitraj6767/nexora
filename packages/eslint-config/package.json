@@ -1,0 +1,28 @@
+{
+  "name": "@nexora/eslint-config",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared ESLint 9 flat config for Nexora's TypeScript and Next.js workspaces.",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./next": "./next.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "next.mjs"
+  ],
+  "scripts": {
+    "lint": "eslint --version"
+  },
+  "dependencies": {
+    "@eslint/eslintrc": "3.2.0",
+    "@eslint/js": "9.18.0",
+    "eslint": "9.18.0",
+    "eslint-config-next": "15.1.6",
+    "eslint-plugin-jsx-a11y": "6.10.2",
+    "globals": "15.14.0",
+    "typescript-eslint": "8.21.0"
+  }
+}

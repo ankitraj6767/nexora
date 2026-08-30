@@ -1,0 +1,86 @@
+# Nexora Realtime — the WebSocket gateway.
+#
+# Build from the repository root:
+#   docker build -f infrastructure/docker/Dockerfile.realtime -t nexora/realtime:dev .
+#
+# The rationale for every choice below — digest pinning, distroless, layertools, the JVM flags — is
+# written out once in Dockerfile.api and deliberately not repeated here. This file states only what
+# differs.
+#
+# What differs:
+#   * it builds `-pl realtime -am`, which pulls in api because the domain modules live there
+#     (adr/0009: one codebase, three processes)
+#   * the jar has no classifier, because spring-boot-maven-plugin replaces realtime's main artifact —
+#     only api uses `<classifier>app</classifier>`, to keep its plain library jar usable as a dependency
+#   * it listens on 8081
+#   * it does not need /var/export; it holds no export worker
+
+# eclipse-temurin:21-jdk-jammy
+FROM eclipse-temurin@sha256:ce5767b7222312d42395f5bab033cd91f09e44032a2f21bdfd7b5b912dbe1e77 AS build
+
+ARG MAVEN_VERSION=3.9.9
+ARG MAVEN_SHA512=a555254d6b53d267965a3404ecb14e53c3827c09c3b94b5678835887ab404556bfaf78dcfe03ba76fa2508649dca8531c74bca4d5846513522404d48e8c4ac8b
+
+WORKDIR /build
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl ca-certificates; \
+    rm -rf /var/lib/apt/lists/*; \
+    curl -fsSL -o /tmp/maven.tar.gz \
+      "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"; \
+    echo "${MAVEN_SHA512}  /tmp/maven.tar.gz" | sha512sum -c -; \
+    mkdir -p /opt/maven; \
+    tar -xzf /tmp/maven.tar.gz -C /opt/maven --strip-components=1; \
+    rm /tmp/maven.tar.gz
+ENV PATH="/opt/maven/bin:${PATH}"
+
+COPY backend/pom.xml ./pom.xml
+COPY backend/platform/pom.xml ./platform/pom.xml
+COPY backend/api/pom.xml ./api/pom.xml
+COPY backend/realtime/pom.xml ./realtime/pom.xml
+COPY backend/workers/pom.xml ./workers/pom.xml
+
+RUN --mount=type=cache,target=/root/.m2/repository \
+    mvn -B --no-transfer-progress -pl realtime -am dependency:go-offline || true
+
+COPY backend/platform/src ./platform/src
+COPY backend/api/src ./api/src
+COPY backend/realtime/src ./realtime/src
+
+RUN --mount=type=cache,target=/root/.m2/repository \
+    mvn -B --no-transfer-progress -pl realtime -am package -DskipTests
+
+WORKDIR /build/realtime/target
+RUN set -eux; \
+    java -Djarmode=layertools -jar nexora-realtime-*.jar extract --destination /layers
+
+# gcr.io/distroless/java21-debian12:nonroot
+FROM gcr.io/distroless/java21-debian12@sha256:7e37784d94dccbf5ccb195c73b295f5ad00cd266512dfbac12eb9c3c28f8077d
+
+COPY --from=build /layers/dependencies/ ./
+COPY --from=build /layers/spring-boot-loader/ ./
+COPY --from=build /layers/snapshot-dependencies/ ./
+COPY --from=build /layers/application/ ./
+
+USER 65532:65532
+
+VOLUME ["/tmp"]
+
+EXPOSE 8081
+
+# MaxRAMPercentage is 70 here rather than api's 75, and the reason is the workload rather than caution.
+# A gateway holding tens of thousands of idle WebSockets spends an unusual share of its memory *outside*
+# the heap: one thread stack and one direct ByteBuffer per connection. Sizing the heap as aggressively
+# as the API's would leave too little for those and produce a native OOM, which is far harder to
+# diagnose than a heap one because no heap dump is written.
+ENV JAVA_TOOL_OPTIONS="\
+-XX:MaxRAMPercentage=70.0 \
+-XX:+UseContainerSupport \
+-XX:+ExitOnOutOfMemoryError \
+-XX:+HeapDumpOnOutOfMemoryError \
+-XX:HeapDumpPath=/tmp \
+-Djava.security.egd=file:/dev/urandom \
+-Duser.timezone=UTC"
+
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
+import { formString } from '@/lib/form';
 import type { AccountState } from '@/lib/types';
 
 export interface AccountActionState {
@@ -46,9 +47,11 @@ export async function changeAccountState(
   _previous: AccountActionState,
   formData: FormData,
 ): Promise<AccountActionState> {
-  const userId = String(formData.get('userId') ?? '');
-  const state = String(formData.get('state') ?? '') as AccountState;
-  const reason = String(formData.get('reason') ?? '').trim();
+  // formString rather than String(formData.get(...)): FormData.get is `string | File | null`, so the old
+  // form could record "[object Object]" as the justification for a suspension. See lib/form.ts.
+  const userId = formString(formData, 'userId');
+  const state = formString(formData, 'state') as AccountState;
+  const reason = formString(formData, 'reason');
 
   if (!userId || !state) {
     return { error: 'Choose a state.' };
@@ -86,8 +89,8 @@ export async function endAllSessions(
   _previous: AccountActionState,
   formData: FormData,
 ): Promise<AccountActionState> {
-  const userId = String(formData.get('userId') ?? '');
-  const reason = String(formData.get('reason') ?? '').trim();
+  const userId = formString(formData, 'userId');
+  const reason = formString(formData, 'reason');
 
   if (!userId) {
     return { error: 'Missing account.' };

@@ -147,6 +147,19 @@ jobs:
           done
           exit $status
 
+      - name: Repository hygiene
+        # Checks that no compiler or test suite can make, because the subject is the repository as a
+        # set of files rather than code: .env.example documenting every variable the code reads, base
+        # images pinned by digest, third-party actions pinned to a SHA, no committed key material,
+        # migration versions unique and contiguous.
+        #
+        # Each one is silent until it is expensive. The parity check alone found 24 undocumented
+        # variables on its first run, including NEXORA_CURSOR_SIGNING_KEY — a required secret, so a
+        # deployer following .env.example would have started a system whose paginated endpoints all
+        # fail. The action-pinning check found five unpinned third-party actions and one reference
+        # (`trivy-action@0.28.0`) whose tag does not exist.
+        run: bash scripts/verify.sh
+
       - name: Route inventory matches the source
         # Also fails when any handler lacks @RequiresPermission or @PermitAnonymous,
         # which is the same invariant EndpointAuthorizationCoverage enforces at boot.
@@ -305,6 +318,319 @@ jobs:
   # scanner nobody reads. When a finding has no fix available, the response is an
   # explicit, dated entry in osv-scanner.toml with a reason, not a removed step.
   # --------------------------------------------------------------------------
+  # --------------------------------------------------------------------------
+  # Infrastructure as code. Format, validate, and scan for misconfiguration.
+  #
+  # `validate` and not `plan`: a plan needs credentials and reads real state, so it
+  # would either require production access from a pull request or be run against an
+  # account that proves nothing. Validate catches the class of error that actually
+  # occurs when writing this — a resource argument that does not exist, a type
+  # mismatch, an output referencing a resource that was renamed.
+  #
+  # That is a real gate rather than a formality: writing this module set, `validate`
+  # caught `name_prefix` on aws_elasticache_parameter_group, which does not support
+  # it (aws_db_parameter_group does, which is exactly why the mistake is easy).
+  #
+  # What it does NOT prove is that an apply succeeds. Nothing here has been applied
+  # to an AWS account, and infrastructure/terraform/README.md says so.
+  # --------------------------------------------------------------------------
+  infrastructure:
+    name: Infrastructure (Terraform)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: infrastructure/terraform
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up OpenTofu
+        # OpenTofu rather than Terraform: MPL-licensed, drop-in for this
+        # configuration, and it removes a licensing question from the build.
+        uses: opentofu/setup-opentofu@592200bd4b9bbf4772ace78f887668b1aee8f716 # v1.0.5
+        with:
+          tofu_version: 1.9.0
+          # The wrapper intercepts stdout to expose it as a step output, which breaks
+          # the exit codes the steps below rely on.
+          tofu_wrapper: false
+
+      - name: Format
+        # A formatting difference in HCL is the kind of diff that hides a real change
+        # in a review, which is why this fails rather than warns.
+        run: tofu fmt -recursive -check -diff
+
+      - name: Validate every module and environment
+        # -backend=false so no credentials and no state access are needed. Each
+        # directory is initialised independently because each has its own provider
+        # requirements.
+        run: |
+          set -euo pipefail
+          status=0
+          for dir in modules/*/ environments/*/; do
+            echo "::group::${dir}"
+            if ! (cd "$dir" && tofu init -backend=false -input=false >/dev/null && tofu validate); then
+              echo "::error::${dir} failed validation"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit $status
+
+      - name: Scan for misconfiguration
+        # Checkov reads the configuration and reports controls that are absent rather
+        # than wrong — an unencrypted volume, a security group open to the world, a
+        # bucket without public-access blocks. It overlaps with review and catches the
+        # things review is worst at: the control nobody thought to look for.
+        #
+        # soft_fail on purpose, for now. Checkov's default policy set includes checks
+        # this architecture deliberately does not satisfy — it wants access logging on
+        # the log bucket itself, and a WAF on a distribution whose ACL is a documented
+        # TODO(infra). Failing the build on those would mean either suppressing them
+        # one by one before the infrastructure has ever been applied, or deleting the
+        # step. The findings are uploaded and read; this becomes a hard gate once the
+        # suppressions are written against a real apply.
+        uses: bridgecrewio/checkov-action@f967808197a8d784d3e72919f38c3ff0cda7884e # v12.3122.0
+        with:
+          directory: infrastructure/terraform
+          framework: terraform
+          soft_fail: true
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+
+      - name: Upload the scan result
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: infrastructure/terraform/checkov.sarif
+          category: checkov-terraform
+
+      # ---------------------------------------------------------------- Kubernetes
+      #
+      # Validated, never applied. The deployment target is ECS Fargate; these manifests
+      # are staged for Phase 4 of docs/architecture/SCALING_STRATEGY.md and brief §98
+      # says not to run Kubernetes without a need.
+      #
+      # The point of validating something unapplied: these manifests are where the
+      # security posture the Dockerfiles *describe* is actually enforced —
+      # readOnlyRootFilesystem, runAsNonRoot, dropped capabilities and seccompProfile
+      # are runtime settings a Dockerfile cannot set. Keeping them valid means the
+      # container work and the runtime that enforces it cannot drift apart silently.
+      - name: Install kubeconform
+        # Downloaded with a pinned version AND a verified checksum rather than through
+        # a third-party action, which would be one more thing with access to this
+        # workflow's context. The checksum is from the release's own CHECKSUMS file.
+        working-directory: /tmp
+        run: |
+          set -euo pipefail
+          version=0.8.0
+          expected=9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+          curl -fsSL -o kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/v${version}/kubeconform-linux-amd64.tar.gz"
+          echo "${expected}  kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf kubeconform.tar.gz kubeconform
+          sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
+
+      - name: Validate the Kubernetes manifests
+        working-directory: infrastructure/kubernetes
+        # `kubectl kustomize` rather than a standalone kustomize binary: kubectl is
+        # preinstalled on the runner and bundles kustomize, so this is one fewer
+        # download to pin.
+        #
+        # -strict rejects properties that are not in the schema, which is what catches
+        # a misspelled field — the failure mode that otherwise reaches a cluster and is
+        # silently ignored rather than rejected.
+        #
+        # The overlays are validated as BUILT output, not as source. The source files
+        # alone would miss anything a patch introduces, and a patch targeting a path
+        # that does not exist is the most common kustomize error.
+        run: |
+          set -euo pipefail
+          status=0
+          for overlay in overlays/*/; do
+            name="$(basename "$overlay")"
+            echo "::group::${name}"
+            if ! kubectl kustomize "$overlay" > "/tmp/built-${name}.yaml"; then
+              echo "::error::kustomize build failed for ${name}"
+              status=1
+              echo "::endgroup::"
+              continue
+            fi
+            if ! kubeconform -strict -summary \
+                -kubernetes-version "${KUBERNETES_VERSION}" \
+                "/tmp/built-${name}.yaml"; then
+              echo "::error::${name} failed schema validation"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit $status
+        env:
+          # Pinned so a manifest cannot start relying on an API version that the
+          # cluster this would target does not serve.
+          KUBERNETES_VERSION: 1.31.0
+
+      - name: Every pod refuses root and a writable root filesystem
+        working-directory: infrastructure/kubernetes
+        # A schema check cannot assert this — `runAsNonRoot: false` is perfectly valid
+        # YAML. These are the four properties that make the distroless image work as
+        # intended, and each is one careless patch away from being lost.
+        #
+        # The namespace also enforces the `restricted` Pod Security Standard, which
+        # would refuse such a pod at admission. This asserts it at review time instead,
+        # where the feedback is a failed check rather than a pod that will not start.
+        run: |
+          set -euo pipefail
+          status=0
+          for built in /tmp/built-*.yaml; do
+            echo "checking $(basename "$built")"
+            for required in \
+                'runAsNonRoot: true' \
+                'readOnlyRootFilesystem: true' \
+                'allowPrivilegeEscalation: false' \
+                'type: RuntimeDefault'; do
+              count="$(grep -c "$required" "$built" || true)"
+              if [[ "$count" -lt 3 ]]; then
+                echo "::error::expected '${required}' on all 3 workloads in $(basename "$built"), found ${count}"
+                status=1
+              fi
+            done
+            if grep -qE 'runAsUser: 0|privileged: true|hostNetwork: true|hostPID: true' "$built"; then
+              echo "::error::$(basename "$built") grants a privilege it must not"
+              status=1
+            fi
+          done
+          exit $status
+
+  # --------------------------------------------------------------------------
+  # Container images. Builds all three deployables and scans them.
+  #
+  # Why this job exists separately from `dependencies`: that one reads lockfiles and
+  # finds vulnerable libraries we depend on. This one reads a built image and finds
+  # everything else — the base OS packages, the JRE, and anything a Dockerfile
+  # installed. They overlap on the Java dependencies and disagree everywhere else,
+  # and the image is what actually runs in production.
+  #
+  # Why the build is the verification: a Dockerfile cannot be checked by reading it.
+  # The failure modes are a COPY whose source is excluded by .dockerignore, a jar
+  # glob that matches nothing after a version bump, and a layertools invocation
+  # against a jar that was never repackaged. All three produce a file that looks
+  # correct and an image that does not exist.
+  # --------------------------------------------------------------------------
+  containers:
+    name: Container build and scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: static
+
+    strategy:
+      # Independent images. One failing should not hide the state of the other two.
+      fail-fast: false
+      matrix:
+        deployable: [api, realtime, workers]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build ${{ matrix.deployable }}
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: infrastructure/docker/Dockerfile.${{ matrix.deployable }}
+          # Loaded into the local daemon rather than pushed. There is no registry
+          # configured yet, and the scan below needs a local image.
+          load: true
+          push: false
+          tags: nexora/${{ matrix.deployable }}:${{ github.sha }}
+          # GitHub Actions cache for the Maven layer. Without it every matrix leg
+          # re-downloads the whole dependency tree, which is most of the build.
+          cache-from: type=gha,scope=${{ matrix.deployable }}
+          cache-to: type=gha,scope=${{ matrix.deployable }},mode=max
+
+      - name: The image runs as a non-root user
+        # Asserted rather than assumed. `:nonroot` in the base image tag and the USER
+        # directive are both easy to lose in a rebase, and neither failing is visible
+        # until something is already running as uid 0 in production.
+        run: |
+          set -euo pipefail
+          user="$(docker image inspect \
+            --format '{{.Config.User}}' \
+            "nexora/${{ matrix.deployable }}:${{ github.sha }}")"
+          echo "image user: '${user}'"
+          if [[ "$user" != "65532:65532" ]]; then
+            echo "::error::image does not run as uid 65532 (got '${user}')" >&2
+            exit 1
+          fi
+
+      - name: The image has no shell
+        # The single property that makes distroless worth the inconvenience. If a
+        # shell reappears — because somebody switched the base image to alpine to get
+        # `curl` for a HEALTHCHECK — remote code execution regains a way to pivot.
+        # `docker run` of a shell must fail.
+        run: |
+          set -uo pipefail
+          if docker run --rm --entrypoint /bin/sh \
+              "nexora/${{ matrix.deployable }}:${{ github.sha }}" -c 'echo reachable'; then
+            echo "::error::/bin/sh is present in the image; the base is no longer distroless" >&2
+            exit 1
+          fi
+          echo "no shell, as intended"
+
+      - name: The image starts with a read-only root filesystem
+        # The deployment manifests set readOnlyRootFilesystem, so an image that cannot
+        # start that way is one that will crash-loop on first deploy and not before.
+        # Checked with the same tmpfs mounts the manifests provide.
+        #
+        # Started with no database reachable, so it is expected to fail its startup
+        # health checks — what is being asserted is that it gets far enough to log its
+        # banner rather than dying on a read-only filesystem write.
+        run: |
+          set -uo pipefail
+          docker run --rm --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid \
+            --tmpfs /var/export:rw,noexec,nosuid \
+            --env SPRING_PROFILES_ACTIVE=test \
+            --env NEXORA_ENV=TEST \
+            "nexora/${{ matrix.deployable }}:${{ github.sha }}" \
+            > /tmp/start.log 2>&1 || true
+          if grep -aqiE 'read-only file system|readonlyfilesystem' /tmp/start.log; then
+            echo "::error::the image cannot start on a read-only root filesystem" >&2
+            grep -aiE 'read-only file system|readonlyfilesystem' /tmp/start.log >&2
+            exit 1
+          fi
+          echo "no read-only filesystem errors"
+
+      - name: Scan ${{ matrix.deployable }} for vulnerabilities
+        # The tag is v0.28.0, not 0.28.0 — this reference was written without the `v` and would have
+        # failed to resolve at runtime. Found by scripts/verify.sh's pinning check, which is a useful
+        # illustration of why the check earns its place: a wrong action reference is a red job on a
+        # branch, and this one had not run yet.
+        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
+        with:
+          image-ref: nexora/${{ matrix.deployable }}:${{ github.sha }}
+          format: sarif
+          output: trivy-${{ matrix.deployable }}.sarif
+          severity: CRITICAL,HIGH
+          # Only findings with a fix available can fail the build. An unfixable CRITICAL
+          # in a base image is real but there is nothing a pull request can do about it,
+          # and a gate that cannot be satisfied is one somebody deletes. Unfixable
+          # findings still reach the security tab through the SARIF upload below.
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Upload the scan result
+        # Runs even when the scan failed — that is precisely when the detail is wanted.
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.deployable }}.sarif
+          category: trivy-${{ matrix.deployable }}
+
+  # --------------------------------------------------------------------------
   dependencies:
     name: Dependency scan
     runs-on: ubuntu-latest
@@ -313,7 +639,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         with:
           version: 9
 
@@ -328,7 +654,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Scan the Maven and pnpm dependency graphs
-        uses: google/osv-scanner-action/osv-scanner-action@v2.0.2
+        uses: google/osv-scanner-action/osv-scanner-action@e69cc6c86b31f1e7e23935bbe7031b50e51082de # v2.0.2
         with:
           # Explicit paths rather than a recursive scan of the repo: a recursive scan
           # also walks node_modules and every target/ directory, which turns a
@@ -433,7 +759,7 @@ jobs:
             echo "no packages/*/package.json yet; skipping"
           fi
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         if: steps.probe.outputs.found == 'true'
         with:
           version: 9
@@ -464,6 +790,19 @@ jobs:
       - name: Typecheck
         if: steps.probe.outputs.found == 'true'
         run: pnpm typecheck
+
+      - name: Lint
+        # New, and worth saying why it was absent: `pnpm lint` had never worked. Both apps declared
+        # `"lint": "next lint"` with no ESLint dependency and no config, so `next lint` dropped into its
+        # interactive first-run setup — which hangs rather than fails. It was therefore never added
+        # here, `next build` printed "Skipping linting", and the root script was one that could not
+        # pass. The ruleset now lives in @nexora/eslint-config and every workspace runs `eslint .`.
+        #
+        # Runs after typecheck deliberately. The type-aware rules need a TypeScript program, so a type
+        # error makes the linter report confusing secondary failures; seeing the type error first is
+        # almost always the more useful message.
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm lint
 
       - name: Build packages
         if: steps.probe.outputs.found == 'true'
@@ -544,7 +883,7 @@ jobs:
           distribution: temurin
           cache: maven
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         with:
           version: 9
 
@@ -714,7 +1053,7 @@ jobs:
           distribution: temurin
           cache: maven
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         with:
           version: 9
 

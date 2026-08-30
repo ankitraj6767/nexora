@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nexora
+  labels:
+    # Required for the NetworkPolicy selectors that reference namespaces by name.
+    # Kubernetes sets this automatically on 1.22+, and it is stated here so a policy
+    # cannot silently match nothing on a cluster that does not.
+    kubernetes.io/metadata.name: nexora
+    app.kubernetes.io/part-of: nexora
+    # Pod Security Admission, enforcing the `restricted` profile at the namespace
+    # level. This is belt-and-braces with the per-pod securityContexts: those describe
+    # what the pods ask for, this refuses to admit a pod that asks for less.
+    #
+    # It is the control that catches a manifest added later without the security
+    # context — which is the realistic failure, because nobody removes a
+    # securityContext from an existing file but everybody forgets one in a new file.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

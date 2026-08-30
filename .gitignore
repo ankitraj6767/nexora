@@ -63,14 +63,35 @@ replay_pid*
 **/windows/flutter/ephemeral/
 **/linux/flutter/ephemeral/
 
-# ---------- Terraform ----------
+# ---------- Terraform / OpenTofu ----------
+# Provider binaries and module caches: hundreds of megabytes, machine-specific.
 .terraform/
+
+# State holds every generated password in plaintext and needs the locking only the
+# S3 backend provides. Never in git.
 *.tfstate
 *.tfstate.*
+.terraform.tfstate.lock.info
+
+# A plan file records what will be written, which includes resolved secret values.
+# `terraform show tfplan` on a committed plan is a credential disclosure.
+*.tfplan
+tfplan
+
+# Local variable overrides, which is where somebody puts a real certificate ARN or
+# an account id.
 *.tfvars
 !*.tfvars.example
-.terraform.lock.hcl
+
+# The dependency lock file IS committed, deliberately — it was previously ignored
+# here, which is the wrong default. It pins each provider's version AND its
+# checksums for every platform, so committing it is what makes a build reproducible
+# and makes a compromised provider release a checksum mismatch rather than a silent
+# upgrade. Exactly the argument for committing pnpm-lock.yaml.
+!.terraform.lock.hcl
+
 crash.log
+crash.*.log
 
 # ---------- Editors / OS ----------
 .DS_Store

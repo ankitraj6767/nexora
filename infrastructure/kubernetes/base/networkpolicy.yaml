@@ -1,0 +1,169 @@
+##############################################################################
+# NetworkPolicy — default deny, then explicit allows.
+#
+# This is the Kubernetes equivalent of the enumerated security-group egress in
+# infrastructure/terraform/modules/network, and it exists for the same reason: it is
+# the control that makes platform.http.SafeHttpClient's documented inability to
+# defeat DNS rebinding acceptable. Application-layer address checking is defence in
+# depth on top of a network that will not carry the traffic.
+#
+# NOTE: a NetworkPolicy is enforced by the CNI, not by Kubernetes. On a cluster whose
+# CNI does not implement them — or where they are not enabled — every one of these is
+# silently inert and everything is reachable. That is not a hypothetical: it is the
+# default on several managed offerings. A cluster running Nexora must use a CNI with
+# NetworkPolicy support, and confirming it is a step in the Phase 4 runbook rather
+# than an assumption made here.
+##############################################################################
+
+# Default deny, both directions. Written first and separately so that adding a new
+# workload to this namespace is denied until somebody grants it, rather than
+# inheriting whatever the last policy happened to allow.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  # Empty selector = every pod in the namespace.
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# DNS. Needed by every pod, and easy to forget: without it, name resolution fails and
+# every outbound call fails in a way that looks like a network outage rather than a
+# missing policy. This is the single most common cause of "the NetworkPolicy broke
+# everything".
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        # TCP as well as UDP: a response over 512 bytes falls back to TCP, and
+        # allowing only UDP produces intermittent resolution failures for exactly the
+        # names with many records.
+        - protocol: TCP
+          port: 53
+---
+# Ingress traffic reaches api and realtime from the ingress controller only. Not from
+# each other, and not from workers.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-realtime
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: realtime
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8081
+---
+# Prometheus scraping. A separate policy from the ingress ones because the source and
+# the port differ, and because merging them would mean the monitoring namespace could
+# reach the application port too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-metrics-scrape
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: nexora
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8081
+        - protocol: TCP
+          port: 8090
+---
+# Egress to the data tier and to HTTPS.
+#
+# The CIDR is the VPC's private range with the metadata service explicitly excluded.
+# `except` is why this is written as an ipBlock rather than a namespaceSelector: RDS
+# and ElastiCache are outside the cluster, so there is no pod selector that can
+# describe them, and an unqualified allow to the VPC would include 169.254.169.254.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-data-and-https
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: nexora
+  policyTypes:
+    - Egress
+  egress:
+    # PostgreSQL and Redis, inside the VPC.
+    - to:
+        - ipBlock:
+            cidr: 10.20.0.0/16
+            except:
+              # The link-local range, which contains the instance metadata service.
+              # On a pre-IMDSv2 node one unauthenticated GET returns node role
+              # credentials, so this exclusion is the highest-value line in the file.
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 6379
+    # HTTPS: S3, Secrets Manager, and outbound link previews.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443

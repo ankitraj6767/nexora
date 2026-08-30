@@ -41,6 +41,18 @@ public final class RequestContext {
     private RequestContext() {
     }
 
+    /**
+     * The concrete route of the current request, e.g. {@code GET /api/v1/posts/018f…}.
+     *
+     * <p>Note that this is the <b>concrete</b> URI and therefore high cardinality — it contains ids. It is
+     * safe in a log line and on a span attribute, and must never become a metric tag; the templated route
+     * is already a low-cardinality tag on {@code http.server.requests}. See
+     * {@code ObservabilityConfiguration}.
+     */
+    public static Optional<String> route() {
+        return Optional.ofNullable(MDC.get(MDC_ROUTE));
+    }
+
     /** The current correlation id, or {@code "-"} outside a request (e.g. in a worker job). */
     public static String requestId() {
         String id = MDC.get(MDC_REQUEST_ID);

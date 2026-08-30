@@ -66,6 +66,10 @@ export default async function UsersPage({
             <label htmlFor="q" className="nx-label">
               Handle or name
             </label>
+            {/* No autoFocus. This page renders a results table below the filters, so focusing the input
+                on load moves focus before a screen reader has announced either the heading or the
+                results — the reply composer in apps/web keeps its autoFocus because it is focused in
+                response to a click, which is a different thing. One Tab press is a fair trade. */}
             <input
               id="q"
               name="q"
@@ -73,7 +77,6 @@ export default async function UsersPage({
               defaultValue={term}
               minLength={2}
               required
-              autoFocus
             />
           </div>
           <div>
