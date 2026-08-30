@@ -446,3 +446,201 @@ export interface ExportDownload {
   /** So the archive can be checked against what we produced. */
   manifestSha256: string;
 }
+
+// ---------------------------------------------------------------------------- messaging
+
+/**
+ * One conversation — `messaging/api/ConversationView`.
+ *
+ * <h2>Everything in messaging is a bare array</h2>
+ * There is no `Page`, no `items` envelope and no cursor object anywhere in this module. `GET
+ * /conversations` and `GET /conversations/{id}/messages` both return a bare JSON array, and the
+ * client derives the next cursor itself from the last element — `lastMessageAt` for the inbox,
+ * `sentAt` for history. Assuming an `items` wrapper is a mistake that has already been made twice in
+ * this repo (once in a smoke suite against `/notifications`), so it is worth stating loudly.
+ *
+ * <h2>`title` is null for a direct conversation</h2>
+ * Not missing data — a direct conversation has no title to store, because its name is "whoever the
+ * other person is" and that differs per viewer. The client titles it from `participants`.
+ *
+ * <h2>`request` is what makes the inbox two surfaces</h2>
+ * A pending first contact appears in the inbox with `request` set, so no second call is needed to
+ * find out. `request.incoming` decides everything: `true` means the caller is being asked and the row
+ * belongs on the requests screen, `false` means the caller did the asking and the row must render as
+ * an ordinary conversation. That asymmetry is a privacy rule, not a UI preference — the sender must
+ * never learn they were filtered into a request queue.
+ */
+export interface ConversationView {
+  id: string;
+  type: 'DIRECT' | 'GROUP';
+  /** Absent for `DIRECT`. Derive a label from `participants` instead. */
+  title?: string;
+  /** Capped at 16 by the server, with no total, so "+N others" has no number to use. */
+  participants: ConversationParticipant[];
+  /** Absent for a conversation with no messages yet. */
+  lastMessage?: MessageView;
+  /** Capped at 99. Render "99+" when `unreadCapped`. */
+  unreadCount: number;
+  unreadCapped: boolean;
+  muted: boolean;
+  mutedUntil?: string;
+  notificationLevel: 'ALL' | 'MENTIONS' | 'NONE';
+  /** Always `MEMBER` on a direct conversation — there is nothing to administer. */
+  ownRole: 'MEMBER' | 'ADMIN';
+  /** Absent on an ordinary conversation. */
+  request?: MessageRequestState;
+  /** The `before` cursor for the next inbox page. Absent when there are no messages. */
+  lastMessageAt?: string;
+  createdAt: string;
+}
+
+/**
+ * One participant. Already hydrated, so no `/users/summaries` round trip is needed here.
+ *
+ * `handle` and `displayName` are absent when the account directory has no row — a deleted account
+ * whose messages still need attribution. `left` marks a former member for the same reason.
+ */
+export interface ConversationParticipant {
+  userId: string;
+  handle?: string;
+  displayName?: string;
+  /** Meaningless on a direct conversation, where both sides are always `MEMBER`. */
+  admin: boolean;
+  left: boolean;
+  joinedAt: string;
+}
+
+/** The first-contact state — `ConversationView.RequestState`. */
+export interface MessageRequestState {
+  /** The id to accept or decline with. **Not** the conversation id. */
+  requestId: string;
+  state: 'PENDING' | 'ACCEPTED' | 'DECLINED';
+  /** True when the caller is being asked, false when they did the asking. */
+  incoming: boolean;
+}
+
+/**
+ * One message — `messaging/api/MessageView`.
+ *
+ * <h2>Two different kinds of "deleted"</h2>
+ * `deletedForEveryone` is an unsend: the row survives in the array with `body` absent, `kind` forced
+ * to `TEXT`, no sender name, no media and no reactions. It **must** be rendered as a visible
+ * tombstone, because dropping it would silently renumber a page and hide the fact that something was
+ * removed. A message the caller hid for themselves is a different thing entirely — those are simply
+ * absent from the array, so there is no flag for them and nothing to render.
+ *
+ * <h2>`readBy` carries read receipts only</h2>
+ * Never delivery receipts: whether a message reached somebody's device is not something the other
+ * side is told. It is `[]` when the caller has their own receipts switched off, which is reciprocal
+ * and correct — and there is nothing to say to the user about the empty array.
+ */
+export interface MessageView {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  /** Absent on a tombstone, and for an account no longer in the directory. */
+  senderHandle?: string;
+  senderDisplayName?: string;
+  kind:
+    | 'TEXT'
+    | 'IMAGE'
+    | 'VIDEO'
+    | 'AUDIO'
+    | 'DOCUMENT'
+    | 'GIF'
+    | 'STICKER'
+    | 'SYSTEM'
+    | 'STORY_REPLY';
+  /** Absent when unsent, and for a media-only message. */
+  body?: string;
+  replyToMessageId?: string;
+  /** One level deep. Renders through the tombstone form if the quoted message was unsent. */
+  replyPreview?: MessageView;
+  media: MediaView[];
+  reactionCount: number;
+  /** Absent when the caller has not reacted. */
+  ownReaction?: string;
+  readBy: string[];
+  /** Echoed only on the caller's own messages, for optimistic reconciliation. */
+  clientId?: string;
+  editedFlag: boolean;
+  deletedForEveryone: boolean;
+  /** Always false today. Kept because the server keeps it, for shape stability. */
+  pendingReview: boolean;
+  /** The `before` cursor for the next history page. */
+  sentAt: string;
+}
+
+/**
+ * A media attachment as the API returns it.
+ *
+ * Thin on purpose: this client does not yet upload or render message media, so only the fields it
+ * needs to say "there is an attachment" are transcribed. Widening this is part of adding media to the
+ * composer, not something to guess at now.
+ */
+export interface MediaView {
+  id: string;
+  kind?: string;
+  status?: string;
+}
+
+/** `GET /api/v1/conversations/unread-count`. Conversations, not messages. */
+export interface UnreadConversationCount {
+  conversations: number;
+}
+
+/** `GET /api/v1/message-requests/count`. Never folded into the unread badge. */
+export interface PendingRequestCount {
+  pending: number;
+}
+
+/**
+ * `POST /api/v1/conversations/{id}/messages` — `MessageService.Sent`.
+ *
+ * <h2>`delivered` must not be shown to the sender</h2>
+ * `delivered: false` with a non-null `requestId` means the message landed in the recipient's request
+ * queue rather than their inbox. The server is explicit that the sender must not learn this: a
+ * message request is deliberately indistinguishable from a delivered message from the sending side,
+ * because telling the sender otherwise turns a safety feature into a signal to try another way in.
+ * The fields are typed because the server sends them, not because this client renders them.
+ */
+export interface MessageSent {
+  message: MessageView;
+  delivered: boolean;
+  requestId?: string;
+}
+
+/**
+ * `POST /api/v1/conversations/group` and `/members` — `ConversationService.GroupCreated`.
+ *
+ * `omittedMembers` is a count and never a list. Naming the people who could not be added would report
+ * their privacy setting back to the person it was set against. A count is still worth surfacing —
+ * "2 people couldn't be added" is honest and actionable — but the names are not ours to give.
+ */
+export interface GroupCreated {
+  conversation: ConversationView;
+  omittedMembers: number;
+}
+
+/** `POST /api/v1/conversations/{id}/read`. Zero when the caller does not share receipts. */
+export interface ReadReceiptResult {
+  receiptsWritten: number;
+}
+
+/** `GET /api/v1/conversations/{id}/typing`. Excludes the caller by construction. */
+export interface TypingState {
+  userIds: string[];
+}
+
+/**
+ * One account's presence — a value in the `POST /api/v1/presence/query` map.
+ *
+ * Note the convention is the **opposite** of `/users/summaries`: every requested id appears in the
+ * map, and an account that hides presence maps to `visible: false` rather than being omitted. That is
+ * deliberate, so a client cannot infer the setting from a missing key.
+ */
+export interface Presence {
+  online: boolean;
+  lastSeen?: string;
+  visible: boolean;
+}

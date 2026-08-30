@@ -48,14 +48,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
    * the Profile link shipped before `/u/[handle]` did, so the one destination unique to this nav was a
    * 404 for anybody who clicked it.
    *
-   * Still absent, deliberately: Messages and Communities. Both are fully built on the API — `messaging`
-   * has conversations, requests, receipts and realtime fan-out; `communities` has 35 routes — and
-   * neither has a screen. A nav entry is the most confident possible promise that something exists, so
-   * they are added when the screens are, not before. Tracked in TODO.md.
+   * Messages is now present because `/messages` is. `Communities` is still absent for exactly the old
+   * reason — 35 backend routes and no screen — and a nav entry is the most confident possible promise
+   * that something exists, so it goes in when the screens do. Tracked in TODO.md.
    */
   const navigation = [
     { href: '/feed', label: 'Home' },
     { href: '/search', label: 'Search' },
+    { href: '/messages', label: 'Messages' },
     { href: '/notifications', label: 'Notifications' },
     { href: '/requests', label: 'Requests' },
     // `handle` is optional in the generated type because springdoc cannot infer non-nullability from

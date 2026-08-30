@@ -18,6 +18,7 @@ import {
   cancelFriendRequest,
   declineFriendRequest,
 } from '../../graph-actions';
+import { openDirect } from '../../messages/messaging-actions';
 
 /**
  * The relationship controls on a profile.
@@ -68,6 +69,14 @@ export function ProfileActions({
   outgoingRequestId?: string;
   /** Present when this account has a pending request to the viewer. */
   incomingRequestId?: string;
+  /*
+   * `ProfileView.canMessage` is deliberately NOT a prop.
+   *
+   * Not because it is unavailable — the server computes it and this component could take it — but
+   * because consuming it would break the message-request queue and leak the recipient's filtering
+   * decision to the sender. The full reasoning is at the Message button below, since that is where
+   * somebody would reach for the flag.
+   */
   reasons: ReasonOption[];
 }) {
   const router = useRouter();
@@ -165,6 +174,43 @@ export function ProfileActions({
           className={optimisticFollowing || pendingFollow ? 'nx-btn-secondary' : 'nx-btn-primary'}
         >
           {followLabel}
+        </button>
+
+        {/*
+          Message. Always offered on a profile the viewer can actually see.
+
+          This was briefly gated on `ProfileView.canMessage`, and that was wrong in two ways at once.
+
+          `canMessage` is `WHO_CAN_MESSAGE.satisfiedBy(relationship)`, and its javadoc justifies hiding
+          the control on the grounds that "sending would be refused". That premise does not match what
+          the server does. A message the recipient's setting does not admit is *stored, not refused* — it
+          lands in a PENDING message request with no notification and no badge, and the send returns 201.
+          So hiding the button spares nobody a failure; it removes the only route by which a stranger can
+          make first contact, which makes the whole message-request queue unreachable from the product.
+          That is the same shape as the community-invite gate in TODO.md: complete, correct, tested, and
+          impossible to reach.
+
+          The second reason is the more interesting one. Whether a message will be delivered or filtered
+          is precisely what the sender must never learn — the server withholds `delivered` for exactly
+          that reason, and this client drops it in the action layer. A button that vanishes when the
+          recipient has filtered you leaks the same fact through its own absence, and more legibly than a
+          status line would.
+
+          The other cases `canMessage` covers are already handled: a blocked pair 404s this entire profile
+          in either direction, and `isSelf` renders "Edit profile" instead of this component. So on any
+          profile that reaches here, the honest thing is to offer the control and let the send decide.
+
+          Not optimistic and not a link, because the conversation id is not known until the server
+          answers. `openDirect` is idempotent, so a double tap cannot split a history in two, and it
+          redirects on success — which is why there is no success branch.
+        */}
+        <button
+          type="button"
+          onClick={() => run(() => openDirect(targetId))}
+          disabled={isPending}
+          className="nx-btn-secondary"
+        >
+          Message
         </button>
 
         {/* --- friendship, which is a separate relationship with its own lifecycle --- */}
@@ -372,19 +418,6 @@ export function ProfileActions({
           </div>
         </details>
       </div>
-
-      {/*
-        There is deliberately no Message button, and `canMessage` is deliberately not a prop.
-
-        The server computes `ProfileView.canMessage` precisely so a client can avoid rendering a control
-        that would be refused — it is a good flag and this component should eventually use it. The
-        reason it does not is separate and simpler: there is no messaging UI. The `messaging` module is
-        fully built on the API (conversations, message requests, receipts, realtime fan-out) and has no
-        screen in this app at all, so the button would have nowhere to go.
-
-        Taking the flag and ignoring it would leave a prop that looks wired and is not, so it is not
-        accepted here. Tracked in TODO.md alongside the messaging UI.
-      */}
 
       {notice ? (
         <p aria-live="polite" className="max-w-xs text-right text-xs text-text-muted">

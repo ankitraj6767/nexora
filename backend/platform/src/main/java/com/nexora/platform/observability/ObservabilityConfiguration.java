@@ -5,7 +5,6 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.config.MeterFilter;
 import io.micrometer.core.instrument.config.MeterFilterReply;
 import io.micrometer.core.instrument.Meter;
-import io.micrometer.observation.ObservationRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.actuate.autoconfigure.metrics.MeterRegistryCustomizer;
@@ -189,9 +188,31 @@ public class ObservabilityConfiguration {
         };
     }
 
-    /** Attaches the correlation id to spans. See {@link RequestIdSpanHandler}. */
+    /**
+     * Attaches the correlation id to spans. See {@link RequestIdSpanHandler}.
+     *
+     * <h2>This method must not take an {@code ObservationRegistry}</h2>
+     * It used to, and the parameter was never read — but taking it prevented the application from
+     * starting at all. {@code ObservationAutoConfiguration} builds {@code observationRegistry} by
+     * collecting every {@link io.micrometer.observation.ObservationHandler} bean into it, and
+     * {@link RequestIdSpanHandler} is one. So the registry depends on this bean; declaring a parameter of
+     * that type made this bean depend on the registry, and Spring refuses the resulting cycle:
+     *
+     * <pre>
+     *   observationRegistry → requestIdSpanHandler → observationRegistry
+     * </pre>
+     *
+     * <p>The correct fix is to remove the unused parameter, which is what happened.
+     * {@code spring.main.allow-circular-references=true} would also have started the application and
+     * would have been the wrong answer twice over: it disables the check globally, hiding the next real
+     * cycle, and it leaves the handler's initialisation order dependent on a half-built registry.
+     *
+     * <p>A handler is registered <em>by</em> the registry and never needs a reference <em>to</em> it. If
+     * something here ever genuinely needs the registry, it must be injected lazily
+     * ({@code ObjectProvider<ObservationRegistry>}) rather than as a constructor parameter.
+     */
     @Bean
-    public RequestIdSpanHandler requestIdSpanHandler(ObservationRegistry registry) {
+    public RequestIdSpanHandler requestIdSpanHandler() {
         log.info("Tracing: correlation id attached to spans as a high-cardinality key "
                 + "(spans only, never a metric tag)");
         return new RequestIdSpanHandler();

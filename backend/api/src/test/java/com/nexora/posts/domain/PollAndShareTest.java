@@ -10,6 +10,7 @@ import com.nexora.posts.infrastructure.PollVoteRepository;
 import com.nexora.posts.infrastructure.PostRepository;
 import com.nexora.privacy.api.Audience;
 import com.nexora.testing.PropertiesFixture;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -55,14 +56,38 @@ class PollAndShareTest {
     class Options {
 
         @Test
-        @DisplayName("two identical options are refused rather than merged")
+        @DisplayName("two options differing only in case or spacing are refused rather than merged")
         void duplicatesAreRefused() {
             // Merging would change the author's ballot without telling them. Keeping both would split votes
             // arbitrarily between identical rows, making the result uninterpretable. Neither is acceptable, so
             // it is refused.
+            //
+            // "Yes" against "yes " is the case the comparison has to be strict enough to catch: to a voter
+            // reading the ballot those are the same option, so the split-vote problem above is exactly what
+            // accepting them produces.
+            //
+            // Asserted on the field error rather than on getMessage(), and that is not a workaround for a
+            // failing assertion — it is the only correct place to look. NexoraException.validation() puts the
+            // presentable text in a FieldError and leaves getMessage() as the generic VALIDATION_FAILED copy,
+            // by design, because that is what the API envelope exposes as `error.message`. The previous
+            // version asserted `hasMessageContaining("different")`, which could never pass whatever the
+            // product did.
+            //
+            // The `code` is asserted rather than the `message` because `code` is the stable half of the
+            // contract. Asserting the English sentence would make this test fail on a reworded string or a
+            // translation, which is a change in copy rather than in behaviour.
             assertThatThrownBy(() -> attach("Yes", "yes ", "No"))
                     .isInstanceOf(NexoraException.class)
-                    .hasMessageContaining("different");
+                    .asInstanceOf(InstanceOfAssertFactories.type(NexoraException.class))
+                    .satisfies(thrown -> {
+                        assertThat(thrown.code()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+                        assertThat(thrown.details())
+                                .singleElement()
+                                .satisfies(detail -> {
+                                    assertThat(detail.field()).isEqualTo("poll.options");
+                                    assertThat(detail.code()).isEqualTo("DUPLICATE_OPTION");
+                                });
+                    });
         }
 
         @Test

@@ -136,8 +136,23 @@ public class PollService {
         if (raw == null) {
             throw NexoraException.validation("poll.options", "REQUIRED", "Add some options to vote on.");
         }
-        // LinkedHashSet preserves the author's ordering while detecting duplicates.
+        /*
+         * Two collections, deliberately.
+         *
+         * `labels` keeps what the author actually typed, in their order, because that is what appears on the
+         * ballot — an author who writes "Yes" must not be shown "yes". `seen` holds a case-folded key used
+         * only for comparison.
+         *
+         * One set cannot do both jobs. Comparing on the stored label makes the check case-sensitive, which is
+         * how "Yes" and "yes " were both accepted: `strip()` handled the trailing space and nothing handled
+         * the capital. On a ballot those two options are indistinguishable to a voter, so votes split
+         * arbitrarily between them and the result becomes uninterpretable — precisely the outcome this method
+         * exists to prevent. Folding the stored label instead would fix the comparison by corrupting the
+         * author's wording.
+         */
+        List<String> labels = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
+
         for (String label : raw) {
             if (label == null || label.isBlank()) {
                 throw NexoraException.validation("poll.options", "BLANK_OPTION",
@@ -148,20 +163,24 @@ public class PollService {
                 throw NexoraException.validation("poll.options", "TOO_LONG",
                         "An option can be up to %d characters.".formatted(PollOptionEntity.LABEL_MAX));
             }
-            if (!seen.add(cleaned)) {
+            // Locale.ROOT, not the default locale. `toLowerCase()` without one folds 'I' to a dotless 'ı' in a
+            // Turkish locale, so the same ballot would be judged differently depending on the server's
+            // locale — two options colliding on one machine and not on another.
+            if (!seen.add(cleaned.toLowerCase(java.util.Locale.ROOT))) {
                 throw NexoraException.validation("poll.options", "DUPLICATE_OPTION",
                         "Each option must be different.");
             }
+            labels.add(cleaned);
         }
-        if (seen.size() < MIN_OPTIONS) {
+        if (labels.size() < MIN_OPTIONS) {
             throw NexoraException.validation("poll.options", "TOO_FEW",
                     "A poll needs at least %d options.".formatted(MIN_OPTIONS));
         }
-        if (seen.size() > limits.pollOptionsMax()) {
+        if (labels.size() > limits.pollOptionsMax()) {
             throw NexoraException.validation("poll.options", "TOO_MANY",
                     "A poll can have up to %d options.".formatted(limits.pollOptionsMax()));
         }
-        return List.copyOf(seen);
+        return List.copyOf(labels);
     }
 
     // ------------------------------------------------------------------ voting

@@ -1,0 +1,282 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import type { Metadata } from 'next';
+import { api, ApiError } from '@/lib/api';
+import type { ConversationView, MessageView, ProfileView, TypingState } from '@/lib/types';
+import { conversationTitle, otherParticipants, participantName } from '@/lib/conversations';
+import { Avatar } from '../../Avatar';
+import { MessageBubble } from './MessageBubble';
+import { MessageComposer } from './MessageComposer';
+import { MarkRead } from './MarkRead';
+import { ConversationPoller } from './ConversationPoller';
+import { RequestDecision } from './RequestDecision';
+
+export const metadata: Metadata = {
+  // Deliberately generic. A conversation title is the name of the person you are talking to, and
+  // putting that in the document title writes it into browser history and into any screen-sharing
+  // window preview. The heading on the page says who it is; the title bar does not need to.
+  title: 'Conversation',
+};
+
+const PAGE_SIZE = 30;
+
+/**
+ * One conversation.
+ *
+ * <h2>404 is the only refusal</h2>
+ * Every conversation surface resolves membership first and answers `404` for a non-member — never
+ * `403`, because confirming that a conversation exists but is not yours reveals who talks to whom. So
+ * this page maps any `ApiError` with status 404 to `notFound()` and has no forbidden branch at all.
+ * Adding one would be describing a state the server cannot produce.
+ *
+ * <h2>Ordering</h2>
+ * The API returns history newest-first, because that is the order a cursor page wants. A conversation
+ * reads oldest-at-the-bottom, so the array is reversed for display and the *last* element of the
+ * server's array — the oldest message on the page — is the `before` cursor for older history.
+ * Reversing in the component rather than in the client library keeps the cursor arithmetic next to the
+ * thing it indexes.
+ */
+export default async function ConversationPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ conversationId: string }>;
+  searchParams: Promise<{ before?: string; omitted?: string }>;
+}) {
+  const { conversationId } = await params;
+  const { before, omitted } = await searchParams;
+
+  const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
+  if (before) {
+    query.set('before', before);
+  }
+
+  let conversation: ConversationView;
+  let history: MessageView[];
+  let typing: TypingState;
+  let me: ProfileView;
+
+  try {
+    // The conversation read is what enforces membership, so everything else is fetched alongside it
+    // rather than after it: if the caller is not a member, all four fail the same way and the page
+    // 404s regardless of which one the server answered first.
+    [conversation, history, typing, me] = await Promise.all([
+      api<ConversationView>(`/api/v1/conversations/${conversationId}`),
+      api<MessageView[]>(`/api/v1/conversations/${conversationId}/messages?${query}`),
+      // Typing degrades to empty. It is the least important thing on the page and the only one that is
+      // expected to be momentarily wrong, so a failure here must not cost the conversation.
+      api<TypingState>(`/api/v1/conversations/${conversationId}/typing`).catch(() => ({
+        userIds: [],
+      })),
+      api<ProfileView>('/api/v1/users/me'),
+    ]);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      notFound();
+    }
+    throw error;
+  }
+
+  const viewerId = me.userId ?? '';
+  const title = conversationTitle(conversation, viewerId);
+  const others = otherParticipants(conversation, viewerId);
+
+  // Oldest at the bottom, which is how a conversation reads.
+  const ordered = [...history].reverse();
+
+  // The oldest message on this page is the cursor for the page before it. A short array means there is
+  // no more history — never inferred from comparing against PAGE_SIZE, because the server clamps an
+  // oversized limit silently and a full page can still be the last.
+  const olderCursor = history.length === PAGE_SIZE ? history.at(-1)?.sentAt : undefined;
+
+  // The newest message, used to mark the conversation read. Taken from the server's array before the
+  // reverse, so it is the newest regardless of which end display order puts it at.
+  const newest = history.at(0);
+
+  /*
+   * An incoming request that has not been accepted yet.
+   *
+   * The messages are readable while it is pending — the decision is "do I want to keep hearing from
+   * this person", and it cannot be made without seeing what they said. What is withheld is the
+   * *reply*: the composer is replaced by accept/decline, because replying is what accepting means.
+   */
+  const pendingIncoming =
+    conversation.request?.incoming === true && conversation.request.state === 'PENDING'
+      ? conversation.request
+      : undefined;
+
+  const typingNames = typing.userIds
+    .map((id) => others.find((participant) => participant.userId === id))
+    .filter((participant): participant is NonNullable<typeof participant> => Boolean(participant))
+    .map(participantName);
+
+  return (
+    <section aria-labelledby="conversation-heading" className="space-y-16">
+      {/*
+        Marks the conversation read once, client-side after mount.
+
+        Not done during this render, and that is a hard constraint rather than a preference: a Server
+        Component may not mutate, and calling `revalidatePath` for the page currently rendering would
+        loop. Doing it on mount also matches what "read" means — the messages were actually on screen.
+      */}
+      {newest && !pendingIncoming ? (
+        <MarkRead conversationId={conversation.id} throughMessageId={newest.id} />
+      ) : null}
+
+      {/*
+        Polling, not a WebSocket, and the reason is architectural rather than laziness.
+
+        The realtime gateway authenticates with the same bearer JWT the REST API takes. This app keeps
+        that token in an httpOnly cookie precisely so JavaScript cannot read it (adr/0012), which means
+        a browser WebSocket here would first have to hand the token to client-side script — undoing the
+        one property that makes an XSS an incident rather than a breach.
+
+        So the web client polls and says so. The gateway is real and is used by clients that hold their
+        own tokens; wiring this surface to it needs a server-side socket relay per session, which is a
+        genuine piece of work and not a flag to flip. Recorded in TODO.md.
+      */}
+      <ConversationPoller />
+
+      <header className="nx-card flex items-center gap-12 p-12">
+        <Link
+          href="/messages"
+          aria-label="Back to messages"
+          className="nx-btn-ghost px-8 lg:hidden"
+        >
+          <span aria-hidden="true">←</span>
+        </Link>
+
+        <Avatar displayName={title} size="md" />
+
+        <div className="min-w-0 flex-1">
+          <h1 id="conversation-heading" className="truncate text-base font-bold text-text">
+            {title}
+          </h1>
+          <p className="truncate text-xs text-text-muted">
+            {conversation.type === 'GROUP'
+              ? `${conversation.participants.length} members${
+                  conversation.participants.length >= 16 ? ' shown' : ''
+                }`
+              : others[0]?.handle
+                ? `@${others[0].handle}`
+                : 'Account unavailable'}
+          </p>
+        </div>
+
+        {/*
+          Group settings live on their own page rather than in a dropdown here. Renaming, adding and
+          removing members are consequential and benefit from room to explain themselves — particularly
+          "remove", which is irreversible from the removed person's side.
+        */}
+        {conversation.type === 'GROUP' ? (
+          <Link href={`/messages/${conversation.id}/details`} className="nx-btn-secondary">
+            Details
+          </Link>
+        ) : (
+          <Link href={`/messages/${conversation.id}/details`} className="nx-btn-ghost">
+            Options
+          </Link>
+        )}
+      </header>
+
+      {/*
+        A count, never names. `omittedMembers` tells us how many accounts refused the add; naming them
+        would report their privacy setting back to the person it was set against.
+      */}
+      {omitted && Number(omitted) > 0 ? (
+        <div className="nx-card border-warning bg-warning-subtle p-12">
+          <p className="text-sm text-text">
+            {Number(omitted) === 1
+              ? 'One person could not be added.'
+              : `${Number(omitted)} people could not be added.`}
+          </p>
+          <p className="mt-2 text-xs text-text-muted">
+            Their settings control who can add them to a group. We can’t say which accounts these
+            were.
+          </p>
+        </div>
+      ) : null}
+
+      {conversation.muted ? (
+        <p className="text-xs text-text-muted">
+          This conversation is muted. You will not be notified about new messages.{' '}
+          <Link href={`/messages/${conversation.id}/details`} className="underline">
+            Change
+          </Link>
+        </p>
+      ) : null}
+
+      {olderCursor ? (
+        <nav aria-label="Older messages" className="flex justify-center">
+          <Link
+            href={`/messages/${conversation.id}?before=${encodeURIComponent(olderCursor)}`}
+            className="nx-btn-secondary"
+          >
+            Older messages
+          </Link>
+        </nav>
+      ) : null}
+
+      {ordered.length === 0 ? (
+        <div className="nx-card p-24 text-center">
+          <p className="text-sm font-medium text-text">
+            {before ? 'No older messages.' : 'No messages yet.'}
+          </p>
+          <p className="mt-4 text-xs text-text-muted">
+            {before
+              ? 'You have reached the beginning of this conversation.'
+              : 'Say something to get started.'}
+          </p>
+        </div>
+      ) : (
+        /*
+          A list, not a sequence of divs. A conversation is an ordered collection and announcing it as
+          "list, 30 items" gives a screen-reader user the length and their position in it, which a run
+          of unlabelled containers does not.
+        */
+        <ol className="space-y-8">
+          {ordered.map((message, index) => (
+            <li key={message.id}>
+              <MessageBubble
+                message={message}
+                viewerId={viewerId}
+                isGroup={conversation.type === 'GROUP'}
+                /*
+                  Whether to repeat the sender's name. Consecutive messages from one person in a group
+                  read as a block, and repeating the name on each is visual noise that also makes the
+                  conversation harder to scan for a change of speaker.
+                */
+                showSender={
+                  conversation.type === 'GROUP' && ordered[index - 1]?.senderId !== message.senderId
+                }
+                canModerate={conversation.ownRole === 'ADMIN'}
+              />
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {typingNames.length > 0 ? (
+        /*
+          aria-live="polite" so a screen reader mentions it without interrupting. Not "assertive": a
+          typing indicator is the definition of low-priority, and it is also transient — the server
+          sends no "stopped typing" signal, so this expires on its own between polls.
+        */
+        <p aria-live="polite" className="px-12 text-xs italic text-text-muted">
+          {typingNames.length === 1
+            ? `${typingNames[0]} is typing…`
+            : `${typingNames.length} people are typing…`}
+        </p>
+      ) : null}
+
+      {pendingIncoming ? (
+        <RequestDecision
+          requestId={pendingIncoming.requestId}
+          senderName={others[0] ? participantName(others[0]) : 'This person'}
+        />
+      ) : (
+        <MessageComposer conversationId={conversation.id} />
+      )}
+    </section>
+  );
+}

@@ -107,6 +107,7 @@ export const tailwindPreset = {
     maxWidth: {
       feed: layout.feedMaxWidth,
       content: layout.contentMaxWidth,
+      message: layout.messageMaxWidth,
       none: 'none',
       full: '100%',
       prose: '65ch',

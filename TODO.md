@@ -5,12 +5,27 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-08-29 · Current phase: **5 — Communities** (the container is built; posting into one is
+Last updated: 2026-08-30 · Current phase: **5 — Communities** (the container is built; posting into one is
 not, and no client renders any of it)
 
 Phase 3's gateway now exists, so the phase marker has moved. Read that narrowly: `communities` is a backend
 module with a smoke suite and no user interface, and a community you cannot post in is a container rather
 than a place. Both gaps are itemised below.
+
+**`messaging` now has a client.** `apps/web` gained five routes — inbox, conversation, conversation details
+and group administration, message requests, and a new-conversation picker — plus a Playwright suite of six
+tests that run in both viewports. So the phase-3 marker is no longer only an API claim for messaging. It
+still is for `communities`, which remains 44 backend files with nothing rendering them.
+
+Two corrections to earlier editions of this file, because it was wrong in ways that mattered:
+
+- **The API did not boot.** A bean cycle in `ObservabilityConfiguration` made every deployable fail to
+  start. Fixed and detailed below. The previous edition claimed the app "boots against real PostgreSQL 16
+  and Redis 7", which had stopped being true — the same failure mode as the "HEAD did not compile" entry
+  further down, one step later in the lifecycle.
+- **Terraform, Kubernetes manifests and application Dockerfiles all exist**, as do
+  `packages/validation`, `packages/shared-types` and `packages/analytics-events`. This file listed all six
+  as "not started at all". Corrected in place below.
 
 ---
 
@@ -21,10 +36,35 @@ than a place. Both gaps are itemised below.
 A checked box below means the code exists and compiles. This section records what has additionally
 been **executed and observed to work**, because those are different claims.
 
-- `backend/platform` and `backend/api` compile with zero warnings.
-- The API boots against real PostgreSQL 16 and Redis 7. Flyway applies all 19 migrations at startup;
-  Hibernate then validates every entity against the resulting schema, so an entity that disagrees with
-  a migration prevents boot.
+- `backend/platform` and `backend/api` compile with zero warnings. Verified this session: `mvn install`
+  and `mvn test` across all five modules report **zero `[WARNING]` lines**.
+- The API boots against real PostgreSQL 16 and Redis 7, and this has now been observed rather than
+  assumed: `Started NexoraApiApplication in 26.258 seconds`, Flyway validating **20** migrations
+  (`Current version of schema "public": 1020`), `GET /api/v1/meta/status` returning
+  `{"readOnly":false,"degraded":[],"databaseWritable":true}`. Hibernate validates every entity against
+  the resulting schema, so an entity that disagrees with a migration prevents boot.
+
+  It did **not** boot before the `ObservabilityConfiguration` fix recorded under "Found during
+  implementation". Worth stating plainly: for the period covered by the previous edition of this file,
+  the claim in this bullet was false.
+
+- `EndpointAuthorizationCoverage` verified **231 endpoints (37 anonymous)** at this session's boot.
+- The full JUnit suite is green: **948 tests, 0 failures** (`backend/platform` 353, `backend/api` 595),
+  `BUILD SUCCESS`. That is up from the 740 recorded previously, and the previous figure's split
+  (351/389) no longer matches the tree.
+- `scripts/verify-schema.sh` passes: `✓ schema invariants hold`.
+- `scripts/verify-routes.sh` passes. It did not before this session — the committed block said 230 routes
+  and the source had 232 — so the inventory was regenerated. Confirmed afterwards that `pnpm format` and
+  `verify-routes.sh` agree on the regenerated block, since both own that file and a disagreement between
+  them would make CI unfixable without touching one of the two.
+- `scripts/smoke-messaging.sh` passes **101 assertions, 0 failures** against the running API, re-run
+  after the platform change above.
+- `scripts/seed-dev.sh` runs green and idempotent: 9 accounts reused, 0 created, **0 problems**.
+- `apps/web`: `pnpm typecheck`, `pnpm lint` and `pnpm format` all exit 0, and `pnpm build:web` succeeds
+  with **23 routes** (up from 18).
+- The web Playwright suite is **56 tests, all passing** (chromium plus a Pixel 7 viewport) — the 44 that
+  existed plus 12 for messaging. The 44 were re-run unchanged after the navigation gained a Messages
+  entry, because a shared layout change is exactly the kind of edit that breaks unrelated tests.
 - `EndpointAuthorizationCoverage` verifies 215 endpoints (35 anonymous) at startup and throws if any
   handler lacks a declaration. This is enforced by the process refusing to boot, not by a test. The
   `communities` module added 35 of those and 7 of the anonymous ones; the count is cross-checked against
@@ -281,14 +321,34 @@ been **executed and observed to work**, because those are different claims.
   **Not** yet covered by Playwright — the existing 44 tests still pass unchanged because nothing they
   touch was modified, but the new screens have no E2E coverage of their own yet.
 
-**Not started at all:** Flutter app, Terraform, Kubernetes manifests, and application Dockerfiles.
-`apps/admin` covers the console's overview, moderation queues and cases, account search and detail, the
-staff roster, the role → permission matrix and the audit trail; `packages/design-tokens` and
-`packages/contracts` exist. `packages/validation`, `shared-types` and `analytics-events` do not.
+**Not started at all:** the Flutter app (`apps/mobile` is an empty directory) and `apps/creator-studio`
+(likewise empty).
 
-**Built on the API, with no client surface at all:** `messaging` (conversations, message requests,
-receipts, realtime fan-out), `communities` (35 routes). Neither has a nav entry, deliberately — a nav
-entry is the most confident possible promise that something exists.
+`apps/admin` covers the console's overview, moderation queues and cases, account search and detail, the
+staff roster, the role → permission matrix and the audit trail. It has no content-management, feature-flag,
+security-signal or announcement surface, though `featureflags` and `analytics` are real backend modules.
+
+`infrastructure/` **does** contain Terraform (network, data, compute and storage modules with staging and
+production environments), Kubernetes manifests (base plus staging/production overlays) and
+`Dockerfile.api`/`.realtime`/`.workers` alongside the compose file. `packages/design-tokens`,
+`packages/contracts`, `packages/validation`, `packages/shared-types` and `packages/analytics-events` all
+exist. A previous edition of this file listed every one of those as absent; none of it is new work, it was
+simply never recorded. Note that "exists" here means the files are present and typecheck — it is **not** a
+claim that the Terraform has been applied or the manifests deployed.
+
+**Built on the API, with no client surface at all:** `communities` — 44 backend files, 35 routes, 154
+passing smoke assertions, and nothing in any app that calls them. No nav entry, deliberately: a nav entry
+is the most confident possible promise that something exists.
+
+`messaging` is no longer in that category. `apps/web` now has `/messages`, `/messages/[conversationId]`,
+`/messages/[conversationId]/details`, `/messages/requests` and `/messages/new`, a Messages nav entry, and a
+Message button on every profile. What it does **not** have is a realtime connection: the surface polls on a
+six-second interval and says so in `ConversationPoller`. The gateway is real and works, but it authenticates
+with the bearer JWT, and this app keeps that token in an httpOnly cookie precisely so JavaScript cannot read
+it (`adr/0012`) — so wiring the browser to it needs either a server-side socket relay per session or a
+socket-only ticket the gateway will accept. Both are real work with security review attached, and neither is
+done. Message media is also acknowledged but not rendered, for the same reason avatars are not: there is no
+rendition URL for it on this path.
 
 **No Java module at all, though the schema is in `V1009`/`V1010` and error codes are reserved:**
 `stories`, `shortvideo`, `pages`, `events`, `creators`, `analytics`, `recommendations`.
@@ -297,6 +357,100 @@ entry is the most confident possible promise that something exists.
 
 Work that did not exist in the original plan, discovered by building and running the system. Each of
 these is a correctness or honesty problem, not a nice-to-have.
+
+- [x] **The API could not start at all, and no test in the repository could have caught it.**
+      `ObservabilityConfiguration.requestIdSpanHandler(ObservationRegistry registry)` took a parameter it
+      never read. Taking it was fatal: `ObservationAutoConfiguration` builds `observationRegistry` by
+      collecting every `ObservationHandler` bean into it, and `RequestIdSpanHandler` is one — so the
+      registry depends on the bean, the parameter made the bean depend on the registry, and Spring refused
+      the cycle. Every deployable failed with `APPLICATION FAILED TO START`.
+
+      Fixed by deleting the unused parameter. `spring.main.allow-circular-references=true` would also have
+      started the application and would have been wrong twice: it disables the check globally, hiding the
+      next real cycle, and it leaves the handler's initialisation order dependent on a half-built registry.
+      A handler is registered *by* a registry and never needs a reference *to* one.
+
+      The reason this is worth an entry rather than a one-line fix is the verification gap it exposes,
+      which is the same one recorded under "HEAD did not compile" and has now bitten twice at a different
+      stage. Eighteen shell suites and two Playwright suites all talk HTTP to an **already-running** API,
+      so none of them can fail on a boot error — they are skipped, and the run reports nothing. CI does
+      boot the app, so CI would have caught this; nothing in the local path did. `verify-all.sh` compiles
+      first, which is necessary and not sufficient: compiling is not starting.
+
+- [x] **A poll accepted two options a voter cannot tell apart.** `PollService.normaliseLabels` stripped
+      whitespace and then compared case-sensitively, so `["Yes", "yes ", "No"]` was accepted as three
+      distinct options. On a ballot "Yes" and "yes" are the same choice, so votes split arbitrarily between
+      two rows and the result is uninterpretable — exactly the outcome the method's own comment says it
+      exists to prevent, and which it prevented only for byte-identical strings.
+
+      Fixed by comparing a case-folded key while storing the author's original wording, which needs two
+      collections rather than one: folding the stored label would fix the comparison by corrupting the
+      ballot. `Locale.ROOT` on the fold, because bare `toLowerCase()` maps `I` to a dotless `ı` under a
+      Turkish default locale — the same ballot would then be judged differently depending on the server's
+      locale.
+
+- [x] **A test that could never pass, hiding the defect above.** `PollAndShareTest.duplicatesAreRefused`
+      asserted `hasMessageContaining("different")`. `NexoraException.validation(field, code, message)` puts
+      the presentable text in a `FieldError` and leaves `getMessage()` as the generic
+      `VALIDATION_FAILED` copy — by design, because that is what the envelope exposes as `error.message`.
+      So the assertion was unsatisfiable whatever the product did, and the failure it reported
+      ("Expecting code to raise a throwable") pointed at the product rather than at itself.
+
+      Rewritten to assert `code()` is `VALIDATION_FAILED` and the single `details()` entry is
+      `poll.options` / `DUPLICATE_OPTION`. The stable field code, not the English sentence: asserting the
+      copy makes the test fail on a rewording or a translation, which is not a behaviour change.
+
+- [x] **Gating the Message button on `ProfileView.canMessage` would have made message requests
+      unreachable.** Found while wiring the flag for the first time, and it is the third instance of the
+      shape already recorded twice in this file — the community-invite gate and the staff-MFA gate.
+
+      `canMessage` is `WHO_CAN_MESSAGE.satisfiedBy(relationship)` and its javadoc justifies hiding the
+      control because "sending would be refused". That premise is wrong. `MessageService` **stores** a
+      non-admitted message rather than refusing it: it lands in a `PENDING` request with no notification
+      and no badge, and the send returns 201. `WHO_CAN_MESSAGE` defaults to `FRIENDS_OF_FRIENDS`, so for
+      every unconnected pair on the platform the flag is false — and hiding the button there removes the
+      only route by which a stranger can make first contact, making the entire request queue unreachable
+      from the product.
+
+      It is also an information leak in the direction the server works hardest to prevent. Whether a
+      message will be delivered or filtered is precisely what the sender must not learn — `delivered` is
+      dropped in the action layer for that reason — and a button that vanishes when the recipient has
+      filtered you states the same fact more legibly than a status line would.
+
+      Resolved by not consuming the flag: the button is offered on any profile the viewer can see, and the
+      send decides. The other cases `canMessage` covers are already handled — a blocked pair 404s the whole
+      profile in either direction, and `isSelf` renders "Edit profile" instead.
+
+      **Left open on the server side:** `ProfileService.canMessage`'s javadoc still asserts a premise that
+      `MessageService` contradicts. Nothing consumes it now, so nothing is broken, but the next client to
+      read that comment will make the same mistake. Either the comment should be corrected to say what the
+      flag actually means (whether a message reaches the inbox rather than a queue — which is not
+      something a client may render), or the flag should be removed.
+
+- [x] **A confirmation that destroyed itself.** `RequestRowActions` set an "Accepted" label on the row
+      after accepting. It was never visible for more than a few milliseconds, and the first fix attempt —
+      removing `router.refresh()` — changed nothing, because `router.refresh()` was not what re-rendered.
+
+      The cause is a Server Action calling `revalidatePath` for the route it was invoked from: Next
+      re-renders that route as part of the action's own response. The accepted request is no longer in
+      `GET /message-requests`, so the component unmounts and takes its confirmation with it. No amount of
+      client state can survive that.
+
+      Fixed by making accept navigate to the conversation, which is where the user was going anyway —
+      accepting a message request means "I want to hear from this person", and the next thing anybody does
+      is reply. Declining still removes the row silently, which is correct for a triage queue and is safe
+      only because declining asks first: it is permanent and the requester is never told.
+
+      Found by the Playwright suite, not by reasoning. The API suite cannot see it — the accept succeeded
+      every time.
+
+- [x] **The inbox derived its next cursor from a filtered list.** `/messages` removes incoming pending
+      requests from the array before rendering, and the first version took `before` from the last
+      _rendered_ row. Whenever a page ended with an incoming request those differ, and the next page would
+      silently skip every conversation between the last visible row and that request — with no short page
+      to hint at it. The cursor and the page-full test now both read the server's unfiltered array. Caught
+      by `noUncheckedIndexedAccess` forcing the two collections to be named separately, which made the
+      substitution obvious; it would otherwise have shipped.
 
 - [x] **A friends-only account could send friend requests that nobody could accept.**
       `FriendRequestService.accept` gated on `privacy.canViewProfile(actor, requesterId)`, and
@@ -2026,12 +2180,36 @@ is a test that calls the function directly.
       fixed evidence window
 - [x] `MessagingAccountErasure`, `MESSAGE` notification categories, four domain events on the outbox
 - [x] `scripts/smoke-messaging.sh`: **101 assertions, 0 failures**
-- [ ] **No realtime gateway yet.** `backend/realtime` is still a one-file skeleton. Everything above is
-      HTTP: send, history, receipts, typing and presence all work through REST, and typing/presence are
-      pollable. So messaging is _functional_ and not yet _live_ — a client sees a new message on its next
-      poll rather than instantly. `NexoraRealtimeApplication`'s javadoc is the spec to build to, and the
-      module is deliberately shaped for it: writes arriving over a frame must go through these same services,
-      so there is exactly one write path
+- [x] **The realtime gateway exists.** This item previously read "`backend/realtime` is still a one-file
+      skeleton", which had stopped being true: it is a working WebSocket gateway on `:8081/ws` with an AUTH
+      handshake, a four-namespace channel grammar, subscription authorisation, and `scripts/smoke-realtime.sh`
+      passing 55 assertions — including the one the module exists for, a message sent over **HTTP to the API**
+      arriving as a frame on a socket held by the **gateway process**. That is what makes it one delivery path
+      reusing `messaging` rather than a parallel implementation of it.
+- [x] **`messaging` has a web client.** Five routes in `apps/web`, a Messages nav entry, a Message button on
+      every profile, and 6 Playwright tests across two viewports. Inbox with request routing, conversation
+      with tombstones and read state, edit/unsend/hide, group administration, per-member mute and
+      notification level, message requests with accept/decline, and a new-conversation picker that opens a
+      direct conversation for one person and creates a group for several.
+- [ ] **The web client does not use the realtime gateway.** It polls every six seconds and says so in
+      `ConversationPoller`. This is a genuine architectural obstacle rather than an unfinished job: the
+      gateway authenticates with the bearer JWT, and `adr/0012` keeps that token in an httpOnly cookie
+      specifically so JavaScript cannot read it — which is what makes an XSS an incident rather than a
+      breach. Opening a browser socket from `apps/web` would require handing the token to client-side script
+      first.
+
+      The two honest options are a server-side relay that holds the socket per session and streams to the
+      browser over SSE, or a short-lived socket-only ticket the gateway will accept. Both need security
+      review. Until one exists the web surface is _functional_ and not _live_; a client that holds its own
+      token — the Flutter app — should use the gateway directly and must not copy the poller.
+
+- [ ] Message media in the web client. `MessageView.media` is acknowledged as "1 attachment · not shown here
+      yet" rather than rendered, because there is no rendition URL wired on this path and an `<img>` would
+      point at nothing. The composer cannot attach anything either — send takes `mediaAssetId` and no UI
+      supplies one
+- [ ] Message reactions in the web client. The API is real (`PUT /reactions/MESSAGE/{id}`, and `MessageView`
+      already carries `reactionCount` and `ownReaction`, both of which are rendered) but there is no control
+      to add or remove one
 - [ ] Voice notes, forwarding, and multi-asset attachments per message. `messaging_message` carries
       `forwarded_from_message_id` and nothing sets it
 - [ ] Push and email fan-out for messages — blocked on a provider, like every other notification channel
@@ -2154,6 +2332,18 @@ is a test that calls the function directly.
         quarantine is supported by the schema (`quarantined_at`, `quarantine_case_id`) and there is no
         endpoint that sets it.
       - **No client.** Nothing in `apps/web` or `apps/admin` calls any of it.
+
+- [ ] **A web client for `communities`.** Now the single largest gap between what the API does and what a
+      user can reach, since `messaging` got one. Needs: discovery, a community page honouring all three
+      visibility behaviours (`PUBLIC` readable, `RESTRICTED` publishing name/description/rules while refusing
+      roster and announcements with `403`, `PRIVATE` answering `404` by id _and_ by slug with the same code as
+      a slug that was never registered), the roster, rules, join/leave, invitations, and the moderation
+      surface. The three-way visibility rule is the part to get right: a `403` where a `404` belongs confirms
+      a private community exists, which for a support group is the entire harm.
+
+      Deliberately not started in the same pass as the messaging client. A nav entry is the most confident
+      possible promise that something exists, and shipping half a visibility rule is worse than shipping
+      none — `smoke-communities.sh` asserts 154 properties that a UI can contradict one at a time.
 
 - [ ] **Community posts.** The gap that keeps a community a container rather than a place.
       `posts_post.community_id` and `communities_community.post_approval_required` both exist in the schema

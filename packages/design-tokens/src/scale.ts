@@ -176,6 +176,15 @@ export const layout = {
   headerHeight: '56px',
   bottomNavHeight: '56px',
   tapTarget: '44px',
+  /**
+   * The widest a message bubble may grow.
+   *
+   * Deliberately narrower than the feed column. A bubble that can reach the full width has nothing
+   * left to distinguish an incoming message from an outgoing one — alignment is the only signal a
+   * conversation has, and it stops working once both sides span the column. 440px inside a 600px
+   * column leaves enough visible asymmetry to read the direction at a glance.
+   */
+  messageMaxWidth: '440px',
 } as const;
 
 /**

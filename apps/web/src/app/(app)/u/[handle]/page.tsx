@@ -185,9 +185,11 @@ export default async function ProfilePage({
                 outgoingRequestId={outgoingRequestId}
                 incomingRequestId={incomingRequestId}
                 /*
-                 * `profile.canMessage` is not passed on, because there is no messaging screen to send
-                 * anybody to. The flag is real and correct — see ProfileActions for why taking it and
-                 * ignoring it would be worse than not taking it.
+                 * `profile.canMessage` is deliberately not passed. It reports whether the target's
+                 * WHO_CAN_MESSAGE admits the viewer, and a message it does not admit is queued as a
+                 * message request rather than refused — so gating the button on it would make first
+                 * contact impossible and would tell the sender they had been filtered. See the Message
+                 * button in ProfileActions.
                  */
                 reasons={reasons}
               />

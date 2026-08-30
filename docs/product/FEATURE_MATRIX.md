@@ -1,8 +1,15 @@
 # Nexora — Feature Matrix
 
-> Status as of **start of Phase 1**. Honest by policy: almost everything is `Planned` or
-> `Not started`, because almost nothing is built yet (`PRD.md` P5, P7).
 > Module names come from `CANONICAL_DECISIONS.md` §4. Phases from `../ROADMAP.md`.
+>
+> **This document lags the implementation, and `../../TODO.md` is authoritative on status.** It was written
+> at the start of Phase 1, when "almost everything is `Planned`" was accurate, and most sections were never
+> revised as modules were built — so a `Planned` row below may well be shipped and tested. Section 8
+> (messaging) has been brought up to date; treat the others as a statement of scope and priority rather than
+> of progress until each is revised the same way.
+>
+> Saying so here is cheaper than leaving a reader to discover it. A status table that is confidently wrong is
+> worse than one that admits which parts of it are stale.
 
 **Status values**
 
@@ -183,22 +190,39 @@ Status values: `API done` means the endpoint exists, is reachable, and is covere
 
 ## 8. Messaging and realtime
 
-| Feature                                              | W   | M   | A   | CS  | Module      | Pri | Phase | Status                              |
-| ---------------------------------------------------- | --- | --- | --- | --- | ----------- | --- | ----- | ----------------------------------- |
-| 1:1 conversations                                    | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Planned`                           |
-| Group conversations + admin roles                    | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Planned`                           |
-| Message request folder                               | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Planned`                           |
-| WebSocket gateway + Redis fan-out                    | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Planned`                           |
-| Delivery states (sending→sent→delivered→read→failed) | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Planned`                           |
-| Typing indicators                                    | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Planned`                           |
-| Presence (opt-in, reciprocal)                        | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Planned`                           |
-| Read receipts (reciprocal)                           | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Planned`                           |
-| Image / video / document attachments                 | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Planned`                           |
-| Voice notes                                          | ●   | ●   | ○   | ○   | `messaging` | P2  | 4     | `Not started`                       |
-| Reply, forward, reactions, unsend                    | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Planned`                           |
-| Conversation report (bounded evidence window)        | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Planned`                           |
-| Offline queue for outgoing messages                  | ○   | ●   | ○   | ○   | —           | P0  | 3     | `Planned`                           |
-| **End-to-end encryption**                            | ○   | ○   | ○   | ○   | —           | —   | —     | **Not implemented and not claimed** |
+| Feature                                              | W   | M   | A   | CS  | Module      | Pri | Phase | Status                               |
+| ---------------------------------------------------- | --- | --- | --- | --- | ----------- | --- | ----- | ------------------------------------ |
+| 1:1 conversations                                    | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Implemented` — API + web            |
+| Group conversations + admin roles                    | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Implemented` — API + web            |
+| Message request folder                               | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Implemented` — API + web            |
+| WebSocket gateway + Redis fan-out                    | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Partial` — API only; web polls      |
+| Delivery states (sending→sent→delivered→read→failed) | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Partial` — read only                |
+| Typing indicators                                    | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Implemented` — API + web            |
+| Presence (opt-in, reciprocal)                        | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Partial` — API only, no web surface |
+| Read receipts (reciprocal)                           | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Implemented` — API + web            |
+| Image / video / document attachments                 | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Partial` — API only, no web upload  |
+| Voice notes                                          | ●   | ●   | ○   | ○   | `messaging` | P2  | 4     | `Not started`                        |
+| Reply, unsend, edit, hide-for-me                     | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Implemented` — API + web            |
+| Message reactions                                    | ●   | ●   | ○   | ○   | `reactions` | P1  | 3     | `Partial` — web renders, no control  |
+| Forwarding                                           | ●   | ●   | ○   | ○   | `messaging` | P1  | 3     | `Not started` — column unset         |
+| Conversation report (bounded evidence window)        | ●   | ●   | ○   | ○   | `messaging` | P0  | 3     | `Partial` — API only, no web control |
+| Offline queue for outgoing messages                  | ○   | ●   | ○   | ○   | —           | P0  | 3     | `Not started` — needs the mobile app |
+| **End-to-end encryption**                            | ○   | ○   | ○   | ○   | —           | —   | —     | **Not implemented and not claimed**  |
+
+Three qualifications, because a status column is too narrow to be honest on its own:
+
+- **The web client does not use the WebSocket gateway.** The gateway is built and covered by 55 passing
+  assertions, but `apps/web` polls on a six-second interval. It authenticates with the bearer JWT, which
+  `adr/0012` deliberately keeps in an httpOnly cookie where JavaScript cannot reach it, so a browser socket
+  needs a server-side relay or a socket-only ticket first. Messaging on the web is therefore functional and
+  not live.
+- **Delivery states stop at `read`.** The API records `DELIVERED` and `READ` receipts, but only `READ` is
+  ever broadcast or exposed — whether a message reached somebody's device is not something the other side is
+  told. There is no `sending→sent→delivered` ladder on any surface, and no client renders a grey tick,
+  because there is no data behind one.
+- **Attachments and reactions exist on the API and have no control in the web client.** A message with media
+  is labelled as carrying an attachment rather than rendering it, and `reactionCount` is displayed while
+  there is no way to add a reaction. Both are stated in the UI rather than faked.
 
 ## 9. Notifications
 
