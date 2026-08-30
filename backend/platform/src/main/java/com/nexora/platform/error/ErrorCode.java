@@ -58,6 +58,15 @@ public enum ErrorCode {
     FOLLOWERS_LIST_PRIVATE(HttpStatus.FORBIDDEN, "This person's followers list is private."),
     AGE_RESTRICTED(HttpStatus.FORBIDDEN, "This content is limited to adult accounts."),
     LINK_NOT_PERMITTED_YET(HttpStatus.FORBIDDEN, "Verify your email or phone to include links."),
+    /**
+     * The author turned resharing off for this post.
+     *
+     * <p>A {@code 403} rather than the {@code 404} this file's rule prefers, and the exception is
+     * deliberate. The 404-over-403 rule exists so an error cannot become an existence oracle — but by the
+     * time this is reachable the caller has already passed the visibility gate and is looking at the post.
+     * Hiding it would tell them the post vanished, which is false and worse: they would retry.
+     */
+    RESHARE_NOT_PERMITTED(HttpStatus.FORBIDDEN, "The author turned off resharing for this post."),
 
     // ---------------------------------------------------------------- 404 not found (or private)
     NOT_FOUND(HttpStatus.NOT_FOUND, "We couldn't find that."),
@@ -65,6 +74,7 @@ public enum ErrorCode {
     POST_NOT_FOUND(HttpStatus.NOT_FOUND, "This post is no longer available."),
     COMMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "This comment is no longer available."),
     STORY_NOT_FOUND(HttpStatus.NOT_FOUND, "This story is no longer available."),
+    POLL_NOT_FOUND(HttpStatus.NOT_FOUND, "This poll is no longer available."),
     MEDIA_NOT_FOUND(HttpStatus.NOT_FOUND, "This media is no longer available."),
     CONVERSATION_NOT_FOUND(HttpStatus.NOT_FOUND, "This conversation isn't available."),
     MESSAGE_NOT_FOUND(HttpStatus.NOT_FOUND, "This message is no longer available."),
@@ -87,6 +97,14 @@ public enum ErrorCode {
     ALREADY_MEMBER(HttpStatus.CONFLICT, "You're already a member."),
     REQUEST_ALREADY_PENDING(HttpStatus.CONFLICT, "You've already sent a request."),
     ALREADY_REPORTED(HttpStatus.CONFLICT, "You've already reported this."),
+    /**
+     * A single-choice poll that this account has already voted in.
+     *
+     * <p>Distinct from {@link #CONFLICT} so a client can offer "change your vote" rather than a generic
+     * failure — and distinct from {@link #POLL_CLOSED}, because one is recoverable by the user and the
+     * other is not.
+     */
+    POLL_ALREADY_VOTED(HttpStatus.CONFLICT, "You've already voted in this poll."),
     CONTACT_ALREADY_VERIFIED(HttpStatus.CONFLICT, "That's already verified."),
     CASE_LOCKED(HttpStatus.CONFLICT, "Another reviewer is working on this case."),
     APPROVAL_REQUIRED(HttpStatus.CONFLICT, "This action needs a second approver."),
@@ -95,6 +113,14 @@ public enum ErrorCode {
     // ---------------------------------------------------------------- 410 / 413 / 415
     GONE(HttpStatus.GONE, "That's no longer available."),
     STORY_EXPIRED(HttpStatus.GONE, "This story has expired."),
+    /**
+     * Voting closed.
+     *
+     * <p>{@code 410 Gone} rather than {@code 409 Conflict}: the poll is still readable and its results are
+     * still shown, but the ability to vote has permanently ceased to exist. A conflict would imply that
+     * retrying differently could work.
+     */
+    POLL_CLOSED(HttpStatus.GONE, "Voting on this poll has closed."),
     PAYLOAD_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "That file is too large."),
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "We don't support that file type."),
 

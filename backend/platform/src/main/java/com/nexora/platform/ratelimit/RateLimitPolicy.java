@@ -141,6 +141,25 @@ public record RateLimitPolicy(
     public static final RateLimitPolicy DATA_EXPORT =
             closed("data.export", 1, Duration.ofDays(30));
 
+    /**
+     * Analytics batch ingestion. Per actor, and the one product path that fails <b>closed</b>.
+     *
+     * <p>600 batches an hour. A client flushes every 15 seconds or 50 events, whichever comes first, so
+     * a single active device is around 240 an hour; the headroom covers several devices, a metered-network
+     * client on its slower 60-second cadence, and a queue draining after an offline spell.
+     *
+     * <p>The fail mode is the interesting part. Every other product path here fails open, because the
+     * thing a limiter protects is the system and the cost of being wrong is a user who cannot post. This
+     * one inverts, for two reasons. First, what needs protecting is not a user's access to a feature but a
+     * partitioned, high-volume table — and if Redis is unavailable, an open failure removes the only brake
+     * on writes to it, turning a cache outage into a database incident. Second, the cost of being wrong in
+     * the closed direction is a lost metric datapoint, and analytics is explicitly never worth degrading
+     * the product for. The general rule ("product paths fail open") exists to protect paths a user
+     * notices; this is the one path that by construction they must not.
+     */
+    public static final RateLimitPolicy ANALYTICS_INGEST =
+            closed("analytics.ingest", 600, Duration.ofHours(1));
+
     /** Read budgets — the anti-scraping controls. Fail open. */
     public static final RateLimitPolicy READ_BUDGET_PROFILES =
             open("read.profiles", 5_000, Duration.ofDays(1));

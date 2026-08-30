@@ -49,8 +49,59 @@ public record PostView(
         boolean canReply,
         boolean isOwn,
         Instant editedAt,
-        Instant createdAt
+        Instant createdAt,
+        PollView poll,
+        SharedPost originalPost
 ) {
+
+    /**
+     * The post a {@code REPOST} or {@code QUOTE} points at.
+     *
+     * <h2>Why this is not a nested {@code PostView}</h2>
+     * Because a {@code PostView} contains this field, and a quote of a quote of a quote would then serialise
+     * to an arbitrarily deep tree. Bounding the depth with a counter would work and would put the bound in
+     * whichever code remembered to pass it; making the embedded type structurally unable to nest puts the
+     * bound in the type. One level is also all any client renders.
+     *
+     * <p>The consequence, stated so nobody is surprised: quoting a quote shows the immediate parent and not
+     * the root. That matches what every other platform does and is what a reader expects — the parent is what
+     * the quoter was responding to.
+     *
+     * <h2>{@code unavailable} is the privacy-critical field</h2>
+     * A quote can point at a post the viewer may not see: a friends-only original, a deleted one, or one whose
+     * author has since blocked the viewer. In every one of those cases this record carries
+     * {@code unavailable = true} and <b>every other field null</b>, and the quoter's own words are still
+     * shown. Returning the original's body here would turn quoting into a way to relay private posts to
+     * anybody — the exact hole that makes embedded content dangerous.
+     *
+     * @param unavailable true when the original is deleted or invisible to this viewer. Everything else is
+     *                    then null, including {@code authorHandle} — the author's identity is itself a
+     *                    disclosure when the post is from a blocked account
+     */
+    public record SharedPost(
+            UUID id,
+            boolean unavailable,
+            UUID authorId,
+            String authorHandle,
+            String authorDisplayName,
+            String kind,
+            String body,
+            List<com.nexora.media.api.MediaView> media,
+            Instant createdAt
+    ) {
+
+        /** The original is gone or off-limits. Carries the id only, so a client can key on it. */
+        public static SharedPost unavailable(UUID id) {
+            return new SharedPost(id, true, null, null, null, null, null, List.of(), null);
+        }
+
+        public static SharedPost of(UUID id, UUID authorId, String authorHandle,
+                                    String authorDisplayName, String kind, String body,
+                                    List<com.nexora.media.api.MediaView> media, Instant createdAt) {
+            return new SharedPost(id, false, authorId, authorHandle, authorDisplayName, kind, body,
+                    media, createdAt);
+        }
+    }
 
     /**
      * One span inside the body.

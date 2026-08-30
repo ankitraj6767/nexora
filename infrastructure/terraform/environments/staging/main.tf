@@ -289,6 +289,15 @@ resource "random_bytes" "pseudonymisation_key" {
   length = 32
 }
 
+# Derives analytics_event.actor_key. The analytics schema has no user_id column at
+# all, so actor_key is the only thing linking an event to an account — which is what
+# makes aggregate-only analyst access enforceable. Rotating it does not invalidate a
+# cache; it orphans every historical event from its account, breaking retention
+# deletion and splitting every cohort that spans the rotation.
+resource "random_bytes" "analytics_salt" {
+  length = 32
+}
+
 resource "aws_secretsmanager_secret" "application" {
   name                    = "${local.name_prefix}/application"
   description             = "Nexora application secrets for ${local.environment}."
@@ -305,6 +314,7 @@ resource "aws_secretsmanager_secret_version" "application" {
     data_encryption_key   = random_bytes.data_encryption_key.base64
     contact_lookup_pepper = random_bytes.contact_lookup_pepper.base64
     pseudonymisation_key  = random_bytes.pseudonymisation_key.base64
+    analytics_salt        = random_bytes.analytics_salt.base64
   })
 
   lifecycle {

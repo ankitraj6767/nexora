@@ -123,7 +123,8 @@ public final class PropertiesFixture {
                 new NexoraProperties.Secrets(
                         SecretString.of("unit_test_only_contact_lookup_pepper_32b"),
                         SecretString.of("unit_test_only_pseudonymisation_key_32b"),
-                        SecretString.of("dW5pdF90ZXN0X29ubHlfZGVrXzMyX2J5dGVzX3g=")),
+                        SecretString.of("dW5pdF90ZXN0X29ubHlfZGVrXzMyX2J5dGVzX3g="),
+                        SecretString.of("unit_test_only_analytics_salt_32_bytes__")),
                 new NexoraProperties.Providers(
                         "log", "log", "noop", "noop", "postgres", "inprocess", false, false),
                 new NexoraProperties.Webauthn(

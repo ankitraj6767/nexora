@@ -996,9 +996,23 @@ Every item below is a **gate**, not a suggestion. The column "Blocks" states wha
 | `POST /reports`             | user           | 30 / day                                                                                                                 | `429`                                       |
 | `GET` list endpoints        | identity       | read budgets in §7.5                                                                                                     | `429` with `Retry-After`                    |
 | `POST /media/upload-ticket` | user           | 100 / day (T1), 500 / day (T3)                                                                                           | `429`                                       |
+| `POST /analytics/events`    | user or device | 600 batches / hour                                                                                                       | `429`. **Fails closed** — see note below    |
 | Any `/api/v1/**`            | IP (edge)      | 2 000 / 5 min                                                                                                            | WAF block                                   |
 | Any `/api/v1/admin/**`      | staff identity | 600 / 5 min                                                                                                              | `429` + security event                      |
 | WAF managed rules           | —              | Core rule set, Known Bad Inputs, IP Reputation, Anonymous IP list (count-then-block), Bot Control on signup/login/search | Block or challenge                          |
+
+**Why analytics ingestion is the one product path that fails closed.** Every other product limiter here
+fails open, because it protects the system from users and the cost of a false positive is somebody who
+cannot post. Analytics ingestion inverts both halves of that: what needs protecting is a partitioned,
+high-volume table, so an open failure during a Redis outage removes the only brake on writes to it and
+turns a cache incident into a database one — and the cost of a false positive is a lost metric datapoint,
+on a path that by design the user must never notice. 600 batches an hour is roughly 2.5× a single active
+device's flush cadence, leaving headroom for several devices and for a queue draining after time offline.
+
+Note the residual gap, which is not fixable in the application: an **anonymous** caller is bucketed by
+`X-Nexora-Device-Id`, which is client-supplied, so rotating it defeats this limiter. Anonymous ingestion
+volume is bounded by the edge rules above, which is where per-IP limiting belongs. The per-actor limiter
+exists to stop one authenticated account monopolising the write path, and it does that.
 
 ### 9.4 Vulnerability remediation SLA
 

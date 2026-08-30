@@ -199,11 +199,20 @@ public record NexoraProperties(
      * @param pseudonymisationKey derives {@code identity_user_tombstone.pseudonym_id}
      * @param dataEncryptionKey   encrypts at-rest secrets that must be recoverable, currently only TOTP
      *                            seeds. 32 bytes, base64
+     * @param analyticsSalt       derives {@code analytics_event.actor_key}. Belongs in this record and not
+     *                            in a rotatable group for a specific reason: the analytics schema has no
+     *                            {@code user_id} column at all, and joins on {@code actor_key} alone. That
+     *                            is what makes "an analyst sees aggregates, never individuals" an
+     *                            enforceable property rather than a policy. Rotating this key does not
+     *                            invalidate a cache — it severs every historical event from the account it
+     *                            belongs to, so retention deletion and any cohort spanning the rotation
+     *                            both break, silently and irreversibly
      */
     public record Secrets(
             @NotNull SecretString contactLookupPepper,
             @NotNull SecretString pseudonymisationKey,
-            @NotNull SecretString dataEncryptionKey
+            @NotNull SecretString dataEncryptionKey,
+            @NotNull SecretString analyticsSalt
     ) {
     }
 

@@ -169,6 +169,10 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | DELETE | `/api/v1/admin/users/{userId}/sessions`                                 | `security:session:revoke:any`              |
 | DELETE | `/api/v1/admin/users/{userId}/sessions/{sessionId}`                     | `security:session:revoke:any`              |
 | POST   | `/api/v1/admin/users/{userId}/state`                                    | `admin:user:state:write`                   |
+|        | **`analytics`**                                                         |                                            |
+| GET    | `/api/v1/admin/cohorts`                                                 | `analytics:cohort:read:aggregate`          |
+| GET    | `/api/v1/admin/metrics`                                                 | `analytics:metric:read:aggregate`          |
+| POST   | `/api/v1/analytics/events`                                              | _anonymous_                                |
 |        | **`auth`**                                                              |                                            |
 | GET    | `/api/v1/auth/handle-available`                                         | _anonymous_                                |
 | POST   | `/api/v1/auth/login`                                                    | _anonymous_                                |
@@ -244,6 +248,11 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/communities/{communityId}/rules`                               | `communities:rule:write:moderator`         |
 | DELETE | `/api/v1/communities/{communityId}/rules/{ruleId}`                      | `communities:rule:write:moderator`         |
 | PATCH  | `/api/v1/communities/{communityId}/rules/{ruleId}`                      | `communities:rule:write:moderator`         |
+|        | **`featureflags`**                                                      |                                            |
+| GET    | `/api/v1/admin/flags`                                                   | `flags:read`                               |
+| GET    | `/api/v1/admin/flags/stale`                                             | `flags:read`                               |
+| PUT    | `/api/v1/admin/flags/{flagKey}/rollout`                                 | `flags:write`                              |
+| GET    | `/api/v1/flags`                                                         | _anonymous_                                |
 |        | **`feed`**                                                              |                                            |
 | GET    | `/api/v1/feed`                                                          | `feed:read:own`                            |
 | GET    | `/api/v1/feed/following`                                                | `feed:read:own`                            |
@@ -395,7 +404,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                   |
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`       |
 
-**223 routes.** Regenerate with `scripts/list-routes.sh`.
+**230 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 

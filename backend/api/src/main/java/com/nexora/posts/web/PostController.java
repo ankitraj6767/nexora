@@ -6,6 +6,7 @@ import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.PermitAnonymous;
 import com.nexora.platform.security.RequiresPermission;
 import com.nexora.posts.api.PostView;
+import com.nexora.posts.domain.PollService;
 import com.nexora.posts.domain.PostEntity;
 import com.nexora.posts.domain.PostService;
 import com.nexora.privacy.api.Audience;
@@ -62,7 +63,40 @@ public class PostController {
                 request.allowReshare() == null || request.allowReshare(),
                 request.language(),
                 request.customAudienceUserIds(),
-                request.mediaAssetIds()));
+                request.mediaAssetIds(),
+                request.poll() == null ? null : request.poll().toCommand()));
+    }
+
+    /**
+     * Reposts a post, or quotes it when a body is supplied.
+     *
+     * <p>One route rather than two, because the two differ only in whether there are words. Separate
+     * {@code /repost} and {@code /quote} endpoints would share every check — visibility, {@code allowReshare},
+     * rate limit, audience resolution — and differ in one branch, which is a copy waiting to drift.
+     *
+     * <p>Idempotent for a plain repost: a second call returns the existing one. Not idempotent for a quote,
+     * correctly — two quotes of the same post carry different words and are two different posts.
+     */
+    @PostMapping("/{postId}/share")
+    @RequiresPermission(Permission.POSTS_SHARE_WRITE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public PostView share(@PathVariable UUID postId,
+                          @Valid @RequestBody(required = false) ShareRequest request) {
+        ShareRequest body = request == null ? new ShareRequest(null, null) : request;
+        return posts.share(CurrentPrincipal.require(), postId, body.body(), body.audience());
+    }
+
+    /**
+     * Removes the caller's plain repost of a post.
+     *
+     * <p>Idempotent, and deliberately only for reposts — a quote is deleted through
+     * {@code DELETE /posts/{id}} like the post it is.
+     */
+    @DeleteMapping("/{postId}/share")
+    @RequiresPermission(Permission.POSTS_SHARE_WRITE)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void unshare(@PathVariable UUID postId) {
+        posts.unshare(CurrentPrincipal.require(), postId);
     }
 
     /**
@@ -172,14 +206,53 @@ public class PostController {
             Boolean allowReshare,
             @Size(max = 10) String language,
             List<UUID> customAudienceUserIds,
-            @Size(max = 10) List<UUID> mediaAssetIds
+            @Size(max = 10) List<UUID> mediaAssetIds,
+            @Valid PollRequest poll
     ) {
         /** Never prints the body. */
         @Override
         public String toString() {
-            return "CreatePostRequest[audience=%s, bodyLength=%d, media=%d]"
+            return "CreatePostRequest[audience=%s, bodyLength=%d, media=%d, poll=%s]"
                     .formatted(audience, body == null ? 0 : body.length(),
-                            mediaAssetIds == null ? 0 : mediaAssetIds.size());
+                            mediaAssetIds == null ? 0 : mediaAssetIds.size(), poll != null);
+        }
+    }
+
+    /**
+     * A poll attached to a new post.
+     *
+     * @param durationSeconds how long voting stays open; null means one day. Seconds rather than an ISO
+     *                        duration string because every client already has an integer picker for it, and
+     *                        {@code Duration} deserialisation from JSON is a source of surprises
+     */
+    public record PollRequest(
+            @Size(max = 300) String question,
+            @jakarta.validation.constraints.NotEmpty @Size(max = 12) List<@Size(max = 120) String> options,
+            Boolean multipleChoice,
+            @jakarta.validation.constraints.Min(300) @jakarta.validation.constraints.Max(604_800)
+            Long durationSeconds
+    ) {
+        PollService.CreatePollCommand toCommand() {
+            return new PollService.CreatePollCommand(
+                    question,
+                    options,
+                    Boolean.TRUE.equals(multipleChoice),
+                    durationSeconds == null ? null : java.time.Duration.ofSeconds(durationSeconds));
+        }
+    }
+
+    /**
+     * A repost or a quote.
+     *
+     * @param body     null or blank makes it a plain repost; anything else makes it a quote
+     * @param audience the share's own audience; null uses the caller's default. It cannot widen access to the
+     *                 original, which is re-gated per viewer
+     */
+    public record ShareRequest(@Size(max = 5000) String body, Audience audience) {
+        @Override
+        public String toString() {
+            return "ShareRequest[audience=%s, bodyLength=%d]"
+                    .formatted(audience, body == null ? 0 : body.length());
         }
     }
 

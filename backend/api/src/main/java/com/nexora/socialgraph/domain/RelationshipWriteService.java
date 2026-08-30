@@ -182,9 +182,18 @@ public class RelationshipWriteService {
 
         follows.findByFollowerIdAndFolloweeId(actor.userId(), targetId)
                 .ifPresent(edge -> {
+                    // getState() returns the stored String, not the enum — comparing against the enum
+                    // constant directly compiles for `!=` on Object and is always true.
+                    boolean wasPending =
+                            !FollowEntity.State.ACTIVE.name().equals(edge.getState());
                     follows.delete(edge);
                     follows.recordChurnCycle(actor.userId(), targetId, now,
                             now.minus(CHURN_WINDOW));
+                    // cascaded = false: this is a deliberate preference change, not a safety action. The
+                    // distinction lets a consumer purge the timeline either way while leaving churn
+                    // accounting to this method, which is the only place that knows the difference.
+                    events.publish(new GraphEvents.FollowRemoved(
+                            Uuid7.generate(), actor.userId(), targetId, wasPending, false, now));
                     log.info("{} unfollowed {}", actor.userId(), targetId);
                 });
         // Absent edge is a no-op, not a 404: unfollowing something you do not follow has already
@@ -227,6 +236,35 @@ public class RelationshipWriteService {
                 FriendshipEntity.canonicalHigh(actor.userId(), targetId));
         int removedCloseFriends = closeFriends.deleteBothDirections(actor.userId(), targetId);
 
+        // The fan-out. This method used to end at the log line, which meant the edges above were destroyed
+        // and nothing else in the system was told: timeline rows for the blocked author stayed in the
+        // blocker's feed table, and notifications from each party stayed in the other's tray. Neither was a
+        // disclosure — hydration filters blocked authors and the tray is re-checked on read — so the
+        // symptom was a feed page short of items and a notification count that would not go down.
+        //
+        // Published inside the same transaction as the block row, which is what the outbox pattern buys:
+        // either the block and its fan-out both commit, or neither does. PRIVACY_MODEL.md §4 says a block
+        // "takes effect on every surface in the same transaction"; the surfaces this reaches asynchronously
+        // are derived caches, and the authoritative read-time filter is already in place before this event
+        // is drained. That ordering is what makes eventual consistency acceptable here.
+        events.publish(new GraphEvents.UserBlocked(
+                Uuid7.generate(), actor.userId(), targetId, now));
+
+        // Emitted per destroyed edge as well, so consumers that care about the specific relationship do not
+        // have to infer it from the block. `cascaded = true` distinguishes these from a deliberate
+        // unfollow: a consumer must not, for instance, record a follow-churn cycle for an edge the user
+        // never chose to drop.
+        if (removedFollows > 0) {
+            events.publish(new GraphEvents.FollowRemoved(
+                    Uuid7.generate(), actor.userId(), targetId, false, true, now));
+            events.publish(new GraphEvents.FollowRemoved(
+                    Uuid7.generate(), targetId, actor.userId(), false, true, now));
+        }
+        if (removedFriendship > 0) {
+            events.publish(new GraphEvents.FriendshipRemoved(
+                    Uuid7.generate(), actor.userId(), targetId, true, now));
+        }
+
         log.info("{} blocked {}; removed {} follow(s), {} friendship(s), {} close-friend grant(s)",
                 actor.userId(), targetId, removedFollows, removedFriendship, removedCloseFriends);
     }
@@ -242,6 +280,11 @@ public class RelationshipWriteService {
     public void unblock(NexoraPrincipal actor, UUID targetId) {
         requireDistinct(actor, targetId);
         if (blocks.delete(actor.userId(), targetId) > 0) {
+            // Published only when a block was actually removed, so a double-tap does not produce a second
+            // invalidation for a state that did not change. Consumers must not restore anything from this —
+            // see UserUnblocked's javadoc.
+            events.publish(new GraphEvents.UserUnblocked(
+                    Uuid7.generate(), actor.userId(), targetId, clock.instant()));
             log.info("{} unblocked {}", actor.userId(), targetId);
         }
     }

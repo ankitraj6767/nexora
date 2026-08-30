@@ -256,6 +256,12 @@ resource "random_bytes" "pseudonymisation_key" {
   length = 32
 }
 
+# Derives analytics_event.actor_key. See the staging comment: the analytics schema
+# holds no user_id, so this salt is the only link between an event and an account.
+resource "random_bytes" "analytics_salt" {
+  length = 32
+}
+
 resource "aws_secretsmanager_secret" "application" {
   name        = "${local.name_prefix}/application"
   description = "Nexora application secrets for ${local.environment}."
@@ -276,6 +282,7 @@ resource "aws_secretsmanager_secret_version" "application" {
     data_encryption_key   = random_bytes.data_encryption_key.base64
     contact_lookup_pepper = random_bytes.contact_lookup_pepper.base64
     pseudonymisation_key  = random_bytes.pseudonymisation_key.base64
+    analytics_salt        = random_bytes.analytics_salt.base64
   })
 
   lifecycle {

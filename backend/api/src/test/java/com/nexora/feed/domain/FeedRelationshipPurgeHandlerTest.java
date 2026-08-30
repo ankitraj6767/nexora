@@ -1,0 +1,129 @@
+package com.nexora.feed.domain;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nexora.feed.infrastructure.TimelineEntryRepository;
+import com.nexora.platform.event.DomainEvent;
+import com.nexora.platform.event.OutboxEvent;
+import com.nexora.socialgraph.api.GraphEvents;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import java.time.Instant;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+
+/**
+ * The block purge must be symmetric, and the unfollow purge must not be.
+ *
+ * <h2>Why Mockito here when the rest of this codebase hand-rolls stubs</h2>
+ * {@link TimelineEntryRepository} is a Spring Data interface with fourteen methods. A hand-written stub would
+ * be a hundred lines of {@code throw new UnsupportedOperationException()} to observe two calls, and it would
+ * need editing every time the repository grows. The thing under test here is *which calls are made with which
+ * arguments*, which is precisely what a verifying mock is for. Mockito ships with
+ * {@code spring-boot-starter-test} and needs no new dependency.
+ */
+class FeedRelationshipPurgeHandlerTest {
+
+    private static final UUID BLOCKER = UUID.fromString("01998f40-9c31-7a02-bb14-77de91c4a501");
+    private static final UUID BLOCKED = UUID.fromString("01998f41-1111-7c02-8bd4-9911aa22bb33");
+    private static final Instant NOW = Instant.parse("2026-08-30T12:00:00Z");
+
+    private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+    private final TimelineEntryRepository timeline = Mockito.mock(TimelineEntryRepository.class);
+    private final FeedRelationshipPurgeHandler handler = new FeedRelationshipPurgeHandler(timeline);
+
+    @Test
+    @DisplayName("declares the two event types it consumes")
+    void handlesBlockAndFollowRemoved() {
+        // The drain worker indexes handlers by this set. A type missing here is a handler that never runs,
+        // and the worker reports the event as having no consumer rather than as an error.
+        assertThat(handler.handles())
+                .containsExactlyInAnyOrder(
+                        GraphEvents.UserBlocked.TYPE, GraphEvents.FollowRemoved.TYPE);
+    }
+
+    @Test
+    @DisplayName("a block purges both timelines, not just the blocker's")
+    void blockPurgesSymmetrically() {
+        // The assertion this whole class exists for. PRIVACY_MODEL.md §4.1: A sees nothing authored by B and
+        // B sees nothing authored by A. A handler that purged one direction would leave the blocked account
+        // still seeing the blocker's posts — visible to exactly the person who must not be able to tell that
+        // anything happened.
+        GraphEvents.UserBlocked event = new GraphEvents.UserBlocked(
+                UUID.randomUUID(), BLOCKER, BLOCKED, NOW);
+
+        handler.handle(outboxFor(event), payloadOf(event));
+
+        verify(timeline).deleteByViewerAndAuthor(BLOCKER, BLOCKED);
+        verify(timeline).deleteByViewerAndAuthor(BLOCKED, BLOCKER);
+        Mockito.verifyNoMoreInteractions(timeline);
+    }
+
+    @Test
+    @DisplayName("an unfollow purges one direction only")
+    void unfollowPurgesOneDirection() {
+        // Asymmetric on purpose: A no longer wants B's posts, but B's timeline never contained A's posts by
+        // virtue of A following B. Purging both would silently empty an uninvolved person's feed.
+        GraphEvents.FollowRemoved event = new GraphEvents.FollowRemoved(
+                UUID.randomUUID(), BLOCKER, BLOCKED, false, false, NOW);
+
+        handler.handle(outboxFor(event), payloadOf(event));
+
+        verify(timeline).deleteByViewerAndAuthor(BLOCKER, BLOCKED);
+        verify(timeline, never()).deleteByViewerAndAuthor(BLOCKED, BLOCKER);
+    }
+
+    @Test
+    @DisplayName("a pending follow removal does no work")
+    void pendingFollowRemovalSkipsTheDelete() {
+        // A pending edge grants nothing, so no post was ever fanned out because of it. Skipping saves a
+        // statement on every rejected follow request, which for an approval-required account is most of them.
+        GraphEvents.FollowRemoved event = new GraphEvents.FollowRemoved(
+                UUID.randomUUID(), BLOCKER, BLOCKED, true, false, NOW);
+
+        handler.handle(outboxFor(event), payloadOf(event));
+
+        verifyNoInteractions(timeline);
+    }
+
+    @Test
+    @DisplayName("a malformed payload is skipped rather than retried forever")
+    void malformedPayloadIsSkipped() {
+        // Returning normally lets the drain worker publish the row. Throwing would burn five attempts on
+        // something that cannot become well-formed, and would hold up every other handler for the event.
+        JsonNode payload = objectMapper.createObjectNode().put("blockerId", "not-a-uuid");
+        OutboxEvent event = new OutboxEvent(
+                UUID.randomUUID(), "block", BLOCKER, GraphEvents.UserBlocked.TYPE, 1,
+                payload.toString(), BLOCKER, "test", NOW);
+
+        handler.handle(event, payload);
+
+        verify(timeline, never()).deleteByViewerAndAuthor(any(), any());
+    }
+
+    // ------------------------------------------------------------------ fixtures
+
+    private JsonNode payloadOf(DomainEvent event) {
+        return objectMapper.valueToTree(event);
+    }
+
+    private OutboxEvent outboxFor(DomainEvent event) {
+        return new OutboxEvent(
+                event.eventId(),
+                event.aggregateType(),
+                event.aggregateId(),
+                event.eventType(),
+                1,
+                payloadOf(event).toString(),
+                event.actorId(),
+                "test",
+                NOW);
+    }
+}

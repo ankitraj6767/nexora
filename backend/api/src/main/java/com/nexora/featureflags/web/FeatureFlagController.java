@@ -1,0 +1,224 @@
+package com.nexora.featureflags.web;
+
+import com.nexora.featureflags.api.FeatureFlags;
+import com.nexora.featureflags.api.FlagDefinition;
+import com.nexora.featureflags.domain.FeatureFlagService;
+import com.nexora.featureflags.infrastructure.FlagStore;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.platform.security.Permission;
+import com.nexora.platform.security.PermitAnonymous;
+import com.nexora.platform.security.RequiresPermission;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Feature flags: one read for clients, and the operator surface.
+ *
+ * <h2>Why the client read is anonymous</h2>
+ * Because the flags a client needs earliest are the ones evaluated before there is a session.
+ * {@code signup.enabled} decides whether the registration form renders at all, and
+ * {@code oauth.google.enabled} decides whether a provider button appears — a button that appears and then
+ * returns {@code 501} is exactly what brief §69 forbids. An endpoint that required a session to learn
+ * "signup is closed" would leave a client with no way to say anything true.
+ *
+ * <p>Nothing sensitive is exposed by it. The response is a map of flag key to boolean <em>for this
+ * caller</em>: no rules, no percentages, no other account's answer. Learning that you have a feature is
+ * something the interface already tells you.
+ *
+ * <h2>Why writes are split across two permissions</h2>
+ * {@code flags:write} changes a rollout; {@code flags:killswitch:write} pulls a switch during an incident.
+ * They are different acts — one is a product decision made calmly, the other is an operational decision
+ * made at speed — and separating them means a role can be granted the ability to stage a rollout without
+ * the ability to turn off messaging for everybody.
+ *
+ * <p>The check is in the handler rather than in a {@code Guard} because whether a flag is a kill switch is
+ * a property of the stored row, so a guard would have to do the same lookup and the ordering would be
+ * harder to read. Worth naming a limitation: the annotation demands {@code flags:write} and the kill-switch
+ * check is layered on top, so a hypothetical incident-responder role holding only
+ * {@code flags:killswitch:write} could not pull a switch. That is not a live problem — {@code RolePermissions}
+ * grants both to {@code OPERATIONS_ADMIN} and {@code SUPER_ADMIN} and to nobody else — but creating such a
+ * role means inverting this, and it should be found here rather than in production.
+ */
+@RestController
+@RequestMapping("/api/v1")
+public class FeatureFlagController {
+
+    private static final Logger log = LoggerFactory.getLogger(FeatureFlagController.class);
+
+    /** How long after full rollout a release flag is considered stale. Two release cycles. */
+    private static final Duration STALE_AFTER = Duration.ofDays(60);
+
+    private final FeatureFlags featureFlags;
+    private final FeatureFlagService service;
+    private final FlagStore store;
+
+    public FeatureFlagController(FeatureFlags featureFlags,
+                                 FeatureFlagService service,
+                                 FlagStore store) {
+        this.featureFlags = featureFlags;
+        this.service = service;
+        this.store = store;
+    }
+
+    // ------------------------------------------------------------------ client read
+
+    /**
+     * Every flag resolved for the caller.
+     *
+     * <p>A map rather than a list of enabled keys, so a client can tell "off" from "this build does not
+     * know that flag" — the second means the client is stale and needs different handling.
+     */
+    @GetMapping("/flags")
+    @PermitAnonymous(reason = "signup.enabled and the oauth provider flags are read before a session "
+            + "exists, and a client that cannot learn a feature is unavailable will render a control "
+            + "that cannot work")
+    public ResponseEntity<Map<String, Boolean>> myFlags(NexoraPrincipal principal) {
+        // Built from the current request rather than from the principal argument alone, so the platform
+        // and app-version headers are honoured for anonymous callers too.
+        return ResponseEntity.ok(featureFlags.resolveAll(
+                com.nexora.featureflags.api.EvaluationContext.of(
+                        principal,
+                        com.nexora.platform.web.RequestContext.platform().orElse(null),
+                        com.nexora.platform.web.RequestContext.appVersion().orElse(null),
+                        null,
+                        null)));
+    }
+
+    // ------------------------------------------------------------------ operator surface
+
+    /**
+     * Every flag definition, including rules and percentages.
+     *
+     * <p>Distinct from {@link #myFlags} in what it returns, not just in who may call it: this is the
+     * configuration, that one is a decision. An operator needs to see why a flag is off for somebody.
+     */
+    @GetMapping("/admin/flags")
+    @RequiresPermission(Permission.FLAGS_READ)
+    public ResponseEntity<List<FlagView>> list() {
+        List<FlagView> views = store.loadAll().values().stream()
+                .map(FlagView::of)
+                .toList();
+        return ResponseEntity.ok(views);
+    }
+
+    /**
+     * Flags that reached 100% more than two release cycles ago and should be deleted.
+     *
+     * <p>Brief §54: flags must not become permanent technical debt. Kill switches never appear here — they
+     * are permanent by design, and reporting them would train people to ignore the report.
+     */
+    @GetMapping("/admin/flags/stale")
+    @RequiresPermission(Permission.FLAGS_READ)
+    public ResponseEntity<List<FlagStore.StaleFlag>> stale() {
+        return ResponseEntity.ok(store.findStale(STALE_AFTER));
+    }
+
+    /**
+     * Sets a flag's master switch and rollout percentage.
+     *
+     * <p>The cache is invalidated before the response is written, and {@code CachePort.evict} throws on
+     * failure — so a write that could not be published fails the request rather than reporting success. An
+     * operator who is told a kill switch was pulled must not have to wonder whether it reached the other
+     * instances.
+     */
+    @PutMapping("/admin/flags/{flagKey}/rollout")
+    @RequiresPermission(value = Permission.FLAGS_WRITE, audited = true)
+    public ResponseEntity<FlagView> setRollout(@PathVariable String flagKey,
+                                               @Valid @RequestBody RolloutRequest request,
+                                               NexoraPrincipal principal) {
+        FlagDefinition existing = store.loadAll().get(flagKey);
+        if (existing == null) {
+            throw new NexoraException(ErrorCode.NOT_FOUND, "No such flag: " + flagKey);
+        }
+
+        // The second half of the permission split. See the class javadoc for why it is here and not in a
+        // Guard, and for the limitation it carries.
+        if (existing.isOperationalSwitch()
+                && !principal.hasPermission(Permission.FLAGS_KILLSWITCH_WRITE)) {
+            throw new NexoraException(ErrorCode.FORBIDDEN,
+                    "Changing a kill switch requires " + Permission.FLAGS_KILLSWITCH_WRITE);
+        }
+
+        boolean updated = store.updateRollout(
+                flagKey,
+                request.enabled(),
+                request.rolloutPercent(),
+                service.currentActor().orElse(null));
+        if (!updated) {
+            // Lost a race with a concurrent delete. Reported as not-found rather than as a conflict,
+            // because the flag genuinely is not there any more.
+            throw new NexoraException(ErrorCode.NOT_FOUND, "No such flag: " + flagKey);
+        }
+
+        // Throws if it cannot be published. Deliberate — see the method javadoc.
+        service.invalidate();
+
+        // Logged at warn for a kill switch, info otherwise. A kill switch change is an incident event and
+        // belongs at a level an alert can be built on.
+        if (existing.isOperationalSwitch()) {
+            log.warn("Kill switch '{}' set to enabled={} by {}",
+                    flagKey, request.enabled(), principal.userId());
+        } else {
+            log.info("Flag '{}' set to enabled={} rollout={}% by {}",
+                    flagKey, request.enabled(), request.rolloutPercent(), principal.userId());
+        }
+
+        FlagDefinition after = store.loadAll().get(flagKey);
+        return ResponseEntity.ok(FlagView.of(after == null ? existing : after));
+    }
+
+    // ------------------------------------------------------------------ payloads
+
+    /**
+     * @param enabled        the master switch
+     * @param rolloutPercent 0–100; ignored while {@code enabled} is false, and still validated so that a
+     *                       flag re-enabled later does not carry a nonsense percentage
+     */
+    public record RolloutRequest(boolean enabled,
+                                 @Min(0) @Max(100) int rolloutPercent) {
+    }
+
+    /**
+     * A flag as an operator sees it.
+     *
+     * <p>Carries the rule <em>count</em> rather than the rules themselves. The full rule list is a
+     * separate concern and would make this response grow without bound; the count is what answers "is this
+     * flag's answer explained by targeting or by the percentage?", which is the question an operator asks
+     * first.
+     */
+    public record FlagView(String key,
+                           String type,
+                           boolean enabled,
+                           int rolloutPercent,
+                           boolean killSwitch,
+                           int ruleCount,
+                           boolean fullyRolledOut) {
+
+        static FlagView of(FlagDefinition definition) {
+            return new FlagView(
+                    definition.key(),
+                    definition.type().name(),
+                    definition.enabled(),
+                    definition.rolloutPercent(),
+                    definition.isOperationalSwitch(),
+                    definition.rules().size(),
+                    definition.isFullyRolledOut());
+        }
+    }
+}

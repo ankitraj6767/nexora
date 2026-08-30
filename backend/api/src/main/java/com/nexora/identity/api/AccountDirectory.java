@@ -177,6 +177,15 @@ public interface AccountDirectory {
      * <p>No birth date, no email, no contact hash. A module that needs one of those asks for it
      * explicitly through a named, audited method rather than receiving it incidentally.
      */
+    /**
+     * @param region              the {@code PrivacyRegion} name, deciding which defaults apply
+     * @param restrictedProcessing whether the account has asked us to stop processing beyond storage.
+     *                            Exposed here rather than behind its own lookup because every caller
+     *                            that reads {@code ageBand} or {@code region} to make a lawfulness
+     *                            decision needs it in the same breath, and a separate method would be
+     *                            an extra query on paths that already have the row — which is how a
+     *                            check comes to be skipped "just on the hot path"
+     */
     record Account(
             UUID userId,
             String handle,
@@ -186,6 +195,7 @@ public interface AccountDirectory {
             String locale,
             String timezone,
             String region,
+            boolean restrictedProcessing,
             boolean staff
     ) {
     }

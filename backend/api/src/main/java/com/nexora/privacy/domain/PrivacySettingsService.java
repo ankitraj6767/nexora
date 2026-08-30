@@ -5,9 +5,12 @@ import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.privacy.api.Audience;
+import com.nexora.privacy.api.ConsentDecision;
+import com.nexora.privacy.api.ConsentPurpose;
 import com.nexora.privacy.api.PrivacyLevel;
 import com.nexora.privacy.api.PrivacySetting;
 import com.nexora.privacy.api.PrivacySettings;
+import com.nexora.privacy.infrastructure.ConsentLedgerStore;
 import com.nexora.privacy.infrastructure.PrivacySettingsRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,18 +46,31 @@ public class PrivacySettingsService {
 
     private static final Logger log = LoggerFactory.getLogger(PrivacySettingsService.class);
 
+    /**
+     * The consent notice version a settings-screen decision is recorded against.
+     *
+     * <p>One, and it is honest rather than aspirational: there is a single version of the notice so far.
+     * When the notice changes materially this increments, and {@code PRIVACY_MODEL.md} §8.1 requires a
+     * re-prompt on a version change — which is a product change, not a constant change, so it is not
+     * pretended here.
+     */
+    private static final int CONSENT_NOTICE_VERSION = 1;
+
     private final PrivacySettingsRepository repository;
     private final PrivacySettingsCodec codec;
     private final AccountDirectory accounts;
+    private final ConsentLedgerStore consentLedger;
     private final Clock clock;
 
     public PrivacySettingsService(PrivacySettingsRepository repository,
                                   PrivacySettingsCodec codec,
                                   AccountDirectory accounts,
+                                  ConsentLedgerStore consentLedger,
                                   Clock clock) {
         this.repository = repository;
         this.codec = codec;
         this.accounts = accounts;
+        this.consentLedger = consentLedger;
         this.clock = clock;
     }
 
@@ -127,9 +143,66 @@ public class PrivacySettingsService {
         }
 
         recordChanges(actor.userId(), applied, current);
+        recordConsentDecisions(actor, applied, merged);
 
         log.info("Privacy settings updated for {}: {} key(s)", actor.userId(), applied.size());
         return updated;
+    }
+
+    /**
+     * Mirrors a consent-bearing setting change into the append-only consent ledger.
+     *
+     * <h2>Why this had to be added</h2>
+     * {@code privacy_consent_record} existed from {@code V1003} and <b>nothing had ever written to it</b>.
+     * That made the ledger decorative in the most damaging way available: {@code PRIVACY_MODEL.md} §8.1
+     * promised the server re-checks consent against it, so an implementation that honoured the promise
+     * literally would have found an empty table and refused everything — or, worse, been "fixed" by
+     * treating an empty table as consent, which is the same bug with a friendlier symptom.
+     *
+     * <p>Two settings carry a consent purpose ({@link ConsentPurpose#setting()}). A change to either is a
+     * consent decision and is appended here with mechanism {@code SETTINGS}, in the same transaction as
+     * the settings write. Same transaction on purpose: a ledger that can disagree with the settings row
+     * is a ledger nobody can rely on, and {@code ConsentRule} treats a refusal in either source as
+     * decisive — so a half-applied change would silently stop collection until somebody noticed.
+     *
+     * <p>The region recorded is the account's region at the time of the decision, not at the time of
+     * reading. A consent record is evidence about a past event; re-deriving its region later would make
+     * it describe something that did not happen.
+     */
+    private void recordConsentDecisions(NexoraPrincipal actor,
+                                        Map<String, String> applied,
+                                        Map<PrivacySetting, Object> merged) {
+        if (applied.isEmpty()) {
+            return;
+        }
+        String region = accounts.findById(actor.userId())
+                .map(AccountDirectory.Account::region)
+                // The column is NOT NULL, so this only happens if the account vanished mid-request.
+                // ROW is the recorded fallback rather than the strictest profile: this value documents
+                // what happened, and claiming a stricter region than applied would be a false record.
+                .orElse("ROW");
+
+        for (ConsentPurpose purpose : ConsentPurpose.values()) {
+            PrivacySetting setting = purpose.setting();
+            if (setting == null || !applied.containsKey(setting.key())) {
+                continue;
+            }
+            boolean granted = Boolean.TRUE.equals(merged.get(setting));
+            consentLedger.append(
+                    actor.userId(),
+                    null,
+                    purpose,
+                    // Turning a consent setting off after it was on is a withdrawal, which is a
+                    // materially different record from never having agreed. We cannot always tell which
+                    // it was from here, so the honest reading of "was on, is now off, via settings" is
+                    // WITHDRAWN.
+                    granted ? ConsentDecision.Outcome.GRANTED : ConsentDecision.Outcome.WITHDRAWN,
+                    CONSENT_NOTICE_VERSION,
+                    "SETTINGS",
+                    region,
+                    clock.instant(),
+                    null);
+        }
     }
 
     /**

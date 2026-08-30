@@ -65,6 +65,53 @@ Wire form (what the outbox row's `payload` column holds, and what a Kafka value 
 
 Legend for **Consumers**: the module that reacts. `∅` = recorded for audit/analytics only.
 
+### 2.0 What is actually published today
+
+> **Read §2.1 onwards as a design, not as a description.** The catalogue below names well over a hundred
+> events. **Twenty exist in code.** Everything else is a designed shape with no event class and no publisher —
+> which is a normal state for a product mid-build, but it means a consumer author cannot assume a row below
+> is available to subscribe to. This section is the authoritative list, and it is the one to update first.
+
+The `TYPE` string is what the outbox stores and what a handler's `handles()` must return; it is
+`<module>.<EventName>` and is declared as a constant on each event record.
+
+| `TYPE`                             | Published by                                        | Consumed by                                                      |
+| ---------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------- |
+| `posts.PostCreated`                | `PostService.create`                                | `FeedFanoutHandler`, `SearchIndexer`, `NotificationEventHandler` |
+| `posts.PostDeleted`                | `PostService.delete`                                | `FeedPurgeHandler`                                               |
+| `comments.CommentCreated`          | `CommentService.create`                             | `FeedEngagementHandler`, `NotificationEventHandler`              |
+| `reactions.ReactionCreated`        | `ReactionService.react`                             | `FeedEngagementHandler`, `NotificationEventHandler`              |
+| `socialgraph.FollowCreated`        | `RelationshipWriteService.follow`                   | `NotificationEventHandler`                                       |
+| `socialgraph.FollowRemoved`        | `RelationshipWriteService.unfollow` **and** `block` | `FeedRelationshipPurgeHandler`                                   |
+| `socialgraph.UserBlocked`          | `RelationshipWriteService.block`                    | `FeedRelationshipPurgeHandler`, `NotificationPurgeHandler`       |
+| `socialgraph.UserUnblocked`        | `RelationshipWriteService.unblock`                  | _nobody yet_ — cache invalidation is the intended consumer       |
+| `socialgraph.FriendshipRemoved`    | `RelationshipWriteService.block`                    | _nobody yet_                                                     |
+| `socialgraph.FriendRequestCreated` | `FriendRequestService.request`                      | `NotificationEventHandler`                                       |
+| `socialgraph.FriendshipCreated`    | `FriendRequestService` (accept, 2 sites)            | `NotificationEventHandler`                                       |
+| `messaging.MessageSent`            | `MessageService.send`                               | `MessageRealtimeFanout`, `NotificationEventHandler`              |
+| `messaging.MessageRequestAccepted` | `MessageRequestService.accept`                      | `NotificationEventHandler`                                       |
+| `messaging.ConversationCreated`    | `ConversationService` (2 sites)                     | _nobody_                                                         |
+| `messaging.ParticipantLeft`        | `ConversationService` (2 sites)                     | _nobody_                                                         |
+| `communities.CommunityCreated`     | `CommunityService.create`                           | _nobody_                                                         |
+| `communities.MemberJoined`         | `CommunityService`, `MembershipService`             | _nobody_                                                         |
+| `communities.MemberLeft`           | `MembershipService` (3 sites)                       | _nobody_                                                         |
+| `communities.JoinRequested`        | `MembershipService.requestToJoin`                   | `NotificationEventHandler`                                       |
+| `communities.MemberInvited`        | `InviteService.invite`                              | `NotificationEventHandler`                                       |
+
+**Naming drift to be aware of.** §2.7 below calls three of these `CommunityMemberJoined`,
+`CommunityMemberLeft` and `CommunityJoinRequested`; the code uses `communities.MemberJoined`,
+`communities.MemberLeft` and `communities.JoinRequested`. The code is authoritative because the string is the
+dispatch key. Three published events (`MessageRequestAccepted`, `ParticipantLeft`, `MemberInvited`) have no
+row below at all.
+
+**An event with no consumer is not an error.** `OutboxDrainWorker.dispatch` marks it published immediately and
+logs at debug. The row stays in `platform_outbox_event` for anyone replaying history. That is the intended
+build-out behaviour, but it does mean the six "_nobody_" rows above are currently written and discarded.
+
+**Envelope drift.** §1 shows the payload nested under `"data"`. `DomainEventPublisher.serialise` writes the
+event record **flat**, so payload fields sit alongside `eventId` and `eventType`, and consumers read them flat
+(`payload.get("postId")`). §1 also omits `aggregateType`, which `DomainEvent` requires.
+
 ### 2.1 `identity`
 
 | Event                                 | Emitted when                                                             | Key data                                                         | Consumers                                                                                                                                                                  |
@@ -93,20 +140,20 @@ Legend for **Consumers**: the module that reacts. `∅` = recorded for audit/ana
 
 ### 2.3 `socialgraph`
 
-| Event                                              | Emitted when              | Key data                                  | Consumers                                                                                                                                                                                        |
-| -------------------------------------------------- | ------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `FollowCreated`                                    | Follow becomes active     | `followerId`, `followeeId`, `viaApproval` | `feed` (backfill the follower's timeline), `notifications`, `recommendations`, `socialgraph` (counters), `analytics`                                                                             |
-| `FollowRemoved`                                    | Unfollow                  | `followerId`, `followeeId`                | `feed` (prune), `recommendations`, counters                                                                                                                                                      |
-| `FollowRequested`                                  | Follow needs approval     | `followerId`, `followeeId`                | `notifications`                                                                                                                                                                                  |
-| `FriendRequestCreated`                             | Request sent              | `requesterId`, `addresseeId`              | `notifications`, `analytics`                                                                                                                                                                     |
-| `FriendRequestDeclined` / `FriendRequestCancelled` | Terminal, no acceptance   | `requesterId`, `addresseeId`              | `∅` (audit)                                                                                                                                                                                      |
-| `FriendshipCreated`                                | Request accepted          | `userAId`, `userBId`                      | `feed`, `notifications`, `recommendations`, counters, `analytics`                                                                                                                                |
-| `FriendshipRemoved`                                | Unfriend                  | `userAId`, `userBId`                      | `feed`, `recommendations`, counters                                                                                                                                                              |
-| `CloseFriendAdded` / `CloseFriendRemoved`          | Close-friends list edited | `ownerId`, `targetId`                     | `feed` (re-evaluate `CLOSE_FRIENDS` audience visibility)                                                                                                                                         |
-| `UserBlocked`                                      | Block created             | `blockerId`, `blockedId`                  | **`feed`, `search`, `recommendations`, `messaging`, `notifications`, `socialgraph` (destroy follow + friendship edges), `stories`, `communities`** — the widest fan-out in the system, by design |
-| `UserUnblocked`                                    | Block removed             | `blockerId`, `blockedId`                  | same set (re-enable surfaces; edges are **not** restored)                                                                                                                                        |
-| `UserMuted` / `UserUnmuted`                        | Mute toggled              | `muterId`, `mutedId`                      | `feed`, `notifications`                                                                                                                                                                          |
-| `UserRestricted` / `UserUnrestricted`              | Restrict toggled          | `ownerId`, `targetId`                     | `comments`, `messaging`, `notifications`                                                                                                                                                         |
+| Event                                              | Emitted when                 | Key data                                                  | Consumers                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------------- | ---------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FollowCreated`                                    | Follow becomes active        | `followerId`, `followeeId`, `viaApproval`                 | `feed` (backfill the follower's timeline), `notifications`, `recommendations`, `socialgraph` (counters), `analytics`                                                                                                                                                                                                                                                                                                                                                            |
+| `FollowRemoved` **(built)**                        | Unfollow, or a block cascade | `followerId`, `followeeId`, `pendingApproval`, `cascaded` | `feed` (prune — `FeedRelationshipPurgeHandler`), `recommendations`, counters. `cascaded` distinguishes a block's side effect from a deliberate unfollow, so a consumer does not record churn for an edge the user never chose to drop                                                                                                                                                                                                                                           |
+| `FollowRequested`                                  | Follow needs approval        | `followerId`, `followeeId`                                | `notifications`                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `FriendRequestCreated`                             | Request sent                 | `requesterId`, `addresseeId`                              | `notifications`, `analytics`                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `FriendRequestDeclined` / `FriendRequestCancelled` | Terminal, no acceptance      | `requesterId`, `addresseeId`                              | `∅` (audit)                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `FriendshipCreated`                                | Request accepted             | `userAId`, `userBId`                                      | `feed`, `notifications`, `recommendations`, counters, `analytics`                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `FriendshipRemoved` **(built)**                    | Unfriend, or a block cascade | `removedBy`, `formerFriendId`, `cascaded`                 | `feed`, `recommendations`, counters — **none built yet**. Named by role in the action, not `userAId`/`userBId`: the row is stored canonically (low/high uuid) and neither position means anything to a consumer. Currently only the block cascade publishes it; a deliberate unfriend does not yet                                                                                                                                                                              |
+| `CloseFriendAdded` / `CloseFriendRemoved`          | Close-friends list edited    | `ownerId`, `targetId`                                     | `feed` (re-evaluate `CLOSE_FRIENDS` audience visibility)                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `UserBlocked` **(built, partly consumed)**         | Block created                | `blockerId`, `blockedId`                                  | **Designed:** `feed`, `search`, `recommendations`, `messaging`, `notifications`, `stories`, `communities` — the widest fan-out in the system, by design. **Built:** `FeedRelationshipPurgeHandler` (both timelines) and `NotificationPurgeHandler` (both trays). The follow/friendship/close-friend edges are destroyed **inline** in the same transaction, not via this event. Search, recommendations, stories, communities and the realtime presence close are **not built** |
+| `UserUnblocked` **(built, unconsumed)**            | Block removed                | `blockerId`, `blockedId`                                  | Intended for cache and negative-filter invalidation so the pair becomes mutually visible promptly. Edges are **not** restored, deliberately. No handler exists yet, so the event is published and discarded                                                                                                                                                                                                                                                                     |
+| `UserMuted` / `UserUnmuted`                        | Mute toggled                 | `muterId`, `mutedId`                                      | `feed`, `notifications`                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `UserRestricted` / `UserUnrestricted`              | Restrict toggled             | `ownerId`, `targetId`                                     | `comments`, `messaging`, `notifications`                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ### 2.4 `posts`, `media`, `comments`, `reactions`
 
@@ -226,6 +273,18 @@ wrong is a privacy or safety bug rather than a feature bug:
 · `communities` (re-route community moderation if the blocked party is a moderator)
 · `realtime` (close presence subscriptions both ways) · `security` (audit).
 
+> **Built so far:** the `socialgraph` edge destruction (inline in the same transaction, not via the event),
+> `feed` (both timelines — but **not** third-party reshares, which have no repository query yet), and
+> `notifications` (both trays, hard-deleted). **Not built:** `search`, `recommendations`, `messaging`
+> archival, `stories`, `communities` moderation re-routing, the `realtime` presence close with `4403`, and
+> the `security` audit row.
+>
+> What makes the unbuilt half tolerable rather than a live disclosure is that every one of those surfaces
+> already filters blocked pairs **at read time** through `SocialGraphService`/`BlockRepository`. The event
+> consumers exist to stop stale rows consuming a page and a badge count, not to enforce the block. Worth
+> being precise about, because the reverse — an event-driven control with no read-time filter — would be a
+> genuine timed-disclosure bug. Tracked in `TODO.md`.
+
 **`UserStateChanged` → `SUSPENDED`/`BANNED`/`DELETION_PENDING`** → `auth` (revoke all sessions)
 · `feed` (remove authored content from every timeline) · `search` (de-index)
 · `recommendations` (de-list) · `messaging` (block sends, keep reads)
@@ -241,13 +300,35 @@ walks the full subscriber list rather than spot-checking.
 
 ## 4. Anti-patterns, explicitly banned
 
-| Anti-pattern                                                   | Why it is banned                                                                      | Instead                                                                                                       |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Event carries a full entity snapshot                           | Goes stale, grows without bound, and leaks fields the consumer should not see         | Carry ids and immutable facts; reload and re-authorize                                                        |
-| Event carries PII (email, phone, message body, post text)      | Events land in logs, DLQs, and Kafka retention. `EventPayloadPiiTest` fails the build | Carry ids; the consumer fetches what it is authorized to fetch                                                |
-| Consumer assumes exactly-once                                  | Delivery is at-least-once                                                             | Record `(consumer, eventId)` and no-op on a duplicate                                                         |
-| Consumer assumes cross-aggregate ordering                      | There is none                                                                         | Make handlers commutative, or key the work by aggregate                                                       |
-| Publishing outside a transaction                               | The event can exist without the state change, or vice versa                           | Always `outbox.append(...)` inside the same `@Transactional`                                                  |
-| Event as a request ("SendEmailCommand")                        | Events are facts, not instructions; a replay would re-send                            | Name it in the past tense; the consumer decides what to do                                                    |
-| Chained event cascades more than 3 deep                        | Undebuggable, and a cycle risk                                                        | Flatten. `EventDepthTest` asserts a maximum causal depth of 3 via `correlationId` chains in integration tests |
-| Consumer calling back into the publishing module synchronously | Reintroduces the coupling the event was meant to break                                | Build a read model, or accept the sync `api` call and drop the event                                          |
+| Anti-pattern                                                   | Why it is banned                                                                      | Instead                                                                                                                                                                |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Event carries a full entity snapshot                           | Goes stale, grows without bound, and leaks fields the consumer should not see         | Carry ids and immutable facts; reload and re-authorize                                                                                                                 |
+| Event carries PII (email, phone, message body, post text)      | Events land in logs, DLQs, and Kafka retention. `EventPayloadPiiTest` fails the build | Carry ids; the consumer fetches what it is authorized to fetch                                                                                                         |
+| Consumer assumes exactly-once                                  | Delivery is at-least-once                                                             | Be idempotent. Structurally where possible (see below); otherwise record `(consumer, eventId)` in `platform_consumed_event` in the same transaction as the side effect |
+| Consumer assumes cross-aggregate ordering                      | There is none                                                                         | Make handlers commutative, or key the work by aggregate                                                                                                                |
+| Publishing outside a transaction                               | The event can exist without the state change, or vice versa                           | Always `outbox.append(...)` inside the same `@Transactional`                                                                                                           |
+| Event as a request ("SendEmailCommand")                        | Events are facts, not instructions; a replay would re-send                            | Name it in the past tense; the consumer decides what to do                                                                                                             |
+| Chained event cascades more than 3 deep                        | Undebuggable, and a cycle risk                                                        | Flatten. `EventDepthTest` asserts a maximum causal depth of 3 via `correlationId` chains in integration tests                                                          |
+| Consumer calling back into the publishing module synchronously | Reintroduces the coupling the event was meant to break                                | Build a read model, or accept the sync `api` call and drop the event                                                                                                   |
+
+### 4.1 How idempotency is actually achieved today
+
+`platform_consumed_event` exists in `V1001` with a comment describing it as the idempotency ledger, and
+**nothing writes to it.** That is not the gap it looks like: every handler built so far is idempotent
+_structurally_, which is strictly better than a ledger because there is no bookkeeping to forget.
+
+| Handler shape                      | Mechanism                                                                  | Example                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Delete                             | A second run matches zero rows                                             | `FeedPurgeHandler`, `FeedRelationshipPurgeHandler`, `NotificationPurgeHandler` |
+| Insert with a natural key          | `ON CONFLICT ... DO NOTHING`                                               | `TimelineEntryRepository.fanOut`                                               |
+| Absolute-value update              | Setting, not incrementing, so a repeat is a no-op and a miss self-corrects | `TimelineEntryRepository.refreshEngagement`                                    |
+| Insert with an existence pre-check | A uniqueness query on the meaningful tuple                                 | `NotificationRepository.exists`                                                |
+
+The ledger becomes necessary for the first handler whose side effect is **not** naturally idempotent — an
+outbound email or push, or a counter that must increment. Until then, writing it would be ceremony that
+obscures which handlers genuinely need protecting. Tracked in `TODO.md`.
+
+`platform_dead_letter_event` is in the same position: the table exists, and `OutboxDrainWorker` leaves
+exhausted rows in place (`attempts >= 5`, excluded from claiming) rather than moving them. Nothing inserts a
+dead-letter row and nothing alerts on the exhausted set, which means a permanently-failing handler is
+currently silent. That one **is** a real gap.

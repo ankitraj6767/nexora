@@ -71,7 +71,12 @@ the event is rejected with `VALIDATION_FAILED` rather than silently accepted.
 
 ### 1.1 What never appears in `properties`
 
-Enforced by `AnalyticsPropertyDenyListTest` against a field-name and value-shape deny-list:
+Enforced by `com.nexora.analytics.domain.PropertyDenyList`, checked by `AnalyticsPropertyDenyListTest`,
+against a field-name deny-list **and** a value-shape deny-list — each catches what the other cannot. A hit
+**drops the event** rather than stripping the property, and the rejection reports the property _path_ only:
+echoing the value back would copy the personal data into a log with different retention and a wider
+readership. Free text is caught two ways, by length and by word count, because a 119-character sentence
+passes a length ceiling. The refused list:
 
 post/comment/message **body text** · email · phone · full IP (the coarse region is derived
 server-side and the IP is discarded) · precise coordinates · handle or display name · media URLs or
@@ -143,6 +148,15 @@ user typed. Identifiers and enumerations only.
 | `share_created`                                          | R      | `postId`, `channel` (`repost`\|`quote`\|`copy_link`\|`dm`\|`external`)                                                                                                                                                          |
 | `bookmark_added` / `_removed`                            | R      | `postId`                                                                                                                                                                                                                        |
 | `post_hidden` / `post_not_interested` / `author_muted`   | R      | `postId`, `authorId`, `feedKind`, `position`. **Counter-metric input — treated as a first-class signal**                                                                                                                        |
+| `negative_feedback`                                      | R      | `targetType` (`POST`\|`COMMENT`\|`PROFILE`), `targetId`. The general form, for a negative signal against something that is not a post. **Counter-metric input**                                                                 |
+
+> **Two ways to record a hide, and the preferred one.** `packages/analytics-events` emits
+> `post_hidden` with a `reason` of `not_interested` \| `mute_author` \| `unfollow_author`, which covers the
+> same ground as the separate `post_not_interested` and `author_muted` names. The property form is the
+> better design and follows this document's own naming rule in §2 ("one event with a property, not 120
+> event names"). The separate names are retained because §6 derives the hide rate from
+> `post_hidden + post_not_interested`, so removing them would silently change a counter-metric. **New
+> clients should send `post_hidden` with a reason.**
 
 ### 3.4 Media
 
@@ -267,29 +281,40 @@ no personalisation feature computation (`PRIVACY_MODEL.md` §10.1).
 counter-metrics in `PRD.md` §8 are derived here, so the dashboard, the experiment readout, and any
 external report all read the same table and cannot disagree.
 
-| Metric                          | Derivation                                                                                                                     |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| DAU / WAU / MAU                 | Distinct `actorKey` with any `N`-bucket event                                                                                  |
-| Activation                      | `registration_completed` → `onboarding_completed` → ≥3 connection events → ≥1 `post_created`\|`comment_created`, within 7 days |
-| D1/D7/D30 retention             | Cohort by `registration_completed` date                                                                                        |
-| Meaningful interactions per DAU | `comment_created` + `message_sent` + `friend_request_accepted` + `community_post_created`                                      |
-| Feed-composition share          | `feed_impression.sources[]` where source ∈ {`FOLLOW`, `FRIEND`} ÷ total                                                        |
-| Post success rate               | `post_created` ÷ `composer_opened`                                                                                             |
-| Hide rate                       | (`post_hidden` + `post_not_interested`) per 1 000 `post_impression`                                                            |
-| Report rate                     | `report_submitted` per 1 000 `post_impression`                                                                                 |
-| Block rate                      | `user_blocked` per 100 DAU                                                                                                     |
-| Notification CTR                | `notification_opened` ÷ `notification_received`, by category                                                                   |
-| Video watch time                | `video_*` progress events, weighted                                                                                            |
-| Upload success rate             | `media_upload_completed` ÷ `media_upload_started`                                                                              |
+`Built` marks a derivation `DailyMetricsWorker` actually computes today. The rest are designed and not
+yet implemented; they are listed so the intended derivation is fixed, not so the table can be read as a
+description of what the dashboard shows.
+
+| Metric                          | Derivation                                                                                                                     | Status                                     |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------ |
+| DAU / WAU / MAU                 | Distinct `actorKey` with any `N`-bucket event                                                                                  | **Built**                                  |
+| Activation                      | `registration_completed` → `onboarding_completed` → ≥3 connection events → ≥1 `post_created`\|`comment_created`, within 7 days | Not built — needs a multi-step funnel join |
+| D1/D7/D30 retention             | Cohort by `registration_completed` date                                                                                        | **Built** (`analytics_cohort`)             |
+| Meaningful interactions per DAU | `comment_created` + `message_sent` + `friend_request_accepted` + `community_post_created`                                      | **Built**                                  |
+| Feed-composition share          | `feed_impression.sources[]` where source ∈ {`FOLLOW`, `FRIEND`} ÷ total                                                        | Not built — needs a JSONB array unnest     |
+| Post success rate               | `post_created` ÷ `composer_opened`                                                                                             | **Built**                                  |
+| Hide rate                       | (`post_hidden` + `post_not_interested`) per 1 000 `post_impression`                                                            | **Built**                                  |
+| Report rate                     | `report_submitted` per 1 000 `post_impression`                                                                                 | **Built**                                  |
+| Block rate                      | `user_blocked` per 100 DAU                                                                                                     | **Built**                                  |
+| Notification CTR                | `notification_opened` ÷ `notification_received`, by category                                                                   | **Built** (dimensioned by category)        |
+| Notification disable rate       | `notification_category_disabled` per 1 000 `notification_received`                                                             | **Built** — counter-metric                 |
+| Video watch time                | `video_*` progress events, weighted                                                                                            | Not built — the weighting is undecided     |
+| Upload success rate             | `media_upload_completed` ÷ `media_upload_started`                                                                              | **Built**                                  |
+
+The worker recomputes a **trailing 3 days** on every run rather than only yesterday, because events
+arrive late by design: a client queues offline for up to 24 hours and the server accepts a `occurredAt`
+up to 48 hours old. That window must exceed the accepted backdate or a late event lands in a day whose
+totals were already final; `AnalyticsInvariantTest` asserts the inequality. Every write is an upsert, so
+recomputing overwrites rather than accumulates and a concurrent second run is harmless.
 
 ## 7. Governance
 
-| Rule                                                                                 | Mechanism                                                                                                                          |
-| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| The registry is the schema                                                           | `packages/analytics-events/registry.ts` is generated from this document. `EventRegistryParityTest` fails the build on divergence   |
-| An unregistered event is rejected                                                    | Server returns `VALIDATION_FAILED`. No silent schema drift                                                                         |
-| Adding a property is additive; removing or retyping one bumps `schemaVersion`        | `EventSchemaCompatibilityTest` with golden fixtures                                                                                |
-| Every event has a named owner and a stated purpose                                   | A column in the registry. An event nobody owns is deleted at the quarterly review                                                  |
-| Unused events are deleted                                                            | Quarterly: any event with no query referencing it in 90 days goes. Collecting data we do not use is a privacy cost with no benefit |
-| No event may be added without a `../security/PRIVACY_MODEL.md` §5 data-inventory row | Reviewed by the Privacy Engineer (`CODEOWNERS` covers the registry)                                                                |
-| Cardinality budget                                                                   | No property may exceed 200 distinct values without review. `userId`-like values are never metric labels                            |
+| Rule                                                                                 | Mechanism                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The registry is the schema                                                           | `com.nexora.analytics.api.AnalyticsEventName` is the server registry and mirrors §3. `AnalyticsEventRegistryTest` asserts that every name `packages/analytics-events` can emit is registered server-side — one-directional, because the server is deliberately a superset of any one client's subset. The direction it guards is the one that loses data: a client emitting a name the server refuses |
+| An unregistered event is rejected                                                    | Server returns `VALIDATION_FAILED`. No silent schema drift                                                                                                                                                                                                                                                                                                                                            |
+| Adding a property is additive; removing or retyping one bumps `schemaVersion`        | `EventSchemaCompatibilityTest` with golden fixtures                                                                                                                                                                                                                                                                                                                                                   |
+| Every event has a named owner and a stated purpose                                   | A column in the registry. An event nobody owns is deleted at the quarterly review                                                                                                                                                                                                                                                                                                                     |
+| Unused events are deleted                                                            | Quarterly: any event with no query referencing it in 90 days goes. Collecting data we do not use is a privacy cost with no benefit                                                                                                                                                                                                                                                                    |
+| No event may be added without a `../security/PRIVACY_MODEL.md` §5 data-inventory row | Reviewed by the Privacy Engineer (`CODEOWNERS` covers the registry)                                                                                                                                                                                                                                                                                                                                   |
+| Cardinality budget                                                                   | No property may exceed 200 distinct values without review. `userId`-like values are never metric labels                                                                                                                                                                                                                                                                                               |

@@ -8,9 +8,17 @@ import java.util.UUID;
 /**
  * Social-graph events, grouped in one file because they share a shape and a single consumer.
  *
- * <p>Three tiny records in three files would be three files nobody reads. They are nested rather than merged
- * into one event with a {@code kind} field, because a consumer switching on a kind is a consumer that silently
- * ignores a kind it does not know — whereas a new type simply has no handler and is marked published.
+ * <p>Tiny records in separate files would be files nobody reads. They are nested rather than merged into one
+ * event with a {@code kind} field, because a consumer switching on a kind is a consumer that silently ignores
+ * a kind it does not know — whereas a new type simply has no handler and is marked published.
+ *
+ * <h2>The destructive events were missing, and that was the gap</h2>
+ * This file held only the three <em>creation</em> events. Every edge this module destroys —
+ * {@link UserBlocked}, {@link FollowRemoved}, {@link FriendshipRemoved} — happened silently, so no other
+ * module could react to it. The consequence was not a disclosure, because reads are filtered at hydration
+ * time, but derived surfaces kept rows for relationships that no longer existed:
+ * {@code TimelineEntryRepository.deleteByViewerAndAuthor} even carried the comment "The block path" while
+ * having no caller from any block path.
  */
 public final class GraphEvents {
 
@@ -119,6 +127,188 @@ public final class GraphEvents {
         @Override
         public UUID actorId() {
             return accepterId;
+        }
+    }
+
+    /**
+     * An account blocked another. The widest fan-out in the system, by design.
+     *
+     * <h2>Why the payload names both parties rather than one</h2>
+     * Because every consumer has to act <b>symmetrically</b>. {@code PRIVACY_MODEL.md} §4.1 requires that A
+     * sees nothing of B <em>and</em> B sees nothing of A, on feed, search, notifications, recommendations and
+     * presence. A consumer given only the blocker would have to query the block table to discover the other
+     * half, which puts a read of {@code socialgraph}'s own table in every other module — exactly the ownership
+     * violation the event exists to avoid.
+     *
+     * <h2>What this event does not carry, and must not</h2>
+     * No reason, no report reference, no free text. A block is silent ({@code PRIVACY_MODEL.md} §4: "B is
+     * never told a block exists"), and a payload that travelled to a consumer able to surface it would be the
+     * one way the silence breaks. The pair and the timestamp are the whole fact.
+     *
+     * @param blockerId the account that applied the block. Also the {@code actorId}
+     * @param blockedId the account blocked. Never notified, by anything, ever
+     */
+    public record UserBlocked(
+            UUID eventId,
+            UUID blockerId,
+            UUID blockedId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.UserBlocked";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        /**
+         * The blocker.
+         *
+         * <p>A block is a fact about a pair and has no single aggregate, so this is a choice rather than a
+         * derivation. The blocker is the right one: it is the account whose safety state changed, and it makes
+         * the outbox's per-aggregate ordering group a user's blocks together — which matters when somebody
+         * being harassed blocks twenty accounts in a minute.
+         */
+        @Override
+        public UUID aggregateId() {
+            return blockerId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "block";
+        }
+
+        @Override
+        public UUID actorId() {
+            return blockerId;
+        }
+    }
+
+    /**
+     * A block was lifted.
+     *
+     * <p>Consumers must <b>not</b> treat this as an instruction to restore anything. The edges the block
+     * destroyed stay destroyed ({@code RelationshipWriteService.unblock} is explicit about why: re-establishing
+     * a follow silently would reconnect people who may not want it, and there is no honest way to ask in a
+     * toast). What this event is for is the opposite direction — invalidating caches and negative filters that
+     * were populated while the block existed, so the two accounts become mutually visible again promptly
+     * rather than whenever a TTL happens to lapse.
+     */
+    public record UserUnblocked(
+            UUID eventId,
+            UUID blockerId,
+            UUID blockedId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.UserUnblocked";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return blockerId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "block";
+        }
+
+        @Override
+        public UUID actorId() {
+            return blockerId;
+        }
+    }
+
+    /**
+     * A follow edge was destroyed.
+     *
+     * <p>Raised by an explicit unfollow and by the block cascade. {@code cascaded} tells them apart, and the
+     * distinction is load-bearing for consumers: an unfollow is a preference change, whereas a cascaded
+     * removal is part of a safety action whose other halves are arriving in the same drain batch.
+     *
+     * <p>Consumers should not use this to notify anybody. Nexora does not tell an account it was unfollowed,
+     * and {@code PRIVACY_MODEL.md} §4.1 requires that a block-driven removal in particular is invisible.
+     *
+     * @param pendingApproval true when the destroyed edge had never been approved, so it granted nothing. A
+     *                        consumer purging a timeline can skip the work entirely in that case
+     * @param cascaded        true when this came from a block rather than from a deliberate unfollow
+     */
+    public record FollowRemoved(
+            UUID eventId,
+            UUID followerId,
+            UUID followeeId,
+            boolean pendingApproval,
+            boolean cascaded,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.FollowRemoved";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return followeeId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "follow";
+        }
+
+        @Override
+        public UUID actorId() {
+            return followerId;
+        }
+    }
+
+    /**
+     * A friendship was dissolved.
+     *
+     * <p>Symmetric, so the two ids are named by role in the action rather than by position in the pair: the
+     * friendship row itself is stored canonically (low/high uuid) and neither of those is meaningful to a
+     * consumer.
+     *
+     * @param cascaded true when a block dissolved it rather than a deliberate removal
+     */
+    public record FriendshipRemoved(
+            UUID eventId,
+            UUID removedBy,
+            UUID formerFriendId,
+            boolean cascaded,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.FriendshipRemoved";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return removedBy;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "friendship";
+        }
+
+        @Override
+        public UUID actorId() {
+            return removedBy;
         }
     }
 }

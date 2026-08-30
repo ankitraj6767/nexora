@@ -359,6 +359,7 @@ nexora:
     contact-lookup-pepper: ${NEXORA_CONTACT_LOOKUP_PEPPER:}
     pseudonymisation-key: ${NEXORA_PSEUDONYMISATION_KEY:}
     data-encryption-key: ${NEXORA_DATA_ENCRYPTION_KEY:}
+    analytics-salt: ${NEXORA_ANALYTICS_SALT:}
 
   providers:
     mail: ${NEXORA_MAIL_PROVIDER:log}
@@ -450,6 +451,7 @@ nexora:
     contact-lookup-pepper: ${NEXORA_CONTACT_LOOKUP_PEPPER:nexora_local_dev_only_contact_pepper_32b+}
     pseudonymisation-key: ${NEXORA_PSEUDONYMISATION_KEY:nexora_local_dev_only_pseudonym_key_32b+}
     data-encryption-key: ${NEXORA_DATA_ENCRYPTION_KEY:bmV4b3JhX2xvY2FsX2Rldl9vbmx5X2Rla18zMmJ5dGU=}
+    analytics-salt: ${NEXORA_ANALYTICS_SALT:nexora_local_dev_only_analytics_salt_32b+}
   bootstrap:
     admin-enabled: ${NEXORA_BOOTSTRAP_ADMIN_ENABLED:true}
     admin-email: ${NEXORA_BOOTSTRAP_ADMIN_EMAIL:admin@nexora.local}
@@ -484,6 +486,7 @@ nexora:
     contact-lookup-pepper: test_only_contact_lookup_pepper_at_least_32b
     pseudonymisation-key: test_only_pseudonymisation_key_at_least_32b
     data-encryption-key: bmV4b3JhX3Rlc3Rfb25seV9kZWtfMzJieXRlc19wYWQ=
+    analytics-salt: test_only_analytics_salt_at_least_32_bytes
   bootstrap:
     admin-enabled: true
     admin-email: admin@nexora.test

@@ -590,6 +590,7 @@ resource "aws_ecs_task_definition" "service" {
       { name = "NEXORA_DATA_ENCRYPTION_KEY", valueFrom = "${var.application_secret_arn}:data_encryption_key::" },
       { name = "NEXORA_CONTACT_LOOKUP_PEPPER", valueFrom = "${var.application_secret_arn}:contact_lookup_pepper::" },
       { name = "NEXORA_PSEUDONYMISATION_KEY", valueFrom = "${var.application_secret_arn}:pseudonymisation_key::" },
+      { name = "NEXORA_ANALYTICS_SALT", valueFrom = "${var.application_secret_arn}:analytics_salt::" },
     ]
 
     logConfiguration = {

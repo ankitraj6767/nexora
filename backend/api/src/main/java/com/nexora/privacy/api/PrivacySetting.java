@@ -162,6 +162,18 @@ public enum PrivacySetting {
             // Personalisation off by default for minors: profiling a teenager to increase time spent
             // is the thing to avoid, not a feature to opt them into.
             case PERSONALISED_RECOMMENDATIONS -> Boolean.FALSE;
+            // Telemetry off by default for minors, for the same reason and one more: this method was
+            // the permissive half of a two-source disagreement. `nexora_default_privacy_settings` in
+            // V1011 seeds "analytics_telemetry": false on its minor branch, so an account whose row
+            // the database created was opted out while an account resolved through here — which is
+            // every account with no row yet, i.e. every account between signup and its first settings
+            // change — was opted in. Two defaults for one setting, and Java held the wrong one.
+            //
+            // PRIVACY_MODEL.md §8.1 is unambiguous that no telemetry beyond strictly-necessary is
+            // collected from a MINOR_UNDER_13 account, and com.nexora.analytics.domain.ConsentGate
+            // enforces that independently of this default. But a gate that is the only thing standing
+            // between a teenager and product analytics is one refactor away from not being there.
+            case ANALYTICS_TELEMETRY -> Boolean.FALSE;
             default -> defaultValue;
         };
     }

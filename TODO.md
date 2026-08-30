@@ -914,6 +914,47 @@ these is a correctness or honesty problem, not a nice-to-have.
 - [ ] **`platform.crypto` key rotation.** `nexora.secrets.data-encryption-key` seals TOTP seeds with
       AES-256-GCM and the ciphertext carries a version byte, but there is no re-encryption path. Losing
       or rotating the key locks every enrolled user out of their second factor.
+- [ ] **`nexora.secrets.analytics-salt` has the same problem, with a different symptom.** It derives
+      `analytics_event.actor_key`, and the analytics schema has no `user_id` column at all — so the salt is
+      the only link between an event and an account. Rotating it does not invalidate a cache, it orphans
+      data: erasure by actor stops matching older rows, and every cohort spanning the rotation splits one
+      person into two actors, silently inflating DAU. Both failures are quiet and neither is recoverable.
+      The Terraform carries `ignore_changes` for this reason.
+- [ ] **The Global Privacy Control signal is not read.** `PRIVACY_MODEL.md` §8.2 says a `Sec-GPC: 1`
+      header sets `analytics_telemetry` and `personalised_recommendations` to false for a `US_STATE`
+      caller, and `privacy_consent_record.mechanism` already enumerates `GPC_SIGNAL`. No code inspects the
+      header and nothing writes that mechanism. The document now says so; this is the work to make it true,
+      and it is small — a filter that appends a consent record.
+- [ ] **`RegionalPolicyResolver` implements one of its three documented sources.** The declared region on
+      `identity_user` is read; billing/payout country does not exist because there is no payments system,
+      and coarse IP-derived country is deliberately not guessed (no geo-IP database, and `RequestContext`
+      carries no client IP by design). The implemented behaviour is strictly narrower than the design and
+      never broader — an unresolvable region falls back to the strictest profile — so this is a gap rather
+      than a defect. Revisit when there is a lawful, accurate region source.
+- [ ] **The `MINOR_13_17` restricted analytics subset is not distinguished per event.** `EVENT_SCHEMA.md`
+      §4 allows that band "N plus a restricted R subset"; the implementation treats a consenting 13–17
+      account like any other consenting account for consent-gated events. What keeps it safe today is that
+      the resolved default for `ANALYTICS_TELEMETRY` is now `false` for minors, so reaching those events
+      takes a deliberate opt-in. Needs a per-event minor-eligibility flag on `AnalyticsEventName`.
+- [ ] **`AdminDashboardService` still computes live and should be cut over.** Its own comment says the
+      live queries should be deleted rather than kept as a fallback once a rollup exists, because "two
+      sources for one number is how a dashboard comes to disagree with itself". `DailyMetricsWorker` now
+      writes `analytics_daily_metric`, but cutting over immediately would point the dashboard at a table
+      with no history. Sequence: let it accumulate, then switch, then delete the live queries.
+- [ ] **Three §6 metrics are designed and not derived.** Activation (a multi-step funnel join), feed
+      composition share (needs a JSONB array unnest over `feed_impression.sources[]`, which is the metric
+      backing the ≥70% floor in `PRD.md` §8.1), and weighted video watch time (the weighting is
+      undecided). Marked in the `EVENT_SCHEMA.md` §6 table so it cannot be read as a description of what
+      the dashboard shows.
+- [ ] **No client sends analytics yet.** The endpoint, the gate and the rollup exist; `apps/web` has not
+      been wired to them, so `createAnalytics` still resolves to the no-op transport. Until that lands,
+      every metric above computes correctly over an empty table.
+- [ ] **Two places disagree about what an unknown age band means.**
+      `AccountDirectoryService.toAccount` maps a null `age_band` to `ADULT_18_PLUS`, the permissive
+      reading; `PrivacyDecisionServiceImpl` and `ConsentPurpose.availableTo` both treat unknown as a minor,
+      the protective one. Not currently reachable — `identity_user.age_band` is `NOT NULL` with a `CHECK`,
+      so the null branch is dead code — which is exactly why it will survive until something makes the
+      column nullable. The protective reading should win in both.
 - [ ] **Google / Apple OAuth.** `auth_oauth_identity` exists; no flow does. The config flags
       `googleOauthConfigured` / `appleSignInConfigured` are false and surfaced through
       `GET /api/v1/meta/config` so clients hide the buttons rather than showing ones that fail.
@@ -1380,8 +1421,37 @@ is a test that calls the function directly.
 - [x] Fail-closed on any evaluator exception
 - [x] Blocks: bidirectional, destroying follow, friendship and close-friend edges. Verified end to end
       by `scripts/smoke-privacy.sh`, including that unblocking does **not** restore the follow
-- [ ] Block fan-out across the remaining surfaces (posts, comments, messages, notifications, search) —
-      blocked as those modules do not exist yet
+- [x] `socialgraph.UserBlocked` / `UserUnblocked` / `FollowRemoved` / `FriendshipRemoved` published. The
+      block write previously published **nothing**, which is why the fan-out below could not exist: there
+      was no event for any consumer to react to. `TimelineEntryRepository.deleteByViewerAndAuthor` even
+      carried the comment "The block path" while having no caller from any block path — an aspirational
+      comment, indistinguishable from a true one
+- [x] Block fan-out: **feed** (`FeedRelationshipPurgeHandler` purges both timelines symmetrically) and
+      **notifications** (`NotificationPurgeHandler` → `NotificationRepository.deleteBetween`, both
+      directions in one statement). The notification purge fixed a specific user-visible bug: the unread
+      badge counts rows and the tray filters blocked actors, so after blocking somebody who had reacted to
+      twenty of your posts the badge said twenty and the tray was empty, permanently
+- [ ] Block fan-out across the remaining surfaces: **search** (mutual exclusion flags),
+      **recommendations** (mutual exclusion both directions), **messaging** (archive the 1:1 read-only,
+      collapse group messages), **stories**, **communities** (re-route moderation when the blocked party is
+      a community moderator), **realtime** (close `presence:{B}` with `4403`), and the `security` audit row.
+      Also third-party reshares of a blocked author's content, which `PRIVACY_MODEL.md` §4.1 requires and
+      for which no repository query exists.
+      **Why this is a tidiness gap and not a disclosure:** every one of those surfaces already filters
+      blocked pairs at **read time** via `SocialGraphService`/`BlockRepository`. The consumers exist to stop
+      stale rows consuming a page and inflating a badge, not to enforce the block. The reverse arrangement —
+      an event-driven control with no read-time filter — would be a genuine timed-disclosure bug
+- [ ] `FriendshipRemoved` is published by the block cascade but **not** by a deliberate unfriend, and has no
+      consumer. `UserUnblocked` has no consumer either; its intended job is invalidating the caches and
+      negative filters populated while the block existed
+- [ ] `FeedRelationshipPurgeHandler` over-reaches slightly on unfollow: the delete is by author, so it also
+      removes entries whose source was `FRIEND` or `COMMUNITY` rather than the follow. Acceptable today
+      because a friend's posts are re-fanned-out on their next post; the fix is a source-aware delete, which
+      needs the ranking pipeline's source taxonomy
+- [ ] `platform_dead_letter_event` has no writer and nothing alerts on the exhausted set
+      (`attempts >= 5`), so a permanently-failing handler is silent. The table has existed since `V1001`.
+      This is a real gap, unlike `platform_consumed_event` — see `EVENT_CATALOG.md` §4.1 for why structural
+      idempotency covers every handler built so far
 - [x] Report intake (32 reasons), deterministic triage, queue routing with SLAs
 - [x] Case claim via `FOR UPDATE SKIP LOCKED` (two reviewers can never hold one case), with a lock
       **token** that must be presented with the decision — a boolean flag would let a reviewer whose
@@ -1535,9 +1605,12 @@ is a test that calls the function directly.
       `negative_feedback`) are first-class, because brief §47 requires counter-metrics and a ranking
       change that raises engagement while doubling the hide rate is invisible without them.
 
-      **Status: `analytics-events` is a schema and nothing sends these yet.** There is no ingestion
-      endpoint, so the default transport discards events and logs one warning saying so. Stated here and
-      in the package, per brief §69.
+      **Status: the server side is built; the client still does not send.** `POST /api/v1/analytics/events`
+      exists and `com.nexora.analytics` implements ingestion, the consent gate, the property deny-list and
+      the rollup. What is still missing is the wiring in `apps/web`: the default transport in
+      `packages/analytics-events` continues to discard events and log one warning, because nothing has
+      replaced it with an HTTP transport pointed at the new endpoint. Stated here and in the package, per
+      brief §69.
 
       And `contracts` is under-consumed in a way worth naming, because it is the gap that already caused a
       real bug: `apps/web/src/lib/types.ts` imports five types from it and **hand-writes** the rest —
@@ -1967,9 +2040,94 @@ is a test that calls the function directly.
 
 # P1
 
-- [ ] `featureflags` module: definitions, targeting (global/percentage/account/platform/version/country/role/trust), kill switches, Redis pub/sub invalidation
+- [x] **`featureflags` module: definitions, targeting, kill switches, invalidation.** Built on the `V1010`
+      schema and the `V1011` reference data, which already held eight kill switches and nine phase gates.
+      4 routes, 41 new unit tests, `api` 389 → 430.
+
+      `FlagEvaluator` is pure — no Spring, no database, no clock, no randomness — which is what lets those
+      41 tests cover combinations a shell suite could only observe through one composite boolean.
+
+      **The order is the contract:** master switch, then rules in `sortOrder` with **first match wins**,
+      then percentage. Rules before percentage is what makes an explicit allow-list immune to the dice
+      roll — an internal tester must get the feature at 0%, and one account reporting a bug must be
+      excludable without touching the rollout. First-match-wins rather than a boolean expression language
+      because a person has to predict this during an incident from a list of rows, and precedence tables do
+      not get read at 3am. The cost is that "A and B" is inexpressible, which is fine: two dimensions that
+      must both hold wants a real segmentation service, and putting one in a flag table produces something
+      nobody can debug.
+
+      **Three findings worth recording, each of which would have been a silent high-consequence bug:**
+
+      *Trust level must not be compared by ordinal.* `TrustLevel` is declared `T0(0), T1(1), T2(2), T3(3),
+      TR(-1)` — so `TR`, which means *restricted* and is the lowest trust there is, has the **highest**
+      ordinal. My first draft compared ordinals, which would have ranked a restricted account above `T3`,
+      so every rule written as `TRUST_LEVEL GTE T2` to keep a feature away from new and abusive accounts
+      would have matched exactly those accounts. The enum already carries `atLeast()`, whose real rule is
+      `this != TR && level >= other.level`; the evaluator uses it, and a test asserts `TR` satisfies no
+      threshold.
+
+      *A missing dimension must not satisfy `NOT_IN`.* "Everybody except India" is `COUNTRY NOT_IN [IN] ->
+      true`. If an absent country satisfied `NOT_IN`, every caller whose country is unknown would match —
+      so the geo restriction would hold for the accounts we know about and fail open for everybody else.
+      Both `IN` and `NOT_IN` are false on an absent value. `ROLE` is deliberately different: "holds no
+      roles" is a known answer rather than an absent one, so `NOT_IN` *is* satisfiable there.
+
+      *Version comparison must be numeric.* `"1.10.0" < "1.9.0"` is true for strings. A rollout gated on
+      `APP_VERSION GTE 1.9.0` with a string compare would switch itself back **off** for every client that
+      upgraded to 1.10 — appearing to work for weeks and then reversing on the release meant to complete
+      it. `AppVersion` parses one to four components, treats `1.4` as `1.4.0`, and returns empty rather
+      than throwing for anything malformed, which fails the rule closed in both directions (`LT` must not
+      be satisfied by falling out of `GTE`).
+
+      **Percentage buckets are `CRC32(length-prefixed flagKey + userId) % 100`, not random.** Randomness
+      has neither property needed: stability, so a user does not flip between page loads and make an
+      experiment readout meaningless; and independence across flags, so the same unlucky 10% do not receive
+      every staged rollout and experience the product as permanently experimental. Length-prefixed because
+      `a`+`bc` colliding with `ab`+`c` would put two flags on one bucket and reintroduce exactly that
+      correlation. Not `String.hashCode`, which is not stable across JVMs and would re-bucket everybody on
+      an upgrade. A partial rollout is **off** for anonymous callers rather than randomised — stated
+      because it has a real consequence: staging anything on a pre-auth screen reaches nobody until 100%,
+      so such a flag must target platform or version instead.
+
+      **`isEnabled` fails closed and `isSubsystemAvailable` fails open**, and both live in one class so no
+      caller picks a default by accident. An unreadable flag store must not enable a feature; an unreadable
+      *kill switch* must not take search down because we could not confirm it was allowed to run. Getting
+      that pair backwards turns one unavailable table into a total outage.
+
+      **Invalidation needs no pub/sub, and the TODO line asking for it was describing a different design.**
+      The definitions are one shared Redis entry, so `CachePort.evict` removes it once and every instance
+      misses and reloads — pub/sub is only needed when each instance holds its own in-process copy. And
+      because `evict` *throws*, a write that could not be published fails the request rather than telling an
+      operator a kill switch was pulled when it may not have reached the other instances.
+
+      The whole flag set is one cache entry rather than one per flag or one per `(flag, account)`: a page
+      renders a dozen gated components, so per-flag caching is a dozen round trips, and per-pair caching is
+      40 million keys with no way to invalidate them. Definitions are identical for everyone; evaluation is
+      in-process and costs a CRC32.
+
+      Reads use `JdbcTemplate`, not JPA, following `MetaController` which already reads
+      `featureflags_min_version` the same way. These are small reference tables read as a whole set;
+      JPA would add three entities that Hibernate validates against the live schema at boot, so one
+      column-name typo becomes a process that will not start — and `values text[]` maps directly in JDBC
+      and awkwardly in JPA.
+
+      **What it deliberately does not do:**
+
+      - **No rule writes.** `flags:targeting:write` is still catalogued and unreachable; creating or editing
+        a targeting rule is a SQL insert today. The evaluator reads rules correctly and the operator surface
+        shows a rule *count* so it is visible that targeting is in play, but the write path is not built —
+        so this is not yet a complete self-service flag system.
+      - **No client.** Nothing in `apps/admin` calls any of it, so per brief §69 there is no screen
+        implying otherwise.
+      - **No stale-flag job.** `GET /admin/flags/stale` works and reports release flags fully rolled out
+        more than 60 days ago; nothing runs it on a schedule, so brief §54's weekly report is an endpoint
+        somebody has to call.
+      - **`featureflags_config` is untouched.** Runtime configuration with the `min_value`/`max_value`
+        safety bounds is the separate open item below, and the table's whole point is that a rate limit
+        cannot be raised beyond 10× its baseline — which needs the bounds enforced, not just read.
+
 - [ ] Runtime configuration with safety bounds on rate-limit changes
-- [ ] `analytics` ingestion with server-side consent re-verification; `DailyMetricsWorker`
+- [x] `analytics` ingestion with server-side consent re-verification; `DailyMetricsWorker`
 - [ ] Anti-spam: registration clustering, duplicate-content SimHash, link reputation, follow-churn brake, trust levels
 - [ ] Notification grouping and per-pair caps
 - [ ] Email notification templates (branded from `platform.branding`, never hardcoded)

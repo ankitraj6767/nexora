@@ -168,6 +168,48 @@ public class PostEntity {
                 language, simhash, now);
     }
 
+    /**
+     * A repost or a quote of an existing post.
+     *
+     * <p>A separate factory rather than an extra argument on {@link #publish}, because
+     * {@code original_post_id} is {@code updatable = false} and must therefore be set at construction —
+     * and because the database enforces
+     * {@code (kind IN ('REPOST','QUOTE')) = (original_post_id IS NOT NULL)}. One factory that could produce
+     * either shape would let a caller build a {@code TEXT} post with an original, or a {@code REPOST}
+     * without one, and discover the mistake as a constraint violation rather than a compile error.
+     *
+     * @param kind           must be {@link Kind#REPOST} or {@link Kind#QUOTE}; anything else is refused here
+     *                       rather than by the check constraint
+     * @param body           null for a {@code REPOST} — a repost carries no words of its own, which is the
+     *                       whole distinction from a quote
+     * @param originalPostId the post being shared. Already resolved to the root by the caller for a repost,
+     *                       so chains do not grow
+     */
+    public static PostEntity share(UUID id, UUID authorId, Kind kind, UUID originalPostId, String body,
+                                   Audience audience, ReplySettings replySettings,
+                                   boolean allowReshare, String language, Long simhash,
+                                   Instant now) {
+        if (kind != Kind.REPOST && kind != Kind.QUOTE) {
+            throw new IllegalArgumentException(
+                    "share() builds a REPOST or a QUOTE, not a " + kind);
+        }
+        if (originalPostId == null) {
+            throw new IllegalArgumentException(kind + " requires an original post");
+        }
+        if (originalPostId.equals(id)) {
+            // Mirrors posts_post_no_self_repost. Refused here so the message names the problem.
+            throw new IllegalArgumentException("A post cannot share itself");
+        }
+        if (kind == Kind.REPOST && body != null && !body.isBlank()) {
+            throw new IllegalArgumentException(
+                    "A REPOST carries no body; use QUOTE when there is something to say");
+        }
+        PostEntity post = new PostEntity(id, authorId, kind, body, audience, replySettings,
+                allowReshare, language, simhash, now);
+        post.originalPostId = originalPostId;
+        return post;
+    }
+
     // ------------------------------------------------------------------ transitions
 
     /**

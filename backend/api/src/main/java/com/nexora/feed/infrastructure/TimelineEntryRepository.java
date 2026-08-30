@@ -107,9 +107,15 @@ public interface TimelineEntryRepository
     /**
      * Removes every entry authored by one account from one viewer's timeline.
      *
-     * <p>The block path. Hydration would have filtered these posts out anyway, so this is not what makes
-     * blocking correct — it is what stops a blocked author from consuming a viewer's whole page and leaving it
-     * looking empty for no visible reason.
+     * <p>Hydration would have filtered these posts out anyway, so this is not what makes blocking correct — it
+     * is what stops a blocked author from consuming a viewer's whole page and leaving it looking empty for no
+     * visible reason.
+     *
+     * <p>Three callers: {@code FeedService}'s hide-author negative signal, and
+     * {@code FeedRelationshipPurgeHandler} for both a block (symmetrically, on both timelines) and an
+     * unfollow. This comment previously read "The block path" while no block path called it — the block
+     * write published no event, so there was nothing for a consumer to react to. Worth leaving the correction
+     * visible: a comment naming a caller that does not exist is indistinguishable from one that does.
      */
     @Modifying
     @Query("DELETE FROM TimelineEntryEntity e WHERE e.userId = :userId AND e.authorId = :authorId")

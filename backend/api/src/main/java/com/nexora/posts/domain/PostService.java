@@ -9,6 +9,7 @@ import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.posts.api.PollView;
 import com.nexora.posts.api.PostCreated;
 import com.nexora.posts.api.PostView;
 import com.nexora.posts.infrastructure.CustomAudienceMemberRepository;
@@ -88,6 +89,15 @@ public class PostService {
      * not the saving policy.
      */
     private final com.nexora.posts.infrastructure.BookmarkRepository bookmarks;
+    /**
+     * The service, not the repositories.
+     *
+     * <p>Unlike {@code bookmarks} above, this closes no cycle: {@code PollService} depends on
+     * {@code PostVisibility} and {@code PostRepository}, neither of which depends on this class. And unlike a
+     * bookmark's single boolean, a poll's view carries the disclosure rule for its per-option counts — that
+     * rule must live in one place, so the projection asks for it rather than reimplementing it.
+     */
+    private final PollService polls;
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
     private final Clock clock;
@@ -106,6 +116,7 @@ public class PostService {
                        com.nexora.media.api.MediaAccess mediaAccess,
                        com.nexora.moderation.api.RestrictionCheck restrictions,
                        com.nexora.posts.infrastructure.BookmarkRepository bookmarks,
+                       PollService polls,
                        RateLimiter rateLimiter,
                        DomainEventPublisher events,
                        Clock clock,
@@ -123,6 +134,7 @@ public class PostService {
         this.mediaAccess = mediaAccess;
         this.restrictions = restrictions;
         this.bookmarks = bookmarks;
+        this.polls = polls;
         this.rateLimiter = rateLimiter;
         this.events = events;
         this.clock = clock;
@@ -151,11 +163,21 @@ public class PostService {
         String body = normaliseBody(command.body());
         boolean hasMedia = command.mediaAssetIds() != null && !command.mediaAssetIds().isEmpty();
 
-        // A post needs a body or media, not necessarily both. Requiring text alongside an image would force a
-        // caption onto every photo, and requiring media alongside text would break the plain text post — the
-        // check has to be "something", not "everything".
-        if ((body == null || body.isBlank()) && !hasMedia) {
+        boolean hasPoll = command.poll() != null;
+
+        // A post needs a body, media or a poll — not necessarily more than one. Requiring text alongside an
+        // image would force a caption onto every photo, and requiring media alongside text would break the
+        // plain text post — the check has to be "something", not "everything".
+        if ((body == null || body.isBlank()) && !hasMedia && !hasPoll) {
             throw NexoraException.validation("body", "REQUIRED", "Write something or add a photo first.");
+        }
+
+        // A poll and media together have no unambiguous `kind`, and the column holds one value. Refused
+        // rather than silently preferring one: a client that sent both meant something, and quietly dropping
+        // the photo would be worse than saying so.
+        if (hasPoll && hasMedia) {
+            throw NexoraException.validation("poll", "POLL_WITH_MEDIA",
+                    "A poll and a photo are two different posts. Post them separately.");
         }
         if (body != null
                 && com.nexora.platform.text.LinearScanner.codePointLength(body) > limits.postBodyMaxChars()) {
@@ -216,7 +238,9 @@ public class PostService {
         PostEntity post = PostEntity.publish(
                 postId,
                 author.userId(),
-                kindFor(attachedMedia.size()),
+                // A poll overrides the media-derived kind. Media alongside a poll was already refused above,
+                // so this is not hiding a conflict.
+                hasPoll ? PostEntity.Kind.POLL : kindFor(attachedMedia.size()),
                 body,
                 effective,
                 command.replySettings() == null
@@ -231,6 +255,15 @@ public class PostService {
 
         for (int index = 0; index < attachedMedia.size(); index++) {
             postMedia.save(new PostMediaEntity(postId, attachedMedia.get(index), index));
+        }
+
+        // Inside this transaction, so a rejected poll rejects the post rather than leaving a POLL-kind post
+        // with no poll attached — a shape every reader would then have to handle.
+        PollView pollView = null;
+        if (hasPoll) {
+            PollEntity poll = polls.attach(postId, command.poll(), now);
+            pollView = polls.forPost(postId, author.userId()).orElse(null);
+            log.debug("Post {} carries poll {}", postId, poll.getId());
         }
 
         // extract() already returns an empty extraction for a null or blank body, so a media-only post needs
@@ -257,6 +290,178 @@ public class PostService {
                 post.getCreatedAt(), clock.instant()));
 
         return viewOf(author, post, extraction.spans(), null);
+    }
+
+    // ------------------------------------------------------------------ repost and quote
+
+    /**
+     * Reposts a post, or quotes it with words of the caller's own.
+     *
+     * <h2>A repost is a post row, not a join table</h2>
+     * The schema says so — {@code posts_post.original_post_id} with
+     * {@code CHECK ((kind IN ('REPOST','QUOTE')) = (original_post_id IS NOT NULL))} — and it is the right
+     * model: a repost appears in timelines, can be deleted, can be reported, and carries its own audience. A
+     * join table would need every one of those behaviours reimplemented against it.
+     *
+     * <h2>Repost chains are collapsed; quote chains are not</h2>
+     * Reposting a repost points at the <b>root</b> original. Otherwise a popular post accumulates a chain
+     * whose depth is the number of people who happened to reshare a reshare, every link of which renders as an
+     * extra card, and the share count lands on the wrong post. A quote is different: it has its own body, so
+     * it is a real post and quoting it is a comment on <em>that</em>, not on its parent.
+     *
+     * <h2>What is checked, in order</h2>
+     * <ol>
+     *   <li>the target's visibility gate — you cannot reshare what you cannot see, and the failure is
+     *       {@code POST_NOT_FOUND} so this is not a probe;</li>
+     *   <li>{@code allow_reshare} on the target, which is the author's own control;</li>
+     *   <li>for a plain repost, whether this account already reposted it — idempotent, because a double tap
+     *       must not produce two.</li>
+     * </ol>
+     *
+     * <p>Note the deliberate gap: the repost's <em>own</em> audience is the caller's default, and a repost of a
+     * public post can therefore be narrower than the original but never wider, because the original was
+     * already visible to the caller and resharing does not grant anybody new access to it — the embedded view
+     * is re-gated per viewer. See {@code PostView.SharedPost}.
+     *
+     * @param body null or blank for a plain repost; anything else makes it a quote
+     * @throws NexoraException {@code POST_NOT_FOUND}, {@code RESHARE_NOT_PERMITTED}
+     */
+    @Transactional
+    public PostView share(NexoraPrincipal author, UUID targetPostId, String body,
+                          Audience requestedAudience) {
+        rateLimiter.consumeOrThrow(RateLimitPolicy.POST_CREATE, RateLimiter.userKey(author.userId()));
+        restrictions.requireNotRestricted(author.userId(),
+                com.nexora.moderation.api.RestrictionCheck.Capability.POST);
+
+        PostEntity target = posts.findLive(targetPostId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        gateOrThrow(author, target);
+
+        if (!target.isAllowReshare()) {
+            // A 403 rather than a 404, uniquely. The caller is looking at the post, so hiding it would be a
+            // lie that invites a retry. See RESHARE_NOT_PERMITTED's javadoc.
+            throw new NexoraException(ErrorCode.RESHARE_NOT_PERMITTED);
+        }
+
+        String quoteBody = normaliseBody(body);
+        boolean isQuote = quoteBody != null && !quoteBody.isBlank();
+        if (isQuote
+                && com.nexora.platform.text.LinearScanner.codePointLength(quoteBody)
+                        > limits.postBodyMaxChars()) {
+            throw NexoraException.validation("body", "TOO_LONG",
+                    "Posts can be up to %d characters.".formatted(limits.postBodyMaxChars()));
+        }
+
+        // Collapse a repost of a repost to the root. A quote keeps its immediate parent.
+        UUID originalId = target.getId();
+        if (!isQuote && target.getKind() == PostEntity.Kind.REPOST
+                && target.getOriginalPostId() != null) {
+            originalId = target.getOriginalPostId();
+        }
+        if (originalId.equals(target.getId()) && target.getAuthorId().equals(author.userId())
+                && !isQuote) {
+            // Reposting your own post is permitted on most platforms and is usually an accident here, but
+            // refusing it would be a surprise. Allowed; noted so the decision is visible.
+            log.debug("{} is reposting their own post {}", author.userId(), targetPostId);
+        }
+
+        if (!isQuote) {
+            Optional<PostEntity> existing = posts.findRepostBy(author.userId(), originalId);
+            if (existing.isPresent()) {
+                // Idempotent. A second tap returns the repost already made rather than a 409, because the
+                // caller's intent — "this should be on my timeline" — is already satisfied.
+                return viewOf(author, existing.get(), List.of(), null);
+            }
+        }
+
+        Audience chosen = requestedAudience == null
+                ? privacy.settingsOf(author.userId()).audience(PrivacySetting.DEFAULT_POST_AUDIENCE)
+                : requestedAudience;
+        Audience effective = evaluator.effectiveAudience(chosen,
+                privacy.settingsOf(author.userId()).level(PrivacySetting.POST_VISIBILITY_CEILING));
+
+        UUID postId = Uuid7.generate();
+        Instant now = clock.instant();
+
+        PostEntity share = PostEntity.share(
+                postId,
+                author.userId(),
+                isQuote ? PostEntity.Kind.QUOTE : PostEntity.Kind.REPOST,
+                originalId,
+                isQuote ? quoteBody : null,
+                effective,
+                PostEntity.ReplySettings.EVERYONE,
+                true,
+                null,
+                isQuote ? com.nexora.platform.text.SimHash.of(quoteBody) : null,
+                now);
+        posts.save(share);
+
+        // The counter lands on whatever was actually shared, which for a collapsed repost chain is the root
+        // rather than the intermediate repost the caller tapped.
+        posts.adjustShareCount(originalId, 1);
+
+        // A quote's body can carry mentions and hashtags exactly like any other post; a repost has no body.
+        List<PostEntityRef> spans = List.of();
+        if (isQuote) {
+            PostEntityExtractor.Extraction extraction = extractor.extract(postId, quoteBody, author);
+            spans = extraction.spans();
+            if (!spans.isEmpty()) {
+                entities.saveAll(spans);
+            }
+        }
+
+        log.info("{} {} post {} as {} (audience {})", author.userId(),
+                isQuote ? "quoted" : "reposted", originalId, postId, effective);
+
+        events.publish(new PostCreated(
+                Uuid7.generate(), postId, author.userId(), effective,
+                isQuote ? extractNotifiable(spans) : List.of(),
+                share.getCreatedAt(), clock.instant()));
+
+        return viewOf(author, share, spans, null);
+    }
+
+    /**
+     * Undoes a plain repost.
+     *
+     * <p>Idempotent: un-reposting something you have not reposted is success. Soft-deletes the repost row like
+     * any other deletion, so the same appeal window applies, and decrements the original's counter.
+     *
+     * <p>Deliberately does not touch quotes. A quote is a post somebody wrote; removing it belongs to the
+     * normal delete path, where the client shows a "delete this post?" confirmation rather than un-toggling a
+     * button.
+     */
+    @Transactional
+    public void unshare(NexoraPrincipal author, UUID targetPostId) {
+        // Resolved through the same collapse rule as share(), so un-reposting from the card the user tapped
+        // finds the repost even when that card was itself a repost.
+        UUID originalId = posts.findLive(targetPostId)
+                .map(target -> target.getKind() == PostEntity.Kind.REPOST
+                        && target.getOriginalPostId() != null
+                        ? target.getOriginalPostId()
+                        : target.getId())
+                .orElse(targetPostId);
+
+        posts.findRepostBy(author.userId(), originalId).ifPresent(repost -> {
+            repost.softDelete(clock.instant());
+            posts.save(repost);
+            posts.adjustShareCount(originalId, -1);
+            events.publish(new com.nexora.posts.api.PostDeleted(
+                    Uuid7.generate(), repost.getId(), author.userId(), author.userId(), true,
+                    clock.instant()));
+            log.info("{} removed their repost {} of {}", author.userId(), repost.getId(), originalId);
+        });
+    }
+
+    /** The resolved mention targets from a set of spans. */
+    private static List<UUID> extractNotifiable(List<PostEntityRef> spans) {
+        return spans.stream()
+                .filter(span -> span.getKind() == PostEntityRef.Kind.MENTION && span.isResolved())
+                .map(PostEntityRef::getTargetUserId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
     }
 
     // ------------------------------------------------------------------ read
@@ -574,6 +779,17 @@ public class PostService {
 
         Map<UUID, List<com.nexora.media.api.MediaView>> mediaByPost = mediaFor(allowed);
 
+        // Polls for the whole page in three queries. Per post it would be 3N on the feed's hottest path.
+        List<UUID> pollPostIds = allowed.stream()
+                .filter(post -> post.getKind() == PostEntity.Kind.POLL)
+                .map(PostEntity::getId)
+                .toList();
+        Map<UUID, PollView> pollsByPost = pollPostIds.isEmpty()
+                ? Map.of()
+                : polls.forPosts(pollPostIds, viewerId);
+
+        Map<UUID, PostView.SharedPost> sharedByPost = sharedPostsFor(viewer, allowed);
+
         List<PostView> visible = new ArrayList<>(allowed.size());
         for (PostEntity post : allowed) {
             visible.add(viewOf(viewer, post,
@@ -581,9 +797,59 @@ public class PostService {
                     authors.get(post.getAuthorId()),
                     ownReactions.get(post.getId()),
                     saved.contains(post.getId()),
-                    mediaByPost.getOrDefault(post.getId(), List.of())));
+                    mediaByPost.getOrDefault(post.getId(), List.of()),
+                    pollsByPost.get(post.getId()),
+                    sharedByPost.get(post.getId())));
         }
         return List.copyOf(visible);
+    }
+
+    /**
+     * Embedded originals for a page of posts, gated per viewer.
+     *
+     * <p>Two queries for the page: the originals, then their media. Each original still goes through
+     * {@link PostVisibility#decide} individually — that is a per-post decision and batching it would mean
+     * reimplementing the gate, which is the one thing that must not have a second implementation. The
+     * decisions are cheap because the relationship and privacy-settings reads they need were already batched
+     * by the caller for the page's own authors; an original by a third party costs a lookup, which is the
+     * honest price of not leaking it.
+     */
+    private Map<UUID, PostView.SharedPost> sharedPostsFor(NexoraPrincipal viewer,
+                                                          List<PostEntity> page) {
+        List<UUID> originalIds = page.stream()
+                .map(PostEntity::getOriginalPostId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (originalIds.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<UUID, PostEntity> originals = new java.util.LinkedHashMap<>();
+        for (PostEntity original : posts.findOriginalsByIdIn(originalIds)) {
+            originals.put(original.getId(), original);
+        }
+        Map<UUID, List<com.nexora.media.api.MediaView>> originalMedia =
+                mediaFor(List.copyOf(originals.values()));
+
+        Map<UUID, PostView.SharedPost> byPost = new java.util.LinkedHashMap<>();
+        // Cached per original id, so two reposts of the same post on one page cost one decision.
+        Map<UUID, PostView.SharedPost> resolved = new java.util.HashMap<>();
+        for (PostEntity post : page) {
+            UUID originalId = post.getOriginalPostId();
+            if (originalId == null) {
+                continue;
+            }
+            PostView.SharedPost view = resolved.computeIfAbsent(originalId, id -> {
+                PostEntity original = originals.get(id);
+                if (original == null || visibility.decide(viewer, original).isDenied()) {
+                    return PostView.SharedPost.unavailable(id);
+                }
+                return sharedViewOf(original, originalMedia.getOrDefault(id, List.of()));
+            });
+            byPost.put(post.getId(), view);
+        }
+        return Map.copyOf(byPost);
     }
 
     /**
@@ -649,14 +915,60 @@ public class PostService {
                         com.nexora.reactions.api.ReactionTarget.POST,
                         java.util.Set.of(post.getId())).get(post.getId());
         boolean saved = !anonymous && bookmarks.find(viewer.userId(), post.getId()).isPresent();
+        PollView poll = post.getKind() == PostEntity.Kind.POLL
+                ? polls.forPost(post.getId(), anonymous ? null : viewer.userId()).orElse(null)
+                : null;
         return viewOf(viewer, post, spans, cachedAuthor, ownReaction, saved,
-                mediaFor(List.of(post)).getOrDefault(post.getId(), List.of()));
+                mediaFor(List.of(post)).getOrDefault(post.getId(), List.of()),
+                poll,
+                sharedPostFor(viewer, post));
+    }
+
+    /**
+     * Resolves the embedded original for a repost or a quote, re-gated for this viewer.
+     *
+     * <p>The gate is the point. A quote can name a post the viewer may not see — friends-only, since deleted,
+     * or by an account that has since blocked them — and in every one of those cases this returns
+     * {@link PostView.SharedPost#unavailable}, which carries nothing but the id. Skipping the gate here would
+     * make quoting a general-purpose way to relay private posts to anybody, without the original author ever
+     * being able to tell.
+     *
+     * <p>One post, so one query. The batch path resolves originals for a whole page in two.
+     */
+    private PostView.SharedPost sharedPostFor(NexoraPrincipal viewer, PostEntity post) {
+        UUID originalId = post.getOriginalPostId();
+        if (originalId == null) {
+            return null;
+        }
+        Optional<PostEntity> original = posts.findLive(originalId);
+        if (original.isEmpty() || visibility.decide(viewer, original.get()).isDenied()) {
+            return PostView.SharedPost.unavailable(originalId);
+        }
+        return sharedViewOf(original.get(),
+                mediaFor(List.of(original.get())).getOrDefault(originalId, List.of()));
+    }
+
+    /** Builds the compact embedded view of an already-gated original. */
+    private PostView.SharedPost sharedViewOf(PostEntity original,
+                                             List<com.nexora.media.api.MediaView> media) {
+        AccountDirectory.Account author = accounts.findById(original.getAuthorId()).orElse(null);
+        return PostView.SharedPost.of(
+                original.getId(),
+                original.getAuthorId(),
+                author == null ? null : author.handle(),
+                author == null ? null : author.displayName(),
+                original.getKind().name(),
+                original.getBody(),
+                media,
+                original.getCreatedAt());
     }
 
     private PostView viewOf(NexoraPrincipal viewer, PostEntity post, List<PostEntityRef> spans,
                             AccountDirectory.Account cachedAuthor, String ownReaction,
                             boolean viewerBookmarked,
-                            List<com.nexora.media.api.MediaView> media) {
+                            List<com.nexora.media.api.MediaView> media,
+                            PollView poll,
+                            PostView.SharedPost originalPost) {
         AccountDirectory.Account author = cachedAuthor != null
                 ? cachedAuthor
                 : accounts.findById(post.getAuthorId()).orElse(null);
@@ -696,7 +1008,9 @@ public class PostService {
                 canReply(viewer, post, own),
                 own,
                 post.getEditedAt(),
-                post.getCreatedAt());
+                post.getCreatedAt(),
+                poll,
+                originalPost);
     }
 
     /**
@@ -791,14 +1105,16 @@ public class PostService {
             boolean allowReshare,
             String language,
             List<UUID> customAudienceUserIds,
-            List<UUID> mediaAssetIds
+            List<UUID> mediaAssetIds,
+            PollService.CreatePollCommand poll
     ) {
         /** Never prints the body. */
         @Override
         public String toString() {
-            return "CreatePostCommand[audience=%s, replySettings=%s, media=%d]"
+            return "CreatePostCommand[audience=%s, replySettings=%s, media=%d, poll=%s]"
                     .formatted(audience, replySettings,
-                            mediaAssetIds == null ? 0 : mediaAssetIds.size());
+                            mediaAssetIds == null ? 0 : mediaAssetIds.size(),
+                            poll != null);
         }
     }
 }

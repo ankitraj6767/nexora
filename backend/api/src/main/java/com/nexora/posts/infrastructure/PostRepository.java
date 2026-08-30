@@ -156,4 +156,47 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE id = :postId
             """, nativeQuery = true)
     int adjustCommentCount(@Param("postId") UUID postId, @Param("delta") int delta);
+
+    /**
+     * Moves the share counter on the original.
+     *
+     * <p>{@code GREATEST(0, …)} for the same reason as the other two counters: a decrement that outruns the
+     * increments must floor at zero rather than render "-1 shares". Native and atomic, so two people
+     * resharing at once do not read-modify-write over each other.
+     */
+    @Modifying
+    @Query(value = """
+            UPDATE posts_post
+               SET share_count = GREATEST(0, share_count + :delta)
+             WHERE id = :postId
+            """, nativeQuery = true)
+    int adjustShareCount(@Param("postId") UUID postId, @Param("delta") int delta);
+
+    /**
+     * This author's existing plain repost of a given original, if any.
+     *
+     * <p>Scoped to {@code REPOST} on purpose: it is what makes reposting idempotent, and quotes must be
+     * excluded because two quotes of the same post are two different posts — they carry different words.
+     *
+     * <p>There is no unique index behind this, so it is a check-then-act and two simultaneous reposts could
+     * both pass. The consequence is a duplicate row and a share count of 2, not corruption, and adding the
+     * index would need a migration for a race a single user cannot realistically lose against themselves.
+     * Recorded in {@code TODO.md}.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorId = :authorId
+               AND p.originalPostId = :originalPostId
+               AND p.kind = 'REPOST'
+               AND p.deletedAt IS NULL
+            """)
+    Optional<PostEntity> findRepostBy(@Param("authorId") UUID authorId,
+                                      @Param("originalPostId") UUID originalPostId);
+
+    /** Live originals for a page of shares, so the embedded view costs one query for the page. */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.id IN :ids AND p.deletedAt IS NULL
+            """)
+    List<PostEntity> findOriginalsByIdIn(@Param("ids") Collection<UUID> ids);
 }

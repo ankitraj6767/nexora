@@ -379,6 +379,7 @@ public class AccountDirectoryService implements AccountDirectory {
                 user.getLocale(),
                 user.getTimezone(),
                 user.getRegion(),
+                user.isRestrictedProcessing(),
                 user.isStaff());
     }
 }

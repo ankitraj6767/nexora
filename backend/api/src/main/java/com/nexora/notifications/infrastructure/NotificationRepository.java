@@ -142,4 +142,38 @@ public interface NotificationRepository
                    @Param("category") NotificationCategory category,
                    @Param("actorId") UUID actorId,
                    @Param("targetId") UUID targetId);
+
+    /**
+     * Deletes every notification between a pair, in <b>both</b> directions.
+     *
+     * <h2>Why this method did not exist, and why its absence mattered</h2>
+     * This repository had no delete of any kind. {@code PRIVACY_MODEL.md} §4.1 states plainly that after A
+     * blocks B, "A receives no notification originating from B, ever" and B receives none originating from A —
+     * and there was no query capable of honouring it, so the rows simply stayed. The tray filters on read, so
+     * nothing leaked; what a user saw instead was an unread count that would not clear and, on opening the
+     * tray, fewer items than the badge promised. A safety action that visibly fails to tidy up reads as a
+     * safety action that did not work.
+     *
+     * <h2>Both directions in one statement</h2>
+     * The block is symmetric and so is this. Two calls would be two statements against a partitioned table for
+     * one logical operation, and a consumer that made one call and forgot the other would produce exactly the
+     * asymmetry the matrix forbids — B still holding notifications about A.
+     *
+     * <p>A hard delete, not a soft one. A notification is a transient nudge with a 90-day retention
+     * ({@code PRIVACY_MODEL.md} §5); there is no appeal that restores one, and keeping tombstones for a
+     * privacy action would mean the record of what B did to A survives the request to stop hearing about it.
+     * The underlying content is untouched — comments and reactions are hidden by the read-time filter and kept
+     * as possible case evidence, which is the matrix's "not deleted from the database" row.
+     *
+     * <p>Idempotent for free: a redelivered event finds nothing and returns zero.
+     *
+     * @return how many rows were removed
+     */
+    @Modifying
+    @Query("""
+            DELETE FROM NotificationEntity n
+             WHERE (n.recipientId = :first  AND n.actorId = :second)
+                OR (n.recipientId = :second AND n.actorId = :first)
+            """)
+    int deleteBetween(@Param("first") UUID first, @Param("second") UUID second);
 }
