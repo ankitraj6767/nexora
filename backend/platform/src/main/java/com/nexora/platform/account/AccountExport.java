@@ -1,4 +1,4 @@
-package com.nexora.users.api;
+package com.nexora.platform.account;
 
 import java.util.List;
 import java.util.Map;

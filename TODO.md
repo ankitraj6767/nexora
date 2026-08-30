@@ -54,10 +54,17 @@ been **executed and observed to work**, because those are different claims.
   implementation". Worth stating plainly: for the period covered by the previous edition of this file,
   the claim in this bullet was false.
 
-- `EndpointAuthorizationCoverage` verified **231 endpoints (37 anonymous)** at this session's boot.
-- The full JUnit suite is green: **948 tests, 0 failures** (`backend/platform` 353, `backend/api` 595),
-  `BUILD SUCCESS`. That is up from the 740 recorded previously, and the previous figure's split
-  (351/389) no longer matches the tree.
+- `EndpointAuthorizationCoverage` verified **236 endpoints (38 anonymous)** at this session's boot.
+- The full JUnit suite is green: **980 tests, 0 failures** (`backend/platform` 353, `backend/api` 627),
+  `BUILD SUCCESS`, 0 compiler warnings. Up from 948; the 32 new tests are 9 module-boundary checks, 7 for the
+  community-post review stage, and 16 for community posting itself.
+- `ModuleBoundaryArchTest` exists and passes all 9 checks. Before it was written the module graph had **four
+  cycles** and §3's dependency table disagreed with the source in **32 places**; both are now zero. See
+  "Found during implementation" for what caused the cycles and what debt is still itemised.
+- `scripts/smoke-export.sh` passes **54 assertions, 0 failures**, re-run specifically because the
+  account-lifecycle SPIs moved packages — the worker still produced 48 datasets with 28 stated omissions, and
+  `AccountExportCoverage` still discovers 16 participants disclosing 379 columns across 48 tables, which is the
+  measurement that proves the move did not change bean discovery.
 - `scripts/verify-schema.sh` passes: `✓ schema invariants hold`.
 - `scripts/verify-routes.sh` passes. It did not before this session — the committed block said 230 routes
   and the source had 232 — so the inventory was regenerated. Confirmed afterwards that `pnpm format` and
@@ -68,18 +75,27 @@ been **executed and observed to work**, because those are different claims.
 - `scripts/seed-dev.sh` runs green and idempotent: 9 accounts reused, 0 created, **0 problems**.
 - `apps/web`: `pnpm typecheck`, `pnpm lint` and `pnpm format` all exit 0, and `pnpm build:web` succeeds
   with **30 routes** (up from 18).
-- The web Playwright suite is **74 tests** (chromium plus a Pixel 7 viewport) — the 44 that existed, plus 12
-  for messaging and 18 for communities. The originals were re-run unchanged after each navigation change,
-  because a shared layout edit is exactly the kind that breaks unrelated tests: adding the Messages entry
-  produced two strict-mode locator failures in the new suites alone.
-- `scripts/smoke-communities.sh` was **not** re-run this session. The communities work is client-only, so the
-  module's own 154 assertions are unaffected — but that is a reasoned expectation rather than a measurement,
-  and it should be stated as such.
-- `EndpointAuthorizationCoverage` verifies 215 endpoints (35 anonymous) at startup and throws if any
-  handler lacks a declaration. This is enforced by the process refusing to boot, not by a test. The
-  `communities` module added 35 of those and 7 of the anonymous ones; the count is cross-checked against
-  the route inventory that `scripts/verify-routes.sh` generates from the controllers.
-- `scripts/verify-schema.sh` passes: 19/19 migrations applied, 0 foreign keys crossing a module
+- The web Playwright suite is **84 tests, all passing** (chromium plus a Pixel 7 viewport) — the 44 that
+  existed, plus 12 for messaging and 28 for communities. The originals were re-run unchanged after each
+  navigation change, because a shared layout edit is exactly the kind that breaks unrelated tests: adding the
+  Messages entry produced two strict-mode locator failures in the new suites alone.
+
+  The 10 community-posting tests earned their place immediately: one of them found the held-post defect
+  recorded under "Found during implementation" that 200 passing HTTP assertions had not, because the browser
+  goes through the real composer and the composer sends no audience.
+
+- `scripts/smoke-communities.sh` passes **200 assertions, 0 failures** — 154 previously, plus 46 for
+  community posts. The most valuable of the new ones is that a post with audience `PUBLIC` inside a
+  `PRIVATE` community answers **404 to a non-member and to an anonymous caller**, which is exactly the leak
+  an `Audience.COMMUNITY` value would have opened. Also pinned: the queue is `403` for a non-moderator of a
+  `PUBLIC` community and `404` for a non-member of a `PRIVATE` one, because a 404 on the public one would
+  deny a community that demonstrably exists.
+- `scripts/smoke-feed.sh` passes **81 assertions, 0 failures** after fixing a stale precondition — see the
+  entry further down; it had been failing on the block-purge interaction and the recorded count predated it.
+- `EndpointAuthorizationCoverage` verifies **236 endpoints (38 anonymous)** at startup and throws if any
+  handler lacks a declaration. This is enforced by the process refusing to boot, not by a test. The count is
+  cross-checked against the route inventory that `scripts/verify-routes.sh` generates from the controllers.
+- `scripts/verify-schema.sh` passes: 21/21 migrations applied, 0 foreign keys crossing a module
   prefix, every table carrying a known module prefix, `security_audit_event` provably refusing
   `UPDATE` and `DELETE`.
 - The JUnit suite runs green: **740 tests, 0 failures** (`backend/platform` 351, `backend/api` 389), with
@@ -158,10 +174,21 @@ been **executed and observed to work**, because those are different claims.
   decline, reciprocal-send auto-accept, and the decline cooldown returning the same code as a settings
   refusal) plus the round trip that matters: a `FRIENDS` post and a `CLOSE_FRIENDS` post going from
   invisible, through a friendship, back to invisible after an unfriend.
-- `scripts/smoke-feed.sh` passes 79 assertions covering the whole feed pipeline: a post is appended to the
+- `scripts/smoke-feed.sh` passes 81 assertions covering the whole feed pipeline: a post is appended to the
   transactional outbox, drained by `OutboxDrainWorker`, fanned out by `FeedFanoutHandler`, and read back
   ranked — plus that narrowing a post's audience after fan-out removes it from a follower's feed, proving the
   timeline is a candidate set and not an authorization decision.
+
+  This count read 79 and the suite was failing one assertion when it was next run. Worth recording what
+  happened, because the shape of it will recur. `FeedRelationshipPurgeHandler` was added later, and it
+  deletes the blocker's timeline rows on `UserBlocked`. The suite blocks A, unblocks, re-follows, and then
+  hid one of A's _earlier_ posts — a post that no longer had a timeline row, so the **precondition** failed
+  ("the post is in B's feed to begin with") rather than the behaviour under test. The fix was to write a
+  fresh post to hide, not to loosen the check and not to make a follow backfill, which this same suite
+  asserts a few lines earlier that it must not do. Two assertions were added while there: that re-following
+  does not resurrect the purged rows, and that those posts stay individually readable. Unblocking is not
+  undo, and nothing had been pinning that.
+
 - `scripts/smoke-notifications.sh` passes 82 assertions covering notifications produced by six real event
   types through the outbox: follow, friend request, friend accepted, reaction, comment, reply and mention;
   plus reaction grouping collapsing many actors onto one row, the per-pair anti-harassment budget dropping
@@ -233,7 +260,7 @@ been **executed and observed to work**, because those are different claims.
   already-running API, so none of them can fail on a compile error — the process under test is built from an
   older tree and answers perfectly well while `main` does not build. That is not hypothetical: it is exactly
   how the broken `HEAD` described below went unnoticed.
-- `scripts/smoke-communities.sh` passes **154 assertions, 0 failures**, twice consecutively against an
+- `scripts/smoke-communities.sh` passes **200 assertions, 0 failures** (154 before community posts), against an
   already-polluted database — so it is re-runnable, which for this suite is the whole difficulty: it creates
   four accounts, four communities, two friendships and a ban, and none of that can collide with a previous
   run's leftovers.
@@ -257,11 +284,11 @@ been **executed and observed to work**, because those are different claims.
 
 - `scripts/verify-all.sh` now runs **eighteen** suites (`communities` added, before `media` and before
   `moderation`). The seventeen that existed before were last measured at **1093 assertions across sixteen**
-  plus 54 for `smoke-export.sh`; `smoke-communities.sh` adds 154.
+  plus 54 for `smoke-export.sh`; `smoke-communities.sh` adds 200 and `smoke-feed.sh` moved 79 → 81.
 
-  Treat "eighteen suites, 1301 assertions" as arithmetic rather than a measurement: `smoke-communities.sh`
-  has two clean standalone runs and has **not** yet run inside a full `verify-all.sh` pass. The suite ahead
-  of it in the file, `smoke-export.sh`, is in the same position for the same reason.
+  Treat any total as arithmetic rather than a measurement: `smoke-communities.sh` has clean standalone runs
+  and has **not** yet run inside a full `verify-all.sh` pass. The suite ahead of it in the file,
+  `smoke-export.sh`, is in the same position for the same reason.
 
   Its run history, stated exactly, because a new suite's stability is worth more than its headline: four
   runs against a live API. The first failed one assertion on a real defect in the suite itself (it read
@@ -367,6 +394,110 @@ rendition URL for it on this path.
 
 Work that did not exist in the original plan, discovered by building and running the system. Each of
 these is a correctness or honesty problem, not a nice-to-have.
+
+- [x] **The architecture rules were documented, described as enforced, and enforced by nothing.**
+      `MODULE_BOUNDARIES.md` named `ModuleBoundaryArchTest#noCyclesBetweenModules`,
+      `LayerArchTest#webMustNotAccessInfrastructure` and `ApiSurfaceArchTest` as the mechanisms that made its
+      rules real — "so the constraint is enforced rather than merely documented. If somebody adds the import,
+      the build fails." Other documents named `EndpointAuthorizationCoverage`'s siblings the same way:
+      `EventPayloadPiiTest` ("fails the build on PII-shaped field names"), `GuardDeclarationMatchesDocsTest`,
+      and `QueryCountAssertion` (for which `application.yml` still enables `generate_statistics: true` in the
+      test profile). **None of those six classes existed.** ArchUnit was a declared test dependency of
+      `nexora-platform` — the one Maven module that contains no product modules — and was absent from
+      `nexora-api`, where every module lives, so the tests could not have compiled even if somebody had
+      started one.
+
+      Worth being precise about my own part in this: an earlier session recorded "ArchUnit passes" after the
+      `posts → communities` change. Nothing passed. There was nothing to run.
+
+      `ModuleBoundaryArchTest` now exists, in `backend/api/src/test/java/com/nexora/architecture/`, with
+      ArchUnit added to that module's test scope. Its first run measured the gap:
+
+      | Check | First run | Now |
+      | --- | --- | --- |
+      | Cycles between modules | **4** | 0 |
+      | Dependencies the source has and §3 did not declare | **18** | 0 |
+      | Dependencies §3 declared and the source does not have | **14** | 0 |
+      | Imports reaching past another module's `api` | **21** | 21, frozen as itemised debt |
+      | `platform` importing a module | 0 | 0 |
+      | Cross-module JPA associations | 0 | 0 |
+
+      **The cause of all four cycles was one decision.** `AccountErasure` and `AccountExport` lived in
+      `users.api` and are implemented by seventeen modules each — so seventeen modules imported `users` in
+      order to be *called by* it, inverting the arrow against the control flow. Moving those two plus
+      `AccountTombstone` into `com.nexora.platform.account` (`platform` imports nothing, so an interface there
+      creates no edge at all) removed 14 inverted edges and every cycle. That is the general rule now written
+      into §4: **a port implemented by many modules belongs in `platform`; a port implemented by one may stay
+      in the consumer's `api`.** The three that stay — `users.api.AccountSecurity`, `admin.api.AdminSessionAccess`,
+      `admin.api.AdminAuditTrail` — each have exactly one implementer.
+
+      Two documented claims turned out to be false and are corrected in §4:
+
+      - "`admin` sits at the top and is depended on by nothing … it can be deleted without breaking anything
+        else." Backwards. `admin` depends only on `identity`; `auth` and `security` both implement its ports.
+      - "`posts → moderation` and `moderation → posts` … broken by having `moderation` consume events and
+        store its own evidence snapshot." Half true. The evidence path does that, but
+        `ReportableTargetResolver` imports `posts.api.PostAccess` and calls `resolveForActor` directly. It is a
+        real cycle, now acknowledged explicitly in the test with its reasoning rather than denied.
+
+      **Open, and deliberately not fixed in the same pass** — each is a real defect, itemised in
+      `KNOWN_NON_API_IMPORTS` so the list can only shrink:
+
+      - `reactions` publishes **no `api` package at all**, so `posts`, `comments` and `messaging` all reach
+        into `reactions.domain.ReactionService`. That is the root cause of three of the 21, and the fix is a
+        port rather than a rename.
+      - `security.domain.AuditWriter` takes `moderation.domain.DecisionEntity`, `CaseEntity` and `AppealEntity`
+        as parameters. This is the harmful group: a JPA entity crossing a module boundary carries lazy
+        associations, so the caller can navigate to rows it never authorized itself to read.
+      - Nested enums used as cross-module parameter types (`LoginEventEntity$Outcome` from four `auth`
+        services, `PostEntity$ReplySettings` from `comments`). Mechanical: the enum moves to the owner's `api`.
+      - `identity.domain.PrincipalLoaderImpl$SessionLookup` is a port declared inside a domain class, and
+        `auth` implements it. Right interface, wrong address.
+      - Breaking `posts ↔ moderation` properly means resolving a report target from `moderation`'s own evidence
+        snapshot instead of calling `PostAccess`.
+      - The other five named-but-missing checks still do not exist: `LayerArchTest`, `ApiSurfaceArchTest`,
+        `EventPayloadPiiTest`, `GuardDeclarationMatchesDocsTest`, `QueryCountAssertion`. Every document that
+        cites them is currently making a claim the build does not support.
+
+- [x] **A held community post could never be approved, so the approval queue was a dead end.** The worst
+      defect in the community-posting work, found by a browser test rather than by any of the 200 HTTP
+      assertions that were already passing.
+
+      `communityApprovalQueue` projected its page through the same `project` path as any other read, so the
+      **audience** and **ceiling** stages of the visibility gate ran against the moderator. A community post
+      that names no audience takes the author's `DEFAULT_POST_AUDIENCE`, which is follower-shaped and for most
+      accounts is `FOLLOWERS` — a value that does not admit a moderator who does not follow them. The row was
+      therefore filtered out of the only surface that can publish or reject it. The post was simultaneously
+      absent from the community timeline (correct, it is held), absent from the queue (wrong), and
+      `PENDING_APPROVAL` for ever. Nothing errored: the queue rendered "No posts waiting" and the author's
+      composer had just said "Sent for review".
+
+      Why the shell suite missed it and the browser test caught it: `smoke-communities.sh` sends
+      `"audience":"PUBLIC"` explicitly, because writing a smoke assertion makes you name every field. The web
+      composer sends no audience, because a real client leaves it to the user's settings. So the suite
+      exercised the one audience value under which the bug is invisible. That is worth remembering as a
+      class: **a hand-written HTTP fixture tends to specify its way past defaults, and defaults are where this
+      kind of bug lives.**
+
+      Two changes, and both are needed:
+
+      1. `CommunityGate` gained a fourth state, `MODERATES`, which suppresses the audience and ceiling stages.
+         Granted only for a container's *review queue* — never for its ordinary timeline, where a moderator
+         must see exactly what members see. Blocks, account state, deletion and safety labels all still
+         apply, which is why the review path jumps to the label stage rather than returning `allow()`: a
+         platform-level removal outranks a community's moderator.
+      2. A community post that names no audience now defaults to `PUBLIC` rather than to the author's default.
+         "PUBLIC" in a container means "everyone who can see this community", and the container does the
+         gating — so in a `PRIVATE` community that is its members and nobody else. The author's standing
+         *ceiling* still applies, unchanged: a ceiling is a rule they set about themselves and joining a
+         community must not widen it. A default is a guess about intent, and in a community the guess was
+         wrong — it produced a post the community could not read, which is a silent no-op rather than a
+         privacy win. The client comment that justified the old behaviour had confused the two.
+
+      Change 2 alone would not have been enough, which is why change 1 is not redundant: with an explicit
+      `PUBLIC` audience the ceiling stage can still withhold the post on its own, leaving the same dead end
+      for every author who has set one. `CommunityPostTest.ReviewStage` pins both stages separately for
+      exactly that reason, plus the three things that must still withhold.
 
 - [x] **The API could not start at all, and no test in the repository could have caught it.**
       `ObservabilityConfiguration.requestIdSpanHandler(ObservationRegistry registry)` took a parameter it
@@ -2355,7 +2486,8 @@ is a test that calls the function directly.
       three visibilities, container-scoped roles, join requests with an oldest-first approval queue,
       invitations, bans (time-boxed or indefinite), rules, announcements, a per-community moderation log,
       discovery, search, ownership transfer, account-erasure participation, five domain events and two
-      notification categories. 35 routes; `scripts/smoke-communities.sh` is 154 assertions.
+      notification categories, plus posting into a community with an optional approval queue. 35 routes plus
+      5 on `posts`; `scripts/smoke-communities.sh` is 200 assertions.
 
       Three things it deliberately does **not** do, each stated here so nothing reads as more complete than
       it is:
@@ -2406,21 +2538,45 @@ is a test that calls the function directly.
         `JoinRequestView` carries a `communityId` and no name or slug, so that row cannot say which community it
         is for without a new field on the endpoint.
 
-- [ ] **Community posts.** The gap that keeps a community a container rather than a place.
-      `posts_post.community_id` and `communities_community.post_approval_required` both exist in the schema
-      and **nothing writes either**, so `CommunityView.postCount` is zero for every community and is reported
-      as zero rather than hidden.
+- [x] **Community posts.** What turns a community from a container into a place. `V1021__community_posts.sql`
+      writes `posts_post.community_id`, adds the `PENDING_APPROVAL` state, and keeps
+      `communities_community.post_count` current, so `CommunityView.postCount` is a real number.
 
-      This is not a small wiring job, which is why it was not done alongside the module. `privacy.Audience`
-      is a closed set of six values and its own javadoc says adding one requires changing
-      `CANONICAL_DECISIONS.md` §4 first; `posts_post_state_valid` has no approval state, so a post held for a
-      community's approval queue has nowhere to sit and would otherwise be `PUBLISHED` and visible in feeds
-      while awaiting review. So it needs: a migration, a documented canonical-decision change, a new stage in
-      `PostVisibility` that consults membership, and a feed path for community content.
+      **No new `Audience` value, and that is the load-bearing decision.** The obvious move is
+      `Audience.COMMUNITY`, and it is wrong: an audience *replaces* the tier check, so a `PUBLIC` post inside a
+      `RESTRICTED` community would come out world-readable. Container membership and audience are independent
+      questions and both have to be answered. So `VisibilityEvaluator.evaluateContent` gained a fourth
+      **container stage** that runs alongside the audience stage rather than instead of it, carrying a
+      `CommunityGate` (`NOT_APPLICABLE` / `READABLE` / `WITHHELD`) supplied by the caller for the same reason
+      `ContentLabel` is: resolving it needs a repository in another module and the evaluator holds none. The
+      closed six-value set in `CANONICAL_DECISIONS.md` §6 is untouched and `posts_post_audience_valid` did not
+      change.
 
-      `CommunityAccess` is already shaped for it — `canReadContent` is the question `PostVisibility` will ask
-      and `activeMemberIds` is what fan-out will need — so the integration is one change in `posts` rather
-      than a redesign in `communities`.
+      Three states rather than a nullable `Boolean`: in a ten-argument signature `false` is ambiguous between
+      "no container" (which would make everything invisible) and "withheld" (which would make everything
+      world-readable), and those are the two worst possible failure directions.
+
+      A held post is `PENDING_APPROVAL` rather than `PUBLISHED` with a flag, because every read path already
+      treats `PUBLISHED` as the visible state and a flag would need four of them to learn a second column.
+      Held posts raise **no** `PostCreated` — approval raises it, carrying the original `createdAt` — otherwise
+      fan-out, indexing and notifications all fire before a moderator has looked at it. Rejection is a soft
+      delete rather than a `REJECTED` state, since nothing would ever read the row again.
+
+      Fan-out goes to members and to nobody else (`Source.COMMUNITY`, which
+      `FeedRelationshipPurgeHandler` already cleans up on leave). Not also to the author's followers: that
+      makes every community post a broadcast and leaks a private community's activity into unrelated feeds.
+
+      **Deliberately excluded from global search.** `SearchIndexer` returns early and removes any existing
+      document, because `SearchService.gatePosts` cannot supply a container gate without giving `search` a
+      dependency on `communities`, and the no-container overload defaults to `NOT_APPLICABLE` — an indexed
+      community post would be gated on audience alone and a `PUBLIC` post in a private community would be
+      world-searchable. Under-inclusive rather than leaking, matching the existing `customMember=false`
+      precedent. In-community search is the follow-up, not a global index entry.
+
+      The dependency direction is `posts → communities`, one-way and verified: `communities` imports nothing
+      from `posts`. The post counter is maintained through `CommunityAccess.adjustPostCount` rather than a
+      `PostCreated` consumer inside `communities`, which would have needed
+      `import com.nexora.posts.api.PostCreated` for its `TYPE` constant and closed the cycle.
 
 - [x] Search: people, posts, hashtags, autocomplete, recent searches. Pages and events wait on those
       modules; trending waits on a worker that computes velocity rather than volume

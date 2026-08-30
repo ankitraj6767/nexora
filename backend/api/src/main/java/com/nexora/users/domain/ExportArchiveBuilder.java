@@ -4,7 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.nexora.platform.persistence.RawJson;
-import com.nexora.users.api.AccountExport;
+import com.nexora.platform.account.AccountExport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

@@ -60,6 +60,19 @@
             <artifactId>spring-security-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!--
+          ArchUnit, for the module-boundary tests.
+
+          It was already declared on `nexora-platform`, which is where it is least useful: `platform`
+          contains no modules, so the rules in MODULE_BOUNDARIES.md are about code that lives here. The
+          dependency being present there and absent here is why those rules went unenforced — the tests
+          the document names could not have compiled in the module they are about.
+        -->
+        <dependency>
+            <groupId>com.tngtech.archunit</groupId>
+            <artifactId>archunit-junit5</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

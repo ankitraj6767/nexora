@@ -6,7 +6,9 @@ import type {
   CommunityAnnouncementView,
   CommunityRuleView,
   CommunityView,
+  MetaConfig,
   Page,
+  PostView,
   CommunityMemberView,
 } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
@@ -20,7 +22,9 @@ import {
   visibilityLabel,
 } from '@/lib/communities';
 import { Avatar } from '../../Avatar';
+import { PostCard } from '../../PostCard';
 import { MembershipButton } from './MembershipButton';
+import { CommunityComposer } from './CommunityComposer';
 import { AnnouncementComposer } from './AnnouncementComposer';
 import { AnnouncementActions } from './AnnouncementActions';
 
@@ -83,7 +87,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
    * Announcements and the roster are only requested when the server has already said they will succeed, so a
    * failure there is genuinely unexpected and still must not take the page down.
    */
-  const [rules, announcements, roster] = await Promise.all([
+  const [rules, announcements, roster, posts, meta] = await Promise.all([
     api<CommunityRuleView[]>(`/api/v1/communities/${community.id}/rules`).catch(() => null),
     community.canRead
       ? api<CommunityAnnouncementView[]>(
@@ -95,6 +99,14 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
           () => null,
         )
       : Promise.resolve(null),
+    // The community's posts. Gated on `canRead` like the other contents rather than requested and allowed to
+    // 403, so a restricted community does not issue a guaranteed-failing request on every render.
+    community.canRead
+      ? api<PostView[]>(`/api/v1/posts/community/${community.id}?limit=20`).catch(() => null)
+      : Promise.resolve(null),
+    // The composer needs the server's real body limit, so its counter and `maxLength` agree with what the
+    // server will actually accept rather than with a number copied into the client.
+    api<MetaConfig>('/api/v1/meta/config').catch(() => null),
   ]);
 
   const standing = viewerStanding(community);
@@ -210,6 +222,64 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
 
       {community.canRead ? (
         <>
+          {/* ------------------------------------------------------------- posts */}
+
+          <section aria-labelledby="posts-heading" className="space-y-8">
+            <h2 id="posts-heading" className="text-base font-semibold text-text">
+              Posts
+            </h2>
+
+            {/*
+              The composer is offered to members only. The server refuses a non-member with a 403 and a banned
+              account likewise, so offering it more widely would produce a control that fails on submit — worse
+              than its absence, because the user has written something by then.
+            */}
+            {standing === 'member' ? (
+              <CommunityComposer
+                communityId={community.id}
+                slug={community.slug}
+                reviewsPosts={community.postApprovalRequired}
+                bodyMaxChars={meta?.postBodyMaxChars ?? 5000}
+              />
+            ) : (
+              <p className="text-xs text-text-subtle">
+                {standing === 'banned'
+                  ? 'You cannot post in this community.'
+                  : 'Join this community to post in it.'}
+              </p>
+            )}
+
+            {posts === null ? (
+              <p role="alert" className="nx-card p-16 text-xs text-danger">
+                We could not load posts just now.
+              </p>
+            ) : posts.length === 0 ? (
+              <p className="nx-card p-24 text-center text-sm text-text-muted">
+                No posts yet.{standing === 'member' ? ' Be the first.' : ''}
+              </p>
+            ) : (
+              <ul className="space-y-16">
+                {posts.map((post) => (
+                  <li key={post.id}>
+                    {/*
+                      The ordinary PostCard, reused rather than reimplemented. A community post *is* a post: it
+                      reacts, it has comments, it can be reported — and a bespoke card would mean re-deriving
+                      every one of those and getting one subtly wrong.
+                    */}
+                    <PostCard post={post} />
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {posts && posts.length >= 20 ? (
+              <p className="text-center text-xs text-text-subtle">
+                Showing the most recent 20. Paging through a community&rsquo;s posts is not built
+                yet.
+              </p>
+            ) : null}
+          </section>
+
           <section aria-labelledby="announcements-heading" className="space-y-8">
             <div className="flex items-center gap-12">
               <h2 id="announcements-heading" className="text-base font-semibold text-text">
@@ -218,13 +288,12 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
             </div>
 
             {/*
-              Announcements are the *only* content surface a community has, and saying why is better than leaving
-              somebody to wonder where the posts are. Brief §69: mark future functionality rather than implying
-              it exists.
+              Announcements are no longer the community's only content surface — posts exist now — so this says
+              what distinguishes them rather than apologising for the absence of posting.
             */}
             <p className="text-xs text-text-subtle">
-              Posting into a community isn&rsquo;t built yet. Announcements are how a community
-              speaks in the meantime, and only moderators can write them.
+              Written by moderators, and kept apart from posts so the important things stay
+              findable.
             </p>
 
             {moderator ? (

@@ -2,7 +2,7 @@ package com.nexora.users.infrastructure;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.platform.id.Uuid7;
-import com.nexora.users.api.AccountErasure;
+import com.nexora.platform.account.AccountErasure;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;

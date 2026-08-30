@@ -147,6 +147,30 @@ public class CommunityAccessImpl implements CommunityAccess {
         return userId != null && bans.isBanned(communityId, userId, clock.instant());
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Not {@code readOnly}, unlike every other method here — this is the port's one write. It deliberately
+     * does not verify that the community exists or that the caller may write to it: the caller has already
+     * created a post in it, which required both. A second check here would be a second implementation of the
+     * write gate, and the one in {@code PostService} is the one that has to be right.
+     *
+     * <p>A missing community updates zero rows and is not an error. That happens when a community is closed
+     * between a post being written and its counter moving, and failing here would roll back a post deletion
+     * because the community it belonged to had gone.
+     */
+    @Override
+    @Transactional
+    public void adjustPostCount(UUID communityId, int delta) {
+        if (communityId == null || delta == 0) {
+            return;
+        }
+        // Return value deliberately ignored. Zero rows means the community is gone, which is not an error here:
+        // it happens when a community is closed between a post being written and its counter moving, and
+        // throwing would roll back a post deletion because the community it belonged to no longer exists.
+        communities.adjustPostCount(communityId, delta);
+    }
+
     private static Summary toSummary(CommunityEntity community) {
         return new Summary(
                 community.getId(),

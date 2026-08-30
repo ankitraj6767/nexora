@@ -1,8 +1,8 @@
 package com.nexora.users.domain;
 
 import com.nexora.platform.persistence.TableExporter;
-import com.nexora.users.api.AccountErasure;
-import com.nexora.users.api.AccountExport;
+import com.nexora.platform.account.AccountErasure;
+import com.nexora.platform.account.AccountExport;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

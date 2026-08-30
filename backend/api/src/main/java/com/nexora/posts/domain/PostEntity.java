@@ -37,8 +37,21 @@ public class PostEntity {
         TEXT, IMAGE, GALLERY, VIDEO, GIF, POLL, LINK, REPOST, QUOTE, SHORT_VIDEO
     }
 
+    /**
+     * Where a post is in its lifecycle.
+     *
+     * <p>{@code PENDING_APPROVAL} is a community post awaiting a moderator's decision, and it exists as a
+     * state rather than as a flag alongside {@code PUBLISHED} for one reason: every read path in this product
+     * treats {@code PUBLISHED} as "visible". A held post carried as published-and-flagged would be in feeds and
+     * in search while awaiting review, and each of those paths would have had to learn about a second column.
+     * A state the existing {@code state = 'PUBLISHED'} predicates already exclude is one change instead of four.
+     *
+     * <p>It is only reachable for a post that has a {@code community_id} — {@code
+     * posts_post_pending_needs_community} enforces that — because nothing would ever approve a held post
+     * outside a community, and it would be invisible with no queue listing it.
+     */
     public enum State {
-        DRAFT, AWAITING_MEDIA, PUBLISHED, SCHEDULED
+        DRAFT, AWAITING_MEDIA, PUBLISHED, SCHEDULED, PENDING_APPROVAL
     }
 
     /**
@@ -169,6 +182,45 @@ public class PostEntity {
     }
 
     /**
+     * A post published into a community.
+     *
+     * <p>A separate factory for the same two reasons {@link #share} is one: {@code community_id} is
+     * {@code updatable = false} and must be set at construction, and the initial state is not always
+     * {@code PUBLISHED} — a community with {@code post_approval_required} holds the post at
+     * {@link State#PENDING_APPROVAL} until a moderator decides. Widening {@link #publish} with two more
+     * arguments would let a caller build an ordinary post in a pending state, which
+     * {@code posts_post_pending_needs_community} would then refuse as a constraint violation rather than a
+     * compile error.
+     *
+     * <h2>The audience is still the author's</h2>
+     * Membership of the community is an <em>additional</em> gate applied at read time, never a replacement for
+     * the audience. So a post written into a community with a {@code FRIENDS} audience is visible to people who
+     * are both in the community and friends with the author — the narrower of the two, which is the only safe
+     * composition. This is why no {@code Audience.COMMUNITY} value was added; see the class comment on
+     * {@code Audience} and {@code CANONICAL_DECISIONS.md} section 6.
+     *
+     * @param communityId the community. Required — an ordinary post uses {@link #publish}
+     * @param heldForApproval true when the community reviews posts before they appear
+     */
+    public static PostEntity publishToCommunity(UUID id, UUID authorId, Kind kind, String body,
+                                                Audience audience, ReplySettings replySettings,
+                                                boolean allowReshare, String language, Long simhash,
+                                                UUID communityId, boolean heldForApproval,
+                                                Instant now) {
+        if (communityId == null) {
+            throw new IllegalArgumentException(
+                    "publishToCommunity() requires a community; use publish() for an ordinary post");
+        }
+        PostEntity post = new PostEntity(id, authorId, kind, body, audience, replySettings,
+                allowReshare, language, simhash, now);
+        post.communityId = communityId;
+        if (heldForApproval) {
+            post.state = State.PENDING_APPROVAL.name();
+        }
+        return post;
+    }
+
+    /**
      * A repost or a quote of an existing post.
      *
      * <p>A separate factory rather than an extra argument on {@link #publish}, because
@@ -271,6 +323,35 @@ public class PostEntity {
 
     public boolean isPublished() {
         return State.PUBLISHED.name().equals(state);
+    }
+
+    /** Whether this post is a community post waiting on a moderator. */
+    public boolean isPendingApproval() {
+        return State.PENDING_APPROVAL.name().equals(state);
+    }
+
+    /** Whether this post belongs to a community. */
+    public boolean isInCommunity() {
+        return communityId != null;
+    }
+
+    /**
+     * Releases a held community post.
+     *
+     * <p>Only from {@link State#PENDING_APPROVAL}, and the guard is not defensive noise: approving an already
+     * published post would be a second fan-out of the same post, and approving a deleted one would resurrect
+     * it. Both are reachable from a moderator double-tapping a queue whose row is already gone, which is the
+     * normal way this gets called twice.
+     *
+     * @return true when this call performed the transition, false when it was already published — so the
+     *         caller can make the surrounding work (fan-out, the post counter) happen exactly once
+     */
+    public boolean approve() {
+        if (!isPendingApproval()) {
+            return false;
+        }
+        this.state = State.PUBLISHED.name();
+        return true;
     }
 
     // ------------------------------------------------------------------ accessors

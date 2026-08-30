@@ -69,10 +69,11 @@ public class VisibilityEvaluator {
     }
 
     /**
-     * Evaluates content visibility, including any safety label on the item.
+     * Evaluates content visibility, including any safety label. No container gate.
      *
-     * @param label the item's active safety label, or null when it has none. Passed in rather than looked up,
-     *              because this class has no repositories on purpose — see the class comment
+     * <p>Kept for the same reason as the overload above: a caller with nothing to say about a container should
+     * not have to say {@link CommunityGate#NOT_APPLICABLE}, and preserving this signature meant adding the
+     * container stage did not require touching every call site in one commit.
      */
     public PrivacyDecision evaluateContent(NexoraPrincipal viewer,
                                            AccountDirectory.Account author,
@@ -82,6 +83,30 @@ public class VisibilityEvaluator {
                                            boolean customMember,
                                            boolean deleted,
                                            com.nexora.privacy.api.ContentLabel label,
+                                           ErrorCode notFoundCode) {
+        return evaluateContent(viewer, author, relationship, settings, audience, customMember, deleted,
+                label, com.nexora.privacy.api.CommunityGate.NOT_APPLICABLE, notFoundCode);
+    }
+
+    /**
+     * Evaluates content visibility, including any safety label and any container gate.
+     *
+     * @param label the item's active safety label, or null when it has none. Passed in rather than looked up,
+     *              because this class has no repositories on purpose — see the class comment
+     * @param container whether the container the item lives in — a community — admits this viewer.
+     *                  {@link com.nexora.privacy.api.CommunityGate#NOT_APPLICABLE} for an ordinary item.
+     *                  Supplied rather than derived for the same reason as {@code label}: resolving it needs a
+     *                  repository in another module
+     */
+    public PrivacyDecision evaluateContent(NexoraPrincipal viewer,
+                                           AccountDirectory.Account author,
+                                           Relationship relationship,
+                                           PrivacySettings settings,
+                                           Audience audience,
+                                           boolean customMember,
+                                           boolean deleted,
+                                           com.nexora.privacy.api.ContentLabel label,
+                                           com.nexora.privacy.api.CommunityGate container,
                                            ErrorCode notFoundCode) {
         try {
             // ---- 1. deleted ------------------------------------------------------------------
@@ -119,7 +144,47 @@ public class VisibilityEvaluator {
                 return PrivacyDecision.allow();
             }
 
-            // ---- 4. audience -----------------------------------------------------------------
+            // ---- 4. container ----------------------------------------------------------------
+            // After the author short-circuit, so an author keeps reading their own post in a community they
+            // have since left or been removed from — those are their own words, and they may need them to
+            // appeal. Before the audience because it is the coarser gate: a post in a community the viewer
+            // cannot read is withheld whatever audience the author chose.
+            //
+            // The two compose and are never alternatives. That is the whole reason there is no
+            // `Audience.COMMUNITY` value: as an audience it would *replace* the tier check, so a PUBLIC post
+            // written into a RESTRICTED community would be world-readable — exactly the leak the community's
+            // visibility rule exists to prevent. As a separate stage the narrower of the two always wins,
+            // which is the only safe composition.
+            //
+            // Denies as not-found, never forbidden. The container has already decided how much to reveal
+            // about itself: a private community answers 404 to non-members, so its posts must not answer 403
+            // and confirm it exists.
+            if (container != null && container.denies()) {
+                return PrivacyDecision.denyNotFound(notFoundCode,
+                        PrivacyDecision.Rule.CONTAINER, "CONTAINER_WITHHELD");
+            }
+
+            /*
+             * 4b. The container's own authority, where it replaces the author's audience choice.
+             *
+             * Only ever CommunityGate.MODERATES, and only ever for a container's review queue. The author of an
+             * item submitted for review chose to submit it; the audience they picked decides who reads it once
+             * published, not whether the moderator who must publish or reject it may look at it.
+             *
+             * This is not a convenience. Without it the audience stage below filters held items out of the only
+             * surface that can action them, so anything whose audience does not happen to admit the moderator is
+             * held permanently and silently — the queue reads as empty rather than as broken. See
+             * CommunityGate.MODERATES.
+             *
+             * Jumps to the label stage rather than returning allow(): a platform-level removal outranks a
+             * container's moderator, so a post the safety system has hidden must not resurface in a community's
+             * queue. Blocks and account state are already behind us and still applied.
+             */
+            if (container != null && container.supersedesAudience()) {
+                return afterLabel(viewer, label, notFoundCode);
+            }
+
+            // ---- 5. audience -----------------------------------------------------------------
             if (audience == null) {
                 return PrivacyDecision.denyNotFound(notFoundCode,
                         PrivacyDecision.Rule.AUDIENCE, "AUDIENCE_MISSING");
@@ -129,58 +194,29 @@ public class VisibilityEvaluator {
                         PrivacyDecision.Rule.AUDIENCE, "AUDIENCE_" + audience.name());
             }
 
-            // ---- 5. setting ------------------------------------------------------------------
+            // ---- 6. setting ------------------------------------------------------------------
             // The narrower of audience and standing setting wins. This is what makes "I made my account
             // private" retroactively narrow old posts, while widening a setting never widens a post the
             // author chose to restrict.
+            //
+            // Applies to community posts too, and that is deliberate rather than overlooked: an author with a
+            // FRIENDS ceiling who posts into a community is read by community members who are also friends.
+            // The alternative — exempting community posts from the ceiling — would mean joining a community
+            // silently widened every ceiling its members had set, which is a setting being overridden by
+            // somebody else's action.
             PrivacyLevel ceiling = settings.level(PrivacySetting.POST_VISIBILITY_CEILING);
             if (!ceiling.satisfiedBy(relationship)) {
                 return PrivacyDecision.denyNotFound(notFoundCode,
                         PrivacyDecision.Rule.SETTING, "CEILING_" + ceiling.name());
             }
 
-            // ---- 6. mute / restrict ----------------------------------------------------------
+            // ---- 7. mute / restrict ----------------------------------------------------------
             // Neither denies access. A mute shapes the muter's own feed and a restriction shapes
             // interaction, and a restricted viewer must not be able to detect the restriction — so
             // returning a denial here would break the feature by making it observable.
 
-            // ---- 7. label --------------------------------------------------------------------
-            // Last, deliberately. A label is applied to content that has already passed every ownership and
-            // audience check, so it adds friction or withholding on top of an otherwise-permitted read rather
-            // than replacing the audience decision. Putting it earlier would let a label decide visibility for
-            // content the viewer was never entitled to see anyway, which tells them it exists.
-            if (label != null && !label.isNone()) {
-                if (label.hidesContent()) {
-                    // A removal, or containment pending review. 404 with the resource's own code, so a removed
-                    // post is indistinguishable from one that never existed — otherwise the label becomes a
-                    // way to confirm that content was moderated, which is the author's business and not a
-                    // stranger's.
-                    return PrivacyDecision.denyNotFound(notFoundCode,
-                            PrivacyDecision.Rule.LABEL, "LABEL_HIDES_CONTENT");
-                }
-                if (label.requiresAdult()
-                        && (viewer == null || viewer.isAnonymous() || viewer.ageBand().isMinor())) {
-                    // An anonymous viewer counts as not-an-adult here. We have no basis to believe otherwise,
-                    // and defaulting the unknown case to "adult" would make the gate trivially bypassable by
-                    // signing out.
-                    return PrivacyDecision.denyForbidden(ErrorCode.AGE_RESTRICTED,
-                            PrivacyDecision.Rule.LABEL, "LABEL_AGE_RESTRICTED");
-                }
-                // An interstitial label does NOT deny. The viewer may click through, and the client renders the
-                // warning from the label on the content itself. Denying here would remove the choice the
-                // interstitial exists to offer.
-            }
-
-            // The account-level sensitive-content filter, which is the viewer's own setting rather than a
-            // label on the content. Only meaningful alongside a label, so it is checked in the same stage:
-            // a minor with the filter on is refused interstitial content that an adult would be offered.
-            if (label != null && label.interstitial()
-                    && viewer != null && !viewer.isAnonymous() && viewer.ageBand().isMinor()) {
-                return PrivacyDecision.denyForbidden(ErrorCode.AGE_RESTRICTED,
-                        PrivacyDecision.Rule.LABEL, "SENSITIVE_FILTERED_FOR_MINOR");
-            }
-
-            return PrivacyDecision.allow();
+            // ---- 8. label --------------------------------------------------------------------
+            return afterLabel(viewer, label, notFoundCode);
 
         } catch (RuntimeException e) {
             // Fail closed. An evaluator that throws must not become an allow, and it must be loud.
@@ -189,6 +225,54 @@ public class VisibilityEvaluator {
             return PrivacyDecision.denyNotFound(notFoundCode,
                     PrivacyDecision.Rule.NONE, "EVALUATOR_ERROR");
         }
+    }
+
+    /**
+     * The final stage: safety labels, and the viewer's own sensitive-content filter.
+     *
+     * <p>Extracted because two paths reach it — the ordinary one after the audience and ceiling stages, and a
+     * container moderator's review read, which skips those two and must still not be handed content the safety
+     * system has hidden. A platform-level removal outranks a community's moderator.
+     *
+     * <p>Last in the order, deliberately. A label adds friction or withholding on top of an otherwise-permitted
+     * read rather than replacing the audience decision. Putting it earlier would let a label decide visibility
+     * for content the viewer was never entitled to see anyway, which tells them it exists.
+     */
+    private PrivacyDecision afterLabel(NexoraPrincipal viewer,
+                                       com.nexora.privacy.api.ContentLabel label,
+                                       ErrorCode notFoundCode) {
+        if (label != null && !label.isNone()) {
+            if (label.hidesContent()) {
+                // A removal, or containment pending review. 404 with the resource's own code, so a removed
+                // post is indistinguishable from one that never existed — otherwise the label becomes a
+                // way to confirm that content was moderated, which is the author's business and not a
+                // stranger's.
+                return PrivacyDecision.denyNotFound(notFoundCode,
+                        PrivacyDecision.Rule.LABEL, "LABEL_HIDES_CONTENT");
+            }
+            if (label.requiresAdult()
+                    && (viewer == null || viewer.isAnonymous() || viewer.ageBand().isMinor())) {
+                // An anonymous viewer counts as not-an-adult here. We have no basis to believe otherwise,
+                // and defaulting the unknown case to "adult" would make the gate trivially bypassable by
+                // signing out.
+                return PrivacyDecision.denyForbidden(ErrorCode.AGE_RESTRICTED,
+                        PrivacyDecision.Rule.LABEL, "LABEL_AGE_RESTRICTED");
+            }
+            // An interstitial label does NOT deny. The viewer may click through, and the client renders the
+            // warning from the label on the content itself. Denying here would remove the choice the
+            // interstitial exists to offer.
+        }
+
+        // The account-level sensitive-content filter, which is the viewer's own setting rather than a
+        // label on the content. Only meaningful alongside a label, so it is checked in the same stage:
+        // a minor with the filter on is refused interstitial content that an adult would be offered.
+        if (label != null && label.interstitial()
+                && viewer != null && !viewer.isAnonymous() && viewer.ageBand().isMinor()) {
+            return PrivacyDecision.denyForbidden(ErrorCode.AGE_RESTRICTED,
+                    PrivacyDecision.Rule.LABEL, "SENSITIVE_FILTERED_FOR_MINOR");
+        }
+
+        return PrivacyDecision.allow();
     }
 
     /**

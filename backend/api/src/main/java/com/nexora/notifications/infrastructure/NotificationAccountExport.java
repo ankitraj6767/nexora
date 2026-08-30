@@ -1,7 +1,7 @@
 package com.nexora.notifications.infrastructure;
 
 import com.nexora.platform.persistence.TableExporter;
-import com.nexora.users.api.AccountExport;
+import com.nexora.platform.account.AccountExport;
 import org.springframework.stereotype.Component;
 
 import java.util.List;

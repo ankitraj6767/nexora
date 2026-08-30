@@ -125,6 +125,27 @@ public class SearchIndexer implements DomainEventHandler {
             return;
         }
 
+        // A community post is not indexed either, and this is a security decision rather than a product one.
+        //
+        // `SearchService.gatePosts` re-applies the visibility evaluator to every candidate, but it cannot supply
+        // the container gate: resolving "may this viewer read that community" needs `communities`, and the
+        // evaluator's no-container overload defaults to NOT_APPLICABLE — so an indexed community post would be
+        // gated as though it were an ordinary one and become findable by anybody the *audience* admits,
+        // regardless of the community. A PUBLIC post in a private community would be world-searchable.
+        //
+        // Excluding it here rather than filtering at query time is the same choice `gatePosts` already makes for
+        // CUSTOM audiences: under-inclusive and safe, and enforced at the one place that decides what "findable"
+        // means rather than at every reader. The cost is stated plainly — community posts are not discoverable
+        // through global search, only within their community — and making them discoverable needs a container
+        // gate in `gatePosts`, which needs a `communities` dependency this module does not have.
+        //
+        // `remove` as well as `return`, so a post that is moved into a community (or one indexed before this
+        // rule existed) loses its document rather than lingering as an orphan the gate cannot protect.
+        if (post.communityId() != null) {
+            documents.remove(SearchDocumentEntity.EntityType.POST.name(), postId);
+            return;
+        }
+
         SearchDocumentEntity document = documents
                 .find(SearchDocumentEntity.EntityType.POST.name(), postId)
                 .orElseGet(() -> SearchDocumentEntity.forPost(

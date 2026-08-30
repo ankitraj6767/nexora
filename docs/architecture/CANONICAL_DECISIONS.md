@@ -123,6 +123,14 @@ Setting values (stored in `privacy_settings`), evaluated by
 Every read path calls the privacy/visibility gate **in the backend**. Hiding in the UI is
 never sufficient. Blocks are evaluated before every other rule and are bidirectional.
 
+**Containers are not audiences.** Community posts added no seventh audience value and the set above is
+still exactly six. An audience value _replaces_ the tier check, so a `COMMUNITY` audience would have made a
+`PUBLIC` post inside a `RESTRICTED` community world-readable — the container and the author's choice are
+independent questions and both must be answered. `VisibilityEvaluator` therefore has a separate container
+stage carrying a `CommunityGate` (`NOT_APPLICABLE` / `READABLE` / `WITHHELD`), supplied by the caller because
+resolving it needs a repository the evaluator deliberately does not hold. Pages and events are the same shape
+and belong in that stage too, not here.
+
 ## 7. Error envelope
 
 ```json

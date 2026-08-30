@@ -64,7 +64,83 @@ public class PostController {
                 request.language(),
                 request.customAudienceUserIds(),
                 request.mediaAssetIds(),
-                request.poll() == null ? null : request.poll().toCommand()));
+                request.poll() == null ? null : request.poll().toCommand(),
+                request.communityId()));
+    }
+
+    // ------------------------------------------------------------------ community posts
+
+    /**
+     * A community's posts, newest first.
+     *
+     * <p>Anonymous-permitted, because a {@code PUBLIC} community's posts are readable without an account for the
+     * same reason a public post is: a shared link has to open. The gate runs identically for an anonymous and an
+     * authenticated caller — a {@code PRIVATE} community answers {@code 404} to both unless the caller is a
+     * member, and a {@code RESTRICTED} one refuses its contents.
+     *
+     * <p>On {@code posts} rather than on {@code CommunityController} because it returns {@code PostView}s and the
+     * gate that produces them lives here. {@code communities} does not import {@code posts}, and keeping it that
+     * way is what stops the dependency between the two becoming a cycle.
+     */
+    @GetMapping("/community/{communityId}")
+    @PermitAnonymous(reason = "A PUBLIC community's posts open from a shared link without an account, the same "
+            + "way a public post does. The container gate runs identically for anonymous and authenticated "
+            + "callers: a PRIVATE community returns 404 and a RESTRICTED one refuses its contents, so anonymous "
+            + "means unauthenticated rather than unguarded.",
+            enrichedWhenAuthenticated = true)
+    public List<PostView> communityTimeline(
+            @PathVariable UUID communityId,
+            @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.communityTimeline(CurrentPrincipal.get(), communityId, before, limit);
+    }
+
+    /**
+     * Posts awaiting approval in one community, oldest first. Moderators and owners only.
+     *
+     * <p>Not anonymous, obviously — but note it is also not merely member-gated: a plain member gets {@code 403}.
+     * A held post has not been published, so nobody but its author and the community's moderators has any basis
+     * to know it was written.
+     */
+    @GetMapping("/community/{communityId}/pending")
+    @RequiresPermission(Permission.POSTS_POST_READ)
+    public List<PostView> communityApprovalQueue(
+            @PathVariable UUID communityId,
+            @RequestParam(name = "limit", defaultValue = "25") int limit) {
+        return posts.communityApprovalQueue(CurrentPrincipal.require(), communityId, limit);
+    }
+
+    /** Publishes a held post. Moderators and owners only. Idempotent. */
+    @PostMapping("/community/{communityId}/pending/{postId}/approve")
+    @RequiresPermission(Permission.POSTS_POST_READ)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void approveCommunityPost(@PathVariable UUID communityId, @PathVariable UUID postId) {
+        posts.approveCommunityPost(CurrentPrincipal.require(), communityId, postId);
+    }
+
+    /**
+     * Rejects a held post. Moderators and owners only.
+     *
+     * <p>The author is not notified, matching a denied join request: a rejection notice is a prompt to repost.
+     * The post leaves their pending list, which is how they find out.
+     */
+    @PostMapping("/community/{communityId}/pending/{postId}/reject")
+    @RequiresPermission(Permission.POSTS_POST_READ)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void rejectCommunityPost(@PathVariable UUID communityId, @PathVariable UUID postId) {
+        posts.rejectCommunityPost(CurrentPrincipal.require(), communityId, postId);
+    }
+
+    /**
+     * The caller's own posts awaiting approval, across every community.
+     *
+     * <p>Exists so a community with approval switched on does not look like it discards posts silently.
+     */
+    @GetMapping("/mine/pending")
+    @RequiresPermission(Permission.POSTS_POST_READ)
+    public List<PostView> myPendingPosts(
+            @RequestParam(name = "limit", defaultValue = "25") int limit) {
+        return posts.myPendingPosts(CurrentPrincipal.require(), limit);
     }
 
     /**
@@ -207,7 +283,19 @@ public class PostController {
             @Size(max = 10) String language,
             List<UUID> customAudienceUserIds,
             @Size(max = 10) List<UUID> mediaAssetIds,
-            @Valid PollRequest poll
+            @Valid PollRequest poll,
+            /*
+             * Post into a community rather than to the author's own followers.
+             *
+             * Null for an ordinary post, which is the overwhelmingly common case. When set, the author must be an
+             * active, unbanned member — checked server-side, so a client cannot post into a community by guessing
+             * an id.
+             *
+             * The audience still applies and is still the author's choice: community membership is an additional
+             * gate rather than a replacement, so a FRIENDS post in a community reaches people who are both. That
+             * is why there is no `COMMUNITY` audience value to send here instead.
+             */
+            UUID communityId
     ) {
         /** Never prints the body. */
         @Override

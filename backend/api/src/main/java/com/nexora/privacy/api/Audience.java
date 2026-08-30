@@ -3,8 +3,15 @@ package com.nexora.privacy.api;
 /**
  * Who the <em>author</em> chose to show a specific item to.
  *
- * <p>Canonical values from {@code CANONICAL_DECISIONS.md} §4. Exactly these six exist, and adding one
- * requires changing that document first.
+ * <p>Canonical values from {@code CANONICAL_DECISIONS.md} §6 — §4 is the module list, and this reference
+ * said §4 until the sections moved. Exactly these six exist, and adding one requires changing that document
+ * first.
+ *
+ * <p>Community posts did <em>not</em> add a seventh. An audience value replaces the tier check, so
+ * {@code COMMUNITY} would have made a {@code PUBLIC} post inside a {@code RESTRICTED} community
+ * world-readable. Container membership is an independent question and is answered by a separate stage in
+ * {@code VisibilityEvaluator} carrying a {@link CommunityGate}. If the next container-shaped feature — pages,
+ * events — tempts you here again, that is the reason it does not belong.
  *
  * <h2>Audience is not the same thing as a privacy setting</h2>
  * This is a per-item choice made at composition time: "this post goes to my friends". A

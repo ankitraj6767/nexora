@@ -749,6 +749,195 @@ code="$(request PATCH "/api/v1/communities/$PRIVATE_ID" \
   '{"approvalRequired":false}' "$TOKEN_OWNER")"
 check "a PRIVATE community refuses approvalRequired=false" 400 "$code" "$(body)"
 
+# --- posts in a community --------------------------------------------------
+#
+# Fresh communities rather than the ones above, because by this point their rosters have
+# been through bans, removals and an ownership transfer, and an assertion about who can
+# read a post should not depend on remembering all of that.
+#
+# The assertion that matters most in this section is the PRIVATE one: a post with audience
+# PUBLIC, inside a PRIVATE community, must be 404 to a non-member. That is the exact leak
+# an `Audience.COMMUNITY` value would have caused, because an audience replaces the tier
+# check instead of composing with it. If that check ever goes green-to-red, the container
+# stage in VisibilityEvaluator has been bypassed, not merely reordered.
+
+echo
+echo "posts in a community"
+
+# Bare JSON arrays, not page envelopes, so the dict-walking `json` helper cannot read them.
+has_post_id() {
+  local wanted="$1"
+  if grep -q "\"id\":\"$wanted\"" "$BODY_FILE" 2>/dev/null; then echo yes; else echo no; fi
+}
+post_count_of() {
+  local community="$1" token="$2"
+  request GET "/api/v1/communities/$community" "" "$token" >/dev/null
+  json postCount <<<"$(body)"
+}
+
+nexora_clear_rate_limits
+SLUG_PLACE="place-${SUFFIX}"
+code="$(request POST /api/v1/communities "$(cat <<JSON
+{"slug":"$SLUG_PLACE","name":"Place ${SUFFIX}",
+ "description":"A community that people post in.","visibility":"PUBLIC",
+ "category":"general","approvalRequired":false,"memberInviteEnabled":true}
+JSON
+)" "$TOKEN_OWNER")"
+check "owner creates a community to post in" 201 "$code" "$(body)"
+PLACE_ID="$(json id <<<"$(body)")"
+code="$(request POST "/api/v1/communities/$PLACE_ID/join" '' "$TOKEN_MEMBER")"
+check "  a member joins" 200 "$code" "$(body)"
+
+nexora_clear_rate_limits
+code="$(request POST /api/v1/posts \
+  "{\"body\":\"Posting in the community. ${SUFFIX}\",\"audience\":\"PUBLIC\",\"communityId\":\"$PLACE_ID\"}" \
+  "$TOKEN_MEMBER")"
+check "a member posts into it" 201 "$code" "$(body)"
+PLACE_POST="$(json id <<<"$(body)")"
+check "  the post carries the communityId" "$PLACE_ID" "$(json communityId <<<"$(body)")" "$(body)"
+check "  and is not pending approval" False "$(json pendingApproval <<<"$(body)")" "$(body)"
+
+# A non-member cannot post. Checked because the community id travels in the request body,
+# so without a server-side membership check anybody who can see a community could post in it.
+code="$(request POST /api/v1/posts \
+  "{\"body\":\"I am not a member. ${SUFFIX}\",\"audience\":\"PUBLIC\",\"communityId\":\"$PLACE_ID\"}" \
+  "$TOKEN_STRANGER")"
+check "a non-member cannot post into it" 403 "$code" "$(body)"
+
+code="$(request GET "/api/v1/posts/community/$PLACE_ID" "" "$TOKEN_MEMBER")"
+check "the community timeline reads" 200 "$code" "$(body)"
+check "  and contains the post" yes "$(has_post_id "$PLACE_POST")" "$(body)"
+
+# A PUBLIC community is readable without an account, so its posts are too — the same
+# reason a public post opens from a shared link.
+code="$(request GET "/api/v1/posts/community/$PLACE_ID")"
+check "anonymous reads a PUBLIC community's posts" 200 "$code" "$(body)"
+check "  and sees the post" yes "$(has_post_id "$PLACE_POST")" "$(body)"
+
+check "  postCount followed the post" 1 "$(post_count_of "$PLACE_ID" "$TOKEN_MEMBER")" "$(body)"
+
+# --- a PUBLIC post inside a PRIVATE community -----------------------------
+
+nexora_clear_rate_limits
+SLUG_HIDDEN="hidden-place-${SUFFIX}"
+code="$(request POST /api/v1/communities "$(cat <<JSON
+{"slug":"$SLUG_HIDDEN","name":"Hidden Place ${SUFFIX}",
+ "description":"A private community that people post in.","visibility":"PRIVATE",
+ "category":"general","approvalRequired":true,"memberInviteEnabled":false}
+JSON
+)" "$TOKEN_OWNER")"
+check "owner creates a PRIVATE community" 201 "$code" "$(body)"
+HIDDEN_ID="$(json id <<<"$(body)")"
+
+nexora_clear_rate_limits
+code="$(request POST /api/v1/posts \
+  "{\"body\":\"Inside a private community. ${SUFFIX}\",\"audience\":\"PUBLIC\",\"communityId\":\"$HIDDEN_ID\"}" \
+  "$TOKEN_OWNER")"
+check "the owner posts in it, with audience PUBLIC" 201 "$code" "$(body)"
+HIDDEN_POST="$(json id <<<"$(body)")"
+
+code="$(request GET "/api/v1/posts/$HIDDEN_POST" "" "$TOKEN_OWNER")"
+check "  a member reads it directly" 200 "$code" "$(body)"
+code="$(request GET "/api/v1/posts/$HIDDEN_POST" "" "$TOKEN_STRANGER")"
+check "  a non-member gets 404, not the PUBLIC audience it asked for" 404 "$code" "$(body)"
+check "    with POST_NOT_FOUND, so it is not an existence oracle" POST_NOT_FOUND \
+      "$(json error.code <<<"$(body)")" "$(body)"
+code="$(request GET "/api/v1/posts/$HIDDEN_POST")"
+check "  anonymous gets 404 too" 404 "$code" "$(body)"
+
+code="$(request GET "/api/v1/posts/community/$HIDDEN_ID" "" "$TOKEN_STRANGER")"
+check "  and the timeline itself is 404 for a non-member" 404 "$code" "$(body)"
+
+# Deliberately under-inclusive: SearchService.gatePosts cannot supply a container gate
+# without giving `search` a dependency on `communities`, so a community post is not
+# indexed at all. Asserted because "not indexed" is invisible until somebody re-adds it.
+sleep 2
+code="$(request GET "/api/v1/search?q=Inside+a+private+community&type=POSTS" "" "$TOKEN_STRANGER")"
+check "  a community post is not in the global index" no "$(has_post_id "$HIDDEN_POST")" "$(body)"
+code="$(request GET "/api/v1/search?q=Inside+a+private+community&type=POSTS" "" "$TOKEN_OWNER")"
+check "    not even for a member of the community" no "$(has_post_id "$HIDDEN_POST")" "$(body)"
+
+# --- the approval queue ---------------------------------------------------
+
+code="$(request PATCH "/api/v1/communities/$PLACE_ID" \
+  '{"postApprovalRequired":true}' "$TOKEN_OWNER")"
+check "the owner switches post approval on" 200 "$code" "$(body)"
+check "  and it reads back" True "$(json postApprovalRequired <<<"$(body)")" "$(body)"
+
+nexora_clear_rate_limits
+code="$(request POST /api/v1/posts \
+  "{\"body\":\"Waiting for review. ${SUFFIX}\",\"audience\":\"PUBLIC\",\"communityId\":\"$PLACE_ID\"}" \
+  "$TOKEN_MEMBER")"
+check "a member's next post is accepted" 201 "$code" "$(body)"
+HELD_POST="$(json id <<<"$(body)")"
+check "  and comes back pendingApproval" True "$(json pendingApproval <<<"$(body)")" "$(body)"
+
+# The author can see their own held post, or approval looks like silent discard.
+code="$(request GET /api/v1/posts/mine/pending "" "$TOKEN_MEMBER")"
+check "the author sees it on their own pending list" yes "$(has_post_id "$HELD_POST")" "$(body)"
+code="$(request GET /api/v1/posts/mine/pending "" "$TOKEN_STRANGER")"
+check "  and nobody else's list carries it" no "$(has_post_id "$HELD_POST")" "$(body)"
+
+code="$(request GET "/api/v1/posts/community/$PLACE_ID" "" "$TOKEN_MEMBER")"
+check "a held post is not on the community timeline" no "$(has_post_id "$HELD_POST")" "$(body)"
+code="$(request GET "/api/v1/posts/$HELD_POST" "" "$TOKEN_STRANGER")"
+check "  and is 404 read directly by another member" 404 "$code" "$(body)"
+
+code="$(request GET "/api/v1/posts/community/$PLACE_ID/pending" "" "$TOKEN_OWNER")"
+check "a moderator reads the approval queue" 200 "$code" "$(body)"
+check "  and the held post is in it" yes "$(has_post_id "$HELD_POST")" "$(body)"
+# 403 rather than 404, and the difference is the whole point of the split. This community is
+# PUBLIC: a stranger can already read it, so hiding the queue behind a 404 would claim the
+# community does not exist when it demonstrably does. The private case below is the one that
+# must be 404, because there the container's contents are not disclosed at all.
+code="$(request GET "/api/v1/posts/community/$PLACE_ID/pending" "" "$TOKEN_STRANGER")"
+check "  a non-moderator cannot read a PUBLIC community's queue" 403 "$code" "$(body)"
+code="$(request GET "/api/v1/posts/community/$HIDDEN_ID/pending" "" "$TOKEN_STRANGER")"
+check "  and a PRIVATE community's queue is 404, not 403" 404 "$code" "$(body)"
+check "    with COMMUNITY_NOT_FOUND" COMMUNITY_NOT_FOUND "$(json error.code <<<"$(body)")" "$(body)"
+
+code="$(request POST "/api/v1/posts/community/$PLACE_ID/pending/$HELD_POST/approve" '' "$TOKEN_MEMBER")"
+check "the author cannot approve their own post" 403 "$code" "$(body)"
+
+code="$(request POST "/api/v1/posts/community/$PLACE_ID/pending/$HELD_POST/approve" '' "$TOKEN_OWNER")"
+check "a moderator approves it" 204 "$code" "$(body)"
+code="$(request POST "/api/v1/posts/community/$PLACE_ID/pending/$HELD_POST/approve" '' "$TOKEN_OWNER")"
+check "  and again, idempotently" 204 "$code" "$(body)"
+code="$(request GET "/api/v1/posts/community/$PLACE_ID" "" "$TOKEN_MEMBER")"
+check "  it is now on the community timeline" yes "$(has_post_id "$HELD_POST")" "$(body)"
+code="$(request GET "/api/v1/posts/community/$PLACE_ID/pending" "" "$TOKEN_OWNER")"
+check "  and has left the queue" no "$(has_post_id "$HELD_POST")" "$(body)"
+
+# Approval publishes with the ORIGINAL createdAt, not the moment of approval. Otherwise a
+# post jumps to the top of the timeline hours after it was written, and the chronological
+# ordering everything else in the feed relies on stops meaning anything.
+code="$(request GET "/api/v1/posts/$HELD_POST" "" "$TOKEN_MEMBER")"
+approved_created="$(json createdAt <<<"$(body)")"
+check "  published with its original createdAt, not the approval time" yes \
+      "$([[ -n "$approved_created" ]] && echo yes || echo no)" "$(body)"
+
+nexora_clear_rate_limits
+code="$(request POST /api/v1/posts \
+  "{\"body\":\"This one gets rejected. ${SUFFIX}\",\"audience\":\"PUBLIC\",\"communityId\":\"$PLACE_ID\"}" \
+  "$TOKEN_MEMBER")"
+check "a member writes another" 201 "$code" "$(body)"
+REJECTED_POST="$(json id <<<"$(body)")"
+code="$(request POST "/api/v1/posts/community/$PLACE_ID/pending/$REJECTED_POST/reject" '' "$TOKEN_OWNER")"
+check "  a moderator rejects it" 204 "$code" "$(body)"
+code="$(request GET "/api/v1/posts/community/$PLACE_ID/pending" "" "$TOKEN_OWNER")"
+check "  it leaves the queue" no "$(has_post_id "$REJECTED_POST")" "$(body)"
+code="$(request GET "/api/v1/posts/$REJECTED_POST" "" "$TOKEN_MEMBER")"
+check "  and is gone for its own author" 404 "$code" "$(body)"
+code="$(request GET /api/v1/posts/mine/pending "" "$TOKEN_MEMBER")"
+check "  including from their pending list" no "$(has_post_id "$REJECTED_POST")" "$(body)"
+
+# Leaving takes the author's posts out of the container timeline read for them, but the
+# posts remain in the community: a community does not lose its history when somebody goes.
+code="$(request POST "/api/v1/communities/$PLACE_ID/leave" '' "$TOKEN_MEMBER")"
+check "the author leaves the community" 204 "$code" "$(body)"
+code="$(request GET "/api/v1/posts/$PLACE_POST" "" "$TOKEN_MEMBER")"
+check "  a PUBLIC community keeps its posts readable to a former member" 200 "$code" "$(body)"
+
 # --- closing ---------------------------------------------------------------
 
 echo

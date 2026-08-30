@@ -33,6 +33,16 @@ import java.util.UUID;
  * @param createdAt        the post's own timestamp, which is the feed sort key — not {@code occurredAt}, so a
  *                         delayed drain does not reorder somebody's timeline
  * @param occurredAt       when the event was raised
+ * @param communityId      the community this post was written into, or null for an ordinary post.
+ *                         <p>In the payload for the same reason the audience is: fan-out needs it to decide who
+ *                         to materialise the post for, and carrying it means the fan-out handler does not have
+ *                         to load the post — which on the drain path would mean {@code feed} reaching back into
+ *                         {@code posts} for every event. It also satisfies the payload rules cleanly, because
+ *                         {@code community_id} is {@code updatable = false}: a post cannot move between
+ *                         communities, so this is not a mutable projection.
+ *                         <p>Note that a post held for a community's approval raises <b>no</b> event at all —
+ *                         it is not published yet, so there is nothing to fan out or index. The approval raises
+ *                         one instead.
  */
 public record PostCreated(
         UUID eventId,
@@ -40,6 +50,7 @@ public record PostCreated(
         UUID authorId,
         Audience audience,
         java.util.List<UUID> mentionedUserIds,
+        UUID communityId,
         Instant createdAt,
         Instant occurredAt
 ) implements DomainEvent {

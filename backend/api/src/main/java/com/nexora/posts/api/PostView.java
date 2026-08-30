@@ -51,7 +51,29 @@ public record PostView(
         Instant editedAt,
         Instant createdAt,
         PollView poll,
-        SharedPost originalPost
+        SharedPost originalPost,
+        /*
+         * The community this post was written into, or null for an ordinary post.
+         *
+         * An id and nothing else — no name, no slug. Deliberate: a client rendering a community post already
+         * knows which community it is looking at, because it asked for that community's timeline. The one
+         * surface that does not is the home feed, and resolving a name there would mean `posts` projecting a
+         * `communities` field that goes stale the moment a community is renamed. A client that needs the name
+         * fetches the community.
+         *
+         * Safe to expose despite the community possibly being private: by the time a PostView exists, the
+         * container gate has already allowed this viewer, so they are permitted to know the community exists.
+         */
+        UUID communityId,
+        /*
+         * Whether this post is waiting on a community moderator.
+         *
+         * Only ever true for its own author or for a moderator of that community — everybody else is refused the
+         * post entirely by the container stage. So this is not a leak, and it is necessary: an author who cannot
+         * see that their post is held has no way to distinguish "under review" from "lost", which is the
+         * complaint every approval queue generates when it is invisible.
+         */
+        boolean pendingApproval
 ) {
 
     /**

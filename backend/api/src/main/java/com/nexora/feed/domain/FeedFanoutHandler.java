@@ -55,15 +55,18 @@ public class FeedFanoutHandler implements DomainEventHandler {
     private final TimelineEntryRepository timeline;
     private final PullAuthorRepository pullAuthors;
     private final SocialGraph socialGraph;
+    private final com.nexora.communities.api.CommunityAccess communities;
     private final NexoraProperties.Feed config;
 
     public FeedFanoutHandler(TimelineEntryRepository timeline,
                              PullAuthorRepository pullAuthors,
                              SocialGraph socialGraph,
+                             com.nexora.communities.api.CommunityAccess communities,
                              NexoraProperties properties) {
         this.timeline = timeline;
         this.pullAuthors = pullAuthors;
         this.socialGraph = socialGraph;
+        this.communities = communities;
         this.config = properties.feed();
     }
 
@@ -78,6 +81,7 @@ public class FeedFanoutHandler implements DomainEventHandler {
         UUID authorId = uuid(payload, "authorId");
         Instant createdAt = instant(payload, "createdAt");
         String audience = text(payload, "audience");
+        UUID communityId = uuid(payload, "communityId");
 
         if (postId == null || authorId == null || createdAt == null) {
             // A malformed payload will not become well-formed on retry. Returning normally sends it to
@@ -97,6 +101,24 @@ public class FeedFanoutHandler implements DomainEventHandler {
             // saving — nobody else can ever see it, so fanning it out would be pure write cost for rows
             // guaranteed to be dropped at the gate.
             log.debug("Private post {} materialised for its author only", postId);
+            return;
+        }
+
+        /*
+         * A community post goes to the community's members and to nobody else.
+         *
+         * Not to the author's followers, and that is the substantive decision rather than a shortcut. Posting
+         * into a community is addressing that community; pushing it to followers who are not in it would make
+         * every community post a broadcast, which is the behaviour that makes people stop posting in communities
+         * at all. It would also be a partial leak of a private community's activity into unrelated feeds — the
+         * hydration gate would drop the rows, but their existence is the signal.
+         *
+         * Returning here rather than falling through also means the follower threshold and the pull registration
+         * do not apply. A large community is bounded by `activeMemberIds` paging in the same way, and a
+         * community post by an account with two million followers should not register those followers for pull.
+         */
+        if (communityId != null) {
+            fanOutToCommunity(communityId, postId, authorId, createdAt, written);
             return;
         }
 
@@ -136,6 +158,48 @@ public class FeedFanoutHandler implements DomainEventHandler {
 
         log.debug("Fanned post {} by {} out to {} timeline row(s) in {} batch(es)",
                 postId, authorId, written, batches);
+    }
+
+    /**
+     * Materialises a community post into its members' timelines.
+     *
+     * <p>Keyset-paged through {@link com.nexora.communities.api.CommunityAccess#activeMemberIds}, which is
+     * bounded for exactly this reason — a large community must never be loadable as one list even if a threshold
+     * is misconfigured somewhere else. The same guard-rail batch cap as follower fan-out applies, and stops
+     * loudly for the same reason.
+     *
+     * <p>{@code Source.COMMUNITY} rather than {@code FOLLOW}, which already existed on the enum. It matters
+     * beyond bookkeeping: {@code FeedRelationshipPurgeHandler} removes {@code COMMUNITY}-sourced rows when
+     * somebody leaves a community, so mislabelling them would leave a former member's timeline holding posts from
+     * a community they left — and the hydration gate would then correctly withhold each one, producing a feed
+     * that is silently mostly empty rather than one that is correct.
+     */
+    private void fanOutToCommunity(UUID communityId, UUID postId, UUID authorId, Instant createdAt,
+                                   int alreadyWritten) {
+        int written = alreadyWritten;
+        UUID cursor = null;
+        int batches = 0;
+        while (true) {
+            List<UUID> members = communities.activeMemberIds(communityId, cursor, config.fanoutBatchSize());
+            if (members.isEmpty()) {
+                break;
+            }
+            written += insert(members.toArray(UUID[]::new), postId, authorId, createdAt,
+                    TimelineEntryEntity.Source.COMMUNITY);
+            cursor = members.get(members.size() - 1);
+            batches++;
+
+            if (members.size() < config.fanoutBatchSize()) {
+                break;
+            }
+            if (batches > guardRailBatches()) {
+                log.error("Community fan-out for post {} in {} exceeded {} batches; stopping.",
+                        postId, communityId, guardRailBatches());
+                break;
+            }
+        }
+        log.debug("Fanned community post {} in {} out to {} timeline row(s) in {} batch(es)",
+                postId, communityId, written, batches);
     }
 
     /**

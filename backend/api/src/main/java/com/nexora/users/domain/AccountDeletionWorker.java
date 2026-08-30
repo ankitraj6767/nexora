@@ -1,7 +1,7 @@
 package com.nexora.users.domain;
 
-import com.nexora.users.api.AccountErasure;
-import com.nexora.users.api.AccountTombstone;
+import com.nexora.platform.account.AccountErasure;
+import com.nexora.platform.account.AccountTombstone;
 import com.nexora.users.infrastructure.DataRequestRepository;
 import com.nexora.users.infrastructure.DeletionRecordStore;
 import io.micrometer.core.instrument.MeterRegistry;

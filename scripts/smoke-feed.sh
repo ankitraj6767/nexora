@@ -284,6 +284,13 @@ code="$(request POST "/api/v1/graph/blocks/$ID_A" "" "$TOKEN_B")"
 check "B blocks A" 204 "$code" "$(body)"
 code="$(request GET /api/v1/feed "" "$TOKEN_B")"
 check "  A's posts are gone from B's feed" no "$(has_post "$POST_A4")" "$(body)"
+
+# Immediately, above, by the hydration gate. Asynchronously, here, by
+# FeedRelationshipPurgeHandler consuming UserBlocked and deleting the rows outright. The wait
+# is what makes the next few assertions deterministic rather than a race: without it the purge
+# may or may not have run, and "did the rows come back" has no stable answer.
+sleep "$DRAIN_WAIT"
+
 request DELETE "/api/v1/graph/blocks/$ID_A" "" "$TOKEN_B" >/dev/null
 ok "B unblocks A"
 
@@ -292,6 +299,20 @@ ok "B unblocks A"
 clear_rate_limits
 request POST "/api/v1/graph/follows/$ID_A" "" "$TOKEN_B" >/dev/null
 ok "B follows A again (the block cascade removed the edge)"
+sleep "$DRAIN_WAIT"
+
+# Unblocking is not undo, and this is the assertion that says so.
+#
+# The block deleted the timeline rows; a follow fans out future posts and never backfills past
+# ones (asserted above: "but not the one written before it"). So everything A wrote before the
+# block stays out of B's feed permanently, even though B follows A again and the posts are
+# still readable one by one. That is a real, defensible product behaviour rather than an
+# accident, and it is worth pinning: the alternative — resurrecting a blocked author's back
+# catalogue into the feed the moment somebody gives them a second chance — is the surprising one.
+code="$(request GET /api/v1/feed "" "$TOKEN_B")"
+check "  re-following does not resurrect the purged rows" no "$(has_post "$POST_A4")" "$(body)"
+code="$(request GET "/api/v1/posts/$POST_A4" "" "$TOKEN_B")"
+check "  though the post is still readable directly" 200 "$code" "$(body)"
 
 # --- the friends feed -----------------------------------------------------
 
@@ -328,16 +349,28 @@ check "  and again, idempotently" 204 "$code" "$(body)"
 
 echo
 echo "hiding one post"
+
+# A post written now, rather than one of A's earlier ones.
+#
+# This section used to hide POST_A3 and assert it was present "to begin with". That assertion
+# was correct when it was written and became false when FeedRelationshipPurgeHandler was added:
+# the block a few lines up deletes B's timeline rows for A, so POST_A3 is no longer a candidate
+# and the precondition failed rather than the behaviour under test. Hiding needs a post that is
+# genuinely in the feed, so the fix is to write one — not to relax the check, and not to make
+# the follow backfill, which the script asserts elsewhere it must not do.
+POST_HIDE="$(create_post "$TOKEN_A" "Hide me. ${SUFFIX}" PUBLIC)"
+sleep "$DRAIN_WAIT"
+
 code="$(request GET /api/v1/feed "" "$TOKEN_B")"
-check "the post is in B's feed to begin with" yes "$(has_post "$POST_A3")" "$(body)"
+check "the post is in B's feed to begin with" yes "$(has_post "$POST_HIDE")" "$(body)"
 code="$(request POST /api/v1/feed/signals/HIDE_POST \
-    "{\"postId\":\"$POST_A3\"}" "$TOKEN_B")"
+    "{\"postId\":\"$POST_HIDE\"}" "$TOKEN_B")"
 check "B hides it" 204 "$code" "$(body)"
 code="$(request GET /api/v1/feed "" "$TOKEN_B")"
-check "  it is gone from the home feed" no "$(has_post "$POST_A3")" "$(body)"
+check "  it is gone from the home feed" no "$(has_post "$POST_HIDE")" "$(body)"
 code="$(request GET /api/v1/feed/following "" "$TOKEN_B")"
-check "  and from the following feed" no "$(has_post "$POST_A3")" "$(body)"
-code="$(request GET "/api/v1/posts/$POST_A3" "" "$TOKEN_B")"
+check "  and from the following feed" no "$(has_post "$POST_HIDE")" "$(body)"
+code="$(request GET "/api/v1/posts/$POST_HIDE" "" "$TOKEN_B")"
 check "  but the post itself is still readable directly" 200 "$code" "$(body)"
 
 echo
@@ -346,7 +379,10 @@ code="$(request POST /api/v1/feed/signals/HIDE_AUTHOR \
     "{\"authorId\":\"$ID_A\"}" "$TOKEN_B")"
 check "B hides A from their feed" 204 "$code" "$(body)"
 code="$(request GET /api/v1/feed "" "$TOKEN_B")"
-check "  every post by A is gone" no "$(has_post "$POST_A4")" "$(body)"
+# POST_FRIENDS rather than POST_A4: POST_A4 left the feed with the block purge, so asserting its
+# absence here would pass without HIDE_AUTHOR doing anything. POST_FRIENDS was fanned out after
+# the re-follow and was in the page a moment ago, so its absence is caused by the signal.
+check "  every post by A is gone" no "$(has_post "$POST_FRIENDS")" "$(body)"
 check "  leaving an empty feed" 0 "$(items)" "$(body)"
 code="$(request GET "/api/v1/graph/relationship/$ID_A" "" "$TOKEN_B")"
 following="$(json following <<<"$(body)")"

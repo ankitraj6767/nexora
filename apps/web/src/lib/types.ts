@@ -55,6 +55,24 @@ export interface PostView {
   isOwn: boolean;
   editedAt?: string;
   createdAt: string;
+  /**
+   * The community this post was written into, absent for an ordinary post.
+   *
+   * An id and nothing else — no name or slug. A client rendering a community's timeline already knows which
+   * community it asked for, and projecting a name here would go stale the moment one is renamed.
+   *
+   * Safe to hold even for a private community: by the time a `PostView` exists the container gate has already
+   * admitted this viewer, so they are entitled to know it exists.
+   */
+  communityId?: string;
+  /**
+   * True when this post is waiting on a community moderator.
+   *
+   * Only ever true for the post's own author or for a moderator of that community — everybody else is refused
+   * the post entirely. So rendering it is not a leak, and it is necessary: an author who cannot see that their
+   * post is held has no way to tell "under review" from "lost".
+   */
+  pendingApproval: boolean;
 }
 
 export interface FeedResponse {

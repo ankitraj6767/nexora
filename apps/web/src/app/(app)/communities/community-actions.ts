@@ -545,3 +545,98 @@ export async function declineInvite(inviteId: string): Promise<ActionResult> {
     return failure(error, 'We could not decline that invitation.');
   }
 }
+
+// ------------------------------------------------------------------ community posts
+
+/**
+ * Posts into a community.
+ *
+ * <h2>The outcome is not knowable from the community's settings</h2>
+ * A community with `postApprovalRequired` holds the post for a moderator, and the response says which happened
+ * via `pendingApproval` on the returned post. The setting can change between rendering the composer and
+ * pressing the button, so this reports what the server actually did rather than what the page expected — the
+ * same rule the join action follows for `JOINED` versus `REQUESTED`.
+ *
+ * <h2>Why there is no fan-out wait here</h2>
+ * `createPost` in the feed actions polls until the outbox drain has materialised the post, because
+ * `revalidatePath` fires once and a feed that revalidates before fan-out never shows the new post. A community
+ * timeline is read directly from `posts_post` by community id rather than from materialised timeline rows, so
+ * it is correct the moment the transaction commits and there is nothing to wait for. A held post is never
+ * fanned out at all.
+ */
+export async function createCommunityPost(
+  communityId: string,
+  slug: string,
+  body: string,
+): Promise<ActionResult & { pendingApproval?: boolean }> {
+  const trimmed = body.trim();
+  if (trimmed === '') {
+    return { ok: false, error: 'Write something first.' };
+  }
+
+  try {
+    const post = await api<{ pendingApproval?: boolean }>('/api/v1/posts', {
+      method: 'POST',
+      /*
+       * No audience is sent, and the server supplies PUBLIC for a community post rather than the author's
+       * follower-shaped default. "PUBLIC" here means "everyone who can see this community" — the container gates
+       * it, so in a private community that is its members and nobody else.
+       *
+       * This used to be justified the other way round, as leaving the author's default in place so that posting
+       * in a community could not widen it. That reasoning confused the default with the ceiling: the ceiling is a
+       * standing rule the author set and it still applies, but a default of FOLLOWERS applied inside a community
+       * produces a post the community cannot read, which is a silent no-op rather than a privacy win.
+       */
+      body: { body: trimmed, communityId },
+    });
+    refresh(slug);
+    return { ok: true, pendingApproval: post.pendingApproval === true };
+  } catch (error) {
+    return failure(error, 'We could not post that.');
+  }
+}
+
+/**
+ * Publishes a held post. Moderators and owners only.
+ *
+ * Idempotent server-side, so a double tap on a stale queue row does not fan the post out twice.
+ */
+export async function approveCommunityPost(
+  communityId: string,
+  slug: string,
+  postId: string,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/posts/community/${communityId}/pending/${postId}/approve`, {
+      method: 'POST',
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/moderation`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not approve that post.');
+  }
+}
+
+/**
+ * Rejects a held post. Moderators and owners only.
+ *
+ * The author is not notified, matching a denied join request — a rejection notice is a prompt to repost. The
+ * post leaves their pending list, which is how they find out.
+ */
+export async function rejectCommunityPost(
+  communityId: string,
+  slug: string,
+  postId: string,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/posts/community/${communityId}/pending/${postId}/reject`, {
+      method: 'POST',
+    });
+    refresh(slug);
+    revalidatePath(`/c/${slug}/moderation`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not reject that post.');
+  }
+}

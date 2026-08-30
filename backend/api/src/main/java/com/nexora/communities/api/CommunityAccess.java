@@ -95,6 +95,29 @@ public interface CommunityAccess {
     List<UUID> membershipsOf(UUID userId, int limit);
 
     /**
+     * Moves a community's post counter.
+     *
+     * <p>The one write on this port, and it is here rather than being inferred from an event for a reason worth
+     * stating. {@code MODULE_BOUNDARIES.md} rule 3 permits a cross-module write either through the other
+     * module's {@code api} or through a domain event, and the event route looks cleaner — {@code communities}
+     * could consume {@code PostCreated} and own the counter entirely. It was rejected because registering for
+     * that event means importing {@code com.nexora.posts.api.PostCreated} for its {@code TYPE} constant, which
+     * would make {@code communities → posts} a real import and close a cycle against the {@code posts →
+     * communities} direction that community posting needs. A method here keeps the dependency one-way.
+     *
+     * <p>Clamped at zero by the implementation, for the same reason {@code adjustMemberCount} is:
+     * {@code communities_community_counters_non_negative} would refuse a negative value and take the whole
+     * transaction down — which on a delete path means somebody cannot delete their post because a counter is
+     * already wrong.
+     *
+     * <p>Called only for a post that has actually become visible. A post held for a community's approval does
+     * not count until it is approved, because the number is shown to members as "how much is here".
+     *
+     * @param delta +1 when a post becomes visible in the community, -1 when one is removed
+     */
+    void adjustPostCount(UUID communityId, int delta);
+
+    /**
      * Whether this account is banned from this community right now.
      *
      * <p>Separate from membership rather than folded into it because the two answer different questions and a

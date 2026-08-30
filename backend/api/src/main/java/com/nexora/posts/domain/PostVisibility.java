@@ -23,9 +23,10 @@ import java.util.UUID;
  * second caller needed it — and "a second caller reimplements the check slightly differently" is how
  * visibility bugs are actually born.
  *
- * <p>This is a thin adapter, not a second evaluator. It supplies the two inputs the privacy module cannot:
- * whether the viewer is a member of a {@code CUSTOM} audience, which lives in a table {@code posts} owns, and
- * the post's safety label, which lives in a table {@code moderation} owns.
+ * <p>This is a thin adapter, not a second evaluator. It supplies the three inputs the privacy module cannot:
+ * whether the viewer is a member of a {@code CUSTOM} audience, which lives in a table {@code posts} owns; the
+ * post's safety label, which lives in a table {@code moderation} owns; and whether the community a post was
+ * written into admits the viewer, which lives in tables {@code communities} owns.
  *
  * <h2>Being the single place is what makes the label stage real</h2>
  * The label stage was added to {@link VisibilityEvaluator} before anything passed a label, which made it inert:
@@ -43,17 +44,20 @@ public class PostVisibility {
     private final AccountDirectory accounts;
     private final CustomAudienceMemberRepository customAudience;
     private final com.nexora.moderation.api.ContentSafety contentSafety;
+    private final com.nexora.communities.api.CommunityAccess communities;
 
     public PostVisibility(PrivacyDecisionService privacy,
                           VisibilityEvaluator evaluator,
                           AccountDirectory accounts,
                           CustomAudienceMemberRepository customAudience,
-                          com.nexora.moderation.api.ContentSafety contentSafety) {
+                          com.nexora.moderation.api.ContentSafety contentSafety,
+                          com.nexora.communities.api.CommunityAccess communities) {
         this.privacy = privacy;
         this.evaluator = evaluator;
         this.accounts = accounts;
         this.customAudience = customAudience;
         this.contentSafety = contentSafety;
+        this.communities = communities;
     }
 
     /** Decides whether this viewer may see this post. */
@@ -71,7 +75,109 @@ public class PostVisibility {
 
         return evaluator.evaluateContent(viewer, author, relationship, settings,
                 post.getAudience(), customMember, post.isDeleted(),
-                labelFor(post.getId()), ErrorCode.POST_NOT_FOUND);
+                labelFor(post.getId()), communityGateFor(post, viewerId),
+                ErrorCode.POST_NOT_FOUND);
+    }
+
+    /**
+     * Whether the community a post lives in admits this viewer, and whether a held post is visible to them.
+     *
+     * <h2>Two questions, one answer, deliberately</h2>
+     * Container membership and approval state are folded into one gate because they fail the same way: both
+     * withhold the post as a {@code 404}, and both are questions about the community rather than about the
+     * author. Keeping them apart would mean two stages in the evaluator that can only ever both be checked.
+     *
+     * <h2>Why a held post is withheld rather than 403</h2>
+     * A post awaiting approval has not been published. Somebody who is not its author and not a moderator has
+     * no basis to know it was ever written — telling them it exists but is under review would leak both the
+     * post and the fact that the author is being moderated. The author is handled upstream: the evaluator's
+     * author short-circuit runs before this stage, so an author always reads their own held post, which is what
+     * lets a community with approval on avoid looking like it silently discards posts.
+     *
+     * <h2>Bans do not affect reading</h2>
+     * Consistent with {@code communities}: {@code canReadContent} is not ban-aware, and a banned ex-member of a
+     * {@code PUBLIC} community can still read it. Re-deriving a stricter rule here would make a post's
+     * visibility disagree with its community's, which is the kind of divergence that is discovered as a support
+     * ticket rather than a test failure.
+     */
+    public com.nexora.privacy.api.CommunityGate communityGateFor(PostEntity post, UUID viewerId) {
+        UUID communityId = post.getCommunityId();
+
+        if (communityId == null) {
+            // `posts_post_pending_needs_community` makes this shape unreachable, but an unreachable state that
+            // would be world-readable if it ever occurred is worth failing closed on rather than trusting.
+            return post.isPendingApproval()
+                    ? com.nexora.privacy.api.CommunityGate.WITHHELD
+                    : com.nexora.privacy.api.CommunityGate.NOT_APPLICABLE;
+        }
+
+        if (!communities.canReadContent(communityId, viewerId)) {
+            return com.nexora.privacy.api.CommunityGate.WITHHELD;
+        }
+        if (post.isPendingApproval()) {
+            boolean moderator = viewerId != null
+                    && communities.roleOf(communityId, viewerId)
+                            .filter(com.nexora.communities.api.CommunityRole::canModerate)
+                            .isPresent();
+            return moderator
+                    ? com.nexora.privacy.api.CommunityGate.READABLE
+                    : com.nexora.privacy.api.CommunityGate.WITHHELD;
+        }
+        return com.nexora.privacy.api.CommunityGate.READABLE;
+    }
+
+    /**
+     * Container gates for a page of posts.
+     *
+     * <p>Batched by <em>community</em> rather than by post, which is the distinction that makes it affordable:
+     * a feed page of twenty posts touches a handful of distinct communities at most, and usually one or none.
+     * So the cost is bounded by the number of communities on the page, not by its length — that is the property
+     * {@code QueryCountAssertion} is protecting, and a per-post loop would violate it.
+     *
+     * <p>Held posts are resolved per post rather than per community, because approval state is a property of
+     * the post. The moderator lookup is done once per community for the same reason as above.
+     */
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, com.nexora.privacy.api.CommunityGate> communityGatesFor(
+            java.util.Collection<PostEntity> posts, UUID viewerId) {
+        java.util.Map<UUID, com.nexora.privacy.api.CommunityGate> gates =
+                new java.util.LinkedHashMap<>();
+        if (posts == null || posts.isEmpty()) {
+            return gates;
+        }
+
+        // Per community, resolved once: may the viewer read its contents, and do they moderate it.
+        java.util.Map<UUID, Boolean> readable = new java.util.HashMap<>();
+        java.util.Map<UUID, Boolean> moderates = new java.util.HashMap<>();
+
+        for (PostEntity post : posts) {
+            UUID communityId = post.getCommunityId();
+            if (communityId == null) {
+                gates.put(post.getId(), post.isPendingApproval()
+                        ? com.nexora.privacy.api.CommunityGate.WITHHELD
+                        : com.nexora.privacy.api.CommunityGate.NOT_APPLICABLE);
+                continue;
+            }
+
+            boolean canRead = readable.computeIfAbsent(communityId,
+                    id -> communities.canReadContent(id, viewerId));
+            if (!canRead) {
+                gates.put(post.getId(), com.nexora.privacy.api.CommunityGate.WITHHELD);
+                continue;
+            }
+            if (post.isPendingApproval()) {
+                boolean moderator = moderates.computeIfAbsent(communityId, id -> viewerId != null
+                        && communities.roleOf(id, viewerId)
+                                .filter(com.nexora.communities.api.CommunityRole::canModerate)
+                                .isPresent());
+                gates.put(post.getId(), moderator
+                        ? com.nexora.privacy.api.CommunityGate.READABLE
+                        : com.nexora.privacy.api.CommunityGate.WITHHELD);
+                continue;
+            }
+            gates.put(post.getId(), com.nexora.privacy.api.CommunityGate.READABLE);
+        }
+        return gates;
     }
 
     /** Decides, and throws the mapped error when denied. */

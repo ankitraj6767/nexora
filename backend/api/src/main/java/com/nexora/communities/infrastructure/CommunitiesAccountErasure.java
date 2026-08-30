@@ -4,7 +4,7 @@ import com.nexora.communities.api.CommunityRole;
 import com.nexora.communities.domain.CommunityEntity;
 import com.nexora.communities.domain.MembershipEntity;
 import com.nexora.platform.persistence.TableEraser;
-import com.nexora.users.api.AccountErasure;
+import com.nexora.platform.account.AccountErasure;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;

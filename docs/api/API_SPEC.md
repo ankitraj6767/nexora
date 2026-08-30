@@ -335,7 +335,12 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/bookmarks/count`                                               | `posts:bookmark:write:own`                 |
 | POST   | `/api/v1/posts`                                                         | `posts:post:create`                        |
 | GET    | `/api/v1/posts/by/{authorId}`                                           | _anonymous_                                |
+| GET    | `/api/v1/posts/community/{communityId}`                                 | _anonymous_                                |
+| GET    | `/api/v1/posts/community/{communityId}/pending`                         | `posts:post:read`                          |
+| POST   | `/api/v1/posts/community/{communityId}/pending/{postId}/approve`        | `posts:post:read`                          |
+| POST   | `/api/v1/posts/community/{communityId}/pending/{postId}/reject`         | `posts:post:read`                          |
 | GET    | `/api/v1/posts/mine`                                                    | `posts:post:read`                          |
+| GET    | `/api/v1/posts/mine/pending`                                            | `posts:post:read`                          |
 | GET    | `/api/v1/posts/public`                                                  | _anonymous_                                |
 | DELETE | `/api/v1/posts/{postId}`                                                | `posts:post:delete:own`                    |
 | GET    | `/api/v1/posts/{postId}`                                                | _anonymous_                                |
@@ -406,7 +411,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                   |
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`       |
 
-**232 routes.** Regenerate with `scripts/list-routes.sh`.
+**237 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 

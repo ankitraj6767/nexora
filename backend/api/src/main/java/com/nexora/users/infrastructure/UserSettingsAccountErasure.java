@@ -3,7 +3,7 @@ package com.nexora.users.infrastructure;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.persistence.TableEraser;
 import com.nexora.platform.storage.ObjectStoragePort;
-import com.nexora.users.api.AccountErasure;
+import com.nexora.platform.account.AccountErasure;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;

@@ -1,4 +1,5 @@
-package com.nexora.users.api;
+package com.nexora.platform.account;
+
 
 import java.time.Instant;
 import java.time.LocalDate;

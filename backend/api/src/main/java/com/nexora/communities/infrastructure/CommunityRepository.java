@@ -194,10 +194,31 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
     int adjustMemberCount(@Param("communityId") UUID communityId, @Param("delta") int delta);
 
     /**
+     * Moves the post counter.
+     *
+     * <p>{@code GREATEST(0, ...)} for the same reason as the member counter above:
+     * {@code communities_community_counters_non_negative} would refuse a negative value and abort the
+     * transaction, so a counter that has drifted below the truth would stop somebody deleting their own post.
+     * A clamped counter is wrong by a small amount; a failed delete is wrong in a way the user cannot work
+     * around.
+     *
+     * <p>Native rather than a JPQL update so the read-modify-write happens in the database. Two members posting
+     * into the same community in the same instant is the ordinary case, and loading the entity to increment it
+     * would make that a lost update.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+            UPDATE communities_community
+               SET post_count = GREATEST(0, post_count + :delta)
+             WHERE id = :communityId
+            """, nativeQuery = true)
+    int adjustPostCount(@Param("communityId") UUID communityId, @Param("delta") int delta);
+
+    /**
      * Recomputes the member counter from the roster.
      *
      * <p>Exists for the erasure path, and the difference from {@link #adjustMemberCount} is the whole point.
-     * {@link com.nexora.users.api.AccountErasure} requires every participant to be safely re-runnable and says
+     * {@link com.nexora.platform.account.AccountErasure} requires every participant to be safely re-runnable and says
      * explicitly that a participant must not decrement a counter — the saga re-runs from the beginning after a
      * crash, so a decrement would be applied twice and the count would fall below the roster.
      *

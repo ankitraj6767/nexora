@@ -3,7 +3,7 @@ package com.nexora.users.domain;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.persistence.TableExporter;
 import com.nexora.platform.storage.ObjectStoragePort;
-import com.nexora.users.api.AccountExport;
+import com.nexora.platform.account.AccountExport;
 import com.nexora.users.infrastructure.DataRequestRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;

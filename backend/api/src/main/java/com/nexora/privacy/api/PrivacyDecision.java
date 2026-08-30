@@ -50,6 +50,14 @@ public record PrivacyDecision(Outcome outcome, ErrorCode errorCode, String reaso
         BLOCK,
         /** Author suspended, banned, deactivated or deleted. */
         ACCOUNT_STATE,
+        /**
+         * The container the item lives in — a community — does not admit the viewer.
+         *
+         * <p>Distinct from {@link #AUDIENCE} because the two compose rather than substitute: a community post
+         * must satisfy both its author's audience and its community's membership rule, and reporting one as the
+         * other would send somebody debugging a withheld post to the wrong setting.
+         */
+        CONTAINER,
         /** The per-item audience the author chose. */
         AUDIENCE,
         /** The author's standing account-level setting. Narrower of the two wins. */

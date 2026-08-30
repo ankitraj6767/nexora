@@ -1,7 +1,7 @@
 package com.nexora.privacy.infrastructure;
 
 import com.nexora.platform.persistence.TableEraser;
-import com.nexora.users.api.AccountErasure;
+import com.nexora.platform.account.AccountErasure;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 

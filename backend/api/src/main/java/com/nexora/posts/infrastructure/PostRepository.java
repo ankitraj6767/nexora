@@ -74,6 +74,92 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
                 : findAuthorTimelineAfter(authorId, before, limit);
     }
 
+    // ------------------------------------------------------------------ community posts
+
+    /**
+     * A community's posts, newest first, first page.
+     *
+     * <p>Split into first-page and next-page forms for the same reason the author timeline is, and it is worth
+     * repeating rather than cross-referencing because the combined form is what somebody naturally writes: a
+     * single {@code AND (:before IS NULL OR p.createdAt < :before)} sends an untyped null that PostgreSQL
+     * refuses, so the endpoint 500s on its first page and works on every subsequent one — which is the hardest
+     * possible shape to notice in testing.
+     *
+     * <p>{@code state = 'PUBLISHED'} matches {@code posts_post_community_feed_idx}'s predicate exactly, so a
+     * post awaiting approval is not in the index this reads rather than merely being filtered from it.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.communityId = :communityId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+             ORDER BY p.createdAt DESC
+            """)
+    List<PostEntity> findCommunityTimelineFirstPage(@Param("communityId") UUID communityId, Limit limit);
+
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.communityId = :communityId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.createdAt < :before
+             ORDER BY p.createdAt DESC
+            """)
+    List<PostEntity> findCommunityTimelineAfter(@Param("communityId") UUID communityId,
+                                                @Param("before") Instant before,
+                                                Limit limit);
+
+    /** Dispatches on the cursor so callers do not repeat the branch. */
+    default List<PostEntity> findCommunityTimeline(UUID communityId, Instant before, Limit limit) {
+        return before == null
+                ? findCommunityTimelineFirstPage(communityId, limit)
+                : findCommunityTimelineAfter(communityId, before, limit);
+    }
+
+    /**
+     * One community's approval queue, oldest first.
+     *
+     * <p>Ascending, unlike every other post query here: a queue is work to be done, and the author who has
+     * waited longest should be decided first. Served by {@code posts_post_community_pending_idx}, which exists
+     * because the feed index's predicate pins {@code state = 'PUBLISHED'} and therefore cannot answer this at
+     * all.
+     *
+     * <p>No cursor. A queue that needs paging is a queue nobody is working, and the bounded read makes the
+     * "how many are waiting" count below affordable.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.communityId = :communityId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PENDING_APPROVAL'
+             ORDER BY p.createdAt ASC
+            """)
+    List<PostEntity> findCommunityPending(@Param("communityId") UUID communityId, Limit limit);
+
+    /** How many posts are waiting on a moderator, for the queue badge. */
+    @Query("""
+            SELECT COUNT(p) FROM PostEntity p
+             WHERE p.communityId = :communityId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PENDING_APPROVAL'
+            """)
+    long countCommunityPending(@Param("communityId") UUID communityId);
+
+    /**
+     * The caller's own held posts, across every community, newest first.
+     *
+     * <p>Keyed by author rather than by community because that is the question the author's own surface asks:
+     * "what of mine is waiting, anywhere". Served by {@code posts_post_author_pending_idx}.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorId = :authorId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PENDING_APPROVAL'
+             ORDER BY p.createdAt DESC
+            """)
+    List<PostEntity> findAuthorPending(@Param("authorId") UUID authorId, Limit limit);
+
     /**
      * Recent public posts, first page.
      *

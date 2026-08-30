@@ -100,6 +100,16 @@ public class PostService {
     private final PollService polls;
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
+    /**
+     * The community port.
+     *
+     * <p>A new dependency direction: {@code posts} did not previously know about {@code communities}. It is
+     * one-way and stays that way — {@code communities} imports nothing from {@code posts}, so there is no cycle
+     * for {@code ModuleBoundaryArchTest} to catch. {@code MODULE_BOUNDARIES.md} §4 has been updated to say so,
+     * because its table previously declared the opposite direction on the strength of an integration that was
+     * only ever planned.
+     */
+    private final com.nexora.communities.api.CommunityAccess communities;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
 
@@ -119,6 +129,7 @@ public class PostService {
                        PollService polls,
                        RateLimiter rateLimiter,
                        DomainEventPublisher events,
+                       com.nexora.communities.api.CommunityAccess communities,
                        Clock clock,
                        NexoraProperties properties) {
         this.posts = posts;
@@ -137,6 +148,7 @@ public class PostService {
         this.polls = polls;
         this.rateLimiter = rateLimiter;
         this.events = events;
+        this.communities = communities;
         this.clock = clock;
         this.limits = properties.limits();
     }
@@ -187,10 +199,32 @@ public class PostService {
                     "Posts can be up to %d characters.".formatted(limits.postBodyMaxChars()));
         }
 
-        // The account's standing ceiling narrows the chosen audience. Narrower always wins.
-        Audience chosen = command.audience() == null
-                ? privacy.settingsOf(author.userId()).audience(PrivacySetting.DEFAULT_POST_AUDIENCE)
-                : command.audience();
+        /*
+         * The account's standing ceiling narrows the chosen audience. Narrower always wins.
+         *
+         * A community post that names no audience defaults to PUBLIC rather than to the author's
+         * DEFAULT_POST_AUDIENCE, and that is a substantive difference rather than a shortcut.
+         *
+         * DEFAULT_POST_AUDIENCE is follower-shaped: it answers "who sees what I write on my own timeline", and
+         * for most accounts it is FOLLOWERS or narrower. Applied inside a community it produces a post that the
+         * community cannot read — the author addressed a room and was heard only by the people in it who already
+         * followed them. Posting into a community *is* the audience choice, and the container is what gates it:
+         * PUBLIC here means "everyone who can see this community", which in a PRIVATE community is its members
+         * and nobody else, because the container stage runs independently of this value.
+         *
+         * The ceiling below still applies, unchanged. An author who has set a standing FRIENDS ceiling keeps it
+         * inside a community, because a ceiling is a rule they set about themselves and joining a community must
+         * not silently widen it. A default, unlike a ceiling, is a guess about intent — and in a community the
+         * guess is wrong.
+         *
+         * An explicit audience is always honoured, so an author who genuinely wants a friends-only post inside a
+         * community can still send one.
+         */
+        Audience chosen = command.audience() != null
+                ? command.audience()
+                : command.communityId() != null
+                        ? Audience.PUBLIC
+                        : privacy.settingsOf(author.userId()).audience(PrivacySetting.DEFAULT_POST_AUDIENCE);
         PrivacyLevel ceiling = privacy.settingsOf(author.userId())
                 .level(PrivacySetting.POST_VISIBILITY_CEILING);
         Audience effective = evaluator.effectiveAudience(chosen, ceiling);
@@ -224,6 +258,44 @@ public class PostService {
             }
         }
 
+        /*
+         * Community posting.
+         *
+         * Resolved before the post id is generated so a refusal costs nothing but the rate-limit token, and
+         * checked in this order deliberately:
+         *
+         *   1. the community must admit the author's *reads* — `canReadContent` carries the three-way
+         *      visibility rule and the quarantine rule, so a private community answers "no" to a non-member
+         *      here exactly as it does everywhere else;
+         *   2. the author must be an active member. Reading is not writing: a PUBLIC community is readable by
+         *      anybody and writable only by its members;
+         *   3. the author must not be banned. That is a separate question from membership and it outlives one —
+         *      a banned account has no membership row for check 2 to fail on, so omitting this would let a
+         *      banned person post by virtue of having no row to reject.
+         *
+         * The refusal for 1 is a 404 and for 2 and 3 a 403, mirroring `communities` exactly: whether a private
+         * community exists is secret, whereas "you are not a member of this community you can plainly see" is
+         * not.
+         */
+        UUID communityId = command.communityId();
+        boolean heldForApproval = false;
+        if (communityId != null) {
+            if (!communities.canReadContent(communityId, author.userId())) {
+                throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
+            }
+            if (!communities.isActiveMember(communityId, author.userId())) {
+                throw new NexoraException(ErrorCode.FORBIDDEN);
+            }
+            if (communities.isBanned(communityId, author.userId())) {
+                throw new NexoraException(ErrorCode.FORBIDDEN);
+            }
+            // Read from the community now rather than trusted from an earlier page render, so turning approval
+            // on takes effect for the next post rather than for the next page load.
+            heldForApproval = communities.summary(communityId)
+                    .map(com.nexora.communities.api.CommunityAccess.Summary::postApprovalRequired)
+                    .orElse(false);
+        }
+
         UUID postId = Uuid7.generate();
         Instant now = clock.instant();
 
@@ -235,21 +307,21 @@ public class PostService {
                         postId, command.mediaAssetIds())
                 : List.of();
 
-        PostEntity post = PostEntity.publish(
-                postId,
-                author.userId(),
-                // A poll overrides the media-derived kind. Media alongside a poll was already refused above,
-                // so this is not hiding a conflict.
-                hasPoll ? PostEntity.Kind.POLL : kindFor(attachedMedia.size()),
-                body,
-                effective,
-                command.replySettings() == null
-                        ? PostEntity.ReplySettings.EVERYONE
-                        : command.replySettings(),
-                command.allowReshare(),
-                command.language(),
-                simhash,
-                now);
+        // A poll overrides the media-derived kind. Media alongside a poll was already refused above, so this is
+        // not hiding a conflict.
+        PostEntity.Kind kind = hasPoll ? PostEntity.Kind.POLL : kindFor(attachedMedia.size());
+        PostEntity.ReplySettings replySettings = command.replySettings() == null
+                ? PostEntity.ReplySettings.EVERYONE
+                : command.replySettings();
+
+        // Two factories rather than one with a nullable community, because `community_id` is `updatable = false`
+        // and the initial state differs. See PostEntity.publishToCommunity.
+        PostEntity post = communityId == null
+                ? PostEntity.publish(postId, author.userId(), kind, body, effective, replySettings,
+                        command.allowReshare(), command.language(), simhash, now)
+                : PostEntity.publishToCommunity(postId, author.userId(), kind, body, effective,
+                        replySettings, command.allowReshare(), command.language(), simhash,
+                        communityId, heldForApproval, now);
 
         posts.save(post);
 
@@ -277,19 +349,219 @@ public class PostService {
             persistCustomAudience(postId, author, command.customAudienceUserIds());
         }
 
-        log.info("Published post {} by {} with audience {} ({} entit(ies), {} mention(s) to notify, "
+        log.info("{} post {} by {} with audience {}{} ({} entit(ies), {} mention(s) to notify, "
                         + "{} media asset(s))",
-                postId, author.userId(), effective, extraction.spans().size(),
-                extraction.notifiable().size(), attachedMedia.size());
+                heldForApproval ? "Held for approval:" : "Published",
+                postId, author.userId(), effective,
+                communityId == null ? "" : " in community " + communityId,
+                extraction.spans().size(), extraction.notifiable().size(), attachedMedia.size());
 
-        // Appended to the outbox in this transaction, so the post and the intent to fan it out commit
-        // together. Fan-out then happens after the drain worker picks the row up, which is why creating a
-        // post is fast regardless of how many followers the author has.
-        events.publish(new PostCreated(
-                Uuid7.generate(), postId, author.userId(), effective, extraction.notifiable(),
-                post.getCreatedAt(), clock.instant()));
+        /*
+         * Appended to the outbox in this transaction, so the post and the intent to fan it out commit together.
+         * Fan-out then happens after the drain worker picks the row up, which is why creating a post is fast
+         * regardless of how many followers the author has.
+         *
+         * A post held for a community's approval raises NO event, and that is the load-bearing half of the
+         * approval feature rather than an optimisation. `PostCreated` is consumed by feed fan-out, the search
+         * indexer and the notification pipeline; raising it here would materialise the post into every member's
+         * timeline, index it, and notify everybody it mentioned — all before a moderator had seen it. The
+         * approval raises the event instead, so "awaiting review" genuinely means nothing has happened yet.
+         */
+        if (!heldForApproval) {
+            events.publish(new PostCreated(
+                    Uuid7.generate(), postId, author.userId(), effective, extraction.notifiable(),
+                    communityId, post.getCreatedAt(), clock.instant()));
+
+            // The counter moves with visibility, not with creation. A held post does not count toward "how much
+            // is here", because it is not here yet — approving it is what increments.
+            if (communityId != null) {
+                communities.adjustPostCount(communityId, 1);
+            }
+        }
 
         return viewOf(author, post, extraction.spans(), null);
+    }
+
+    // ------------------------------------------------------------------ community posts
+
+    /**
+     * A community's posts, newest first.
+     *
+     * <p>Gated twice and both are necessary. The container check here refuses the whole page for a viewer the
+     * community does not admit, so a non-member of a private community gets the community's own {@code 404}
+     * rather than an empty list — an empty list would confirm the community exists. Then {@link #project}
+     * re-applies the full gate per post, which is what enforces each author's own audience: a member of a
+     * community still does not see a post its author addressed to their close friends.
+     *
+     * <p>Served by the {@code posts_post_community_feed_idx} index from {@code V1005}, whose predicate already
+     * carries {@code state = 'PUBLISHED'} — so a post awaiting approval is not merely filtered out here, it is
+     * not in the index this reads.
+     *
+     * @throws NexoraException {@code COMMUNITY_NOT_FOUND} when the community does not admit this viewer
+     */
+    @Transactional(readOnly = true)
+    public List<PostView> communityTimeline(NexoraPrincipal viewer, UUID communityId, Instant before,
+                                            int limit) {
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        if (!communities.canReadContent(communityId, viewerId)) {
+            throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
+        }
+        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        return project(viewer, posts.findCommunityTimeline(communityId, before, Limit.of(size)));
+    }
+
+    /**
+     * Posts awaiting a moderator's decision in one community, oldest first.
+     *
+     * <p>Oldest first, unlike every other post list in this product: a queue is work, and the author who has
+     * waited longest should be decided first. Same ordering the community's join-request queue uses.
+     *
+     * <p>Moderator-only, and the refusal shape follows {@code communities} exactly — {@code 404} when the
+     * community's existence is secret to this caller, {@code 403} when they can see it but do not moderate it.
+     *
+     * <h2>Projected as a review, not as a read</h2>
+     * This page goes through {@link #project} with the container authority raised to
+     * {@link com.nexora.privacy.api.CommunityGate#MODERATES}, which suppresses the audience and ceiling stages
+     * for these rows only.
+     *
+     * <p>That is a correction rather than a convenience, and the comment that stood here previously said the
+     * opposite — that the queue "is not an exemption from the gate" — while describing behaviour that made the
+     * feature unusable. Projected as an ordinary read, a held post is filtered out of this queue whenever the
+     * author's audience or standing ceiling does not happen to admit the moderator. Since the audience of a
+     * community post is whatever the author's default is, that is the common case, not the edge: the queue reads
+     * as empty, the post is invisible on every timeline including its author's, nothing errors, and it stays
+     * {@code PENDING_APPROVAL} for ever. It was caught by a browser test where the composer confirmed "sent for
+     * review" and the moderator's queue then said "no posts waiting".
+     *
+     * <p>What still applies: blocks, author account state, deletion, and safety labels. So a held post whose
+     * author has since blocked the moderator is still withheld — that one really is not an exemption, and it
+     * fails safe, because the post stays invisible to everybody rather than becoming readable.
+     *
+     * @throws NexoraException {@code COMMUNITY_NOT_FOUND}, {@code FORBIDDEN}
+     */
+    @Transactional(readOnly = true)
+    public List<PostView> communityApprovalQueue(NexoraPrincipal viewer, UUID communityId, int limit) {
+        requireCommunityModerator(viewer, communityId);
+        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        return project(viewer, posts.findCommunityPending(communityId, Limit.of(size)), true);
+    }
+
+    /**
+     * Approves a held post, publishing it.
+     *
+     * <p>This is where the deferred {@code PostCreated} is finally raised, which is what makes the approval real:
+     * fan-out, search indexing and mention notifications all happen now rather than at compose time. The event
+     * carries the post's original {@code createdAt} rather than the approval time, so an approved post sorts into
+     * timelines where its author wrote it — a post held for two days should not appear as though it were written
+     * two days late, and the alternative would reorder the queue's output by how quickly a moderator worked.
+     *
+     * <p>Idempotent. {@link PostEntity#approve()} reports whether it performed the transition, and everything
+     * with an external effect hangs off that — so a moderator double-tapping a stale queue row does not fan the
+     * post out twice or double-count it.
+     *
+     * @throws NexoraException {@code COMMUNITY_NOT_FOUND}, {@code FORBIDDEN}, {@code POST_NOT_FOUND}
+     */
+    @Transactional
+    public void approveCommunityPost(NexoraPrincipal moderator, UUID communityId, UUID postId) {
+        requireCommunityModerator(moderator, communityId);
+
+        PostEntity post = posts.findLive(postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+
+        // The community is part of the lookup rather than compared afterwards, so a moderator of one community
+        // cannot approve another's post by id. Same reasoning as `requirePendingInCommunity` in `communities`.
+        if (!communityId.equals(post.getCommunityId())) {
+            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
+        }
+
+        if (!post.approve()) {
+            // Already published — another moderator got there first, or this is a double tap. Not an error: the
+            // desired state has been reached, and a 409 here would make a queue with two moderators noisy.
+            log.debug("Post {} in community {} was already published", postId, communityId);
+            return;
+        }
+        posts.save(post);
+
+        List<UUID> notifiable = entities.findByPostIdIn(List.of(postId)).stream()
+                .filter(span -> span.getTargetUserId() != null)
+                .map(com.nexora.posts.domain.PostEntityRef::getTargetUserId)
+                .filter(target -> !target.equals(post.getAuthorId()))
+                .distinct()
+                .toList();
+
+        events.publish(new PostCreated(
+                Uuid7.generate(), postId, post.getAuthorId(), post.getAudience(), notifiable,
+                communityId, post.getCreatedAt(), clock.instant()));
+        communities.adjustPostCount(communityId, 1);
+
+        log.info("Post {} in community {} approved by {}", postId, communityId, moderator.userId());
+    }
+
+    /**
+     * Rejects a held post.
+     *
+     * <p>Implemented as a delete rather than a third state, because a rejected post has no reader: it never
+     * became visible, so there is nothing for the author to appeal about the *content* being shown. A
+     * {@code REJECTED} state would be a row nothing ever reads again, and the moderation log in
+     * {@code communities} is where the decision is recorded.
+     *
+     * <p>The author is not notified, matching how a denied join request works: a rejection notice is a prompt to
+     * repost, and the community's own moderators can see the decision in their log. The post does leave the
+     * author's own pending list, which is how they find out.
+     *
+     * @throws NexoraException {@code COMMUNITY_NOT_FOUND}, {@code FORBIDDEN}, {@code POST_NOT_FOUND}
+     */
+    @Transactional
+    public void rejectCommunityPost(NexoraPrincipal moderator, UUID communityId, UUID postId) {
+        requireCommunityModerator(moderator, communityId);
+
+        PostEntity post = posts.findLive(postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        if (!communityId.equals(post.getCommunityId()) || !post.isPendingApproval()) {
+            // Not in this community, or already decided. 404 either way rather than distinguishing them, which
+            // would let a moderator of one community probe another's queue for post ids.
+            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
+        }
+
+        post.softDelete(clock.instant());
+        posts.save(post);
+
+        // No counter change: a held post was never counted, so rejecting it has nothing to decrement.
+        log.info("Post {} in community {} rejected by {}", postId, communityId, moderator.userId());
+    }
+
+    /**
+     * The caller's own posts awaiting approval, across every community.
+     *
+     * <p>Exists so a community with approval switched on does not look like it silently discards posts. Without
+     * it an author writes something, sees nothing appear anywhere, and reasonably concludes the post was lost.
+     */
+    @Transactional(readOnly = true)
+    public List<PostView> myPendingPosts(NexoraPrincipal author, int limit) {
+        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        return project(author, posts.findAuthorPending(author.userId(), Limit.of(size)));
+    }
+
+    /**
+     * Requires moderator authority in a community, shaping the refusal the way {@code communities} does.
+     *
+     * <p>{@code 404} when the community's existence is secret to this caller and {@code 403} when it is not.
+     * Deriving it from {@code canReadContent} plus {@code roleOf} rather than adding a method to
+     * {@code CommunityAccess} keeps the port read-shaped, and the two questions are exactly the ones the port
+     * already answers.
+     */
+    private void requireCommunityModerator(NexoraPrincipal actor, UUID communityId) {
+        UUID actorId = actor == null || actor.isAnonymous() ? null : actor.userId();
+        if (!communities.canReadContent(communityId, actorId)) {
+            throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
+        }
+        boolean moderates = actorId != null
+                && communities.roleOf(communityId, actorId)
+                        .filter(com.nexora.communities.api.CommunityRole::canModerate)
+                        .isPresent();
+        if (!moderates) {
+            throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
     }
 
     // ------------------------------------------------------------------ repost and quote
@@ -414,10 +686,14 @@ public class PostService {
         log.info("{} {} post {} as {} (audience {})", author.userId(),
                 isQuote ? "quoted" : "reposted", originalId, postId, effective);
 
+        // No community on a reshare, deliberately. A repost is the caller's own post on their own timeline, and
+        // resharing *into* a community would need its own membership check, its own approval routing and its own
+        // answer to whether it counts toward the community's post count. That is a feature rather than a
+        // parameter, and threading `communityId` through here would half-build it.
         events.publish(new PostCreated(
                 Uuid7.generate(), postId, author.userId(), effective,
                 isQuote ? extractNotifiable(spans) : List.of(),
-                share.getCreatedAt(), clock.instant()));
+                null, share.getCreatedAt(), clock.instant()));
 
         return viewOf(author, share, spans, null);
     }
@@ -695,6 +971,25 @@ public class PostService {
      * therefore costs the same as a 1-post page plus row transfer.
      */
     private List<PostView> project(NexoraPrincipal viewer, List<PostEntity> page) {
+        return project(viewer, page, false);
+    }
+
+    /**
+     * Projects a page, optionally as a container moderator reviewing submissions.
+     *
+     * @param reviewingAsModerator when true, every row's container gate is raised to
+     *                             {@link com.nexora.privacy.api.CommunityGate#MODERATES}, which suppresses the
+     *                             audience and ceiling stages. Passed by exactly one caller —
+     *                             {@link #communityApprovalQueue}, which has already established through
+     *                             {@code requireCommunityModerator} that this viewer moderates the one community
+     *                             the page is drawn from. It is a parameter rather than something re-derived per
+     *                             row because the authorization was decided before the query ran, and asking the
+     *                             gate to rediscover it would be a second, weaker copy of the same rule.
+     *                             <b>Never</b> true for a timeline read: a moderator browsing a community sees
+     *                             exactly what its members see.
+     */
+    private List<PostView> project(NexoraPrincipal viewer, List<PostEntity> page,
+                                   boolean reviewingAsModerator) {
         if (page.isEmpty()) {
             return List.of();
         }
@@ -739,6 +1034,29 @@ public class PostService {
         Map<UUID, com.nexora.privacy.api.ContentLabel> labels = visibility.labelsFor(
                 page.stream().map(PostEntity::getId).toList());
 
+        // Container gates for the whole page, batched by community rather than by post. Same reasoning as the
+        // labels above and the same failure mode if it is forgotten: a community post would stay visible in
+        // every feed while 404ing on its own page. This is the second of the three places a post's visibility
+        // is decided, and it is the one that serves the feed — the label stage was inert here once for exactly
+        // this reason, so the community stage is wired at the same time as the single-post path rather than
+        // afterwards.
+        Map<UUID, com.nexora.privacy.api.CommunityGate> containers =
+                visibility.communityGatesFor(page, viewerId);
+
+        if (reviewingAsModerator) {
+            /*
+             * Raised for every row, which is safe because of what the caller has already established: the page
+             * comes from `findCommunityPending(communityId, ...)`, so every row is PENDING_APPROVAL in the one
+             * community `requireCommunityModerator` has just confirmed this viewer moderates. There is no row
+             * here from anywhere else for the raise to over-reach onto.
+             *
+             * Overwriting rather than merging on purpose. `communityGatesFor` returns READABLE for a moderator,
+             * and READABLE is precisely the value that leaves the audience stage in charge — which is the bug
+             * this replaces. A merge that preserved it would be a no-op.
+             */
+            containers.replaceAll((postId, gate) -> com.nexora.privacy.api.CommunityGate.MODERATES);
+        }
+
         List<PostEntity> allowed = new ArrayList<>(page.size());
         // Media is resolved after the gate, below, so no signed URL is minted for a post the viewer cannot
         // see. Minting first and discarding would be cheaper to write and would put a working capability for
@@ -754,6 +1072,12 @@ public class PostService {
                     customMemberships.contains(post.getId()),
                     post.isDeleted(),
                     labels.get(post.getId()),
+                    // Defaulted to WITHHELD rather than NOT_APPLICABLE when absent. The map is built from this
+                    // same page so a miss is impossible today; defaulting to "not in a container" would make a
+                    // future bug that drops an entry into a silent world-readable leak, which is the wrong
+                    // direction to fail in.
+                    containers.getOrDefault(post.getId(),
+                            com.nexora.privacy.api.CommunityGate.WITHHELD),
                     ErrorCode.POST_NOT_FOUND);
             if (decision.isAllowed()) {
                 allowed.add(post);
@@ -1010,7 +1334,9 @@ public class PostService {
                 post.getEditedAt(),
                 post.getCreatedAt(),
                 poll,
-                originalPost);
+                originalPost,
+                post.getCommunityId(),
+                post.isPendingApproval());
     }
 
     /**
@@ -1106,15 +1432,32 @@ public class PostService {
             String language,
             List<UUID> customAudienceUserIds,
             List<UUID> mediaAssetIds,
-            PollService.CreatePollCommand poll
+            PollService.CreatePollCommand poll,
+            UUID communityId
     ) {
+        /**
+         * An ordinary post, outside any community.
+         *
+         * <p>Kept so the eight-argument shape still compiles at the call sites that predate community posting,
+         * and so "no community" is expressed by choosing this factory rather than by remembering to pass null.
+         */
+        public static CreatePostCommand ordinary(String body, Audience audience,
+                                                 PostEntity.ReplySettings replySettings,
+                                                 boolean allowReshare, String language,
+                                                 List<UUID> customAudienceUserIds,
+                                                 List<UUID> mediaAssetIds,
+                                                 PollService.CreatePollCommand poll) {
+            return new CreatePostCommand(body, audience, replySettings, allowReshare, language,
+                    customAudienceUserIds, mediaAssetIds, poll, null);
+        }
+
         /** Never prints the body. */
         @Override
         public String toString() {
-            return "CreatePostCommand[audience=%s, replySettings=%s, media=%d, poll=%s]"
+            return "CreatePostCommand[audience=%s, replySettings=%s, media=%d, poll=%s, community=%s]"
                     .formatted(audience, replySettings,
                             mediaAssetIds == null ? 0 : mediaAssetIds.size(),
-                            poll != null);
+                            poll != null, communityId);
         }
     }
 }

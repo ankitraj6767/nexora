@@ -371,6 +371,243 @@ test.describe('communities', () => {
       await context.close();
     }
   });
+
+  // -------------------------------------------------------------------------- posting
+
+  test('a member posts into a community and the post appears', async ({ page }) => {
+    test.slow();
+
+    const owner = await createVerifiedAccount('cmpostown');
+    const slug = uniqueSlug('posting');
+    await createCommunity(owner, {
+      slug,
+      name: 'Posting Test Community',
+      visibility: 'PUBLIC',
+    });
+
+    await signIn(page, owner);
+    await page.goto(`/c/${slug}`);
+
+    await expect(page.getByText('No posts yet.')).toBeVisible();
+    // The hint states what happens on submit. It has to say "immediately" here, because the
+    // button below says "Post" rather than "Send for review" and the two must agree.
+    await expect(page.getByText('Visible to people who can see this community.')).toBeVisible();
+
+    const written = `Posted through the composer. ${Date.now()}`;
+    await page.getByLabel('Post to this community').fill(written);
+    /*
+     * Scoped to the Posts region. The announcement composer's submit button is also called "Post", so an
+     * unscoped locator matches two — and that is worth keeping rather than renaming one of them, because both
+     * labels are right in their own section. The landmarks exist precisely so this is addressable.
+     */
+    await page
+      .getByRole('region', { name: 'Posts', exact: true })
+      .getByRole('button', { name: 'Post', exact: true })
+      .click();
+
+    await expect(page.getByText('Posted.')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(written)).toBeVisible({ timeout: 30_000 });
+    // The composer clears only after the server confirms, so an empty box is itself an assertion.
+    await expect(page.getByLabel('Post to this community')).toHaveValue('');
+  });
+
+  test('a non-member is not offered the composer', async ({ browser }) => {
+    test.slow();
+
+    const owner = await createVerifiedAccount('cmpnmown');
+    const stranger = await createVerifiedAccount('cmpnmstr');
+    const slug = uniqueSlug('nocomposer');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'No Composer Community',
+      visibility: 'PUBLIC',
+    });
+    await postToCommunity(owner, community.id, `Readable by anybody. ${Date.now()}`);
+
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      await signIn(page, stranger);
+      await page.goto(`/c/${slug}`);
+
+      /*
+       * The composer is withheld rather than shown-and-refused. Offering it would produce a control that fails on
+       * submit, after the person has written something — worse than its absence, and the reason the invitation for
+       * a non-member says what to do instead.
+       */
+      await expect(page.getByLabel('Post to this community')).toHaveCount(0);
+      await expect(page.getByText('Join this community to post in it.')).toBeVisible();
+
+      // Reading is a separate question from writing, and a PUBLIC community answers yes to it.
+      await expect(page.getByText('Readable by anybody.')).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
+  /*
+   * The privacy property, through a browser.
+   *
+   * `smoke-communities.sh` asserts the 404 over HTTP. This asserts the thing a UI can get wrong while that stays
+   * green: rendering a post's text on a page that should not exist. The post's audience is PUBLIC deliberately —
+   * it is the container, not the audience, that must withhold it, and this is the case an `Audience.COMMUNITY`
+   * value would have broken.
+   */
+  test('a PUBLIC post inside a PRIVATE community is invisible to a non-member', async ({
+    browser,
+  }) => {
+    test.slow();
+
+    const owner = await createVerifiedAccount('cmprivown');
+    const stranger = await createVerifiedAccount('cmprivstr');
+    const slug = uniqueSlug('hidden');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Hidden Posting Community',
+      visibility: 'PRIVATE',
+      approvalRequired: true,
+    });
+    const secret = `Only members should read this. ${Date.now()}`;
+    const postId = await postToCommunity(owner, community.id, secret);
+
+    const ownerContext = await browser.newContext();
+    try {
+      const ownerPage = await ownerContext.newPage();
+      await signIn(ownerPage, owner);
+      await ownerPage.goto(`/c/${slug}`);
+      await expect(ownerPage.getByText(secret)).toBeVisible();
+    } finally {
+      await ownerContext.close();
+    }
+
+    const strangerContext = await browser.newContext();
+    try {
+      const page = await strangerContext.newPage();
+      await signIn(page, stranger);
+
+      // The community itself is indistinguishable from one that was never registered.
+      await page.goto(`/c/${slug}`);
+      await expect(page.getByText(secret)).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: 'Hidden Posting Community' })).toHaveCount(0);
+
+      // And so is the post, on its own permalink. Checked separately because the community page and
+      // the post page are different routes with different fetches, and only one of them being gated
+      // is a realistic way for this to regress.
+      await page.goto(`/p/${postId}`);
+      await expect(page.getByText(secret)).toHaveCount(0);
+    } finally {
+      await strangerContext.close();
+    }
+  });
+
+  test('a held post is invisible until a moderator approves it', async ({ browser }) => {
+    test.slow();
+
+    const owner = await createVerifiedAccount('cmheldown');
+    const member = await createVerifiedAccount('cmheldmem');
+    const slug = uniqueSlug('reviewed');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Reviewed Community',
+      visibility: 'PUBLIC',
+      postApprovalRequired: true,
+    });
+    await joinCommunity(member, community.id);
+
+    const held = `Waiting for a moderator. ${Date.now()}`;
+
+    const memberContext = await browser.newContext();
+    const ownerContext = await browser.newContext();
+    try {
+      const memberPage = await memberContext.newPage();
+      await signIn(memberPage, member);
+      await memberPage.goto(`/c/${slug}`);
+
+      // The composer says what will happen before the click, and the button label agrees with it.
+      await expect(
+        memberPage.getByText('This community reviews posts before they appear.'),
+      ).toBeVisible();
+      await memberPage.getByLabel('Post to this community').fill(held);
+      await memberPage.getByRole('button', { name: 'Send for review' }).click();
+
+      /*
+       * The confirmation is read from the response rather than inferred from the community's settings, which is
+       * what this assertion is really for: the setting can change between render and click, and telling somebody
+       * their post is live when it is queued is the failure worth catching.
+       */
+      await expect(
+        memberPage.getByText('Sent for review. A moderator will decide before it appears.'),
+      ).toBeVisible({ timeout: 30_000 });
+
+      // Not on the timeline, not even for its own author.
+      await expect(memberPage.getByText(held)).toHaveCount(0);
+
+      const ownerPage = await ownerContext.newPage();
+      await signIn(ownerPage, owner);
+      await ownerPage.goto(`/c/${slug}/moderation`);
+
+      await expect(ownerPage.getByRole('heading', { name: 'Posts awaiting review' })).toBeVisible();
+      await expect(ownerPage.getByText('1 waiting')).toBeVisible();
+      await expect(ownerPage.getByText(held)).toBeVisible();
+
+      await ownerPage.getByRole('button', { name: 'Approve' }).click();
+      await expect(ownerPage.getByText('No posts waiting.')).toBeVisible({ timeout: 30_000 });
+
+      // Only now does it reach the community, and the author can see it.
+      await memberPage.goto(`/c/${slug}`);
+      await expect(memberPage.getByText(held)).toBeVisible({ timeout: 30_000 });
+    } finally {
+      await memberContext.close();
+      await ownerContext.close();
+    }
+  });
+
+  test('rejecting a held post asks first and then removes it', async ({ browser }) => {
+    test.slow();
+
+    const owner = await createVerifiedAccount('cmrejown');
+    const member = await createVerifiedAccount('cmrejmem');
+    const slug = uniqueSlug('rejecting');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Rejecting Community',
+      visibility: 'PUBLIC',
+      postApprovalRequired: true,
+    });
+    await joinCommunity(member, community.id);
+    const doomed = `This one gets rejected. ${Date.now()}`;
+    await postToCommunity(member, community.id, doomed);
+
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      await signIn(page, owner);
+      await page.goto(`/c/${slug}/moderation`);
+      await expect(page.getByText(doomed)).toBeVisible();
+
+      /*
+       * Rejection confirms and approval does not, which is the asymmetry worth pinning. Rejecting deletes the post
+       * and does not notify the author, so a mis-tap destroys somebody's writing silently; approving is the
+       * recoverable direction and a confirmation there would only train people to dismiss it.
+       */
+      await page.getByRole('button', { name: 'Reject', exact: true }).click();
+      await expect(page.getByText(/It is deleted rather than hidden/)).toBeVisible();
+
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(page.getByText(/It is deleted rather than hidden/)).toHaveCount(0);
+      await expect(page.getByText(doomed)).toBeVisible();
+
+      // The confirmation panel replaces the action row, so there is exactly one Reject on the page
+      // at any moment — the second click is the one that acts.
+      await page.getByRole('button', { name: 'Reject', exact: true }).click();
+      await page.getByRole('button', { name: 'Reject', exact: true }).click();
+
+      await expect(page.getByText('No posts waiting.')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(doomed)).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------- helpers
@@ -424,6 +661,7 @@ async function createCommunity(
     description?: string;
     visibility: 'PUBLIC' | 'RESTRICTED' | 'PRIVATE';
     approvalRequired?: boolean;
+    postApprovalRequired?: boolean;
   },
 ): Promise<{ id: string; slug: string }> {
   const token = await tokenFor(owner);
@@ -441,6 +679,7 @@ async function createCommunity(
       description: input.description,
       visibility: input.visibility,
       approvalRequired: input.approvalRequired ?? false,
+      postApprovalRequired: input.postApprovalRequired ?? false,
     }),
   });
   if (response.status !== 201) {
@@ -483,4 +722,36 @@ async function joinCommunity(account: TestAccount, communityId: string): Promise
   if (!response.ok) {
     throw new Error(`Joining failed: ${response.status} ${await response.text()}`);
   }
+}
+
+/**
+ * Posts into a community over the API, returning the post id.
+ *
+ * Used only where the *subject* of the test is reading or moderating a post rather than writing one. The composer
+ * has its own test that drives the form.
+ */
+async function postToCommunity(
+  account: TestAccount,
+  communityId: string,
+  body: string,
+): Promise<string> {
+  const token = await tokenFor(account);
+  clearRateLimits();
+  const response = await fetch(`${API_URL}/api/v1/posts`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'X-Nexora-Platform': 'web',
+    },
+    body: JSON.stringify({ body, audience: 'PUBLIC', communityId }),
+  });
+  if (response.status !== 201) {
+    throw new Error(`Posting to a community failed: ${response.status} ${await response.text()}`);
+  }
+  const created = (await response.json()) as { id?: string };
+  if (!created.id) {
+    throw new Error('No id on the created community post');
+  }
+  return created.id;
 }

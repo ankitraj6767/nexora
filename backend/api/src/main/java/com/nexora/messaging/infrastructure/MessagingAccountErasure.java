@@ -1,7 +1,7 @@
 package com.nexora.messaging.infrastructure;
 
 import com.nexora.platform.persistence.TableEraser;
-import com.nexora.users.api.AccountErasure;
+import com.nexora.platform.account.AccountErasure;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;

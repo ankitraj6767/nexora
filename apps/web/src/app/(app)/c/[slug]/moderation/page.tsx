@@ -8,12 +8,14 @@ import type {
   CommunityView,
   JoinRequestView,
   Page,
+  PostView,
 } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { hydratePeople, personName } from '@/lib/people';
 import { Avatar } from '../../../Avatar';
 import { JoinRequestActions } from './JoinRequestActions';
 import { UnbanButton } from './UnbanButton';
+import { PostApprovalActions } from './PostApprovalActions';
 
 export const metadata: Metadata = { title: 'Moderation' };
 
@@ -67,13 +69,18 @@ export default async function ModerationPage({
   let queue: Page<JoinRequestView> | null = null;
   let bans: CommunityBanView[] | null = null;
   let log: CommunityLogEntryView[] | null = null;
+  let pendingPosts: PostView[] | null = null;
   let refused = false;
 
   try {
-    [queue, bans, log] = await Promise.all([
+    [queue, bans, log, pendingPosts] = await Promise.all([
       api<Page<JoinRequestView>>(`/api/v1/communities/${community.id}/join-requests?${queueQuery}`),
       api<CommunityBanView[]>(`/api/v1/communities/${community.id}/bans?limit=25`),
       api<CommunityLogEntryView[]>(`/api/v1/communities/${community.id}/moderation-log?limit=25`),
+      // Caught on its own rather than joining the shared catch below. The other three establish whether the
+      // caller moderates this community at all; this one failing must not be read as "you are not a moderator"
+      // and render the refusal panel over a working page.
+      api<PostView[]>(`/api/v1/posts/community/${community.id}/pending?limit=25`).catch(() => null),
     ]);
   } catch (error) {
     if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
@@ -211,6 +218,89 @@ export default async function ModerationPage({
             </Link>
           </nav>
         ) : null}
+      </section>
+
+      {/* ------------------------------------------------------------- post approvals */}
+
+      <section aria-labelledby="post-queue-heading" className="space-y-8">
+        <div className="flex items-center gap-12">
+          <h2 id="post-queue-heading" className="text-base font-semibold text-text">
+            Posts awaiting review
+          </h2>
+          {pendingPosts && pendingPosts.length > 0 ? (
+            <span className="rounded-full bg-accent-subtle px-8 py-2 text-2xs font-semibold text-accent-text">
+              {pendingPosts.length} waiting
+            </span>
+          ) : null}
+        </div>
+
+        {!community.postApprovalRequired ? (
+          <p className="text-xs text-text-subtle">
+            This community publishes posts immediately. Turn on post review in settings to hold them
+            here first.
+          </p>
+        ) : null}
+
+        {pendingPosts === null ? (
+          <p role="alert" className="nx-card p-16 text-xs text-danger">
+            We could not load the post queue just now.
+          </p>
+        ) : pendingPosts.length === 0 ? (
+          <p className="nx-card p-24 text-center text-sm text-text-muted">No posts waiting.</p>
+        ) : (
+          <ul className="space-y-8">
+            {pendingPosts.map((post) => (
+              <li key={post.id} className="nx-card space-y-8 p-16">
+                <div className="flex items-baseline gap-8">
+                  <p className="text-xs font-semibold text-text">
+                    {post.authorHandle ? (
+                      <Link
+                        href={`/u/${post.authorHandle}`}
+                        className="nx-focusable rounded-sm hover:underline"
+                      >
+                        {post.authorDisplayName ?? `@${post.authorHandle}`}
+                      </Link>
+                    ) : (
+                      'Unknown author'
+                    )}
+                  </p>
+                  <time
+                    dateTime={post.createdAt}
+                    title={absoluteTime(post.createdAt)}
+                    className="ml-auto shrink-0 text-2xs text-text-subtle"
+                  >
+                    {relativeTime(post.createdAt)}
+                  </time>
+                </div>
+
+                {/*
+                  Rendered as plain text rather than through PostCard. A held post has no reactions, no comments
+                  and no share affordance — none of that exists until it is published — so a PostCard here would
+                  offer controls that act on something not yet visible to anybody. The body is what the decision
+                  is about, and `whitespace-pre-wrap` keeps what the author actually typed.
+                */}
+                <p className="whitespace-pre-wrap break-words text-sm text-text">
+                  {post.body || <span className="italic text-text-muted">No text</span>}
+                </p>
+
+                {/*
+                  Attachments are deliberately not summarised here. This client's `PostView` does not model
+                  `media` at all — no surface renders post media yet — so a count would have to come from a field
+                  that is not in the type. A moderator approving a post with an image currently sees only its
+                  text, which is a real limitation and is recorded in TODO.md rather than papered over with a
+                  number this client cannot obtain.
+                */}
+
+                <PostApprovalActions
+                  communityId={community.id}
+                  slug={community.slug}
+                  postId={post.id}
+                  authorName={post.authorDisplayName ?? `@${post.authorHandle}`}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       {/* ------------------------------------------------------------- bans */}
