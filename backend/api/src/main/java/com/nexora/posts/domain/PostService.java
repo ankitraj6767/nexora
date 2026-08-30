@@ -54,7 +54,7 @@ import java.util.UUID;
  * public". Doing only the second would show the author a wider audience than the post really has.
  */
 @Service
-public class PostService {
+public class PostService implements com.nexora.posts.api.PostComposition {
 
     private static final Logger log = LoggerFactory.getLogger(PostService.class);
 
@@ -307,9 +307,19 @@ public class PostService {
                         postId, command.mediaAssetIds())
                 : List.of();
 
-        // A poll overrides the media-derived kind. Media alongside a poll was already refused above, so this is
-        // not hiding a conflict.
+        /*
+         * A poll overrides the media-derived kind. Media alongside a poll was already refused above, so this is
+         * not hiding a conflict.
+         *
+         * `kindOverride` is only ever set by `publishCompanion`, and it is checked last so it cannot be used to
+         * turn a poll post into something else. It exists because kindFor() derives IMAGE from one attached
+         * asset, and a short video's companion post is not an image post — every read path that branches on
+         * `kind` would render it as a photo.
+         */
         PostEntity.Kind kind = hasPoll ? PostEntity.Kind.POLL : kindFor(attachedMedia.size());
+        if (!hasPoll && command.kindOverride() != null) {
+            kind = command.kindOverride();
+        }
         PostEntity.ReplySettings replySettings = command.replySettings() == null
                 ? PostEntity.ReplySettings.EVERYONE
                 : command.replySettings();
@@ -1433,7 +1443,8 @@ public class PostService {
             List<UUID> customAudienceUserIds,
             List<UUID> mediaAssetIds,
             PollService.CreatePollCommand poll,
-            UUID communityId
+            UUID communityId,
+            PostEntity.Kind kindOverride
     ) {
         /**
          * An ordinary post, outside any community.
@@ -1448,16 +1459,78 @@ public class PostService {
                                                  List<UUID> mediaAssetIds,
                                                  PollService.CreatePollCommand poll) {
             return new CreatePostCommand(body, audience, replySettings, allowReshare, language,
-                    customAudienceUserIds, mediaAssetIds, poll, null);
+                    customAudienceUserIds, mediaAssetIds, poll, null, null);
         }
 
         /** Never prints the body. */
         @Override
         public String toString() {
-            return "CreatePostCommand[audience=%s, replySettings=%s, media=%d, poll=%s, community=%s]"
+            return "CreatePostCommand[audience=%s, replySettings=%s, media=%d, poll=%s, community=%s, "
+                    + "kindOverride=%s]"
                     .formatted(audience, replySettings,
                             mediaAssetIds == null ? 0 : mediaAssetIds.size(),
-                            poll != null, communityId);
+                            poll != null, communityId, kindOverride);
+        }
+    }
+
+    // ------------------------------------------------------------------ PostComposition
+
+    /**
+     * Publishes the post that backs a short video.
+     *
+     * <p>Delegates to {@link #create} rather than reimplementing it, which is the whole reason
+     * {@link com.nexora.posts.api.PostComposition} is worth having: the rate limit, the posting restriction,
+     * the body length check, the audience ceiling, the media ownership check, the SimHash signal and the
+     * {@code PostCreated} event all apply unchanged. A second publish path would be a second place for any one
+     * of those to be missing.
+     *
+     * <p>The only thing it adds is the {@code kind}, because {@link #kindFor} would derive {@code IMAGE} from a
+     * single attached asset and a short video is not an image post.
+     */
+    @Transactional
+    public UUID publishCompanion(NexoraPrincipal author,
+                                 com.nexora.posts.api.PostComposition.CompanionPost command) {
+        PostEntity.Kind kind = switch (command.kind()) {
+            case SHORT_VIDEO -> PostEntity.Kind.SHORT_VIDEO;
+        };
+        PostView published = create(author, new CreatePostCommand(
+                command.caption(),
+                command.audience(),
+                // EVERYONE rather than the author's choice, because the companion post has no composer to
+                // choose in. The immersive surface's own comment affordance goes through the post, so a
+                // narrower default here would silently disable comments on every short video.
+                PostEntity.ReplySettings.EVERYONE,
+                true,
+                command.language(),
+                List.of(),
+                command.mediaAssetId() == null ? List.of() : List.of(command.mediaAssetId()),
+                null,
+                null,
+                kind));
+        return published.id();
+    }
+
+    /**
+     * Soft-deletes a companion post on its author's behalf.
+     *
+     * <p>Delegates to the ordinary owner-scoped delete, so the author check, the media detach and the
+     * {@code PostDeleted} event are the same ones a user-initiated delete performs. Idempotent, because the
+     * caller's own delete is.
+     */
+    @Transactional
+    public void deleteCompanion(NexoraPrincipal author, UUID postId) {
+        if (postId == null) {
+            return;
+        }
+        try {
+            delete(author, postId);
+        } catch (NexoraException e) {
+            if (e.code() != ErrorCode.POST_NOT_FOUND) {
+                throw e;
+            }
+            // Already gone. The video row is being deleted in the same transaction, so an absent companion is
+            // the expected outcome of a retry rather than an error worth surfacing.
+            log.debug("Companion post {} was already absent", postId);
         }
     }
 }

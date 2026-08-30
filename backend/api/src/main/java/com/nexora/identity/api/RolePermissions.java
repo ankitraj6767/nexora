@@ -104,6 +104,15 @@ public final class RolePermissions {
                 Permission.POSTS_SHARE_WRITE,
                 Permission.POSTS_BOOKMARK_WRITE_OWN,
                 Permission.POSTS_INSIGHTS_READ_OWN,
+                Permission.POSTS_HASHTAG_FOLLOW_OWN,
+
+                Permission.POSTS_STORY_CREATE,
+                Permission.POSTS_STORY_READ,
+                Permission.POSTS_STORY_VIEWERS_READ_OWN,
+                Permission.POSTS_STORY_DELETE_OWN,
+
+                Permission.POSTS_SHORTVIDEO_CREATE,
+                Permission.POSTS_SHORTVIDEO_READ,
 
                 Permission.FEED_READ_OWN,
                 Permission.FEED_SIGNAL_WRITE_OWN,
@@ -161,6 +170,19 @@ public final class RolePermissions {
                 Permission.COMMUNITIES_INVITE_WRITE_MEMBER,
                 Permission.COMMUNITIES_REPORT_READ_MODERATOR,
 
+                // Reading a page is an ordinary product read; creating and administering one is not, and those
+                // are added to CREATOR/BUSINESS below. RBAC_MATRIX.md §4.8.
+                Permission.PAGES_PAGE_READ,
+
+                Permission.EVENTS_EVENT_CREATE,
+                Permission.EVENTS_EVENT_READ,
+                Permission.EVENTS_EVENT_UPDATE_HOST,
+                Permission.EVENTS_EVENT_CANCEL_HOST,
+                Permission.EVENTS_COHOST_ASSIGN_HOST,
+                Permission.EVENTS_RSVP_WRITE,
+                Permission.EVENTS_INVITE_WRITE_HOST,
+                Permission.EVENTS_ATTENDEE_READ_HOST,
+
                 Permission.REPORTS_REPORT_CREATE,
                 Permission.REPORTS_REPORT_READ_OWN,
                 Permission.REPORTS_REPORT_WITHDRAW_OWN,
@@ -175,6 +197,17 @@ public final class RolePermissions {
         Set<String> creator = new HashSet<>(user);
         creator.add(Permission.MEDIA_LIMITS_ELEVATED);
         creator.add(Permission.ANALYTICS_CREATOR_INSIGHTS_READ_OWN);
+        creator.add(Permission.POSTS_SCHEDULE_WRITE_OWN);
+        // Pages are a creator/business surface and a page is not something an ordinary account creates.
+        // RBAC_MATRIX.md §4.8: every `pages:*` row is ❌ for USR and ✅ for CRE and BUS. The `:admin` rows are
+        // granted to the role and decided per page by PageAuthority, exactly as the community `:owner` rows are.
+        creator.add(Permission.PAGES_PAGE_CREATE);
+        creator.add(Permission.PAGES_PAGE_UPDATE_ADMIN);
+        creator.add(Permission.PAGES_PAGE_DELETE_ADMIN);
+        creator.add(Permission.PAGES_ROLE_ASSIGN_ADMIN);
+        creator.add(Permission.PAGES_POST_PUBLISH_ADMIN);
+        creator.add(Permission.PAGES_INSIGHTS_READ_ADMIN);
+        creator.add(Permission.PAGES_VERIFICATION_REQUEST_ADMIN);
         table.put(Role.CREATOR, Set.copyOf(creator));
         table.put(Role.BUSINESS, Set.copyOf(creator));
 
@@ -195,7 +228,11 @@ public final class RolePermissions {
                 Permission.MODERATION_WELLBEING_OPTOUT_OWN,
                 Permission.ANALYTICS_DASHBOARD_READ,
                 Permission.FLAGS_READ, Permission.CONFIG_READ,
-                Permission.SECURITY_INCIDENT_DECLARE
+                Permission.SECURITY_INCIDENT_DECLARE,
+                // Container reads only. Staff can open a page or an event to see what a report is about; they
+                // hold no write, no roster read and no insights. RBAC_MATRIX.md §4.7, §4.8.
+                Permission.COMMUNITIES_COMMUNITY_READ, Permission.PAGES_PAGE_READ,
+                Permission.EVENTS_EVENT_READ
         ));
 
         // ------------------------------------------------------------------ MODERATOR
@@ -223,7 +260,9 @@ public final class RolePermissions {
                 Permission.APPEALS_APPEAL_DECIDE,
                 Permission.ANALYTICS_DASHBOARD_READ,
                 Permission.FLAGS_READ, Permission.CONFIG_READ,
-                Permission.SECURITY_INCIDENT_DECLARE
+                Permission.SECURITY_INCIDENT_DECLARE,
+                Permission.COMMUNITIES_COMMUNITY_READ, Permission.PAGES_PAGE_READ,
+                Permission.EVENTS_EVENT_READ
         ));
         table.put(Role.MODERATOR, Set.copyOf(moderator));
 
@@ -255,7 +294,11 @@ public final class RolePermissions {
                 Permission.ADMIN_DATA_REQUEST_EXECUTE,
                 Permission.ADMIN_APPROVAL_GRANT,
                 Permission.SECURITY_BLOCKLIST_WRITE,
-                Permission.AUDIT_INTEGRITY_VERIFY
+                Permission.AUDIT_INTEGRITY_VERIFY,
+                // Verification is a T&S decision, not a growth one: the badge is an identity claim the platform
+                // is making on somebody's behalf, so the role that can revoke it is the role that investigates
+                // impersonation. RBAC_MATRIX.md §4.8.
+                Permission.PAGES_VERIFICATION_DECIDE_ANY
         ));
         table.put(Role.TRUST_SAFETY_ADMIN, Set.copyOf(tsa));
 
@@ -324,7 +367,9 @@ public final class RolePermissions {
                 Permission.AUDIT_INTEGRITY_VERIFY,
                 Permission.SECURITY_SESSION_READ_ANY, Permission.SECURITY_SESSION_REVOKE_ANY,
                 Permission.SECURITY_ALERT_READ, Permission.SECURITY_ALERT_TRIAGE,
-                Permission.SECURITY_BLOCKLIST_WRITE, Permission.SECURITY_INCIDENT_DECLARE
+                Permission.SECURITY_BLOCKLIST_WRITE, Permission.SECURITY_INCIDENT_DECLARE,
+                Permission.COMMUNITIES_COMMUNITY_READ, Permission.PAGES_PAGE_READ,
+                Permission.EVENTS_EVENT_READ, Permission.PAGES_VERIFICATION_DECIDE_ANY
         ));
 
         // ------------------------------------------------------------------ SUPER_ADMIN

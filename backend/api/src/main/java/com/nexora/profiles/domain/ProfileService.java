@@ -45,7 +45,7 @@ import java.util.UUID;
  * "hidden" marker, because a marker tells a stranger that the field has a value worth hiding.
  */
 @Service
-public class ProfileService {
+public class ProfileService implements com.nexora.profiles.api.ProfileSummaries {
 
     private static final Logger log = LoggerFactory.getLogger(ProfileService.class);
 
@@ -167,6 +167,22 @@ public class ProfileService {
         }
 
         return summaries;
+    }
+
+    /**
+     * The {@link com.nexora.profiles.api.ProfileSummaries} port: the same batch read, keyed by id.
+     *
+     * <p>Delegates to {@link #summaries(NexoraPrincipal, Collection)} rather than duplicating it, so the
+     * gating cannot diverge between the endpoint clients call and the port other modules call. Keyed rather
+     * than listed because every server-side caller looks rows up by id — it holds the ordering already.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, ProfileSummary> summariesOf(NexoraPrincipal viewer, Collection<UUID> userIds) {
+        List<ProfileSummary> resolved = summaries(viewer, userIds);
+        Map<UUID, ProfileSummary> byId = new java.util.LinkedHashMap<>(resolved.size());
+        resolved.forEach(summary -> byId.put(summary.userId(), summary));
+        return Map.copyOf(byId);
     }
 
     /**

@@ -61,9 +61,10 @@ class ModuleBoundaryArchTest {
 
     /** Every package directly under {@code com.nexora} that is a product module. */
     private static final Set<String> MODULES = new TreeSet<>(Set.of(
-            "admin", "analytics", "auth", "comments", "communities", "featureflags", "feed", "identity",
-            "media", "messaging", "moderation", "notifications", "posts", "privacy", "profiles",
-            "reactions", "search", "security", "socialgraph", "users"));
+            "admin", "analytics", "auth", "comments", "communities", "creators", "events",
+            "featureflags", "feed", "identity", "media", "messaging", "moderation", "notifications",
+            "pages", "posts", "privacy", "profiles", "reactions", "recommendations", "search",
+            "security", "shortvideo", "socialgraph", "stories", "users"));
 
     /**
      * Packages under {@code com.nexora} that are deliberately not modules.
@@ -76,10 +77,23 @@ class ModuleBoundaryArchTest {
     /**
      * §3's "Depends on" column, transcribed.
      *
-     * <p>Only modules that exist in the source are listed. The document also declares {@code stories},
-     * {@code shortvideo}, {@code pages}, {@code events}, {@code creators} and {@code recommendations}, which
-     * have schema and no Java — they are omitted rather than declared with empty dependencies, so that adding
-     * one is a change here too and cannot silently arrive unconstrained.
+     * <p>Every module in the source is listed. The six that previously had schema and no Java —
+     * {@code stories}, {@code shortvideo}, {@code pages}, {@code events}, {@code creators} and
+     * {@code recommendations} — are now implemented and declared here, which is what makes their dependency
+     * sets constrained rather than incidental.
+     *
+     * <h2>Two shapes worth noticing in the new entries</h2>
+     * {@code recommendations} depends on a wide set — six modules — and that is inherent to what it is rather
+     * than a design failure: candidate generation reads the graph, the interest topics, the community roster
+     * and the video catalogue, and the safety filter reads {@code moderation}. What matters is the
+     * <b>direction</b>: nothing depends on {@code recommendations}, so it sits at the leaf of the graph and can
+     * be extracted, replaced or switched off without touching anything upstream. A recommender that other
+     * modules called into would be the version that cannot fail independently.
+     *
+     * <p>{@code creators} depends on {@code analytics}, {@code pages}, {@code posts}, {@code shortvideo} and
+     * {@code socialgraph} and owns <b>no tables at all</b>. It is a read-only composition over other modules'
+     * ports — which is why it is a module rather than a package inside {@code analytics}: it has a distinct
+     * authorization story (own-account insights) and no schema of its own to justify a table prefix.
      */
     private static final Map<String, Set<String>> DECLARED = Map.ofEntries(
             Map.entry("identity", Set.of()),
@@ -107,7 +121,23 @@ class ModuleBoundaryArchTest {
             Map.entry("security", Set.of("moderation", "admin")),
             Map.entry("analytics", Set.of("privacy")),
             Map.entry("featureflags", Set.of()),
-            Map.entry("admin", Set.of("identity")));
+            Map.entry("admin", Set.of("identity")),
+            // `stories` mirrors `posts`: the same five collaborators for the same reasons, plus `profiles`
+            // because a tray row is a face and a name and `AccountDirectory.Account` carries no avatar.
+            Map.entry("stories", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
+                    "profiles")),
+            // `shortvideo` additionally depends on `posts`: every short video is also a post, so one composer,
+            // one moderation path and one reaction model. The immersive feed is a different surface, not a
+            // different content type — see the V1010 schema comment.
+            Map.entry("shortvideo", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
+                    "posts", "profiles", "reactions")),
+            Map.entry("pages", Set.of("identity", "privacy", "socialgraph", "media", "profiles")),
+            Map.entry("events", Set.of("identity", "privacy", "socialgraph", "media", "communities",
+                    "profiles")),
+            Map.entry("creators", Set.of("analytics", "pages", "posts", "shortvideo", "socialgraph",
+                    "identity")),
+            Map.entry("recommendations", Set.of("identity", "privacy", "socialgraph", "communities",
+                    "moderation", "posts", "profiles", "shortvideo")));
 
     private static JavaClasses production;
 

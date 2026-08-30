@@ -79,6 +79,35 @@ public final class Permission {
     public static final String POSTS_BOOKMARK_WRITE_OWN = "posts:bookmark:write:own";
     public static final String POSTS_INSIGHTS_READ_OWN = "posts:insights:read:own";
     public static final String POSTS_POST_READ_CASE = "posts:post:read:case";
+    /**
+     * Schedule a post for later. {@code CREATOR}/{@code BUSINESS} only, per {@code RBAC_MATRIX.md} §4.3.
+     *
+     * <p>Gated by role rather than open to everyone because a scheduler is the single most useful tool for
+     * coordinated inauthentic posting: it turns "be online at 6pm in four timezones" into a form. Creators have
+     * a legible reason to want it and an account with a name attached to lose.
+     */
+    public static final String POSTS_SCHEDULE_WRITE_OWN = "posts:schedule:write:own";
+    /** Follow a hashtag, so its posts reach the follower's discover surface. */
+    public static final String POSTS_HASHTAG_FOLLOW_OWN = "posts:hashtag:follow:own";
+
+    // ------------------------------------------------------------------ stories
+    // Under the `posts` domain rather than a `stories` one, matching RBAC_MATRIX.md §3.3 — "includes posts,
+    // stories, and short video". The domain is the product area a user recognises, not the Java package.
+    public static final String POSTS_STORY_CREATE = "posts:story:create";
+    public static final String POSTS_STORY_READ = "posts:story:read";
+    /**
+     * See who watched one's own story.
+     *
+     * <p>Own-scoped with no {@code :any} counterpart, and there will not be one. A viewer list is a record of
+     * other people's attention, and no staff role has a reason to read one — a moderator investigating a
+     * reported story needs the story, not the list of who saw it.
+     */
+    public static final String POSTS_STORY_VIEWERS_READ_OWN = "posts:story:viewers:read:own";
+    public static final String POSTS_STORY_DELETE_OWN = "posts:story:delete:own";
+
+    // ------------------------------------------------------------------ short video
+    public static final String POSTS_SHORTVIDEO_CREATE = "posts:shortvideo:create";
+    public static final String POSTS_SHORTVIDEO_READ = "posts:shortvideo:read";
 
     // ---------------------------------------------------------------- feed
     /** Read one's own feeds. Own-account only; there is no permission to read somebody else's feed. */
@@ -164,6 +193,38 @@ public final class Permission {
     public static final String COMMUNITIES_RULE_WRITE_MODERATOR = "communities:rule:write:moderator";
     public static final String COMMUNITIES_INVITE_WRITE_MEMBER = "communities:invite:write:member";
     public static final String COMMUNITIES_REPORT_READ_MODERATOR = "communities:report:read:moderator";
+
+    // ------------------------------------------------------------------ pages
+    // Every `:admin` permission is granted to the CREATOR/BUSINESS roles and decided per page by
+    // PageAuthority — the same container-scoped ABAC shape the community `:owner` permissions use. Holding
+    // `pages:page:update:admin` does not identify which page.
+    public static final String PAGES_PAGE_CREATE = "pages:page:create";
+    public static final String PAGES_PAGE_READ = "pages:page:read";
+    public static final String PAGES_PAGE_UPDATE_ADMIN = "pages:page:update:admin";
+    public static final String PAGES_PAGE_DELETE_ADMIN = "pages:page:delete:admin";
+    public static final String PAGES_ROLE_ASSIGN_ADMIN = "pages:role:assign:admin";
+    public static final String PAGES_POST_PUBLISH_ADMIN = "pages:post:publish:admin";
+    public static final String PAGES_INSIGHTS_READ_ADMIN = "pages:insights:read:admin";
+    public static final String PAGES_VERIFICATION_REQUEST_ADMIN = "pages:verification:request:admin";
+    /** Grant or revoke a verification badge. Staff only, audited, and never self-serve. */
+    public static final String PAGES_VERIFICATION_DECIDE_ANY = "pages:verification:decide:any";
+
+    // ------------------------------------------------------------------ events
+    public static final String EVENTS_EVENT_CREATE = "events:event:create";
+    public static final String EVENTS_EVENT_READ = "events:event:read";
+    public static final String EVENTS_EVENT_UPDATE_HOST = "events:event:update:host";
+    public static final String EVENTS_EVENT_CANCEL_HOST = "events:event:cancel:host";
+    public static final String EVENTS_COHOST_ASSIGN_HOST = "events:cohost:assign:host";
+    public static final String EVENTS_RSVP_WRITE = "events:rsvp:write";
+    public static final String EVENTS_INVITE_WRITE_HOST = "events:invite:write:host";
+    /**
+     * See the attendee list.
+     *
+     * <p>Host-scoped. Attendance at an event is a statement about somebody's whereabouts at a particular time,
+     * so the list is not a public property of the event even when the event is public — a non-host sees counts
+     * and the people they already know are going, never the roster.
+     */
+    public static final String EVENTS_ATTENDEE_READ_HOST = "events:attendee:read:host";
 
     // ------------------------------------------------------------------ reports / appeals
     public static final String REPORTS_REPORT_CREATE = "reports:report:create";

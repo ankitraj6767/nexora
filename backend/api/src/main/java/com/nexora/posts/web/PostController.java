@@ -65,7 +65,12 @@ public class PostController {
                 request.customAudienceUserIds(),
                 request.mediaAssetIds(),
                 request.poll() == null ? null : request.poll().toCommand(),
-                request.communityId()));
+                request.communityId(),
+                // The composer never chooses a kind: it is derived from what was actually attached. The
+                // override exists solely for PostComposition's companion posts and is deliberately not
+                // reachable from a request body — a client that could name the kind could publish a
+                // SHORT_VIDEO post with no video in it.
+                null));
     }
 
     // ------------------------------------------------------------------ community posts
