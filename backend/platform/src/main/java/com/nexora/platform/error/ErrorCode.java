@@ -53,6 +53,15 @@ public enum ErrorCode {
     FRIEND_REQUEST_NOT_PERMITTED(HttpStatus.FORBIDDEN, "You can't send a friend request to this account."),
     TAG_NOT_PERMITTED(HttpStatus.FORBIDDEN, "This person doesn't allow tags from you."),
     GROUP_ADD_NOT_PERMITTED(HttpStatus.FORBIDDEN, "You can't add this person to a group."),
+    /**
+     * The invitee's {@code WHO_CAN_INVITE_TO_EVENT} refuses this host.
+     *
+     * <p>Never reaches a client on the batch invite path, which skips a refused invitee and reports them in the
+     * receipt's {@code skipped} count instead of failing the whole request. It exists so the privacy decision that
+     * caused the skip names the right rule in the logs — a skip attributed to {@code GROUP_ADD_NOT_PERMITTED}
+     * sends an operator to the messaging settings to explain an event problem.
+     */
+    EVENT_INVITE_NOT_PERMITTED(HttpStatus.FORBIDDEN, "This person doesn't accept event invitations from you."),
     FRIENDS_LIST_PRIVATE(HttpStatus.FORBIDDEN, "This person's friends list is private."),
     FOLLOWING_LIST_PRIVATE(HttpStatus.FORBIDDEN, "This person's following list is private."),
     FOLLOWERS_LIST_PRIVATE(HttpStatus.FORBIDDEN, "This person's followers list is private."),

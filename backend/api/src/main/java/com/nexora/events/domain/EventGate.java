@@ -105,14 +105,21 @@ public class EventGate {
         if (visibility.invitesAreTheAudience()
                 && (viewerId == null || !invites.isInvited(event.getId(), viewerId))) {
             // A PRIVATE event maps to Audience.CUSTOM, and the invite list is the member source. Refused here
-            // rather than by passing customMember=false to the evaluator, so the reported rule names the invite
-            // list rather than a generic audience miss — which is what an operator needs during an incident.
+            // rather than leaving it to the evaluator's custom-audience stage, so the reported rule names the
+            // invite list rather than a generic audience miss — which is what an operator needs during an
+            // incident.
             return PrivacyDecision.denyNotFound(ErrorCode.EVENT_NOT_FOUND,
                     PrivacyDecision.Rule.AUDIENCE, "NOT_INVITED");
         }
 
+        // customMember has to be passed even though the check above already ran. Audience.CUSTOM means "a list the
+        // evaluator cannot see", so it denies unless it is told the viewer is on that list — and the four-argument
+        // overload hardcodes false. Calling it here made every PRIVATE event 404 to its own invitees: the invite
+        // row was written, the invite check passed, and the audience stage refused anyway. The flag is true
+        // whenever invitesAreTheAudience(), because reaching this line means the invite check found the row; for
+        // every other visibility the audience is not CUSTOM and the flag is ignored.
         return privacy.canViewContent(viewer, event.getHostId(), visibility.toAudience(),
-                ErrorCode.EVENT_NOT_FOUND);
+                visibility.invitesAreTheAudience(), null, ErrorCode.EVENT_NOT_FOUND);
     }
 
     /**
@@ -169,13 +176,25 @@ public class EventGate {
             if (visibility.invitesAreTheAudience() && !invited.contains(event.getId())) {
                 continue;
             }
-            // The batch answer used the narrowest audience for this host. If this event is wider, ask again for
-            // this one event rather than trusting the narrower answer to have denied it correctly.
-            com.nexora.privacy.api.Audience narrowest = hostAudiences.get(event.getHostId());
-            PrivacyDecision decision = narrowest == visibility.toAudience()
-                    ? byHost.get(event.getHostId())
-                    : privacy.canViewContent(viewer, event.getHostId(), visibility.toAudience(),
-                            ErrorCode.EVENT_NOT_FOUND);
+
+            PrivacyDecision decision;
+            if (visibility.invitesAreTheAudience()) {
+                // Asked individually with customMember=true, never from the batch. The batch cannot carry the flag
+                // — it takes one audience per author and no membership — so a CUSTOM entry in it is always a
+                // denial. Reading it here dropped every PRIVATE event from its invitees' own /events/mine and
+                // /events/invitations while the single-event read worked, which is the kind of split that looks
+                // like a caching bug and is not one.
+                decision = privacy.canViewContent(viewer, event.getHostId(), visibility.toAudience(),
+                        true, null, ErrorCode.EVENT_NOT_FOUND);
+            } else {
+                // The batch answer used the narrowest audience for this host. If this event is wider, ask again for
+                // this one event rather than trusting the narrower answer to have denied it correctly.
+                com.nexora.privacy.api.Audience narrowest = hostAudiences.get(event.getHostId());
+                decision = narrowest == visibility.toAudience()
+                        ? byHost.get(event.getHostId())
+                        : privacy.canViewContent(viewer, event.getHostId(), visibility.toAudience(),
+                                ErrorCode.EVENT_NOT_FOUND);
+            }
             if (decision != null && decision.isAllowed()) {
                 allowed.add(event);
             }

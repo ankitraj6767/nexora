@@ -54,10 +54,23 @@ been **executed and observed to work**, because those are different claims.
   implementation". Worth stating plainly: for the period covered by the previous edition of this file,
   the claim in this bullet was false.
 
-- `EndpointAuthorizationCoverage` verified **236 endpoints (38 anonymous)** at this session's boot.
-- The full JUnit suite is green: **980 tests, 0 failures** (`backend/platform` 353, `backend/api` 627),
-  `BUILD SUCCESS`, 0 compiler warnings. Up from 948; the 32 new tests are 9 module-boundary checks, 7 for the
-  community-post review stage, and 16 for community posting itself.
+- `EndpointAuthorizationCoverage` verified **293 endpoints (45 anonymous)** at this session's boot.
+- The full JUnit suite is green: **1101 tests, 0 failures** (`backend/platform` 353, `backend/api` 748),
+  `BUILD SUCCESS`, 0 compiler warnings.
+- `scripts/verify-all.sh` has been run end to end: **23 suites, 1771 assertions, 0 failures**, against live
+  PostgreSQL, Redis and MinIO. `smoke-realtime.sh` (55) was run immediately after with the gateway started —
+  `verify-all.sh` skips it when the gateway is absent and treats that skip as a failure, which is why the run
+  reports a non-zero exit without the gateway.
+
+  Four of those suites are new: `smoke-stories.sh` **68**, `smoke-pages.sh` **81**, `smoke-events.sh` **146**,
+  `smoke-discovery.sh` **91**. They pass **inside** the full run, not merely standalone, which is the claim
+  worth making: these suites share one database and one principal cache, and `smoke-pages.sh` is now the third
+  in the file that grants a role and clears that cache.
+
+  The full run found two things the standalone runs could not: `smoke-privacy.sh` pins the privacy catalogue
+  size (31 → 32 with the new event-invite setting), and `smoke-notifications.sh` was asserting read-state
+  against a notification its own block section had already purged. Both fixed; notify is now 84 assertions.
+
 - `ModuleBoundaryArchTest` exists and passes all 9 checks. Before it was written the module graph had **four
   cycles** and §3's dependency table disagreed with the source in **32 places**; both are now zero. See
   "Found during implementation" for what caused the cycles and what debt is still itemised.
@@ -1386,6 +1399,63 @@ these is a correctness or honesty problem, not a nice-to-have.
       bucket. Until both exist, an operator with direct database access can drop the trigger and rewrite
       history undetected. `docs/security/THREAT_MODEL.md` T-23 has been corrected to say so.
 
+### Found by the four new end-to-end suites
+
+`smoke-stories.sh`, `smoke-pages.sh`, `smoke-events.sh` and `smoke-discovery.sh` were written after the five
+new modules were already building, unit-tested and booting cleanly. They found five defects, and the pattern
+in four of the five is the same: **the bug was in the seam between two modules**, which is exactly where a
+unit test cannot look and where a clean boot proves nothing.
+
+- [x] **Every `PRIVATE` event was invisible to its own invitees.** `EventVisibility.PRIVATE` maps to
+      `Audience.CUSTOM`, and `EventGate` called the four-argument `canViewContent`, which hardcodes
+      `customMember = false`. So the invite row was written, `EventGate`'s own invite pre-check passed, and the
+      audience stage refused anyway — a 404 to the person who had just been invited. The batch path in
+      `visible()` had it too, which is why an invited private event was also missing from `/events/mine` and
+      `/events/invitations` while the single-event read was equally broken. Fixed by passing
+      `customMember = true` once the invite check has found the row, and by asking individually rather than
+      from the batch for invite-audience events, since the batch carries no membership and a `CUSTOM` entry in
+      it is always a denial.
+- [x] **`POST /events` reported `goingCount: 0` for an event its host was attending.** The host's attendee row
+      and the counter increment are both written in the create transaction, but `adjustCounts` is a native
+      update declared `clearAutomatically`, so the entity handed to the projector was detached and still held
+      the pre-increment value. The database was correct and the response was not. `rsvp` already re-read for
+      this reason; `create` now does the same.
+- [x] **A reschedule never produced the reminders the new date deserved.** `update` moved the existing reminder
+      rows to the new start time but did not re-derive the lead set, and `scheduleReminders` skips any lead
+      already in the past. An event created for tonight has no day-before reminder; moving it a week out moved
+      its three rows and left it still without one. Now re-derived per notifiable attendee, driven off the
+      attendee rows rather than the reminder rows so somebody who had no reminders at all is not skipped.
+- [x] **Event invitations were gated on the group-chat setting.** `EventService.invite` consulted
+      `WHO_CAN_ADD_TO_GROUP`, which defaults to `FRIENDS` — so a host could not invite a colleague they follow,
+      and the feature was unusable for the case it exists for. Its javadoc said `WHO_CAN_MESSAGE`, which would
+      have been reachable but couples invitations to messaging: narrow your DMs and your invitations stop, with
+      no way to say "invite me to things, just don't message me". Two different impositions need two controls,
+      so this is now `privacy.events.who_can_invite` — default `FRIENDS_OF_FRIENDS`, `FRIENDS` for a minor —
+      with its own `EVENT_INVITE_NOT_PERMITTED` code, en/hi copy, a row in `PRIVACY_MODEL.md` §2 and a label in
+      the web settings form. No migration: settings are a jsonb document and an unset key falls back to the
+      enum default.
+- [x] **`POST /shortvideos` returned `201` for a video with nothing to play.** `media.attach` returns the
+      assets it accepted and silently drops the rest, which is the right tolerance for an ordinary post — the
+      text is the post and a dropped image is a degraded card — and wrong here, where the video _is_ the post.
+      An id that did not exist, or belonged to somebody else, produced a published short video whose player had
+      no source: an empty black card in the immersive feed, indistinguishable to its author from a successful
+      upload. Now refused with `mediaAssetId/NOT_CLAIMABLE`, checked on the projection because that is the same
+      view the client receives, and inside the existing transaction so the post and the video roll back
+      together.
+
+Two things the suites could **not** verify, recorded rather than glossed:
+
+- [ ] **No short video can be published from a real video.** `POST /media/tickets` refuses every video content
+      type with `501` because there is no transcoder. `smoke-discovery.sh` asserts that refusal as a
+      first-class fact and then drives the six `shortvideo` routes from an **image-backed** asset — which
+      exercises the module's own logic and says nothing about video ingestion. Blocked on a transcoding
+      pipeline, not on this module.
+- [ ] **Trending has never been observed non-empty.** A tag needs 25 distinct authors inside a six-hour window,
+      and `TrendingWorker` runs on a 15-minute schedule with no HTTP trigger, so producing a real trend needs
+      ~25 accounts and a wait. `smoke-discovery.sh` asserts the envelope and the three-state freshness
+      semantics (`computedAt` absent = never computed, present = computed, present with empty terms = nothing
+      qualified) instead of the content. A seeded, opt-in test is the missing work.
+
 ### Found by the JUnit suite
 
 Three defects, each in code that eighteen end-to-end suites and two browser suites had exercised without
@@ -1735,7 +1805,7 @@ is a test that calls the function directly.
 
 ## Privacy and safety (P0 regardless of phase)
 
-- [x] `privacy_settings` with the 30-setting catalogue and protective defaults
+- [x] `privacy_settings` with the 32-setting catalogue and protective defaults
 - [x] **`VisibilityEvaluator` — one implementation, order: deleted → block → state → audience → setting → mute/restrict → label**
 - [x] `RelationshipSnapshotBatchLoader` — no N+1 privacy checks on any list surface
 - [x] Fail-closed on any evaluator exception

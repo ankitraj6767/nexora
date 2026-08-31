@@ -118,11 +118,35 @@ run notify  bash "$REPO_ROOT/scripts/smoke-notifications.sh" "$BASE" "$APP_LOG"
 # Before moderation deliberately, for the reason given below: moderation grants staff roles
 # and clears the principal cache, which is the one suite that mutates shared state.
 run communities bash "$REPO_ROOT/scripts/smoke-communities.sh" "$BASE" "$APP_LOG"
+
+# Stories, pages and events after communities: each is self-contained in its own fixture accounts,
+# and events forms one friendship of its own (an invitation is gated by the invitee's
+# `privacy.events.who_can_invite`, so a stranger is correctly skipped and the suite establishes the
+# edge rather than relaxing a default).
+#
+# Pages grants CREATOR to three of its own accounts and TRUST_SAFETY_ADMIN to a fourth, and clears
+# the principal cache to make the grants visible. That is shared state, so it runs before moderation
+# for the same reason communities does — but after communities, because a cache clear in the middle
+# of a suite that is relying on a cached principal is exactly the interleaving that produced the
+# unexplained 403s documented against moderation below.
+run stories bash "$REPO_ROOT/scripts/smoke-stories.sh" "$BASE" "$APP_LOG"
+run pages   bash "$REPO_ROOT/scripts/smoke-pages.sh"   "$BASE" "$APP_LOG"
+run events  bash "$REPO_ROOT/scripts/smoke-events.sh"  "$BASE" "$APP_LOG"
+
 # Media and search last: both wait for real background workers rather than asserting
 # against a stub, so each takes tens of seconds. A slow suite should not delay the
 # feedback from the eight that take two.
 run media   bash "$REPO_ROOT/scripts/smoke-media.sh"   "$BASE" "$APP_LOG"
 run search  bash "$REPO_ROOT/scripts/smoke-search.sh"  "$BASE" "$APP_LOG"
+
+# Discovery after media and search, and that ordering is load-bearing twice over.
+#
+# It waits for the media processing worker to take an asset to READY, so it belongs with the two
+# slow suites rather than ahead of the fast ones. And it reads `/search/trending`, whose contents are
+# produced by a worker on a fifteen-minute schedule with no HTTP trigger — so the suite asserts the
+# envelope and the freshness semantics rather than the content, and running it near search keeps that
+# reasoning next to the suite that owns the search budget.
+run discovery bash "$REPO_ROOT/scripts/smoke-discovery.sh" "$BASE" "$APP_LOG"
 # Export is the slowest suite in the file and is deliberately not first.
 #
 # It creates two accounts, waits for DataExportWorker to produce a real ZIP for each,

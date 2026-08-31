@@ -18,13 +18,13 @@ that column is not pedantry. Verification counts come from `scripts/verify-all.s
 | Phase 0 architecture documents                | **20 / 20 built**                                                                                                                                        |
 | Backend modules (brief §4 lists 27)           | **25 built** — `stories`, `shortvideo`, `pages`, `events` and `recommendations` since the last revision. `creators` is the one left                      |
 | HTTP endpoints                                | **293** (45 anonymous), all authorization-declared, verified at startup                                                                                  |
-| Verified assertions (`scripts/verify-all.sh`) | **1093 across 16 suites, 0 failures** — the five new modules have **no** end-to-end suite yet; see "Next"                                                |
+| Verified assertions (`scripts/verify-all.sh`) | **1771 across 23 suites, 0 failures** — measured in one full run, not summed from standalone runs. See the breakdown below                               |
 | Browser tests (Playwright)                    | **55** — 44 in `apps/web` including a full WebAuthn ceremony against a Chrome virtual authenticator, 11 in `apps/admin`                                  |
 | Flyway migrations                             | **21**, 0 cross-module foreign keys. The five new modules needed **no migration** — `V1009`/`V1010` had their schema                                     |
 | Client applications                           | **2 of 4** — `apps/web` covers auth, feed, communities, messaging and notifications; `apps/admin` is the staff console. `mobile`, `creator-studio` empty |
 | Shared packages                               | **5 of 5** — all populated and typechecking                                                                                                              |
 | CI/CD                                         | **built** — build, warnings, shell parse, route drift, JUnit, end-to-end suites, Playwright, **OSV dependency scan and CodeQL**                          |
-| JUnit test suite                              | **built** — **1094 tests, 0 failures** (platform 353, api 741)                                                                                           |
+| JUnit test suite                              | **built** — **1101 tests, 0 failures** (platform 353, api 748)                                                                                           |
 | OpenAPI contract                              | **247 paths, 236 schemas**, regenerated from the running API and typechecked                                                                             |
 | Development seed data                         | **built** — `scripts/seed-dev.sh`, idempotent, drives the HTTP API rather than `INSERT`ing                                                               |
 
@@ -33,6 +33,26 @@ covers auth, feed, communities, messaging, notifications, profiles, search and f
 `apps/admin` covers the staff console. **Stories, short video, pages, events and recommendations exist only as
 API surface — there is no interface for any of them.** Media upload, onboarding and MFA-at-sign-in are also
 API-only.
+
+**How the 1771 was obtained.** One full `scripts/verify-all.sh` run against live PostgreSQL, Redis and MinIO,
+plus `smoke-realtime.sh` run immediately after with the gateway started — `verify-all.sh` skips that suite when
+the gateway is absent and, correctly, treats the skip as a failure rather than reporting green without it.
+
+`verify-all.sh` prints a total of **1076** because it can only sum the suites that report `passed: N`; six
+suites print their own `✓ N assertions passed` line instead and are shown as `ok`. The full breakdown:
+
+| Counted by `verify-all.sh`                                                                                                                                                    | Self-reporting                                                                       |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| auth 48, webauthn 79, privacy 49, posts 61, social 78, friends 128, summaries 34, feed 81, notify 84, media 69, search 74, moderation 102, messaging 101, admin 88 → **1076** | communities 200, stories 68, pages 81, events 146, discovery 91, export 54 → **640** |
+| realtime 55 (run separately, gateway started by hand)                                                                                                                         |                                                                                      |
+
+That the four new suites pass **inside** the full run and not merely standalone is the part worth stating.
+These suites share one database and one principal cache, and `smoke-pages.sh` is now the third in the file that
+grants a role and clears that cache — the interleaving hazard the ordering comments in `verify-all.sh` exist to
+manage. The full run also surfaced two failures the standalone runs could not have: `smoke-privacy.sh` pins the
+privacy catalogue size, which the new `privacy.events.who_can_invite` changed from 31 to 32, and
+`smoke-notifications.sh` was asserting read-state against a notification that its own block section had already
+purged (see `TODO.md`). Both are fixed.
 
 ### Built since the last revision of this document
 
@@ -249,33 +269,33 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 
 ## Cross-cutting requirements
 
-| Requirement                                     | Status                                                                                                                                                                                                                                                                                                                                                              |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| §26 privacy enforced server-side, never UI-only | **built** — one evaluator, asserted to be the only one                                                                                                                                                                                                                                                                                                              |
-| §27 blocking applied consistently               | built for profiles, posts, comments, reactions, graph. Not yet applicable to search/messaging/recommendations because those do not exist                                                                                                                                                                                                                            |
-| §30 RBAC least privilege + audit                | built; audit append-only enforced by trigger (grant layer **not** in force — see `TODO.md`)                                                                                                                                                                                                                                                                         |
-| §35 rate limiting                               | built, per-policy fail-open/fail-closed, configurable                                                                                                                                                                                                                                                                                                               |
-| §36 anti-spam / risk scoring                    | partial — follow churn, signup velocity, SimHash duplicate signal. No composite risk score                                                                                                                                                                                                                                                                          |
-| §37 security baseline                           | built for the API surface; SAST (CodeQL, both languages) and dependency scanning (OSV over the Maven and pnpm graphs, plus `pnpm audit`) run in CI and can fail the build. No container scanning — there is no application image to scan                                                                                                                            |
-| §38 API design, §39 cursor pagination           | built; keyset everywhere, no offsets                                                                                                                                                                                                                                                                                                                                |
-| §34 domain events                               | built for 6 types — `posts.PostCreated`, `comments.CommentCreated`, `reactions.ReactionCreated`, `socialgraph.{FollowCreated,FriendRequestCreated,FriendshipCreated}` — with 3 consumers (feed fan-out, notifications, feed engagement counts). Append, drain, dispatch, bounded retry, exhaustion. `UserBlocked`, `PostDeleted` and the rest are still unpublished |
-| §40 design system                               | built — `packages/design-tokens` emits CSS variables and a Tailwind preset, consumed by both `apps/web` and `apps/admin`. No Dart output, because there is no Flutter app                                                                                                                                                                                           |
-| §44 UX states                                   | built for the surfaces that exist: loading, empty, error and refusal states in `apps/web` and `apps/admin`, with the accessibility suite asserting them                                                                                                                                                                                                             |
-| §45 offline, §80–82 interactions                | not started. The web app is server-rendered with no service worker and no optimistic queue, so it is honestly online-only rather than degrading                                                                                                                                                                                                                     |
-| §46 analytics                                   | schema documented; no collector, no events emitted                                                                                                                                                                                                                                                                                                                  |
-| §49 observability                               | partial — metrics endpoint only                                                                                                                                                                                                                                                                                                                                     |
-| §51 testing                                     | built at three levels: 317 JUnit tests over the decision logic, 16 end-to-end shell suites (1093 assertions) against real services, and 55 browser tests across `apps/web` and `apps/admin`. **No exhaustive authorization matrices, no ArchUnit boundary suite, no Flutter tests (no app), no load tests**                                                         |
-| §17 stories                                     | **built** — 8 routes: create, tray, one author's set, one story, archive, mark-viewed, viewers, delete. Absolute expiry, four-value audience, sticker overlays, author-only archive window, `StoryExpiryWorker`. **No client, no smoke suite**                                                                                                                      |
-| §18 short video                                 | **built** — 6 routes over a companion post, so reactions/comments/bookmarks/reports reuse the post machinery. Nine watch event types, distinct-author dedup, resume points, retention reaper. Feed is chronological and says so. **No client, no smoke suite**                                                                                                      |
-| §21 trending                                    | **built** — `TrendingWorker` computes velocity from hashtag usage in public posts, counted by distinct author. Global scope only; per-country is refused rather than falling back to global                                                                                                                                                                         |
-| §23 pages                                       | **built** — 23 routes: CRUD, three container-scoped roles, followers, publication state, ownership transfer, verification request + staff decision, follower-growth insights. **No client, no smoke suite**                                                                                                                                                         |
-| §24 events                                      | **built** — 14 routes: CRUD, six visibilities, RSVP with reminder scheduling, invitations, co-hosts, host-only roster, `EventScheduleWorker`. Coordinates rounded to ~110 m. **No client, no smoke suite**                                                                                                                                                          |
-| §25 creators                                    | **not started** — the one module of the six that is still schema-only                                                                                                                                                                                                                                                                                               |
-| §48 recommendations                             | **built** — 7 routes, five-stage pipeline, heuristic scores only. Privacy gate re-applied at read time against the live graph. Dismissal suppresses future sets. No model, and `recommendations_feature` deliberately unwritten                                                                                                                                     |
-| §54 feature flags                               | scaffolded — table exists, nothing reads it                                                                                                                                                                                                                                                                                                                         |
-| §56 i18n                                        | not started                                                                                                                                                                                                                                                                                                                                                         |
-| §59 backup / DR                                 | documented, not implemented                                                                                                                                                                                                                                                                                                                                         |
-| §73 scale targets                               | **no load test has been run.** No claim about concurrent users is supported by evidence                                                                                                                                                                                                                                                                             |
+| Requirement                                     | Status                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| §26 privacy enforced server-side, never UI-only | **built** — one evaluator, asserted to be the only one                                                                                                                                                                                                                                                                                                                                            |
+| §27 blocking applied consistently               | built for profiles, posts, comments, reactions, graph. Not yet applicable to search/messaging/recommendations because those do not exist                                                                                                                                                                                                                                                          |
+| §30 RBAC least privilege + audit                | built; audit append-only enforced by trigger (grant layer **not** in force — see `TODO.md`)                                                                                                                                                                                                                                                                                                       |
+| §35 rate limiting                               | built, per-policy fail-open/fail-closed, configurable                                                                                                                                                                                                                                                                                                                                             |
+| §36 anti-spam / risk scoring                    | partial — follow churn, signup velocity, SimHash duplicate signal. No composite risk score                                                                                                                                                                                                                                                                                                        |
+| §37 security baseline                           | built for the API surface; SAST (CodeQL, both languages) and dependency scanning (OSV over the Maven and pnpm graphs, plus `pnpm audit`) run in CI and can fail the build. No container scanning — there is no application image to scan                                                                                                                                                          |
+| §38 API design, §39 cursor pagination           | built; keyset everywhere, no offsets                                                                                                                                                                                                                                                                                                                                                              |
+| §34 domain events                               | built for 6 types — `posts.PostCreated`, `comments.CommentCreated`, `reactions.ReactionCreated`, `socialgraph.{FollowCreated,FriendRequestCreated,FriendshipCreated}` — with 3 consumers (feed fan-out, notifications, feed engagement counts). Append, drain, dispatch, bounded retry, exhaustion. `UserBlocked`, `PostDeleted` and the rest are still unpublished                               |
+| §40 design system                               | built — `packages/design-tokens` emits CSS variables and a Tailwind preset, consumed by both `apps/web` and `apps/admin`. No Dart output, because there is no Flutter app                                                                                                                                                                                                                         |
+| §44 UX states                                   | built for the surfaces that exist: loading, empty, error and refusal states in `apps/web` and `apps/admin`, with the accessibility suite asserting them                                                                                                                                                                                                                                           |
+| §45 offline, §80–82 interactions                | not started. The web app is server-rendered with no service worker and no optimistic queue, so it is honestly online-only rather than degrading                                                                                                                                                                                                                                                   |
+| §46 analytics                                   | schema documented; no collector, no events emitted                                                                                                                                                                                                                                                                                                                                                |
+| §49 observability                               | partial — metrics endpoint only                                                                                                                                                                                                                                                                                                                                                                   |
+| §51 testing                                     | built at three levels: 1101 JUnit tests over the decision logic, 23 end-to-end shell suites (1771 assertions) against real services, and 55 browser tests across `apps/web` and `apps/admin`. **No exhaustive authorization matrices, no ArchUnit boundary suite, no Flutter tests (no app), no load tests**                                                                                      |
+| §17 stories                                     | **built** — 8 routes: create, tray, one author's set, one story, archive, mark-viewed, viewers, delete. Absolute expiry, four-value audience, sticker overlays, author-only archive window, `StoryExpiryWorker`. `smoke-stories.sh`, 68 assertions. **No client**                                                                                                                                 |
+| §18 short video                                 | **built** — 6 routes over a companion post, so reactions/comments/bookmarks/reports reuse the post machinery. Nine watch event types, distinct-author dedup, resume points, retention reaper. Feed is chronological and says so. `smoke-discovery.sh`. **No client, and the publish path cannot be driven with a real video — see below**                                                         |
+| §21 trending                                    | **built** — `TrendingWorker` computes velocity from hashtag usage in public posts, counted by distinct author. Global scope only; per-country is refused rather than falling back to global. `smoke-discovery.sh` asserts the envelope and the freshness semantics, **not the content**: a tag needs 25 distinct authors in six hours and the worker has no HTTP trigger                          |
+| §23 pages                                       | **built** — 23 routes: CRUD, three container-scoped roles, followers, publication state, ownership transfer, verification request + staff decision, follower-growth insights. `smoke-pages.sh`, 81 assertions. **No client**, and the staff verification decision is unreachable from a shell suite (WebAuthn-class factor) so its rules are pinned by `VerificationRequestEntityTest`            |
+| §24 events                                      | **built** — 14 routes: CRUD, six visibilities, RSVP with reminder scheduling, invitations, co-hosts, host-only roster, `EventScheduleWorker`. Coordinates rounded to ~110 m. `smoke-events.sh`, 146 assertions. **No client**                                                                                                                                                                     |
+| §25 creators                                    | **not started** — the one module of the six that is still schema-only                                                                                                                                                                                                                                                                                                                             |
+| §48 recommendations                             | **built** — 7 routes, five-stage pipeline, heuristic scores only. Privacy gate re-applied at read time against the live graph. Dismissal suppresses future sets. `smoke-discovery.sh`. No model, and `recommendations_feature` deliberately unwritten. **`privacy.data.personalised_recommendations` is not read by this module** — the setting exists and nothing in the recommender consults it |
+| §54 feature flags                               | scaffolded — table exists, nothing reads it                                                                                                                                                                                                                                                                                                                                                       |
+| §56 i18n                                        | not started                                                                                                                                                                                                                                                                                                                                                                                       |
+| §59 backup / DR                                 | documented, not implemented                                                                                                                                                                                                                                                                                                                                                                       |
+| §73 scale targets                               | **no load test has been run.** No claim about concurrent users is supported by evidence                                                                                                                                                                                                                                                                                                           |
 
 ## What is deliberately not claimed
 
@@ -335,9 +355,18 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
 - **No page posting.** `posts_post.author_page_id` is in the schema and nothing writes it, so a page has
   followers, roles, insights and a profile but publishes nothing. `PageAccess.canPublishAs` is the port that
   would gate it and is called by nothing yet.
-- **Five modules have no client and no end-to-end suite.** `stories`, `shortvideo`, `pages`, `events` and
-  `recommendations` — 58 routes verified by unit tests and by the application booting, not by a shell suite
-  against real services. See "Next" item 0.
+- **Five modules have no client.** `stories`, `shortvideo`, `pages`, `events` and `recommendations` — 58
+  routes now covered by four end-to-end suites, and called by nothing in `apps/web` or `apps/admin`. See
+  "Next" item 0.
+- **No short video can be published from a real video.** `POST /media/tickets` refuses every video content
+  type with `501`, because there is no transcoding pipeline — the honest refusal, rather than accepting the
+  bytes and leaving the asset `PROCESSING` forever. So the six `shortvideo` routes are exercised in
+  `smoke-discovery.sh` from an **image-backed** asset. That proves the module's own logic (companion post,
+  feed, watch counters, author-watch exclusion, cascading delete) and proves nothing about video ingestion.
+- **Trending has never been observed non-empty.** The computation is real and unit-reasoned, but a tag needs
+  25 distinct authors inside a six-hour window and `TrendingWorker` runs on a 15-minute schedule with no HTTP
+  trigger, so no suite has ever seen a populated list. `smoke-discovery.sh` asserts the contract and the
+  three-state freshness semantics instead.
 - **The audit hash chain has a verifier but no off-account archive.** `POST /admin/audit/verify` walks
   every shard and recomputes each row hash, so an altered row is detected and named. Rows removed from the
   **end** of a shard are still undetectable, because the chain has no head known independently of the
@@ -350,19 +379,38 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
 The five new modules are the largest thing added since the last revision, and the honest statement about all
 of them leads this list because it is the one most likely to be mistaken for finished work.
 
-0. **Five modules have no interface and no end-to-end suite.** `stories`, `shortvideo`, `pages`, `events` and
-   `recommendations` are 58 routes that boot, declare their authorization, pass Hibernate's schema validation
-   and are covered by 114 new JUnit tests over their decision logic. What they do **not** have is either of
-   the two things this repository normally requires before calling something built:
+0. **Five modules have no interface.** `stories`, `shortvideo`, `pages`, `events` and `recommendations` are 58
+   routes that boot, declare their authorization, pass Hibernate's schema validation, and are now covered by
+   four end-to-end suites — `smoke-stories.sh` (68), `smoke-pages.sh` (81), `smoke-events.sh` (146) and
+   `smoke-discovery.sh` (91), which covers `shortvideo`, `recommendations` and trending together because the
+   three are one product surface.
 
-   - **No `scripts/smoke-*.sh` suite.** Every other module in the product is verified against real PostgreSQL,
-     Redis and MinIO by a shell suite that asserts the authorization refusals in both directions. These five
-     are verified by unit tests and by the fact that the application boots. That is a genuinely weaker
-     statement, and the specific risk is the one the existing suites keep finding: a control that reads as
-     working and is reachable by no code path. `smoke-stories.sh`, `smoke-shortvideo.sh`, `smoke-pages.sh`,
-     `smoke-events.sh` and `smoke-recommendations.sh` are the missing work.
-   - **No client.** Nothing in `apps/web` or `apps/admin` calls any of them. Per brief §69 there is
-     deliberately no screen implying otherwise — no empty stories tray, no reels tab that 404s.
+   Writing those suites was worth it for the reason the existing ones keep proving: **five defects that unit
+   tests and a clean boot had both missed.**
+
+   - `EventGate` denied every `PRIVATE` event to its own invitees. `PRIVATE` maps to `Audience.CUSTOM`, and
+     both the single-event and batch paths called the `canViewContent` overload that hardcodes
+     `customMember = false` — so the invite row was written, the gate's own invite pre-check passed, and the
+     audience stage refused anyway. Invitation-only events were unusable, and the module's unit tests could
+     not see it because the bug lived in the seam between two modules.
+   - `EventService.create` reported `goingCount: 0` for an event whose host had just been recorded as
+     attending. `adjustCounts` is a native update declared `clearAutomatically`, so the entity being projected
+     was detached and stale. The database was right and the response was wrong.
+   - A reschedule moved the existing reminder rows but never re-derived the lead set, so an event created for
+     tonight and moved to next week kept only the leads that happened to be future-dated at creation — no
+     day-before reminder, ever.
+   - Event invitations were gated on `WHO_CAN_ADD_TO_GROUP`, which defaults to `FRIENDS`. That made the
+     feature unusable for the case it exists for (a host cannot invite a colleague they follow) and coupled
+     invitations to a messaging control, so narrowing your DMs silently stopped your invitations. Replaced
+     with a dedicated `privacy.events.who_can_invite`, default `FRIENDS_OF_FRIENDS` and `FRIENDS` for a minor.
+   - `POST /shortvideos` returned `201` when the media asset could not be claimed. `media.attach` drops assets
+     it does not accept and returns the rest, which is right for an ordinary post and wrong where the video
+     _is_ the post: the result was a published short video whose player had no source, indistinguishable to
+     its author from a successful upload.
+
+   What they still do **not** have is a client. Nothing in `apps/web` or `apps/admin` calls any of them. Per
+   brief §69 there is deliberately no screen implying otherwise — no empty stories tray, no reels tab that
+   404s.
 
    Two smaller gaps inside them, both stated rather than left to be discovered:
 

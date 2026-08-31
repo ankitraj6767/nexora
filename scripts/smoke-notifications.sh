@@ -358,22 +358,18 @@ check "  C, who accepted, is not" 0 "$(count_of FRIEND_ACCEPTED)" "$(body)"
 
 # --- blocking suppresses notifications -----------------------------------
 
-echo
-echo "a blocked pair produces no notification"
-code="$(request POST "/api/v1/graph/blocks/$ID_B" "" "$TOKEN_A")"
-check "A blocks B" 204 "$code" "$(body)"
-before="$(tray "$TOKEN_A" >/dev/null; count_of COMMENT)"
-
-POST_A2="$(create_post "$TOKEN_A" "Another post. ${SUFFIX}")"
-sleep "$DRAIN_WAIT"
-# B cannot even see the post now, so this asserts the outcome rather than the path.
-code="$(request PUT "/api/v1/reactions/POST/$POST_A2" '{"reactionType":"LIKE"}' "$TOKEN_B")"
-check "B cannot react to a blocker's post" 404 "$code" "$(body)"
-
-request DELETE "/api/v1/graph/blocks/$ID_B" "" "$TOKEN_A" >/dev/null
-ok "A unblocks B"
-
 # --- read state ----------------------------------------------------------
+#
+# Before the block section, and the order is load-bearing.
+#
+# `$REACTION_NOTIF` was raised by B, and a block PURGES the blocked actor's notifications — correctly,
+# because a block that left the blocked person's activity sitting in your tray has not done the one
+# thing it exists for. With the block section first, this section marked a notification that had
+# already been purged, so it read 404 and the group-reopening assertion below counted 0 instead of 2.
+#
+# Nothing about the product was wrong and nothing in the output said so: the failure looked like a
+# broken read-state endpoint. The purge is visible in the API log as
+# "Purged 3 notification(s) ... after a block", which is the line that identifies it.
 
 echo
 echo "read state"
@@ -408,6 +404,39 @@ check "C reacts again after A read the group" 200 "$code" "$(body)"
 sleep "$DRAIN_WAIT"
 code="$(tray "$TOKEN_A")"
 check "  a NEW REACTION notification appears" 2 "$(count_of REACTION)" "$(body)"
+
+# --- a blocked pair produces no notification -----------------------------
+#
+# After the read-state section deliberately: this blocks B, and a block purges B's notifications from
+# A's tray. Running it earlier destroyed the notification the section above marks read. See the note
+# there.
+echo
+echo "a blocked pair produces no notification"
+REACTIONS_BEFORE_BLOCK="$(count_of REACTION)"
+code="$(request POST "/api/v1/graph/blocks/$ID_B" "" "$TOKEN_A")"
+check "A blocks B" 204 "$code" "$(body)"
+
+POST_A2="$(create_post "$TOKEN_A" "Another post. ${SUFFIX}")"
+sleep "$DRAIN_WAIT"
+# B cannot even see the post now, so this asserts the outcome rather than the path.
+code="$(request PUT "/api/v1/reactions/POST/$POST_A2" '{"reactionType":"LIKE"}' "$TOKEN_B")"
+check "B cannot react to a blocker's post" 404 "$code" "$(body)"
+
+# The purge itself, asserted rather than left as a side effect nobody looked at. B raised one of A's
+# two REACTION notifications, so blocking B must remove it — a block that leaves the blocked person's
+# activity in your tray has not done the one thing it exists for.
+sleep "$DRAIN_WAIT"
+code="$(tray "$TOKEN_A")"
+check "  the block purged B's notification from A's tray" \
+  "$((REACTIONS_BEFORE_BLOCK - 1))" "$(count_of REACTION)" "$(body)"
+
+request DELETE "/api/v1/graph/blocks/$ID_B" "" "$TOKEN_A" >/dev/null
+ok "A unblocks B"
+
+# Unblocking does not bring it back, and that is right: the notification was deleted, not hidden.
+code="$(tray "$TOKEN_A")"
+check "  and unblocking does not restore it" \
+  "$((REACTIONS_BEFORE_BLOCK - 1))" "$(count_of REACTION)" "$(body)"
 
 echo
 echo "mark all read"

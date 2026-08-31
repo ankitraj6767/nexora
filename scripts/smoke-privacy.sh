@@ -295,7 +295,11 @@ setting_count="$(python3 -c "
 import json,sys
 try: print(len(json.load(sys.stdin).get('settings') or []))
 except Exception: print(0)" <<<"$(body)")"
-check "  full catalogue returned" 31 "$setting_count" ""
+# Pinned deliberately. The catalogue is served from PrivacySetting.values(), so a setting added to
+# the enum and to nothing else — no default reasoning, no minor default, no label in the web form, no
+# row in PRIVACY_MODEL.md §2 — appears here silently. This number failing is the prompt to go and do
+# the other four. Last raised from 31 to 32 by `privacy.events.who_can_invite`.
+check "  full catalogue returned" 32 "$setting_count" ""
 
 explicit_count="$(python3 -c "
 import json,sys

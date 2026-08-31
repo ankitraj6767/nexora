@@ -225,7 +225,11 @@ public class EventService implements EventAccess {
 
         log.info("Event {} created by {} as {} starting {}", eventId, hostId, visibility,
                 command.startsAt());
-        return projector.project(actor, event);
+        // Re-read before projecting, exactly as rsvp does. adjustCounts is a native UPDATE declared
+        // clearAutomatically, so the entity above is detached and still carries goingCount = 0 — the
+        // host's own attendance would be written to the database and missing from the response that
+        // reports it. The row is in the persistence context's way, so this is a cheap load.
+        return projector.project(actor, events.findAnyById(eventId).orElseThrow());
     }
 
     /**
@@ -512,6 +516,18 @@ public class EventService implements EventAccess {
             for (EventReminderEntity reminder : reminders.findForEvent(eventId)) {
                 reminder.rescheduleFor(event.getStartsAt());
             }
+            // Moving the existing rows is not enough. scheduleReminders skips a lead whose due time has already
+            // passed, so an event created for tonight has no day-before reminder — and if it is then moved a week
+            // out, moving its three rows leaves it still without one. The lead set is re-derived per attendee so a
+            // reschedule produces the reminders the new start time deserves.
+            //
+            // Driven off the attendee rows rather than the reminder rows, because an attendee can legitimately
+            // have none: somebody who answered an event starting in two minutes had every lead in the past. Keying
+            // off reminders would leave exactly that person with no reminders after the event moved a week out.
+            // scheduleReminders is idempotent on (event, user, lead), so the rows just moved are not duplicated.
+            for (UUID attendeeId : attendees.findNotifiable(eventId, Limit.of(MAX_NOTIFY))) {
+                scheduleReminders(eventId, attendeeId, event.getStartsAt());
+            }
         }
         if (timeChanged || venueChanged) {
             domainEvents.publish(new EventEvents.EventRescheduled(Uuid7.generate(), eventId,
@@ -635,10 +651,12 @@ public class EventService implements EventAccess {
     /**
      * Invites accounts to an event. Host or co-host.
      *
-     * <p>Each invitee is gated on the host's own {@code WHO_CAN_ADD_TO_GROUP}-shaped question — here
-     * {@code WHO_CAN_MESSAGE}, because an invitation is an unsolicited notification and that setting is the one a
-     * person uses to say who may reach them. An invitee whose setting refuses is skipped rather than failing the
-     * batch: a form naming twenty people must not fail because one of them has a strict setting.
+     * <p>Each invitee is gated on their own {@link PrivacySetting#WHO_CAN_INVITE_TO_EVENT}, which defaults to
+     * friends-of-friends. An invitee whose setting refuses is skipped rather than failing the batch: a form naming
+     * twenty people must not fail because one of them has a strict setting.
+     *
+     * <p>The setting is the invitee's own, not the host's — the question is "who may reach me", and only the person
+     * being reached gets to answer it.
      *
      * <p>The rate limit is spent per invitee, not per call, so one request naming 200 people costs 200 tokens.
      *
@@ -674,7 +692,7 @@ public class EventService implements EventAccess {
             rateLimiter.consumeOrThrow(RateLimitPolicy.EVENT_INVITE, RateLimiter.userKey(inviterId));
 
             boolean permitted = privacy.canInteract(actor, inviteeId,
-                    PrivacySetting.WHO_CAN_ADD_TO_GROUP, ErrorCode.GROUP_ADD_NOT_PERMITTED)
+                    PrivacySetting.WHO_CAN_INVITE_TO_EVENT, ErrorCode.EVENT_INVITE_NOT_PERMITTED)
                     .isAllowed();
             if (!permitted) {
                 continue;

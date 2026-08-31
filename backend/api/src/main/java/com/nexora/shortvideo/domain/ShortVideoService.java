@@ -192,6 +192,23 @@ public class ShortVideoService implements ShortVideoAccess {
             throw new IllegalStateException(
                     "Short video " + item.getId() + " was published and could not be projected");
         }
+        if (view.media() == null) {
+            // The asset was not claimed, so there is nothing to play.
+            //
+            // `media.attach` returns only the assets it accepted and drops the rest — an id that does not exist,
+            // or belongs to somebody else, comes back as an empty list rather than an exception. For an ordinary
+            // post that tolerance is right: the text is the post and a dropped image is a degraded card. Here the
+            // video IS the post, and publishing without it produced a 201 for an item whose player has no source
+            // — an empty black card in the immersive feed, indistinguishable to the author from a successful
+            // upload until somebody tried to watch it.
+            //
+            // Refused after the write rather than pre-validated, deliberately: this method is transactional, so
+            // throwing rolls the post and the video back together, and asking `media` a second question up front
+            // would mean two answers that can disagree. The check is on the projection because that is the same
+            // view the client receives — if it can render, the asset is there.
+            throw NexoraException.validation("mediaAssetId", "NOT_CLAIMABLE",
+                    "That upload isn't available. Upload the video again before publishing.");
+        }
         return view;
     }
 

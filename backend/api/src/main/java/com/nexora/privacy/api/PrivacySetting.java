@@ -66,6 +66,22 @@ public enum PrivacySetting {
     READ_RECEIPTS("privacy.messaging.read_receipts", Kind.BOOLEAN, Boolean.TRUE),
     TYPING_INDICATORS("privacy.messaging.typing_indicators", Kind.BOOLEAN, Boolean.TRUE),
 
+    // ---------------------------------------------------------------- events
+    /**
+     * Who may invite this account to an event.
+     *
+     * <p>Its own setting rather than a reuse of a messaging one, and both alternatives were tried.
+     * {@code WHO_CAN_ADD_TO_GROUP} defaults to {@code FRIENDS}, which makes the invite feature unusable for the
+     * case it exists for — a host cannot invite a colleague they follow but have not friended. {@code
+     * WHO_CAN_MESSAGE} is reachable enough, but it means somebody who narrows their DMs silently stops receiving
+     * event invitations and has no way to say "invite me to things, just don't message me". Two different
+     * impositions need two controls.
+     *
+     * <p>{@code FRIENDS_OF_FRIENDS} rather than {@code EVERYONE}: an invitation is an unsolicited notification
+     * that also grants read access to a {@code PRIVATE} event, so it is not a stranger's to send.
+     */
+    WHO_CAN_INVITE_TO_EVENT("privacy.events.who_can_invite", Kind.LEVEL, PrivacyLevel.FRIENDS_OF_FRIENDS),
+
     // ---------------------------------------------------------------- presence
     SHOW_ONLINE_STATUS("privacy.presence.show_online_status", Kind.LEVEL, PrivacyLevel.FRIENDS),
     SHOW_LAST_ACTIVE("privacy.presence.show_last_active", Kind.LEVEL, PrivacyLevel.NO_ONE),
@@ -153,6 +169,10 @@ public enum PrivacySetting {
             case POST_VISIBILITY_CEILING -> PrivacyLevel.FRIENDS;
             case WHO_CAN_COMMENT, WHO_CAN_SHARE, WHO_CAN_MENTION -> PrivacyLevel.FRIENDS;
             case WHO_CAN_MESSAGE, WHO_CAN_ADD_TO_GROUP -> PrivacyLevel.FRIENDS;
+            // A minor is invited by friends only. An event invitation is a notification from a named adult
+            // stranger plus, for a PRIVATE event, a reason to be somewhere — friends-of-friends is too wide a
+            // door for that when the account is 13.
+            case WHO_CAN_INVITE_TO_EVENT -> PrivacyLevel.FRIENDS;
             case WHO_CAN_SEND_FRIEND_REQUEST -> PrivacyLevel.FRIENDS_OF_FRIENDS;
             case WHO_CAN_TAG -> PrivacyLevel.FRIENDS;
             case FOLLOWING_LIST_VISIBILITY, FOLLOWERS_LIST_VISIBILITY -> PrivacyLevel.FRIENDS;

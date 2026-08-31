@@ -103,6 +103,11 @@ const COPY: Record<string, { label: string; hint?: string }> = {
   },
   'privacy.messaging.typing_indicators': { label: 'Show when you are typing' },
 
+  'privacy.events.who_can_invite': {
+    label: 'Who can invite you to events',
+    hint: 'Separate from messaging, so you can keep invitations open and your inbox closed.',
+  },
+
   'privacy.presence.show_online_status': { label: 'Who can see when you are online' },
   'privacy.presence.show_last_active': { label: 'Who can see when you were last active' },
 
