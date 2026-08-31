@@ -1005,3 +1005,54 @@ export interface InviteReceipt {
   invited: string[];
   skipped: number;
 }
+
+// ---------------------------------------------------------------------------- recommendations
+
+/**
+ * Which recommender produced a suggestion — `recommendations/api/RecommendationDomain`.
+ *
+ * <h2>The URL spelling and the enum spelling differ, and mixing them is a 400</h2>
+ * The read route is `/api/v1/recommendations/short-videos` with a hyphen, while the feedback route binds
+ * `{domain}` to this enum and therefore wants `SHORT_VIDEOS`. Posting the URL spelling is a validation failure,
+ * not a 404 — so a client that reuses the read path's spelling for a dismissal silently loses every dismissal.
+ *
+ * `POSTS` and `TOPICS` have no read route. `TOPICS` additionally throws `NOT_IMPLEMENTED` in the service, which is
+ * unreachable over HTTP precisely because no route passes it.
+ */
+export type RecommendationDomain =
+  | 'PEOPLE'
+  | 'COMMUNITIES'
+  | 'CREATORS'
+  | 'POSTS'
+  | 'SHORT_VIDEOS'
+  | 'TOPICS';
+
+/**
+ * One recommendation — `recommendations/api/RecommendationView`.
+ *
+ * <h2>`candidateId` is a bare id and the client has to hydrate it</h2>
+ * A user id for `PEOPLE`/`CREATORS`, a community id for `COMMUNITIES`, a short-video id for `SHORT_VIDEOS`. The
+ * recommender deliberately returns ids so it does not have to depend on `profiles` or `communities`, which is the
+ * same trade `socialgraph` makes — and it lands the same cost here: a list of ids that cannot be drawn without a
+ * second call. See `hydratePeople`.
+ *
+ * <h2>`reasonCode` is a closed set, and an unknown value must render as no explanation</h2>
+ * Not as the raw string. The server says so on the record: the set is `EXPLAINABLE_CODES`, and anything outside it
+ * is a code added after this client shipped. Rendering `POPULAR_IN_CATEGORY` at a person is worse than rendering
+ * nothing.
+ *
+ * `FALLBACK_POPULAR` is the code that matters most for layout. It means "nothing better was available", and it is
+ * an explicit code rather than a null reason so a client can decline to render a section made entirely of
+ * fallbacks — the difference between an honest empty state and a page full of arbitrary suggestions.
+ */
+export interface RecommendationView {
+  candidateId: string;
+  domain: RecommendationDomain;
+  /** The rank score. Not comparable across domains. */
+  score: number;
+  reasonCode?: string;
+  /** A small number the reason needs, such as a mutual-friend count. Absent when the code needs none. */
+  reasonDetail?: number;
+  /** Whether `reasonCode` is in the server's closed set. Computed server-side from the same set. */
+  explainable?: boolean;
+}

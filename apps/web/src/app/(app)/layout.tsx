@@ -52,16 +52,20 @@ export default async function AppLayout({ children }: { children: React.ReactNod
    * Nothing in this list is aspirational: a nav entry is the most confident possible promise that
    * something exists, so an entry goes in when its screens do and not before.
    *
-   * Events is here for the same reason — `/events`, `/events/new` and `/e/[eventId]` all exist. It makes
-   * nine destinations, which pushes the mobile row further past the viewport width; that is contained
-   * rather than avoided, for the reasons set out at length on the bottom nav below. Stories, reels,
-   * pages and discover are deliberately still absent: those five backend modules have endpoints and no
-   * screens, so a nav entry would be a promise nothing keeps.
+   * Events and Discover are here for the same reason: `/events`, `/events/new`, `/e/[eventId]` and
+   * `/discover` all exist. That makes ten destinations, which pushes the mobile row further past the
+   * viewport width; the overflow is contained rather than avoided, for the reasons set out at length on
+   * the bottom nav below. Ten is past the point where a curated subset plus a "More" surface would be the
+   * better answer, and that is now the largest outstanding piece of navigation work — recorded in TODO.md.
+   *
+   * Stories, reels and pages are deliberately still absent: those three backend modules have endpoints and
+   * no screens, so a nav entry would be a promise nothing keeps.
    */
   const navigation = [
     { href: '/feed', label: 'Home' },
     { href: '/search', label: 'Search' },
     { href: '/messages', label: 'Messages' },
+    { href: '/discover', label: 'Discover' },
     { href: '/communities', label: 'Communities' },
     { href: '/events', label: 'Events' },
     { href: '/notifications', label: 'Notifications' },
