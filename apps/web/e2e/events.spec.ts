@@ -1,0 +1,367 @@
+import { test, expect } from '@playwright/test';
+import { API_URL, clearRateLimits, createVerifiedAccount, signIn } from './helpers/account';
+import type { TestAccount } from './helpers/account';
+
+/**
+ * The events surface.
+ *
+ * <h2>What these tests exist for</h2>
+ * `scripts/smoke-events.sh` already asserts 146 properties of this module over HTTP, so re-asserting status codes
+ * here would add nothing. What a browser can check and a shell suite cannot is whether the **UI contradicts a
+ * rule the server is still enforcing correctly** — and events has three rules that are unusually easy to
+ * contradict one case at a time:
+ *
+ *   - **The joining link is withheld until somebody commits.** The server sends `onlineUrl` only to a manager or
+ *     a viewer whose answer is exactly `GOING`. A client that revealed it optimistically, or kept rendering a
+ *     stale copy after the answer changed to "can't go", would leak it while every API assertion stayed green.
+ *     This is the test that earns its place most.
+ *   - **A cancelled event stays readable and stops accepting answers.** The natural implementations are both
+ *     wrong: hiding it tells the people who were going nothing, and leaving the RSVP buttons in place gives them
+ *     a control that 400s.
+ *   - **`PRIVATE` means invited, not hidden-from-everyone.** An uninvited visitor must see the same thing as for
+ *     an id that was never issued.
+ *
+ * <h2>Times are asserted as the host's zone, not the reader's</h2>
+ * The one assertion about rendering rather than access. An event carries the zone the host meant "7pm" in, and
+ * converting it to the reader's local time produces a number nobody can act on for a physical venue. There is no
+ * way to check that from the API.
+ */
+
+/** An hour that is safely in the future and inside the server's two-year horizon. */
+function soon(hoursAhead: number): { iso: string; local: string } {
+  const at = new Date(Date.now() + hoursAhead * 60 * 60 * 1000);
+  at.setSeconds(0, 0);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return {
+    iso: at.toISOString(),
+    // The `datetime-local` wire format, in the browser's zone — which is the machine's zone, the same one the
+    // form will read from `Intl`.
+    local: `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`,
+  };
+}
+
+/**
+ * A bearer token for an account.
+ *
+ * `TestAccount` deliberately carries no token — `createVerifiedAccount` registers and verifies but never signs
+ * in, because the suite's other tests establish a session through the real form. So HTTP setup logs in
+ * separately, the same way `communities.spec.ts` does.
+ */
+async function tokenFor(account: TestAccount): Promise<string> {
+  clearRateLimits();
+  const response = await fetch(`${API_URL}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Nexora-Platform': 'web',
+      'X-Nexora-App-Version': '0.1.0',
+    },
+    body: JSON.stringify({ identifier: account.email, password: account.password }),
+  });
+  if (!response.ok) {
+    throw new Error(`Login failed for ${account.email}: ${response.status}`);
+  }
+  const body = (await response.json()) as { tokens?: { accessToken?: string } };
+  const token = body.tokens?.accessToken;
+  if (!token) {
+    throw new Error(`No access token for ${account.email}`);
+  }
+  return token;
+}
+
+/**
+ * Creates an event over HTTP rather than through the form.
+ *
+ * State setup goes through the API on purpose: a test about what a *visitor* sees should not depend on the create
+ * form working, or it fails twice for one cause and neither message says which. The one test whose subject *is*
+ * creation drives the form.
+ */
+async function createEvent(
+  account: TestAccount,
+  body: Record<string, unknown>,
+): Promise<{ id: string }> {
+  const token = await tokenFor(account);
+  const response = await fetch(`${API_URL}/api/v1/events`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      'X-Nexora-Platform': 'web',
+      'X-Nexora-App-Version': '0.1.0',
+    },
+    body: JSON.stringify({
+      startsAt: soon(48).iso,
+      timezone: 'Asia/Kolkata',
+      ...body,
+    }),
+  });
+
+  /*
+   * The body is read exactly once, into a string, and parsed from that.
+   *
+   * `expect(response.status, await response.text()).toBe(201)` reads better and does not work: a `Response` body
+   * is a single-use stream, so consuming it for the failure message leaves `response.json()` throwing
+   * "Body is unusable". The failure that produces is a `TypeError` from the helper rather than the assertion
+   * message it was written to improve, which is how four tests in this file once reported a fetch bug instead of
+   * whatever they were actually checking.
+   */
+  const raw = await response.text();
+  expect(response.status, raw).toBe(201);
+  return JSON.parse(raw) as { id: string };
+}
+
+test.describe('events', () => {
+  test('a signed-out visitor cannot reach events', async ({ page }) => {
+    await page.goto('/events');
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test('creating an event makes you its host and counts you as going', async ({ page }) => {
+    test.slow();
+
+    const account = await createVerifiedAccount('evhost');
+    await signIn(page, account);
+
+    const starts = soon(72);
+
+    await page.goto('/events/new');
+    await page.getByLabel('Name', { exact: true }).fill('Playwright Morning Ride');
+    await page.getByLabel('Details (optional)').fill('A ride created by the browser suite.');
+    await page.getByLabel('Starts', { exact: true }).fill(starts.local);
+    await page.getByLabel('Where (optional)').fill('Cubbon Park, main gate');
+    await page.getByRole('button', { name: 'Create event' }).click();
+
+    // The action redirects to the new event on success.
+    await page.waitForURL(/\/e\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+
+    await expect(
+      page.getByRole('heading', { name: 'Playwright Morning Ride', level: 1 }),
+    ).toBeVisible();
+    await expect(page.getByText('Cubbon Park, main gate')).toBeVisible();
+
+    /*
+     * One going, not zero. The host attends their own event, written in the create transaction — and this
+     * assertion is here because the API returned zero for exactly this case until `smoke-events.sh` caught it:
+     * the counter was incremented with a native update that detached the entity being projected, so the database
+     * was right and the response was wrong.
+     */
+    /*
+     * Anchored, because "going" is all over this page: the RSVP heading asks "Are you going?", the commit button
+     * is labelled "Going", and the guest list repeats it per row. An unanchored substring matched four elements
+     * and failed on strict mode — which is Playwright doing its job, since a test that matched any one of those
+     * would have passed while the count itself was wrong.
+     */
+    await expect(page.getByText(/^\d+ going$/)).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Your answer' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Going' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Host controls are present, and offer cancelling rather than deleting.
+    await expect(page.getByRole('heading', { name: 'You host this event' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cancel this event' })).toBeVisible();
+  });
+
+  test('the joining link is withheld until a guest says they are going', async ({ browser }) => {
+    test.slow();
+
+    const host = await createVerifiedAccount('evlinkh');
+    clearRateLimits();
+    const guest = await createVerifiedAccount('evlinkg');
+
+    const joinUrl = 'https://meet.example.test/playwright-withheld';
+    const event = await createEvent(host, {
+      title: 'Playwright Online Talk',
+      visibility: 'PUBLIC',
+      online: true,
+      onlineUrl: joinUrl,
+    });
+
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      await signIn(page, guest);
+      await page.goto(`/e/${event.id}`);
+
+      await expect(
+        page.getByRole('heading', { name: 'Playwright Online Talk', level: 1 }),
+      ).toBeVisible();
+
+      /*
+       * Withheld, and *said* to be withheld. A bare absence would read as missing data; the whole reason the copy
+       * exists is so a guest understands the link is earned rather than broken.
+       */
+      await expect(
+        page.getByText('The joining link appears here once you say you are going.'),
+      ).toBeVisible();
+      await expect(page.getByRole('link', { name: joinUrl })).toHaveCount(0);
+
+      // "Interested" is deliberately not enough. A link handed to everybody who clicked a button is a link
+      // handed to everybody.
+      await page.getByRole('button', { name: 'Interested' }).click();
+      await expect(page.getByRole('button', { name: 'Interested' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      await expect(page.getByRole('link', { name: joinUrl })).toHaveCount(0);
+
+      // Committing discloses it.
+      await page.getByRole('button', { name: 'Going' }).click();
+      await expect(page.getByRole('link', { name: joinUrl })).toBeVisible();
+
+      /*
+       * And withdrawing the commitment withdraws the link again. This is the assertion that a purely optimistic
+       * client fails: it would keep the link on screen because its own state said the user had it a moment ago.
+       */
+      await page.getByRole('button', { name: "Can't go" }).click();
+      await expect(page.getByRole('link', { name: joinUrl })).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('a cancelled event stays readable and stops accepting answers', async ({ browser }) => {
+    test.slow();
+
+    const host = await createVerifiedAccount('evcanch');
+    clearRateLimits();
+    const guest = await createVerifiedAccount('evcancg');
+
+    const event = await createEvent(host, {
+      title: 'Playwright Cancelled Meetup',
+      visibility: 'PUBLIC',
+      locationName: 'Somewhere',
+    });
+
+    const hostContext = await browser.newContext();
+    const guestContext = await browser.newContext();
+    try {
+      const hostPage = await hostContext.newPage();
+      await signIn(hostPage, host);
+      await hostPage.goto(`/e/${event.id}`);
+
+      // Two-step, because the reason is the confirmation. A one-tap cancel on a control that notifies every
+      // attendee is a mis-tap waiting to happen.
+      await hostPage.getByRole('button', { name: 'Cancel this event' }).click();
+      await hostPage.getByLabel('Why is it cancelled?').fill('The venue fell through.');
+      await hostPage.getByRole('button', { name: 'Cancel the event' }).click();
+
+      await expect(hostPage.getByText('Cancelled by the host:')).toBeVisible({ timeout: 15_000 });
+
+      const guestPage = await guestContext.newPage();
+      await signIn(guestPage, guest);
+      await guestPage.goto(`/e/${event.id}`);
+
+      // Still readable, with the reason — the people who were going are exactly who needs to see this.
+      await expect(
+        guestPage.getByRole('heading', { name: 'Playwright Cancelled Meetup', level: 1 }),
+      ).toBeVisible();
+      await expect(guestPage.getByText('The venue fell through.')).toBeVisible();
+
+      // And the controls are gone rather than present and failing.
+      await expect(guestPage.getByRole('group', { name: 'Your answer' })).toHaveCount(0);
+      await expect(
+        guestPage.getByText('This event was cancelled, so answers are closed.'),
+      ).toBeVisible();
+    } finally {
+      await hostContext.close();
+      await guestContext.close();
+    }
+  });
+
+  test('a PRIVATE event is indistinguishable from one that does not exist', async ({ browser }) => {
+    test.slow();
+
+    const host = await createVerifiedAccount('evprivh');
+    clearRateLimits();
+    const outsider = await createVerifiedAccount('evprivo');
+
+    const event = await createEvent(host, {
+      title: 'Playwright Private Dinner',
+      visibility: 'PRIVATE',
+    });
+
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      await signIn(page, outsider);
+
+      // A real id the viewer was not invited to.
+      await page.goto(`/e/${event.id}`);
+      await expect(page.getByText('Playwright Private Dinner')).toHaveCount(0);
+      const privateBody = await page.locator('body').innerText();
+
+      // An id that was never issued.
+      await page.goto('/e/00000000-0000-4000-8000-000000000000');
+      const absentBody = await page.locator('body').innerText();
+
+      /*
+       * The two must not be tellable apart. Asserted on the rendered text rather than the status code, because
+       * the leak this guards against is a UI one: a page that says "you have not been invited to this event" is
+       * a correct 404 that confirms the event exists.
+       */
+      expect(privateBody).toBe(absentBody);
+
+      // Nor may it appear in discovery, which carries only public events.
+      await page.goto('/events');
+      await expect(page.getByText('Playwright Private Dinner')).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('an event shows the time in the host timezone, named', async ({ page }) => {
+    test.slow();
+
+    const host = await createVerifiedAccount('evzone');
+    const event = await createEvent(host, {
+      title: 'Playwright Zone Check',
+      visibility: 'PUBLIC',
+      timezone: 'Asia/Kolkata',
+    });
+
+    await signIn(page, host);
+    await page.goto(`/e/${event.id}`);
+
+    /*
+     * The zone abbreviation is in the output. Which abbreviation `Intl` produces for a given zone varies by
+     * runtime — Node has rendered Asia/Kolkata as both "GMT+5:30" and "IST" across versions — so this asserts
+     * that a zone is named at all rather than pinning the spelling. Pinning it would make the test a bet on the
+     * ICU data version.
+     *
+     * The point being defended is that the reader is never shown a bare converted time. A test that asserted a
+     * specific string would break on a Node upgrade and tell nobody anything about that.
+     */
+    const time = page.locator('time').first();
+    await expect(time).toBeVisible();
+    const rendered = (await time.innerText()).trim();
+    expect(rendered).toMatch(/(GMT|UTC|[A-Z]{3,4})/);
+
+    // And the machine-readable instant is on the element, so copy-paste and assistive tech get the real value.
+    await expect(time).toHaveAttribute('dateTime', /^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  test('events are reachable from the main navigation', async ({ page }) => {
+    test.slow();
+
+    const account = await createVerifiedAccount('evnav');
+    await signIn(page, account);
+
+    /*
+     * Scoped to a single landmark. Only one nav is named "Main" at any width — the header one is hidden below
+     * `lg` and the bottom one above it — but the desktop rail is named "Sections" and also carries every
+     * destination, so an unscoped link locator matches twice at desktop width.
+     */
+    await page
+      .getByRole('navigation', { name: 'Main' })
+      .getByRole('link', { name: 'Events' })
+      .click();
+
+    await expect(page).toHaveURL(/\/events$/);
+    await expect(page.getByRole('heading', { name: 'Events', level: 1 })).toBeVisible();
+
+    // The empty state offers the next action rather than just stating a fact.
+    await expect(page.getByRole('link', { name: 'Create' })).toBeVisible();
+  });
+});

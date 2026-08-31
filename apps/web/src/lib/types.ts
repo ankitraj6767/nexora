@@ -886,3 +886,122 @@ export interface InviteCreated {
 export interface InviteCount {
   pending: number;
 }
+
+// ---------------------------------------------------------------------------- events
+
+/**
+ * Who an event is visible to — `events/api/EventVisibility`.
+ *
+ * Six values, and two of them do not mean what their name suggests:
+ *
+ *   - `COMMUNITY` maps to `Audience.PUBLIC` server-side, because the *container* is the audience. A community
+ *     member who does not follow the host can read it; a follower who is not a member cannot.
+ *   - `PRIVATE` maps to `Audience.CUSTOM` with the invite list as the member source. So "private" here means
+ *     "invited", not "only me" — the opposite of what `PRIVATE` means on a post.
+ *
+ * Only `PUBLIC` appears in discovery.
+ */
+export type EventVisibility =
+  | 'PUBLIC'
+  | 'FOLLOWERS'
+  | 'FRIENDS'
+  | 'CLOSE_FRIENDS'
+  | 'COMMUNITY'
+  | 'PRIVATE';
+
+/** `events/api/EventState`. A cancelled event stays readable, with its reason. */
+export type EventState = 'SCHEDULED' | 'CANCELLED' | 'COMPLETED';
+
+/**
+ * An answer — `events/api/RsvpStatus`.
+ *
+ * `NOT_GOING` is stored rather than deleting the row, which matters to the UI: it is the difference between
+ * "said no" and "has not answered", and only the second should ever be nudged.
+ */
+export type RsvpStatus = 'GOING' | 'INTERESTED' | 'NOT_GOING';
+
+/**
+ * An event as one viewer sees it — `events/api/EventView`.
+ *
+ * <h2>`onlineUrl` is absent unless the viewer has earned it</h2>
+ * The server sends it only to the host, a co-host, or somebody whose own answer is exactly `GOING`. Not
+ * `INTERESTED`: a join link handed to everybody who clicked a button is a link handed to everybody. So the UI
+ * must treat an absent `onlineUrl` on an `online` event as normal rather than as a data problem, and must not
+ * imply the link is missing — it is withheld.
+ *
+ * <h2>`goingCount` is never zero on a live event</h2>
+ * The host attends their own event, written in the create transaction. A zero here means something is wrong.
+ *
+ * <h2>Coordinates are rounded to three decimals, about 110 m</h2>
+ * Deliberately, server-side: an event must never publish a precise home address. So a map pin built from these
+ * is a neighbourhood, not a doorstep, and zooming past that precision would be inventing accuracy.
+ */
+export interface EventView {
+  id: string;
+  hostId: string;
+  /** Absent when the host's profile does not resolve for this viewer. */
+  hostHandle?: string;
+  hostDisplayName?: string;
+  hostAvatarMediaId?: string;
+  /** Set only for a `COMMUNITY` event. */
+  communityId?: string;
+  /** Always absent today: hosting an event as a page is not built. */
+  pageId?: string;
+  title: string;
+  description?: string;
+  visibility: EventVisibility;
+  coverMediaId?: string;
+  startsAt: string;
+  endsAt?: string;
+  /** An IANA zone. The zone the host meant "7pm" in; `UTC` when no client sent one. */
+  timezone: string;
+  online: boolean;
+  /** Withheld unless the viewer manages the event or answered `GOING`. See the note above. */
+  onlineUrl?: string;
+  locationName?: string;
+  locationLat?: number;
+  locationLon?: number;
+  goingCount: number;
+  interestedCount: number;
+  state: EventState;
+  /** Present only when `state` is `CANCELLED`. */
+  cancelReason?: string;
+  /** Capped at 20 by the projector. Bare user ids. */
+  cohostIds: string[];
+  /** The viewer's own answer. Absent when they have not answered, and for a signed-out reader. */
+  viewerRsvp?: RsvpStatus;
+  viewerInvited: boolean;
+  /** Host or co-host. The one field that decides whether management controls render. */
+  canManage: boolean;
+  createdAt: string;
+}
+
+/**
+ * One row of the attendee roster — `events/api/EventAttendeeView`.
+ *
+ * The roster can be **shorter than `goingCount` + `interestedCount`**, because a row whose account no longer
+ * resolves is omitted. That is honest rather than a bug: the count counts answers, the roster lists people, and
+ * an erased account answered without still being somebody to name.
+ */
+export interface EventAttendeeView {
+  userId: string;
+  handle: string;
+  displayName: string;
+  avatarMediaId?: string;
+  status: RsvpStatus;
+  invited: boolean;
+  respondedAt: string;
+}
+
+/**
+ * `POST /api/v1/events/{eventId}/invites`.
+ *
+ * `skipped` is not an error count. An invitee whose `privacy.events.who_can_invite` refuses this host is skipped
+ * so a form naming twenty people does not fail because one of them has a strict setting — and the host is told
+ * by the shorter list rather than by a failure. The UI must say "some people were not invited" and must **not**
+ * say which setting refused, because that would leak it.
+ */
+export interface InviteReceipt {
+  invited: string[];
+  skipped: number;
+}

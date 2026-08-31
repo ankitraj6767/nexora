@@ -1,0 +1,261 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { api, ApiError } from '@/lib/api';
+import type { EventView, EventVisibility, InviteReceipt, RsvpStatus } from '@/lib/types';
+import type { ActionResult } from '../actions';
+
+/**
+ * Event mutations.
+ *
+ * Same contract as the rest of this app: a result object, never a throw, because an uncaught throw in a Server
+ * Action renders Next's error boundary — turning "that start time has already passed" into a full-page crash.
+ *
+ * <h2>Two different refusals, in one module, and collapsing them loses information</h2>
+ * `events` is deliberately inconsistent about 403 versus 404, and each choice is defensible on its own:
+ *
+ *   - reading an event you are not the audience for is **404**, always. A private event's existence is the thing
+ *     being withheld, so confirming it to somebody who guessed an id would defeat the visibility choice.
+ *   - editing, cancelling or inviting from an event you *can* see but do not manage is **403**. You can plainly
+ *     see it, so pretending it is absent would make you reload rather than understand.
+ *   - the attendee roster is **404** to a non-manager who can see the event. That is the exception, and the
+ *     reason is on the endpoint: the roster is not a resource whose existence is worth confirming, and a 403
+ *     would tell a viewer there is a list of people to be seen.
+ *
+ * Every action here surfaces the server's own message, which is written for exactly this purpose.
+ */
+
+function failure(error: unknown, fallback: string): ActionResult {
+  if (error instanceof ApiError) {
+    return { ok: false, error: error.message, code: error.code };
+  }
+  return { ok: false, error: fallback };
+}
+
+/**
+ * Refreshes the surfaces an event change can affect.
+ *
+ * All three lists, not just the one the user was looking at: `/events` carries discovery *and* the caller's own
+ * events *and* their invitations, and an RSVP moves an event between the second and third. Revalidating only the
+ * detail page would leave the list showing an answer the user has already changed.
+ */
+function refresh(eventId?: string) {
+  revalidatePath('/events');
+  if (eventId) {
+    revalidatePath(`/e/${eventId}`);
+  }
+}
+
+// ------------------------------------------------------------------ rsvp
+
+/**
+ * Records or changes the caller's answer.
+ *
+ * <h2>The view comes back and the caller must use it</h2>
+ * Answering `GOING` is what discloses `onlineUrl` for an online event, and answering anything else withdraws it
+ * again. So the response is returned rather than discarded: a caller that re-rendered from its previous copy
+ * would show a join link the viewer has just given up, or hide one they have just earned.
+ *
+ * Idempotent server-side — answering the same way twice changes nothing and is not an error.
+ */
+export async function respondToEvent(
+  eventId: string,
+  status: RsvpStatus,
+): Promise<ActionResult & { event?: EventView }> {
+  try {
+    const event = await api<EventView>(`/api/v1/events/${eventId}/rsvp`, {
+      method: 'POST',
+      body: { status },
+    });
+    refresh(eventId);
+    return { ok: true, event };
+  } catch (error) {
+    return failure(error, 'We could not save your answer.');
+  }
+}
+
+// ------------------------------------------------------------------ creation
+
+/**
+ * Creates an event and navigates to it.
+ *
+ * <h2>Nothing is repaired before sending</h2>
+ * The server refuses a start time in the past (beyond five minutes of clock tolerance), one more than two years
+ * ahead, and an end before the start. All three are refused rather than clamped, and this action passes them
+ * through unmodified — a silently corrected date is one somebody has already told people about.
+ *
+ * <h2>`timezone` is the client's, and sending it is the whole point</h2>
+ * The server falls back to `UTC` when no zone arrives, and its own comment calls that "visibly wrong, which is
+ * the property that gets it noticed". A browser knows its zone, so it sends it: an event created on a phone in
+ * Berlin should not be labelled UTC. The host's stored account timezone would be worse — it is a preference that
+ * goes stale when somebody moves.
+ *
+ * `communityId` is deliberately absent from this form. The server refuses a community id paired with any
+ * visibility other than `COMMUNITY`, and choosing a community needs a picker over the caller's memberships that
+ * does not exist yet. Recorded in TODO.md rather than half-built.
+ */
+export async function createEvent(input: {
+  title: string;
+  description?: string;
+  visibility: EventVisibility;
+  startsAt: string;
+  endsAt?: string;
+  timezone: string;
+  online: boolean;
+  onlineUrl?: string;
+  locationName?: string;
+}): Promise<ActionResult> {
+  let created: EventView;
+  try {
+    created = await api<EventView>('/api/v1/events', {
+      method: 'POST',
+      body: {
+        title: input.title.trim(),
+        ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+        visibility: input.visibility,
+        startsAt: input.startsAt,
+        ...(input.endsAt ? { endsAt: input.endsAt } : {}),
+        timezone: input.timezone,
+        // Sent explicitly. The server treats a null `online` as false, and an online event with a blank url is
+        // refused — so the two travel together or the refusal is confusing.
+        online: input.online,
+        ...(input.online && input.onlineUrl?.trim() ? { onlineUrl: input.onlineUrl.trim() } : {}),
+        ...(input.locationName?.trim() ? { locationName: input.locationName.trim() } : {}),
+      },
+    });
+  } catch (error) {
+    return failure(error, 'We could not create that event.');
+  }
+
+  revalidatePath('/events');
+  redirect(`/e/${created.id}`);
+}
+
+// ------------------------------------------------------------------ host controls
+
+/**
+ * Cancels an event. Host or co-host.
+ *
+ * Not a delete, and the confirmation copy has to say so: the event stays readable with its reason, because the
+ * people who said they were going need to find out and an event that vanishes tells them nothing. Unsent
+ * reminders are dropped server-side — a reminder for a cancelled event is the worst notification in the product.
+ *
+ * The reason is required. A cancellation attendees cannot understand is one they will ask about individually.
+ */
+export async function cancelEvent(eventId: string, reason: string): Promise<ActionResult> {
+  if (reason.trim() === '') {
+    return { ok: false, error: 'Tell attendees why it is cancelled.' };
+  }
+  try {
+    await api<EventView>(`/api/v1/events/${eventId}/cancel`, {
+      method: 'POST',
+      body: { reason: reason.trim() },
+    });
+    refresh(eventId);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not cancel that event.');
+  }
+}
+
+/**
+ * Changes an event. Host or co-host.
+ *
+ * <h2>`relocate` is why the venue fields are a separate call from the rest</h2>
+ * The server ignores every venue field unless `relocate` is true, and that flag exists because "clear the venue"
+ * and "leave the venue alone" are both spelled with nulls and they are different instructions. So a caller that
+ * sends a location without the flag gets a 200 and no change — which looks exactly like a save that worked.
+ *
+ * This action therefore takes `relocate` explicitly and never infers it. A form that edits the venue passes
+ * true; one that edits only the title does not.
+ */
+export async function updateEvent(
+  eventId: string,
+  changes: {
+    title?: string;
+    description?: string;
+    visibility?: EventVisibility;
+    startsAt?: string;
+    endsAt?: string;
+    timezone?: string;
+    relocate?: boolean;
+    online?: boolean;
+    onlineUrl?: string;
+    locationName?: string;
+  },
+): Promise<ActionResult> {
+  try {
+    await api<EventView>(`/api/v1/events/${eventId}`, { method: 'PATCH', body: changes });
+    refresh(eventId);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not save those changes.');
+  }
+}
+
+// ------------------------------------------------------------------ invitations
+
+/**
+ * Invites people. Host or co-host.
+ *
+ * <h2>A shorter list is the normal outcome, not a failure</h2>
+ * Each invitee is gated on *their* `privacy.events.who_can_invite`, which defaults to friends-of-friends. Anybody
+ * whose setting refuses this host is skipped, the request still returns 200, and the receipt reports how many.
+ * So this returns the receipt rather than a bare ok, and the caller reports the number.
+ *
+ * What the caller must **not** do is name which setting refused, or which person. That would turn an invite form
+ * into a probe for other people's privacy settings — which is also why the rate limit is spent per invitee,
+ * before the check, so probing is not free either.
+ */
+export async function inviteToEvent(
+  eventId: string,
+  inviteeIds: string[],
+): Promise<ActionResult & { receipt?: InviteReceipt }> {
+  if (inviteeIds.length === 0) {
+    return { ok: false, error: 'Choose at least one person to invite.' };
+  }
+  try {
+    const receipt = await api<InviteReceipt>(`/api/v1/events/${eventId}/invites`, {
+      method: 'POST',
+      body: { inviteeIds },
+    });
+    refresh(eventId);
+    return { ok: true, receipt };
+  } catch (error) {
+    return failure(error, 'We could not send those invitations.');
+  }
+}
+
+// ------------------------------------------------------------------ co-hosts
+
+/**
+ * Adds a co-host. **Host only**, not manager-only.
+ *
+ * A co-host who could appoint co-hosts could dilute the host's control over their own event, and the recovery
+ * path is a support ticket — so the server refuses it with a 403 and this action does not pretend otherwise.
+ *
+ * The target must already be attending (`GOING` or `INTERESTED`), refused with a `userId`/`NOT_ATTENDING` field
+ * error. Handing management of an event to somebody who has not said they are coming is handing it to somebody
+ * who may not know they have it.
+ */
+export async function addCohost(eventId: string, userId: string): Promise<ActionResult> {
+  try {
+    await api<EventView>(`/api/v1/events/${eventId}/cohosts`, { method: 'POST', body: { userId } });
+    refresh(eventId);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not add that co-host.');
+  }
+}
+
+/** Removes a co-host. Host, or the co-host standing down themselves. */
+export async function removeCohost(eventId: string, userId: string): Promise<ActionResult> {
+  try {
+    await api<EventView>(`/api/v1/events/${eventId}/cohosts/${userId}`, { method: 'DELETE' });
+    refresh(eventId);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not remove that co-host.');
+  }
+}

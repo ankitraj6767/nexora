@@ -60,6 +60,17 @@ export default async function SearchPage({
 
     return (
       <div className="space-y-24">
+        {/*
+          Visually hidden, and present rather than omitted.
+
+          This page had no `h1` at all until `accessibility.spec.ts` grew a check for it — only the `h2`s over
+          Recent and Trending — which leaves a screen-reader user without a title for the page and makes the
+          document outline start at level two. A *visible* "Search" heading directly above a search box is
+          redundant clutter for everybody who can see the box, so it is announced and not drawn. The feed does the
+          same thing for the same reason, through the composer's hidden label.
+        */}
+        <h1 className="sr-only">Search</h1>
+
         <SearchBox initialQuery="" tab={active.key} />
 
         {recent && recent.length > 0 ? (
@@ -143,6 +154,15 @@ export default async function SearchPage({
 
   return (
     <div className="space-y-16">
+      {/*
+        Names the query, not just the surface. A screen-reader user arriving here has usually just submitted the
+        box, so "Search results for cycling" confirms what was searched — which the visible page conveys through
+        the box's own value and cannot convey to somebody who is not looking at it.
+
+        Hidden for the same reason as the empty-state heading above: the box is directly beneath it.
+      */}
+      <h1 className="sr-only">Search results for {query}</h1>
+
       <SearchBox initialQuery={query} tab={active.key} />
 
       <nav aria-label="Search filters" className="flex gap-4 border-b border-border">

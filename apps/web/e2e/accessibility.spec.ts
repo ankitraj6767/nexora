@@ -103,6 +103,19 @@ test.describe('accessibility', () => {
     await page.goto('/notifications');
     await expect(page.locator('h1')).toHaveCount(1);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(/notifications/i);
+
+    /*
+     * Every signed-in destination that owns a visible heading, checked the same way.
+     *
+     * This list is not exhaustive and is deliberately additive: each entry is a page whose heading somebody could
+     * plausibly get wrong while building it. `/events/new` is included as well as `/events` because a form page is
+     * where the mistake usually happens — the page title and the fieldset legend both want to be the top of the
+     * outline, and shipping both as `h1` makes the outline say the page has two subjects.
+     */
+    for (const path of ['/events', '/events/new', '/communities', '/communities/new', '/search']) {
+      await page.goto(path);
+      await expect(page.locator('h1'), `${path} should expose exactly one h1`).toHaveCount(1);
+    }
   });
 
   test('interactive controls meet the 44px minimum target size', async ({ page }) => {

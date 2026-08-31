@@ -2110,6 +2110,58 @@ is a test that calls the function directly.
       every future default change — including ones that tighten privacy. The component holds state purely
       to diff against the server's values, which is the entire reason it is not a plain `<form action>`.
 
+- [x] **Web: events.** `/events` (discovery, own events, unanswered invitations), `/events/new`, `/e/[eventId]`
+      with RSVP and host controls. The first of the five backend modules to get an interface, and the reason it
+      went first is that it is the only one of them a default account can use end to end: pages needs the
+      `CREATOR` role, stories and reels need media upload, and discover is read-only.
+
+      Four decisions worth recording, because each is a place the obvious implementation is wrong:
+
+      **The joining link is rendered from the server's response, never from optimistic state.** Which RSVP
+      button looks selected *is* optimistic — that is the user's own choice and a round trip to see it register
+      feels broken. The link is not, because the server withholds `onlineUrl` from anybody who has not committed.
+      A client that revealed it on its own authority would render `undefined`, or keep showing a stale link after
+      the answer changed to "can't go". So `RsvpControls` holds the returned `EventView` and re-renders from it.
+      `events.spec.ts` asserts all three transitions, including the withdrawal.
+
+      **Times render in the host's timezone, with the zone named.** Not the reader's. An event carries the zone
+      the host meant "7pm" in, and for a physical venue that is the only zone that matters — converting to the
+      reader's local time produces a number they will act on and get wrong. `eventTime` uses `Intl` with
+      `timeZoneName: 'short'` so the zone is always in the output, and `<time dateTime>` carries the instant.
+
+      **A cancelled event renders fully and loses its controls.** Both halves are deliberate. It stays readable
+      with its reason because the people who said they were going need to find out — that is the whole reason
+      there is no delete route. The RSVP group is *absent* rather than disabled, because the server refuses an
+      answer on a closed event with a 400, and the viewer's existing answer is still shown since "I said I was
+      going to the thing that got cancelled" is exactly what they came to check.
+
+      **`PRIVATE` is labelled "Invite only" and `COMMUNITY` gets a sentence.** Two of the six visibility values
+      mean close to the opposite of what the word suggests: `PRIVATE` on an event means "invited", not "only me",
+      and `COMMUNITY` is not narrower than `FOLLOWERS` — a member who does not follow the host can read it while a
+      follower who is not a member cannot. Anyone reading the list as a ladder gets that one wrong, so
+      `lib/events.ts` pairs every label with who can actually read it.
+
+- [ ] Web: events — editing, invitations and co-host management have actions and no surface
+
+      `updateEvent`, `inviteToEvent`, `addCohost` and `removeCohost` all exist in `event-actions.ts` and are
+      called by nothing. That is deliberate rather than half-finished: each needs a surface `HostControls` is the
+      wrong shape for, and a button that opens nothing is the fake affordance §69 rules out.
+
+      - **Editing** needs the create form in an update mode with `relocate` wired to the venue fields. The flag
+        is the whole difficulty: the server ignores every venue field without it, so a form that forgets it
+        returns 200 and changes nothing, which looks exactly like a save that worked.
+      - **Inviting** needs a people picker over the caller's graph. Also needs care in the copy: the receipt
+        reports how many were skipped and must never say *who* or *why*, because that would turn the form into a
+        probe for other people's `privacy.events.who_can_invite`.
+      - **Co-hosts** need a picker restricted to people who have already answered, since the server refuses
+        anybody who is not attending with `userId`/`NOT_ATTENDING`.
+
+- [ ] Web: a `COMMUNITY`-visibility event cannot be created from the form
+
+      `CreateEventForm` omits the radio. The server refuses `COMMUNITY` without a `communityId`, and choosing one
+      needs a picker over the caller's memberships plus a check that they can post there. Offering the option and
+      failing every submission would be worse than not offering it.
+
 - [x] Web: every required state per screen; `noindex` by default; SSR privacy gate for public routes
 
       Each new screen has explicit error, empty and content branches plus a `loading.tsx` skeleton, and

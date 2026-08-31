@@ -1,0 +1,187 @@
+import Link from 'next/link';
+import type { Metadata } from 'next';
+import { api } from '@/lib/api';
+import type { EventView, Page } from '@/lib/types';
+import { EventCard } from './EventCard';
+
+export const metadata: Metadata = {
+  title: 'Events',
+};
+
+/**
+ * Event discovery, the caller's own events, and their invitations.
+ *
+ * <h2>Three lists, three different envelopes, and only one of them pages</h2>
+ * `GET /events` returns `Page<EventView>` with a working cursor. `GET /events/mine` and
+ * `GET /events/invitations` also return `Page<EventView>` — but their `nextCursor` is **always null**: the
+ * service builds `Page.last(...)` unconditionally and decodes an incoming cursor only to validate it. So this
+ * page must not grow a "more" control on either, and where a list is genuinely truncated it says so in prose
+ * rather than offering a button that renders once and never works.
+ *
+ * <h2>Discovery is ascending, unlike every other list in the product</h2>
+ * Soonest first. That is the opposite of the feed and it is what an events list needs: what a reader wants is
+ * what is happening next, and a recency ordering would put an event created this morning for December above one
+ * starting tonight. Worth stating because a future reader will otherwise "fix" it.
+ *
+ * <h2>Discovery only ever contains PUBLIC, SCHEDULED, future events</h2>
+ * Filtered in SQL, then the audience gate runs per candidate on top — so a page can come back short because the
+ * host blocked the viewer. End of list is therefore `nextCursor == null` and never a short page.
+ *
+ * A cancelled event leaves discovery but stays readable at its own URL, which is why it can still appear under
+ * "Your events" with a cancelled badge.
+ */
+
+const PAGE_SIZE = 20;
+
+export default async function EventsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ cursor?: string }>;
+}) {
+  const { cursor } = await searchParams;
+
+  const discoverQuery = new URLSearchParams({ limit: String(PAGE_SIZE) });
+  if (cursor) {
+    discoverQuery.set('cursor', cursor);
+  }
+
+  const [discover, mine, invitations] = await Promise.all([
+    api<Page<EventView>>(`/api/v1/events?${discoverQuery}`).then(
+      (page) => ({ ok: true as const, page }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+    // "Mine" and "invitations" are each allowed to fail alone: neither is the page, and a broken panel must not
+    // take down discovery. Same reasoning as the communities screen.
+    api<Page<EventView>>(`/api/v1/events/mine?limit=${PAGE_SIZE}`).catch(() => null),
+    api<Page<EventView>>(`/api/v1/events/invitations?limit=${PAGE_SIZE}`).catch(() => null),
+  ]);
+
+  // Invitations the viewer has not answered are the only ones worth a separate panel. One they have already
+  // answered is already under "Your events", and showing it twice would imply two things to do.
+  const unanswered = (invitations?.items ?? []).filter((event) => event.viewerRsvp === undefined);
+
+  return (
+    <section aria-labelledby="events-heading" className="space-y-24">
+      <div className="flex items-center gap-12">
+        <h1 id="events-heading" className="text-xl font-bold text-text">
+          Events
+        </h1>
+        <Link href="/events/new" className="nx-btn-primary ml-auto">
+          Create
+        </Link>
+      </div>
+
+      {/* ------------------------------------------------------------- invitations */}
+
+      {unanswered.length > 0 ? (
+        <section aria-labelledby="invited-heading" className="space-y-8">
+          <h2 id="invited-heading" className="text-base font-semibold text-text">
+            {unanswered.length === 1 ? 'You are invited' : `${unanswered.length} invitations`}
+          </h2>
+          <ul className="nx-card divide-y divide-border">
+            {unanswered.map((event) => (
+              <li key={event.id}>
+                <EventCard event={event} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {/* ------------------------------------------------------------- mine */}
+
+      {mine && mine.items.length > 0 ? (
+        <section aria-labelledby="mine-heading" className="space-y-8">
+          <h2 id="mine-heading" className="text-base font-semibold text-text">
+            Your events
+          </h2>
+          <ul className="nx-card divide-y divide-border">
+            {mine.items.map((event) => (
+              <li key={event.id}>
+                <EventCard event={event} />
+              </li>
+            ))}
+          </ul>
+          {/*
+            No pagination control. `mine.nextCursor` is always null server-side, so a "more" link would render
+            once and never work. If somebody hosts or has answered more than 20 events this list is genuinely
+            incomplete, and saying so is better than a dead button.
+          */}
+          {mine.items.length >= PAGE_SIZE ? (
+            <p className="text-xs text-text-subtle">
+              Showing {PAGE_SIZE}. Paging through your own events is not built yet.
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* ------------------------------------------------------------- discover */}
+
+      <section aria-labelledby="discover-heading" className="space-y-8">
+        <h2 id="discover-heading" className="text-base font-semibold text-text">
+          Happening soon
+        </h2>
+
+        {!discover.ok ? (
+          <div role="alert" className="nx-card p-24 text-center">
+            <p className="text-sm text-text">We could not load events just now.</p>
+            <Link href="/events" className="nx-btn-secondary mt-16">
+              Try again
+            </Link>
+          </div>
+        ) : discover.page.items.length === 0 ? (
+          <div className="nx-card p-24 text-center">
+            <p className="text-sm font-medium text-text">
+              {cursor ? 'No more events.' : 'Nothing coming up.'}
+            </p>
+            <p className="mt-4 text-xs text-text-muted">
+              {cursor
+                ? 'You have reached the end of the list.'
+                : /*
+                     Both reasons are worth naming. Discovery carries only public events, so an empty list does
+                     not mean nobody is hosting anything — it may mean everything upcoming is followers-only or
+                     invite-only, which is not something a reader could otherwise guess.
+                   */
+                  'Only public events appear here. Create one, or ask a friend for an invitation.'}
+            </p>
+            {cursor ? (
+              <Link href="/events" className="nx-btn-secondary mt-16">
+                Back to the top
+              </Link>
+            ) : (
+              <Link href="/events/new" className="nx-btn-primary mt-16">
+                Create an event
+              </Link>
+            )}
+          </div>
+        ) : (
+          <>
+            <ul className="nx-card divide-y divide-border">
+              {discover.page.items.map((event) => (
+                <li key={event.id}>
+                  <EventCard event={event} />
+                </li>
+              ))}
+            </ul>
+
+            {/*
+              End of list is `nextCursor == null`, never a short page — the audience gate drops rows after the
+              window is cut, so a full page can still render fewer items than it fetched. The cursor is signed
+              and bound to this viewer, so it is passed through untouched.
+            */}
+            {discover.page.nextCursor ? (
+              <nav aria-label="Pagination" className="flex justify-center">
+                <Link
+                  href={`/events?cursor=${encodeURIComponent(discover.page.nextCursor)}`}
+                  className="nx-btn-secondary"
+                >
+                  More events
+                </Link>
+              </nav>
+            ) : null}
+          </>
+        )}
+      </section>
+    </section>
+  );
+}
