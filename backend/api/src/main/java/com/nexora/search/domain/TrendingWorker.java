@@ -8,7 +8,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -95,13 +98,30 @@ public class TrendingWorker {
 
     private final HashtagInsights hashtags;
     private final TrendingRepository trending;
+    /**
+     * The single transaction {@link #compute} replaces the list in.
+     *
+     * <p>An explicit template rather than {@code @Transactional} on {@code compute}, for the reason
+     * {@link com.nexora.platform.event.OutboxDrainWorker} records: {@link #run} calls it on {@code this}, and a
+     * self-invocation never passes through the Spring proxy.
+     *
+     * <p>This one failed silently rather than loudly, which made it the worst of the three. {@code compute}
+     * deletes the published list and re-inserts it, and its own comment says the two are in one transaction
+     * precisely so that readers never see an empty table. With the annotation inert they were separate
+     * auto-commits — so the window the comment rules out was real, and a reader landing in it got "nothing is
+     * trending", which is a wrong answer served confidently.
+     */
+    private final TransactionTemplate computeTransaction;
     private final Clock clock;
 
     public TrendingWorker(HashtagInsights hashtags,
                           TrendingRepository trending,
+                          PlatformTransactionManager transactions,
                           Clock clock) {
         this.hashtags = hashtags;
         this.trending = trending;
+        this.computeTransaction = new TransactionTemplate(transactions);
+        this.computeTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.clock = clock;
     }
 
@@ -115,7 +135,7 @@ public class TrendingWorker {
     @Scheduled(fixedDelayString = "${nexora.search.trending-interval:PT15M}")
     public void run() {
         try {
-            compute();
+            computeTransaction.executeWithoutResult(status -> compute());
         } catch (RuntimeException e) {
             // Failing leaves the previous list in place, which is the right degradation: a stale trending list is a
             // minor inaccuracy and an empty one is a visibly broken surface.
@@ -129,8 +149,10 @@ public class TrendingWorker {
      * <p>The whole list is replaced in one transaction. Two transactions would leave a window where the table is
      * empty, and readers would see that as "nothing is trending" — a wrong answer served confidently, rather than a
      * stale one served briefly.
+     *
+     * <p>That transaction is opened by {@link #run} through {@link #computeTransaction} rather than by an
+     * annotation here, which is what finally makes the paragraph above true — see the field's comment.
      */
-    @Transactional
     public void compute() {
         Instant now = clock.instant();
         Instant recentFrom = now.minus(RECENT_WINDOW);

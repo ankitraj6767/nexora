@@ -10,7 +10,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -44,15 +46,35 @@ public class EventScheduleWorker {
     private final EventRepository events;
     private final EventReminderRepository reminders;
     private final DomainEventPublisher domainEvents;
+    /**
+     * One transaction per pass, opened explicitly.
+     *
+     * <p>An explicit template rather than {@code @Transactional} on the two pass methods, for the reason
+     * {@link com.nexora.platform.event.OutboxDrainWorker} already records: the scheduler calls {@link #run},
+     * {@code run} calls the passes on {@code this}, and a self-invocation never goes through the Spring proxy — so
+     * the annotations were silently inert and both passes ran with no transaction at all.
+     *
+     * <p>That was not theoretical. {@code DomainEventPublisher} refuses to append outside a transaction, so
+     * {@link #fireDueReminders} threw {@code IllegalStateException} on every pass that found a due reminder, was
+     * caught by {@code run}'s own {@code catch}, and logged at WARN once a minute — which meant event reminders had
+     * never been delivered. The log line was the only symptom, and it read like a transient failure.
+     *
+     * <p>{@code REQUIRES_NEW}, matching the drain worker: a scheduled pass is a unit of work in its own right and
+     * must never silently enlist in a caller's transaction if one is ever introduced above it.
+     */
+    private final TransactionTemplate passTransaction;
     private final Clock clock;
 
     public EventScheduleWorker(EventRepository events,
                                EventReminderRepository reminders,
                                DomainEventPublisher domainEvents,
+                               PlatformTransactionManager transactions,
                                Clock clock) {
         this.events = events;
         this.reminders = reminders;
         this.domainEvents = domainEvents;
+        this.passTransaction = new TransactionTemplate(transactions);
+        this.passTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.clock = clock;
     }
 
@@ -69,12 +91,12 @@ public class EventScheduleWorker {
     @Scheduled(fixedDelayString = "${nexora.events.schedule-interval:PT1M}")
     public void run() {
         try {
-            fireDueReminders();
+            passTransaction.executeWithoutResult(status -> fireDueReminders());
         } catch (RuntimeException e) {
             log.warn("Event reminder pass failed: {}", e.toString());
         }
         try {
-            completeFinishedEvents();
+            passTransaction.executeWithoutResult(status -> completeFinishedEvents());
         } catch (RuntimeException e) {
             log.warn("Event completion pass failed: {}", e.toString());
         }
@@ -90,8 +112,11 @@ public class EventScheduleWorker {
      * <p>A reminder whose event has since been cancelled is discarded rather than fired. Cancelling already deletes
      * unsent reminders, so this is the race where a cancel and a due time land in the same minute — and telling
      * somebody about an event that was just called off is the worst notification the product can send.
+     *
+     * <p>Deliberately <b>not</b> annotated {@code @Transactional}: {@link #run} wraps it in
+     * {@link #passTransaction} instead, because the annotation on a method called from within the same bean is
+     * inert. Callers other than {@code run} — the tests — must open their own transaction.
      */
-    @Transactional
     public void fireDueReminders() {
         Instant now = clock.instant();
         List<EventReminderEntity> due = reminders.findDue(now, REMINDER_BATCH);
@@ -126,8 +151,10 @@ public class EventScheduleWorker {
      * <p>One transaction per batch rather than per event: the batch is bounded and each row is one write, so a
      * batch transaction is short. A per-event transaction would be 500 commits a minute for no isolation benefit,
      * because nothing else writes {@code state} for a finished event.
+     *
+     * <p>The transaction is opened by {@link #run} through {@link #passTransaction}, not by an annotation here —
+     * see the field's comment.
      */
-    @Transactional
     public void completeFinishedEvents() {
         Instant now = clock.instant();
         List<EventEntity> finished = events.findCompletable(now, COMPLETION_BATCH);

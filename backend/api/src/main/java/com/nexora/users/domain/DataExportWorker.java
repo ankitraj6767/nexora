@@ -94,6 +94,8 @@ public class DataExportWorker {
     private final ObjectStoragePort storage;
     private final NexoraProperties properties;
     private final TransactionTemplate readOnlyTransaction;
+    /** One committed unit per archive cleared. See the constructor for why this is not an annotation. */
+    private final TransactionTemplate writeTransaction;
     private final MeterRegistry meterRegistry;
     private final Clock clock;
 
@@ -125,6 +127,21 @@ public class DataExportWorker {
         // codebase has already been caught by exactly that in OutboxDrainWorker.
         this.readOnlyTransaction = new TransactionTemplate(transactionManager);
         this.readOnlyTransaction.setReadOnly(true);
+
+        // The same fix, for the write side, which the paragraph above had missed.
+        //
+        // `clearExportKey` was annotated @Transactional(REQUIRES_NEW) and called from
+        // `deleteExpiredArchives` on `this` — so it went through no proxy and got no transaction, exactly the
+        // failure the comment above describes. The REQUIRES_NEW was the point of it: one archive whose delete
+        // fails must not roll back the clears for the archives already deleted in the same pass. Inert, each
+        // clear was its own auto-commit, which happens to give the same isolation by accident and would have
+        // stopped doing so the moment anything wrapped the pass in a transaction.
+        //
+        // Found by TransactionBoundaryArchTest, which was written for the three workers where this had gone
+        // wrong and immediately found a fourth.
+        this.writeTransaction = new TransactionTemplate(transactionManager);
+        this.writeTransaction.setPropagationBehavior(
+                org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
 
         this.meterRegistry = meterRegistry;
         this.clock = clock;
@@ -194,7 +211,7 @@ public class DataExportWorker {
             String key = request.getExportObjectKey();
             try {
                 storage.delete(exportsBucket(), key);
-                clearExportKey(request.getId());
+                writeTransaction.executeWithoutResult(status -> clearExportKey(request.getId()));
                 meterRegistry.counter("nexora_export_archives_expired_total").increment();
                 log.info("Deleted expired export archive for request {}", request.getId());
             } catch (RuntimeException e) {
@@ -394,7 +411,13 @@ public class DataExportWorker {
         });
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    /**
+     * Clears the stored object key once the archive is gone.
+     *
+     * <p>Deliberately not annotated: the caller wraps it in {@link #writeTransaction}, because an annotation on a
+     * method called from within this bean is inert. It carried {@code @Transactional(REQUIRES_NEW)} until
+     * {@code TransactionBoundaryArchTest} pointed out that nothing was reading it.
+     */
     void clearExportKey(UUID requestId) {
         requests.findById(requestId).ifPresent(request -> {
             request.clearExport();

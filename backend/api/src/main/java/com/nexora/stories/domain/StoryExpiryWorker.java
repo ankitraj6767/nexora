@@ -10,7 +10,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -70,6 +72,22 @@ public class StoryExpiryWorker {
     private final StoryRepository stories;
     private final MediaAccess media;
     private final DomainEventPublisher events;
+    /**
+     * One transaction per pass, opened explicitly.
+     *
+     * <p>An explicit template rather than {@code @Transactional} on the pass methods, for the reason
+     * {@link com.nexora.platform.event.OutboxDrainWorker} records: {@link #run} calls them on {@code this}, a
+     * self-invocation never passes through the Spring proxy, and the annotation was therefore inert.
+     *
+     * <p>{@link #announceExpired} publishes to the outbox, and {@code DomainEventPublisher} refuses to append
+     * outside a transaction — so that pass threw on every run that found an expired story, was swallowed by
+     * {@code run}'s own {@code catch}, and logged at WARN once a minute. No {@code StoryRemoved(EXPIRED)} had ever
+     * been published. {@link #archiveOld} was worse in a quieter way: its writes were auto-committed one statement
+     * at a time, so the detach-then-flag ordering its own comment relies on had no transaction to make it atomic.
+     *
+     * <p>{@code REQUIRES_NEW}, matching the drain worker.
+     */
+    private final TransactionTemplate passTransaction;
     private final Clock clock;
 
     /** The previous pass's instant. In memory on purpose — see the class comment. */
@@ -78,10 +96,13 @@ public class StoryExpiryWorker {
     public StoryExpiryWorker(StoryRepository stories,
                              MediaAccess media,
                              DomainEventPublisher events,
+                             PlatformTransactionManager transactions,
                              Clock clock) {
         this.stories = stories;
         this.media = media;
         this.events = events;
+        this.passTransaction = new TransactionTemplate(transactions);
+        this.passTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.clock = clock;
     }
 
@@ -95,12 +116,12 @@ public class StoryExpiryWorker {
     @Scheduled(fixedDelayString = "${nexora.stories.expiry-interval:PT1M}")
     public void run() {
         try {
-            announceExpired();
+            passTransaction.executeWithoutResult(status -> announceExpired());
         } catch (RuntimeException e) {
             log.warn("Story expiry announcement pass failed: {}", e.toString());
         }
         try {
-            archiveOld();
+            passTransaction.executeWithoutResult(status -> archiveOld());
         } catch (RuntimeException e) {
             log.warn("Story archive pass failed: {}", e.toString());
         }
@@ -112,8 +133,10 @@ public class StoryExpiryWorker {
      * <p>One transaction for the batch. The publish is inside it because {@code DomainEventPublisher} appends
      * to the outbox and refuses to run outside a transaction — which is the property that makes the
      * announcement atomic with nothing, and that is fine: the outbox row is the only write.
+     *
+     * <p>The transaction comes from {@link #run} through {@link #passTransaction}, not from an annotation here —
+     * see that field's comment for why an annotation would be inert.
      */
-    @Transactional
     public void announceExpired() {
         Instant now = clock.instant();
         Instant since = watermark == null ? now.minus(COLD_START_WINDOW) : watermark;
@@ -145,8 +168,10 @@ public class StoryExpiryWorker {
      * <p>The media detach comes before the archive flag, so a crash between them leaves a story that is
      * detached and not flagged. The next pass re-detaches (idempotent) and flags it. The other order would
      * leave a flagged story whose asset is claimed forever, which no pass would revisit.
+     *
+     * <p>The transaction comes from {@link #run} through {@link #passTransaction}. Until it did, the detach and the
+     * flag were separate auto-commits, so the ordering this comment relies on was a sequence rather than an atom.
      */
-    @Transactional
     public void archiveOld() {
         Instant now = clock.instant();
         Instant threshold = now.minus(StoryEntity.AUTHOR_WINDOW);
