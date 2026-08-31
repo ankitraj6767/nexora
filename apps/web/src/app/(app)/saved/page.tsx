@@ -1,0 +1,136 @@
+import Link from 'next/link';
+import type { Metadata } from 'next';
+import { api, ApiError } from '@/lib/api';
+import type { BookmarkCollection, Page, PostView } from '@/lib/types';
+import { PostCard } from '../PostCard';
+import { UnsaveButton } from './UnsaveButton';
+
+export const metadata: Metadata = { title: 'Saved' };
+
+/**
+ * The caller's saved posts.
+ *
+ * A bookmark is private — nothing else in the product reveals that a post was saved — so this is the
+ * only place they appear. Entries are re-gated on read, so a post whose author later narrowed its
+ * audience or blocked the saver simply stops showing up; a page can be shorter than the limit while
+ * `nextCursor` still points to more, exactly as the API documents.
+ *
+ * Collections are shown as filter chips when the account has more than the default one, so a large
+ * saved list stays navigable without inventing a folder UI the API does not model.
+ */
+export default async function SavedPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ collection?: string; cursor?: string }>;
+}) {
+  const { collection, cursor } = await searchParams;
+
+  let page: Page<PostView> | null = null;
+  let collections: BookmarkCollection[] = [];
+  let error: string | null = null;
+
+  try {
+    const query = new URLSearchParams({ limit: '20' });
+    if (collection) query.set('collection', collection);
+    if (cursor) query.set('cursor', cursor);
+    [page, collections] = await Promise.all([
+      api<Page<PostView>>(`/api/v1/bookmarks?${query.toString()}`),
+      api<BookmarkCollection[]>('/api/v1/bookmarks/collections'),
+    ]);
+  } catch (caught) {
+    error = caught instanceof ApiError ? caught.message : 'We could not load your saved posts.';
+  }
+
+  // Only offer collection chips when there is a labelled one beyond the default; otherwise the row
+  // is noise. The type guard narrows `name` to a definite string so no non-null assertion is needed.
+  const namedCollections = collections.filter(
+    (c): c is BookmarkCollection & { name: string } => Boolean(c.name),
+  );
+
+  return (
+    <div className="space-y-16">
+      <header>
+        <h1 className="text-xl">Saved</h1>
+        <p className="mt-4 text-sm text-text-muted">Posts you saved for later. Only you can see these.</p>
+      </header>
+
+      {namedCollections.length > 0 ? (
+        <nav aria-label="Collections" className="flex flex-wrap gap-8">
+          <Link
+            href="/saved"
+            aria-current={!collection ? 'page' : undefined}
+            className={`nx-focusable rounded-full border px-12 py-4 text-sm ${!collection ? 'border-accent text-text' : 'border-border text-text-muted hover:text-text'
+              }`}
+          >
+            All
+          </Link>
+          {namedCollections.map((c) => (
+            <Link
+              key={c.name}
+              href={`/saved?collection=${encodeURIComponent(c.name)}`}
+              aria-current={collection === c.name ? 'page' : undefined}
+              className={`nx-focusable rounded-full border px-12 py-4 text-sm ${collection === c.name
+                ? 'border-accent text-text'
+                : 'border-border text-text-muted hover:text-text'
+                }`}
+            >
+              {c.name} <span className="text-text-subtle">{c.count}</span>
+            </Link>
+          ))}
+        </nav>
+      ) : null}
+
+      {error ? (
+        <div role="alert" className="nx-card p-24 text-center">
+          <p className="text-base text-text">{error}</p>
+          <Link href="/saved" className="nx-btn-secondary mt-16">
+            Try again
+          </Link>
+        </div>
+      ) : null}
+
+      {page && page.items.length === 0 ? (
+        <div className="nx-card p-32 text-center">
+          <h2 className="text-lg">Nothing saved yet</h2>
+          <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
+            Save a post from its menu and it will appear here. Saved posts are private to you.
+          </p>
+          <Link href="/feed" className="nx-btn-secondary mt-16">
+            Back to your feed
+          </Link>
+        </div>
+      ) : null}
+
+      {page && page.items.length > 0 ? (
+        <>
+          <ul className="space-y-16">
+            {page.items.map((post) => (
+              <li key={post.id} className="space-y-4">
+                <PostCard post={post} />
+                <div className="flex justify-end px-4">
+                  <UnsaveButton postId={post.id} />
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          {page.nextCursor ? (
+            <div className="flex justify-center pb-32">
+              <Link
+                href={`/saved?${new URLSearchParams({
+                  ...(collection ? { collection } : {}),
+                  cursor: page.nextCursor,
+                }).toString()}`}
+                className="nx-btn-secondary"
+              >
+                Show older
+              </Link>
+            </div>
+          ) : (
+            <p className="pb-32 text-center text-sm text-text-muted">That is everything you saved.</p>
+          )}
+        </>
+      ) : null}
+    </div>
+  );
+}

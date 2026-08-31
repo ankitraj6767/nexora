@@ -137,7 +137,7 @@ test.describe('discover', () => {
     test.slow();
 
     const subject = await createVerifiedAccount('dscsubj');
-    await clearRateLimits();
+    clearRateLimits();
     const fan = await createVerifiedAccount('dscfan');
 
     // One edge, in one direction: the fan follows the subject and the subject does not follow back. That is the

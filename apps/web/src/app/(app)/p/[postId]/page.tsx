@@ -9,6 +9,7 @@ import { Avatar } from '../../Avatar';
 import { PostBody } from '../../PostBody';
 import { CommentThread } from './CommentThread';
 import { PostOwnerActions } from './PostOwnerActions';
+import { SaveButton } from './SaveButton';
 import { ReportDialog } from '../../ReportDialog';
 import { reportReasons } from '../../report-actions';
 
@@ -54,14 +55,14 @@ export async function generateMetadata({
       title: `${post.authorDisplayName} on ${brand.name}`,
       ...(isPublic
         ? {
-            // Truncated for a link preview rather than shipping 5000 characters into a meta tag.
+          // Truncated for a link preview rather than shipping 5000 characters into a meta tag.
+          description: post.body.slice(0, 200),
+          openGraph: {
+            title: `${post.authorDisplayName} (@${post.authorHandle})`,
             description: post.body.slice(0, 200),
-            openGraph: {
-              title: `${post.authorDisplayName} (@${post.authorHandle})`,
-              description: post.body.slice(0, 200),
-              type: 'article',
-            },
-          }
+            type: 'article',
+          },
+        }
         : { robots: { index: false, follow: false } }),
     };
   } catch {
@@ -162,6 +163,7 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
           </span>
 
           <div className="ml-auto flex items-center gap-4">
+            <SaveButton postId={post.id} />
             {post.isOwn ? (
               <PostOwnerActions postId={post.id} />
             ) : (

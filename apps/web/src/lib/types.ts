@@ -560,15 +560,15 @@ export interface MessageView {
   senderHandle?: string;
   senderDisplayName?: string;
   kind:
-    | 'TEXT'
-    | 'IMAGE'
-    | 'VIDEO'
-    | 'AUDIO'
-    | 'DOCUMENT'
-    | 'GIF'
-    | 'STICKER'
-    | 'SYSTEM'
-    | 'STORY_REPLY';
+  | 'TEXT'
+  | 'IMAGE'
+  | 'VIDEO'
+  | 'AUDIO'
+  | 'DOCUMENT'
+  | 'GIF'
+  | 'STICKER'
+  | 'SYSTEM'
+  | 'STORY_REPLY';
   /** Absent when unsent, and for a media-only message. */
   body?: string;
   replyToMessageId?: string;
@@ -1055,4 +1055,125 @@ export interface RecommendationView {
   reasonDetail?: number;
   /** Whether `reasonCode` is in the server's closed set. Computed server-side from the same set. */
   explainable?: boolean;
+}
+
+// ---------------------------------------------------------------------------- bookmarks
+
+/** `GET /api/v1/bookmarks/collections` — `BookmarkService.CollectionView`. Default collection has a null name. */
+export interface BookmarkCollection {
+  name?: string;
+  count: number;
+}
+
+/** `PUT /api/v1/posts/{id}/bookmark` — `BookmarkService.Saved`. */
+export interface BookmarkSaved {
+  created: boolean;
+  collection?: string;
+}
+
+// ---------------------------------------------------------------------------- pages
+
+export type PageState = 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED';
+export type PageRole = 'OWNER' | 'ADMIN' | 'EDITOR' | 'ANALYST';
+
+/**
+ * `pages/api/PageView`.
+ *
+ * Contact fields are absent for a non-role-holder or a draft page — the two are deliberately
+ * indistinguishable. `canPublish` is computed server-side from role + state together.
+ */
+export interface PageView {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  description?: string;
+  ownerUserId: string;
+  avatarMediaId?: string;
+  coverMediaId?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  websiteUrl?: string;
+  ctaType?: string;
+  ctaUrl?: string;
+  state: PageState;
+  verified: boolean;
+  followerCount: number;
+  viewerRole?: PageRole;
+  viewerFollows: boolean;
+  canPublish: boolean;
+  createdAt: string;
+}
+
+// ---------------------------------------------------------------------------- short video
+
+/**
+ * `shortvideo/api/ShortVideoView`.
+ *
+ * Carries `postId`: comments, reactions, bookmarks and reports all go through the post routes, so the
+ * immersive player is a surface over a post rather than a parallel social model. There is no media
+ * rendition endpoint wired into the web client yet, so `media`/`cover` are metadata only for now.
+ */
+export interface ShortVideoView {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorHandle: string;
+  authorDisplayName: string;
+  authorAvatarMediaId?: string;
+  viewerFollowsAuthor: boolean;
+  media: MediaView;
+  cover?: MediaView;
+  caption?: string;
+  hashtags: string[];
+  durationMs: number;
+  audience: Audience;
+  viewCount: number;
+  completionCount: number;
+  reactionCount: number;
+  commentCount: number;
+  viewerReaction?: string;
+  viewerBookmarked: boolean;
+  resumeAtMs?: number;
+  createdAt: string;
+}
+
+// ---------------------------------------------------------------------------- stories
+
+export type StoryKind = 'TEXT' | 'IMAGE' | 'VIDEO';
+
+/** `stories/api/StoryTrayEntry` — one author's row in the tray, grouped server-side. */
+export interface StoryTrayEntry {
+  authorId: string;
+  authorHandle: string;
+  authorDisplayName: string;
+  authorAvatarMediaId?: string;
+  storyCount: number;
+  unwatchedCount: number;
+  newestAt: string;
+  isSelf: boolean;
+}
+
+/**
+ * `stories/api/StoryView`.
+ *
+ * `viewCount` is populated only for the author (absent otherwise). The viewer list is a separate,
+ * more-tightly-gated endpoint and is deliberately not on this shape.
+ */
+export interface StoryView {
+  id: string;
+  authorId: string;
+  authorHandle: string;
+  authorDisplayName: string;
+  authorAvatarMediaId?: string;
+  kind: StoryKind;
+  media?: MediaView;
+  textBody?: string;
+  background?: string;
+  audience: Audience;
+  viewerHasViewed: boolean;
+  viewCount?: number;
+  createdAt: string;
+  expiresAt: string;
+  archivedAt?: string;
 }
