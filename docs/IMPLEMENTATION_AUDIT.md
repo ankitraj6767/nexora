@@ -13,28 +13,83 @@ that column is not pedantry. Verification counts come from `scripts/verify-all.s
 
 ## Headline
 
-|                                               | Count                                                                                                                            |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Phase 0 architecture documents                | **20 / 20 built**                                                                                                                |
-| Backend modules (brief §4 lists 27)           | **19 built** (`admin` and the realtime gateway since the last revision), 8 not started                                           |
-| HTTP endpoints                                | **179** (28 anonymous), all authorization-declared, verified at startup                                                          |
-| Verified assertions (`scripts/verify-all.sh`) | **1093 across 16 suites, 0 failures**                                                                                            |
-| Browser tests (Playwright)                    | **55** — 44 in `apps/web` including a full WebAuthn ceremony against a Chrome virtual authenticator, 11 in `apps/admin`          |
-| Flyway migrations                             | **19**, 0 cross-module foreign keys                                                                                              |
-| Client applications                           | **2 of 4** — `apps/web` covers auth, feed and notifications; `apps/admin` is the staff console. `mobile`, `creator-studio` empty |
-| Shared packages                               | **2 of 5** — `design-tokens` and `contracts` built; `validation`, `shared-types`, `analytics-events` empty                       |
-| CI/CD                                         | **built** — build, warnings, shell parse, route drift, JUnit, end-to-end suites, Playwright, **OSV dependency scan and CodeQL**  |
-| JUnit test suite                              | **built** — **317 tests, 0 failures** (platform 27, api 290); found three defects the end-to-end suites could not see            |
-| Development seed data                         | **built** — `scripts/seed-dev.sh`, idempotent, drives the HTTP API rather than `INSERT`ing                                       |
+|                                               | Count                                                                                                                                                    |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase 0 architecture documents                | **20 / 20 built**                                                                                                                                        |
+| Backend modules (brief §4 lists 27)           | **25 built** — `stories`, `shortvideo`, `pages`, `events` and `recommendations` since the last revision. `creators` is the one left                      |
+| HTTP endpoints                                | **293** (45 anonymous), all authorization-declared, verified at startup                                                                                  |
+| Verified assertions (`scripts/verify-all.sh`) | **1093 across 16 suites, 0 failures** — the five new modules have **no** end-to-end suite yet; see "Next"                                                |
+| Browser tests (Playwright)                    | **55** — 44 in `apps/web` including a full WebAuthn ceremony against a Chrome virtual authenticator, 11 in `apps/admin`                                  |
+| Flyway migrations                             | **21**, 0 cross-module foreign keys. The five new modules needed **no migration** — `V1009`/`V1010` had their schema                                     |
+| Client applications                           | **2 of 4** — `apps/web` covers auth, feed, communities, messaging and notifications; `apps/admin` is the staff console. `mobile`, `creator-studio` empty |
+| Shared packages                               | **5 of 5** — all populated and typechecking                                                                                                              |
+| CI/CD                                         | **built** — build, warnings, shell parse, route drift, JUnit, end-to-end suites, Playwright, **OSV dependency scan and CodeQL**                          |
+| JUnit test suite                              | **built** — **1094 tests, 0 failures** (platform 353, api 741)                                                                                           |
+| OpenAPI contract                              | **247 paths, 236 schemas**, regenerated from the running API and typechecked                                                                             |
+| Development seed data                         | **built** — `scripts/seed-dev.sh`, idempotent, drives the HTTP API rather than `INSERT`ing                                                               |
 
-The backend is still ahead of the clients, though by less than it was. `apps/web` covers auth, feed and
-notifications; `apps/admin` covers the staff console. Messaging, search, media, moderation intake,
-profiles, settings and the whole graph surface are built in the API and have no interface at all.
+The backend is now substantially ahead of the clients again, and that gap is the honest headline. `apps/web`
+covers auth, feed, communities, messaging, notifications, profiles, search and four settings screens;
+`apps/admin` covers the staff console. **Stories, short video, pages, events and recommendations exist only as
+API surface — there is no interface for any of them.** Media upload, onboarding and MFA-at-sign-in are also
+API-only.
 
 ### Built since the last revision of this document
 
-`media` (§12), `search` (§21), `moderation` + `reports` + `appeals` (§28) and `messaging` (§19) are
-built and end-to-end verified. Each is described in its own section below.
+Five modules, and the thing worth knowing about all five is that **none of them needed a migration**.
+`V1009` and `V1010` wrote `stories_*`, `shortvideo_*`, `pages_*`, `events_*` and `recommendations_*` a long
+time ago; what was missing was Java. So the schema each one is described against below is the schema that has
+been in the database since those migrations, and the "scaffolded" row in the three-way classification at the
+top of this document is what these five were.
+
+**`stories` (§17).** 8 routes. Photo, video and text stories with a configurable duration, a grouped tray, a
+viewer list, an author-only archive window and sticker overlays including mentions. Two decisions worth
+reading: expiry is stored absolute at creation rather than derived from the live configuration — so
+shortening the setting cannot retroactively expire a story somebody is mid-way through watching — and the
+audience set is deliberately four values rather than six, because `PRIVATE` is a note to self and `CUSTOM`
+needs a per-item member list the tray's grouped read cannot batch.
+
+**`shortvideo` (§18).** 6 routes, and it is the module that reimplements the least. Every short video is
+also a post, so `ShortVideoVisibility` is one call to `PostAccess.resolveForActor` and the projector uses
+`PostFeedHydration` as **both** the gate and the projection source — which means reactions, comments,
+bookmarks, reposts and reporting all work through the existing post routes rather than through parallel
+copies. Watch telemetry is recorded at nine event types with distinct-author dedup and a retention reaper.
+The immersive feed is **strictly chronological** and says so on the endpoint; ranking it needs the telemetry
+this module has only just started collecting.
+
+**`pages` (§23).** 23 routes. Three container-scoped roles, and the third — `ANALYST` — is the one that
+earns its place: "let the agency see the numbers" must not require handing over the ability to post. Draft
+pages answer `404` to non-role-holders rather than `403`, so an unlaunched brand is indistinguishable from an
+unclaimed slug. Verification is a T&S decision on its own controller with its own permission that no product
+role holds.
+
+**`events` (§24).** 14 routes. Six visibilities, two of which are not audiences — `COMMUNITY` is a container
+question and `PRIVATE` is a per-item invite list — composed rather than substituted, for the same reason
+there is no `Audience.COMMUNITY` for posts. Coordinates are rounded to three decimal places (~110 m) at the
+entity, because "where I will be at 8pm on Friday" is the most sensitive thing a social product can publish.
+The join link is disclosed only to managers and to people whose RSVP is `GOING`.
+
+**`recommendations` (§48).** 7 routes and a five-stage pipeline: generate, filter, rank, diversify, record.
+The filter stage re-applies the privacy gate against the live graph at **read** time, not only at generation
+time — a cached candidate outlives the request that produced it, and a recommendation is the one surface where
+a stale allow is _proactive_. `POST /{domain}/{id}/dismiss` suppresses the candidate from future sets as well
+as the current one, which is the difference between "not interested" being a control and being an animation.
+There is no model: every score is a weighted sum of graph facts, `recommendations_feature` is deliberately
+unwritten, and the endpoint documentation says so.
+
+**Trending, computed for the first time (§21).** `search_trending` has had a producer-less `velocity` column
+since `V1010`. It now has one, and the interesting part is where the data comes from: **not** the search
+tables. `search_query_log` stores queries hashed with no actor column, and `search_recent_query` is
+per-account history that `users:search-history:read:own` says no role reads — so both were rejected, and the
+source is hashtag usage in public posts through a new `posts.api.HashtagInsights` port. Counted by distinct
+**author**, so gaming the list costs accounts rather than effort.
+
+**A fourth evaluator caller, refused.** `StoryVisibility` originally called `VisibilityEvaluator` directly and
+`ModuleBoundaryArchTest.onlyKnownCallersReachTheEvaluator` failed. The fix was not an entry on that list: the
+only reason the evaluator was needed was the label stage, so `PrivacyDecisionService.canViewContent` gained an
+overload taking a `ContentLabel` and a `customMember` flag, and the story adapter went back to going through
+the port. That overload is now the supported way for a new content type to get label enforcement without
+becoming a fifth place that decides what a viewer may see.
 
 **The `admin` module (§30, §57).** 15 routes: administrative account search that finds accounts in states
 no product surface will return, an account detail projection, session listing and cross-account revocation,
@@ -210,6 +265,13 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 | §46 analytics                                   | schema documented; no collector, no events emitted                                                                                                                                                                                                                                                                                                                  |
 | §49 observability                               | partial — metrics endpoint only                                                                                                                                                                                                                                                                                                                                     |
 | §51 testing                                     | built at three levels: 317 JUnit tests over the decision logic, 16 end-to-end shell suites (1093 assertions) against real services, and 55 browser tests across `apps/web` and `apps/admin`. **No exhaustive authorization matrices, no ArchUnit boundary suite, no Flutter tests (no app), no load tests**                                                         |
+| §17 stories                                     | **built** — 8 routes: create, tray, one author's set, one story, archive, mark-viewed, viewers, delete. Absolute expiry, four-value audience, sticker overlays, author-only archive window, `StoryExpiryWorker`. **No client, no smoke suite**                                                                                                                      |
+| §18 short video                                 | **built** — 6 routes over a companion post, so reactions/comments/bookmarks/reports reuse the post machinery. Nine watch event types, distinct-author dedup, resume points, retention reaper. Feed is chronological and says so. **No client, no smoke suite**                                                                                                      |
+| §21 trending                                    | **built** — `TrendingWorker` computes velocity from hashtag usage in public posts, counted by distinct author. Global scope only; per-country is refused rather than falling back to global                                                                                                                                                                         |
+| §23 pages                                       | **built** — 23 routes: CRUD, three container-scoped roles, followers, publication state, ownership transfer, verification request + staff decision, follower-growth insights. **No client, no smoke suite**                                                                                                                                                         |
+| §24 events                                      | **built** — 14 routes: CRUD, six visibilities, RSVP with reminder scheduling, invitations, co-hosts, host-only roster, `EventScheduleWorker`. Coordinates rounded to ~110 m. **No client, no smoke suite**                                                                                                                                                          |
+| §25 creators                                    | **not started** — the one module of the six that is still schema-only                                                                                                                                                                                                                                                                                               |
+| §48 recommendations                             | **built** — 7 routes, five-stage pipeline, heuristic scores only. Privacy gate re-applied at read time against the live graph. Dismissal suppresses future sets. No model, and `recommendations_feature` deliberately unwritten                                                                                                                                     |
 | §54 feature flags                               | scaffolded — table exists, nothing reads it                                                                                                                                                                                                                                                                                                                         |
 | §56 i18n                                        | not started                                                                                                                                                                                                                                                                                                                                                         |
 | §59 backup / DR                                 | documented, not implemented                                                                                                                                                                                                                                                                                                                                         |
@@ -260,10 +322,22 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
   a decoder dependency rather than a code change.
 - **The "blurhash" column does not hold a BlurHash.** It holds a 4×3 RGB grid, base64-encoded, prefixed
   `g4x3:`. A client running a BlurHash decoder over it produces noise. Named in `MediaView` too.
-- **Trending is empty.** `search_trending` has no producer. `GET /search/trending` returns an empty list
-  with a null `computedAt`, so a client can distinguish "not computed yet" from "nothing is trending".
-  Deliberately not backfilled from raw popularity: the highest-volume terms are the permanent ones, so
-  such a list would show the same words daily and look exactly like a working feature.
+- **Trending covers hashtags only, and only globally.** `TrendingWorker` now produces rows, so the list is
+  no longer empty — but what it ranks is hashtag usage in public posts, not search terms. Search terms were
+  rejected as a source: `search_query_log` is hashed with no actor column and `search_recent_query` is
+  per-account private history. `search_trending.scope = 'COUNTRY'` is still unwritten, and
+  `GET /search/trending?country=…` deliberately does **not** fall back to the global list, so a client can
+  say "not available for your region yet" rather than showing global trends under a country heading.
+- **No model behind recommendations.** Every score is a weighted sum of graph facts — mutual friends,
+  reciprocal follows, shared communities, recency, view count. `recommendations_feature` exists in the schema
+  and is deliberately never written, because a feature store nothing reads is a table that looks like machine
+  learning and is not. The `POSTS` domain has no generator and returns an empty list; `TOPICS` returns `501`.
+- **No page posting.** `posts_post.author_page_id` is in the schema and nothing writes it, so a page has
+  followers, roles, insights and a profile but publishes nothing. `PageAccess.canPublishAs` is the port that
+  would gate it and is called by nothing yet.
+- **Five modules have no client and no end-to-end suite.** `stories`, `shortvideo`, `pages`, `events` and
+  `recommendations` — 58 routes verified by unit tests and by the application booting, not by a shell suite
+  against real services. See "Next" item 0.
 - **The audit hash chain has a verifier but no off-account archive.** `POST /admin/audit/verify` walks
   every shard and recomputes each row hash, so an altered row is detected and named. Rows removed from the
   **end** of a shard are still undetectable, because the chain has no head known independently of the
@@ -273,9 +347,39 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
 
 ## Next, in priority order
 
-The previous top three — the realtime gateway, the JUnit suite and the feed correctness gaps — are done
-and are described above. What follows is what is left, and the first two are the entries most likely to be
-mistaken for finished work, which is why they lead.
+The five new modules are the largest thing added since the last revision, and the honest statement about all
+of them leads this list because it is the one most likely to be mistaken for finished work.
+
+0. **Five modules have no interface and no end-to-end suite.** `stories`, `shortvideo`, `pages`, `events` and
+   `recommendations` are 58 routes that boot, declare their authorization, pass Hibernate's schema validation
+   and are covered by 114 new JUnit tests over their decision logic. What they do **not** have is either of
+   the two things this repository normally requires before calling something built:
+
+   - **No `scripts/smoke-*.sh` suite.** Every other module in the product is verified against real PostgreSQL,
+     Redis and MinIO by a shell suite that asserts the authorization refusals in both directions. These five
+     are verified by unit tests and by the fact that the application boots. That is a genuinely weaker
+     statement, and the specific risk is the one the existing suites keep finding: a control that reads as
+     working and is reachable by no code path. `smoke-stories.sh`, `smoke-shortvideo.sh`, `smoke-pages.sh`,
+     `smoke-events.sh` and `smoke-recommendations.sh` are the missing work.
+   - **No client.** Nothing in `apps/web` or `apps/admin` calls any of them. Per brief §69 there is
+     deliberately no screen implying otherwise — no empty stories tray, no reels tab that 404s.
+
+   Two smaller gaps inside them, both stated rather than left to be discovered:
+
+   - **Page insights report gross follower growth only.** Unfollowing deletes the `pages_follower` row, so
+     churn leaves no trace the schema can count. `PageInsights.netGrowthOnly` carries that on the wire so a
+     client labels the chart honestly instead of hardcoding the caveat. Measuring churn needs an append-only
+     follow-event log, which is a migration and a retention decision.
+   - **Page post performance does not exist**, because publishing _as_ a page does not.
+     `posts_post.author_page_id` is in the schema and nothing writes it. Returning zeros would present a
+     missing feature as an unpopular page, so the field is absent from `PageInsights` entirely.
+   - **`recommendations` has no `POSTS` generator.** The domain is catalogued and returns an empty list;
+     `TOPICS` returns `501` rather than an empty list, so a client is told to use the interest catalogue
+     rather than concluding there are no topics.
+   - **`creators` is still schema-only** and is deliberately absent from `ModuleBoundaryArchTest`'s module
+     list, so adding it is a change there too and cannot arrive unconstrained.
+
+What follows is what was already on this list.
 
 1. **The admin write paths that need a passkey.** `admin:user:state:write` and `admin:role:grant` are
    asserted to be correctly _refused_ to every TOTP-class role, and never asserted to _work_. So the grant

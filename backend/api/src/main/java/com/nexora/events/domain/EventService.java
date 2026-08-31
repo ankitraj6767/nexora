@@ -1,0 +1,865 @@
+package com.nexora.events.domain;
+
+import com.nexora.communities.api.CommunityAccess;
+import com.nexora.events.api.EventAccess;
+import com.nexora.events.api.EventAttendeeView;
+import com.nexora.events.api.EventEvents;
+import com.nexora.events.api.EventState;
+import com.nexora.events.api.EventView;
+import com.nexora.events.api.EventVisibility;
+import com.nexora.events.api.RsvpStatus;
+import com.nexora.events.infrastructure.EventAttendeeRepository;
+import com.nexora.events.infrastructure.EventCohostRepository;
+import com.nexora.events.infrastructure.EventInviteRepository;
+import com.nexora.events.infrastructure.EventReminderRepository;
+import com.nexora.events.infrastructure.EventRepository;
+import com.nexora.media.api.MediaAccess;
+import com.nexora.platform.config.NexoraProperties;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.event.DomainEventPublisher;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.pagination.Cursor;
+import com.nexora.platform.pagination.Page;
+import com.nexora.platform.pagination.PageRequest;
+import com.nexora.platform.pagination.SignedCursor;
+import com.nexora.platform.ratelimit.RateLimitPolicy;
+import com.nexora.platform.ratelimit.RateLimiter;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.privacy.api.PrivacySetting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Creating, reading, RSVPing to, inviting to and cancelling events.
+ *
+ * <h2>An RSVP schedules reminders, and withdrawing one removes them</h2>
+ * The two are inseparable: a reminder for an event somebody is no longer attending is the most annoying
+ * notification the product can send, and it is also the easiest to leave behind. So {@link #rsvp} writes the
+ * reminders and {@link #rsvp} with {@code NOT_GOING} deletes them, in the same transaction as the answer.
+ *
+ * <h2>Rescheduling rewrites every reminder</h2>
+ * {@code events_reminder.due_at} is stored rather than derived, which makes the worker's pass an index scan and
+ * makes a reschedule a rewrite. Done in the same transaction as the reschedule, so a moved event cannot keep a
+ * reminder pointing at its old time.
+ */
+@Service
+public class EventService implements EventAccess {
+
+    private static final Logger log = LoggerFactory.getLogger(EventService.class);
+
+    /** How many events one account may create per day, on top of the rate limit. */
+    public static final int MAX_PER_DAY = 20;
+
+    /** Invitees per request. Beyond this it is a mailing list, not an invitation. */
+    public static final int MAX_INVITEES_PER_CALL = 100;
+
+    /** Co-hosts per event. */
+    public static final int MAX_COHOSTS = 20;
+
+    /** Discovery page ceiling. */
+    private static final int DISCOVERY_PAGE_MAX = 50;
+
+    /** Roster page ceiling. */
+    private static final int ROSTER_PAGE_MAX = 100;
+
+    /** Attendees told about a cancellation or a reschedule, inside one drain pass. */
+    private static final int MAX_NOTIFY = 500;
+
+    /** How far in the past an event may be created. Zero: an event in the past is a mistake or a backfill. */
+    private static final Duration PAST_TOLERANCE = Duration.ofMinutes(5);
+
+    /** How far ahead an event may be scheduled. Two years — beyond that it is an intention, not an event. */
+    private static final Duration FUTURE_HORIZON = Duration.ofDays(730);
+
+    private static final String ENDPOINT_DISCOVERY = "events.discover";
+    private static final String ENDPOINT_MINE = "events.mine";
+    private static final String ENDPOINT_ROSTER = "events.roster";
+    private static final String ENDPOINT_INVITES = "events.invites";
+
+    private final EventRepository events;
+    private final EventAttendeeRepository attendees;
+    private final EventInviteRepository invites;
+    private final EventCohostRepository cohosts;
+    private final EventReminderRepository reminders;
+    private final EventGate gate;
+    private final EventProjector projector;
+    private final CommunityAccess communities;
+    private final PrivacyDecisionService privacy;
+    private final MediaAccess media;
+    private final RateLimiter rateLimiter;
+    private final DomainEventPublisher domainEvents;
+    private final SignedCursor cursors;
+    private final NexoraProperties.Limits limits;
+    private final java.time.Clock clock;
+
+    public EventService(EventRepository events,
+                        EventAttendeeRepository attendees,
+                        EventInviteRepository invites,
+                        EventCohostRepository cohosts,
+                        EventReminderRepository reminders,
+                        EventGate gate,
+                        EventProjector projector,
+                        CommunityAccess communities,
+                        PrivacyDecisionService privacy,
+                        MediaAccess media,
+                        RateLimiter rateLimiter,
+                        DomainEventPublisher domainEvents,
+                        SignedCursor cursors,
+                        NexoraProperties properties,
+                        java.time.Clock clock) {
+        this.events = events;
+        this.attendees = attendees;
+        this.invites = invites;
+        this.cohosts = cohosts;
+        this.reminders = reminders;
+        this.gate = gate;
+        this.projector = projector;
+        this.communities = communities;
+        this.privacy = privacy;
+        this.media = media;
+        this.rateLimiter = rateLimiter;
+        this.domainEvents = domainEvents;
+        this.cursors = cursors;
+        this.limits = properties.limits();
+        this.clock = clock;
+    }
+
+    // ------------------------------------------------------------------ create
+
+    /**
+     * Creates an event, with the host attending.
+     *
+     * <p>The host's own {@code GOING} row is written in the same transaction. That is not a formality: the going
+     * count would otherwise start at zero for an event its own host is plainly attending, and the reminder
+     * scheduling path keys off the attendee row — so a host with no row would get no reminder for their own event.
+     *
+     * @throws NexoraException {@code VALIDATION_FAILED} for a bad time, title or visibility combination,
+     *         {@code COMMUNITY_NOT_FOUND} when a community event names a community the host cannot post in,
+     *         {@code CONFLICT} at {@link #MAX_PER_DAY}
+     */
+    @Transactional
+    public EventView create(NexoraPrincipal actor, CreateCommand command) {
+        UUID hostId = actor.userId();
+        Instant now = clock.instant();
+
+        EventVisibility visibility = command.visibility() == null
+                ? EventVisibility.PUBLIC
+                : command.visibility();
+
+        validateTiming(command.startsAt(), command.endsAt(), now);
+        if (command.title() == null || command.title().isBlank()) {
+            throw NexoraException.validation("title", "REQUIRED", "Give the event a name.");
+        }
+        if (command.title().length() > EventEntity.TITLE_MAX) {
+            throw NexoraException.validation("title", "TOO_LONG",
+                    "A title is at most %d characters.".formatted(EventEntity.TITLE_MAX));
+        }
+        if (command.description() != null
+                && command.description().length() > EventEntity.DESCRIPTION_MAX) {
+            throw NexoraException.validation("description", "TOO_LONG",
+                    "A description is at most %d characters.".formatted(EventEntity.DESCRIPTION_MAX));
+        }
+        if (visibility.requiresCommunity()) {
+            requireCommunityHost(command.communityId(), hostId);
+        } else if (command.communityId() != null) {
+            // A community was named and the visibility does not use it. Refused rather than silently ignored: the
+            // caller meant the event to be scoped to the community, and storing a community_id that no gate reads
+            // would make the event world-readable while looking scoped.
+            throw NexoraException.validation("visibility", "COMMUNITY_REQUIRES_VISIBILITY",
+                    "Set the visibility to COMMUNITY to scope this event to a community.");
+        }
+        if (events.countByHostSince(hostId, now.minus(Duration.ofDays(1))) >= MAX_PER_DAY) {
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
+
+        rateLimiter.consumeOrThrow(RateLimitPolicy.EVENT_CREATE, RateLimiter.userKey(hostId));
+
+        UUID eventId = Uuid7.generate();
+        EventEntity event;
+        try {
+            event = EventEntity.create(eventId, hostId, command.communityId(), null,
+                    command.title(), trimToNull(command.description()), visibility,
+                    command.startsAt(), command.endsAt(),
+                    command.timezone() == null ? defaultTimezone(actor) : command.timezone(),
+                    command.online(), command.onlineUrl(), trimToNull(command.locationName()),
+                    command.locationLat(), command.locationLon(), now);
+        } catch (IllegalArgumentException e) {
+            throw NexoraException.validation("event", "INVALID", e.getMessage());
+        }
+
+        if (command.coverMediaId() != null) {
+            // Claimed as a POST attachment: `media`'s AttachmentType has no EVENT_COVER value, and adding one
+            // needs a schema change to media_asset's check constraint. Using POST is honest rather than clever —
+            // it means the asset is claimed and off the orphan reaper's list, which is the property that matters —
+            // and it is recorded here so nobody reads the value as meaning the asset is on a post.
+            List<UUID> attached = media.attach(hostId, MediaAccess.AttachmentTarget.POST, eventId,
+                    List.of(command.coverMediaId()));
+            if (!attached.isEmpty()) {
+                event.setCoverMediaId(attached.getFirst());
+            }
+        }
+
+        events.save(event);
+
+        // The host attends their own event. Same transaction — see the method comment.
+        attendees.save(EventAttendeeEntity.of(eventId, hostId, RsvpStatus.GOING, now));
+        events.adjustCounts(eventId, 1, 0);
+        scheduleReminders(eventId, hostId, command.startsAt());
+
+        log.info("Event {} created by {} as {} starting {}", eventId, hostId, visibility,
+                command.startsAt());
+        return projector.project(actor, event);
+    }
+
+    /**
+     * Refuses a time that cannot be right.
+     *
+     * <p>Both bounds are product decisions rather than technical ones. The past bound has five minutes of
+     * tolerance because a client's clock and the server's disagree and a user creating an event "now" should not be
+     * refused. The future bound exists because a date two years out is almost always a typo in the year, and the
+     * failure mode of accepting it is an event that sits in nobody's list and reminds nobody.
+     */
+    private void validateTiming(Instant startsAt, Instant endsAt, Instant now) {
+        if (startsAt == null) {
+            throw NexoraException.validation("startsAt", "REQUIRED", "When does it start?");
+        }
+        if (startsAt.isBefore(now.minus(PAST_TOLERANCE))) {
+            throw NexoraException.validation("startsAt", "IN_THE_PAST",
+                    "That start time has already passed.");
+        }
+        if (startsAt.isAfter(now.plus(FUTURE_HORIZON))) {
+            throw NexoraException.validation("startsAt", "TOO_FAR_AHEAD",
+                    "Events can be scheduled up to two years ahead.");
+        }
+        if (endsAt != null && !endsAt.isAfter(startsAt)) {
+            throw NexoraException.validation("endsAt", "BEFORE_START",
+                    "The end has to be after the start.");
+        }
+    }
+
+    /**
+     * Checks that the host may create an event in this community.
+     *
+     * <p>Three checks in the same order {@code posts} uses for a community post, and for the same reasons: the
+     * container's read gate first (so a private community answers 404), then active membership (reading is not
+     * writing), then the ban (which outlives membership, so a banned account has no membership row for the second
+     * check to fail on).
+     */
+    private void requireCommunityHost(UUID communityId, UUID hostId) {
+        if (communityId == null) {
+            throw NexoraException.validation("communityId", "REQUIRED",
+                    "A community event needs a community.");
+        }
+        if (!communities.canReadContent(communityId, hostId)) {
+            throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
+        }
+        if (!communities.isActiveMember(communityId, hostId)
+                || communities.isBanned(communityId, hostId)) {
+            throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
+    }
+
+    /**
+     * The timezone to use when the caller names none.
+     *
+     * <p>{@code UTC}, and that is a deliberate fallback rather than a good default. The right answer is the zone
+     * the host was in when they typed "7pm", and only the client knows it — so every client sends one, and this
+     * exists for the case where none arrives.
+     *
+     * <p>The host's <em>account</em> timezone would be a tempting substitute and is worse: it is a stored
+     * preference that is often stale (somebody who set it once and has since moved), so an event created on a
+     * phone in Berlin would be labelled Asia/Kolkata with no indication anything was guessed. UTC is visibly
+     * wrong, which is the property that gets it noticed and fixed rather than silently misleading attendees.
+     */
+    private String defaultTimezone(NexoraPrincipal actor) {
+        return "UTC";
+    }
+
+    // ------------------------------------------------------------------ read
+
+    @Transactional(readOnly = true)
+    public EventView get(NexoraPrincipal viewer, UUID eventId) {
+        EventEntity event = events.findAnyById(eventId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
+        gate.enforce(viewer, event);
+        return projector.project(viewer, event);
+    }
+
+    /**
+     * Upcoming public events, soonest first.
+     *
+     * <p>Ascending order, which is the opposite of every other list in the product and is what an events list
+     * needs — see {@code EventRepository}. The gate still runs over the candidates, because a public event's host
+     * may have blocked the viewer.
+     */
+    @Transactional(readOnly = true)
+    public Page<EventView> discover(NexoraPrincipal viewer, Integer limit, String cursor) {
+        PageRequest request = PageRequest.of(limit, cursor, limits);
+        int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        String filterHash = SignedCursor.filterHash(ENDPOINT_DISCOVERY);
+        Instant now = clock.instant();
+
+        Instant after = null;
+        UUID afterId = null;
+        Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ENDPOINT_DISCOVERY, filterHash);
+        if (decoded.isPresent()) {
+            after = decoded.get().sortKeyAsInstant();
+            afterId = decoded.get().lastId();
+        }
+
+        List<EventEntity> rows = events.findUpcoming(now, after, afterId, Limit.of(size + 1));
+        boolean more = rows.size() > size;
+        List<EventEntity> window = more ? rows.subList(0, size) : rows;
+
+        List<EventEntity> allowed = gate.visible(viewer, window);
+        List<EventView> items = projector.projectAll(viewer, allowed);
+
+        if (!more || window.isEmpty()) {
+            return Page.last(items);
+        }
+        // The cursor is built from the last *candidate*, not the last rendered item, so a page whose tail was
+        // entirely withheld still advances. Otherwise a viewer who has blocked a prolific host would ask for the
+        // same window forever.
+        EventEntity last = window.getLast();
+        return Page.of(items, cursors.encode(Cursor.ofInstant(last.getStartsAt(), last.getId(),
+                viewerId, ENDPOINT_DISCOVERY, filterHash, clock.instant())));
+    }
+
+    /** Events the caller hosts or has answered, most recent first. */
+    @Transactional(readOnly = true)
+    public Page<EventView> mine(NexoraPrincipal actor, Integer limit, String cursor) {
+        UUID viewerId = actor.userId();
+        PageRequest request = PageRequest.of(limit, cursor, limits);
+        int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
+        cursors.decode(cursor, viewerId, ENDPOINT_MINE, SignedCursor.filterHash(ENDPOINT_MINE));
+
+        // Bounded rather than keyset-paged: an account's event count is small by construction. Hosted and attended
+        // are merged, de-duplicated, because hosting implies a GOING row so the two overlap by design.
+        Set<UUID> ids = new LinkedHashSet<>();
+        events.findByHost(viewerId, Limit.of(size)).forEach(event -> ids.add(event.getId()));
+        attendees.findByUser(viewerId, List.of(RsvpStatus.GOING.name(), RsvpStatus.INTERESTED.name()),
+                        Limit.of(size))
+                .forEach(row -> ids.add(row.getEventId()));
+        if (ids.isEmpty()) {
+            return Page.empty();
+        }
+
+        List<EventEntity> rows = new ArrayList<>(events.findAllByIdIn(ids));
+        rows.sort((a, b) -> b.getStartsAt().compareTo(a.getStartsAt()));
+        return Page.last(projector.projectAll(actor, gate.visible(actor, rows)));
+    }
+
+    /** Invitations the caller has received, newest first. */
+    @Transactional(readOnly = true)
+    public Page<EventView> invitations(NexoraPrincipal actor, Integer limit, String cursor) {
+        UUID viewerId = actor.userId();
+        PageRequest request = PageRequest.of(limit, cursor, limits);
+        int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
+        cursors.decode(cursor, viewerId, ENDPOINT_INVITES, SignedCursor.filterHash(ENDPOINT_INVITES));
+
+        List<UUID> ids = invites.findByInvitee(viewerId, Limit.of(size)).stream()
+                .map(EventInviteEntity::getEventId)
+                .toList();
+        if (ids.isEmpty()) {
+            return Page.empty();
+        }
+        List<EventEntity> rows = new ArrayList<>(events.findAllByIdIn(ids));
+        rows.sort((a, b) -> a.getStartsAt().compareTo(b.getStartsAt()));
+        return Page.last(projector.projectAll(actor, gate.visible(actor, rows)));
+    }
+
+    /** Upcoming events in a community, soonest first. Gated by the community's own read rule. */
+    @Transactional(readOnly = true)
+    public List<EventView> inCommunity(NexoraPrincipal viewer, UUID communityId) {
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        if (!communities.canReadContent(communityId, viewerId)) {
+            throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
+        }
+        List<EventEntity> rows = events.findUpcomingInCommunity(communityId, clock.instant(),
+                Limit.of(DISCOVERY_PAGE_MAX));
+        return projector.projectAll(viewer, gate.visible(viewer, rows));
+    }
+
+    /**
+     * The attendee roster. Host and co-hosts only.
+     *
+     * <p>{@code 404} rather than {@code 403} for a non-manager who can see the event, which is a deliberate
+     * exception to this module's own pattern: the roster is not a resource whose existence is worth confirming, and
+     * a {@code 403} would tell a viewer there is a list to be seen. The event itself is still readable.
+     */
+    @Transactional(readOnly = true)
+    public Page<EventAttendeeView> roster(NexoraPrincipal actor, UUID eventId, RsvpStatus status,
+                                          Integer limit, String cursor) {
+        EventEntity event = events.findAnyById(eventId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
+        gate.enforce(actor, event);
+        if (!gate.canManage(actor.userId(), event)) {
+            throw NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND);
+        }
+
+        PageRequest request = PageRequest.of(limit, cursor, limits);
+        int size = Math.min(request.limit(), ROSTER_PAGE_MAX);
+        String filterHash = SignedCursor.filterHash(ENDPOINT_ROSTER, eventId, status);
+        cursors.decode(cursor, actor.userId(), ENDPOINT_ROSTER, filterHash);
+
+        Collection<String> statuses = status == null
+                ? List.of(RsvpStatus.GOING.name(), RsvpStatus.INTERESTED.name(),
+                        RsvpStatus.NOT_GOING.name())
+                : List.of(status.name());
+
+        List<EventAttendeeEntity> rows = attendees.findRoster(eventId, statuses, Limit.of(size));
+        return Page.last(projector.projectRoster(actor, eventId, rows));
+    }
+
+    // ------------------------------------------------------------------ update
+
+    /**
+     * Changes an event. Host or co-host.
+     *
+     * <p>Null means "leave it". A material change to the time or the venue raises {@code EventRescheduled} and
+     * rewrites the reminders; a change to the title or the description raises nothing. That distinction is the
+     * whole reason the entity's mutators return a boolean: notifying attendees about a typo fix is how event
+     * notifications get muted, and then the one that moved the start by three hours is muted too.
+     */
+    @Transactional
+    public EventView update(NexoraPrincipal actor, UUID eventId, UpdateCommand command) {
+        EventEntity event = requireManageable(actor, eventId);
+        if (event.isCancelled()) {
+            throw NexoraException.validation("state", "CANCELLED",
+                    "A cancelled event can't be edited.");
+        }
+        Instant now = clock.instant();
+        Instant previousStart = event.getStartsAt();
+        boolean timeChanged = false;
+        boolean venueChanged = false;
+
+        if (command.title() != null) {
+            String title = command.title().trim();
+            if (title.isEmpty() || title.length() > EventEntity.TITLE_MAX) {
+                throw NexoraException.validation("title", "INVALID",
+                        "A title is 1–%d characters.".formatted(EventEntity.TITLE_MAX));
+            }
+            event.retitle(title);
+        }
+        if (command.description() != null) {
+            if (command.description().length() > EventEntity.DESCRIPTION_MAX) {
+                throw NexoraException.validation("description", "TOO_LONG",
+                        "A description is at most %d characters."
+                                .formatted(EventEntity.DESCRIPTION_MAX));
+            }
+            event.describe(trimToNull(command.description()));
+        }
+        if (command.visibility() != null) {
+            try {
+                if (command.visibility().requiresCommunity()) {
+                    requireCommunityHost(event.getCommunityId(), event.getHostId());
+                }
+                event.changeVisibility(command.visibility());
+            } catch (IllegalArgumentException e) {
+                throw NexoraException.validation("visibility", "INVALID", e.getMessage());
+            }
+        }
+        if (command.startsAt() != null) {
+            validateTiming(command.startsAt(), command.endsAt(), now);
+            try {
+                timeChanged = event.reschedule(command.startsAt(), command.endsAt(),
+                        command.timezone());
+            } catch (IllegalArgumentException e) {
+                throw NexoraException.validation("startsAt", "INVALID", e.getMessage());
+            }
+        }
+        if (command.relocate()) {
+            try {
+                venueChanged = event.relocate(command.online(), command.onlineUrl(),
+                        trimToNull(command.locationName()), command.locationLat(),
+                        command.locationLon());
+            } catch (IllegalArgumentException e) {
+                throw NexoraException.validation("onlineUrl", "INVALID", e.getMessage());
+            }
+        }
+        if (command.coverMediaId() != null) {
+            List<UUID> attached = media.attach(event.getHostId(),
+                    MediaAccess.AttachmentTarget.POST, eventId, List.of(command.coverMediaId()));
+            if (!attached.isEmpty()) {
+                event.setCoverMediaId(attached.getFirst());
+            }
+        }
+
+        events.save(event);
+
+        if (timeChanged) {
+            // Reminders are rewritten in the same transaction, so a moved event cannot keep one pointing at its
+            // old time. sent_at is cleared, which means somebody reminded about the old date is reminded about the
+            // new one — correct, and the reason rescheduleFor clears it.
+            for (EventReminderEntity reminder : reminders.findForEvent(eventId)) {
+                reminder.rescheduleFor(event.getStartsAt());
+            }
+        }
+        if (timeChanged || venueChanged) {
+            domainEvents.publish(new EventEvents.EventRescheduled(Uuid7.generate(), eventId,
+                    event.getHostId(), previousStart, event.getStartsAt(), venueChanged,
+                    attendees.findNotifiable(eventId, Limit.of(MAX_NOTIFY)), now));
+            log.info("Event {} rescheduled by {} (timeChanged={}, venueChanged={})",
+                    eventId, actor.userId(), timeChanged, venueChanged);
+        }
+        return projector.project(actor, event);
+    }
+
+    /**
+     * Cancels an event. Host or co-host.
+     *
+     * <p>Not a delete: the event stays readable with its reason and its roster, because the people who said they
+     * were going need to find out and an event that vanishes tells them nothing. Unsent reminders are removed —
+     * a reminder for a cancelled event is the worst notification in the product.
+     */
+    @Transactional
+    public EventView cancel(NexoraPrincipal actor, UUID eventId, String reason) {
+        EventEntity event = requireManageable(actor, eventId);
+        if (event.isCancelled()) {
+            return projector.project(actor, event);
+        }
+        Instant now = clock.instant();
+        try {
+            event.cancel(reason);
+        } catch (IllegalArgumentException e) {
+            throw NexoraException.validation("reason", "REQUIRED",
+                    "Tell attendees why it's cancelled.");
+        }
+        events.save(event);
+
+        List<UUID> notify = attendees.findNotifiable(eventId, Limit.of(MAX_NOTIFY));
+        reminders.findForEvent(eventId).stream()
+                .filter(reminder -> !reminder.isSent())
+                .forEach(reminders::delete);
+
+        domainEvents.publish(new EventEvents.EventCancelled(Uuid7.generate(), eventId,
+                event.getHostId(), notify, now));
+        log.info("Event {} cancelled by {}; {} attendee(s) to notify", eventId, actor.userId(),
+                notify.size());
+        return projector.project(actor, event);
+    }
+
+    // ------------------------------------------------------------------ rsvp
+
+    /**
+     * Records or changes the caller's answer.
+     *
+     * <p>Idempotent: answering the same way twice changes nothing and is not an error. Reminders follow the answer
+     * — scheduled for {@code GOING} and {@code INTERESTED}, removed for {@code NOT_GOING} — which is why an
+     * explicit decline is stored rather than deleting the row.
+     */
+    @Transactional
+    public EventView rsvp(NexoraPrincipal actor, UUID eventId, RsvpStatus status) {
+        EventEntity event = events.findAnyById(eventId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
+        gate.enforce(actor, event);
+
+        if (!event.getState().acceptsAttendance()) {
+            throw NexoraException.validation("state", "CLOSED",
+                    event.isCancelled() ? "This event was cancelled." : "This event has finished.");
+        }
+
+        UUID userId = actor.userId();
+        Instant now = clock.instant();
+        Optional<EventAttendeeEntity> existing = attendees.find(eventId, userId);
+        RsvpStatus previous = existing.map(EventAttendeeEntity::getStatus).orElse(null);
+        if (previous == status) {
+            return projector.project(actor, event);
+        }
+
+        if (existing.isPresent()) {
+            existing.get().respond(status, now);
+            attendees.save(existing.get());
+        } else {
+            attendees.save(EventAttendeeEntity.of(eventId, userId, status, now));
+        }
+
+        int goingDelta = (status.countsAsGoing() ? 1 : 0)
+                - (previous != null && previous.countsAsGoing() ? 1 : 0);
+        int interestedDelta = (status.countsAsInterested() ? 1 : 0)
+                - (previous != null && previous.countsAsInterested() ? 1 : 0);
+        if (goingDelta != 0 || interestedDelta != 0) {
+            events.adjustCounts(eventId, goingDelta, interestedDelta);
+        }
+
+        if (status.wantsReminders()) {
+            scheduleReminders(eventId, userId, event.getStartsAt());
+        } else {
+            reminders.deleteForAttendee(eventId, userId);
+        }
+
+        log.debug("Event {} RSVP by {}: {} -> {}", eventId, userId, previous, status);
+        return projector.project(actor, events.findAnyById(eventId).orElseThrow());
+    }
+
+    /**
+     * Writes the reminder rows for one attendee, idempotently.
+     *
+     * <p>One row per allowed lead time, skipping leads that are already in the past — a reminder due before it was
+     * created would fire on the next pass, which is a notification for something the person just did.
+     */
+    private void scheduleReminders(UUID eventId, UUID userId, Instant startsAt) {
+        Instant now = clock.instant();
+        for (int lead : EventReminderEntity.ALLOWED_LEAD_MINUTES) {
+            Instant due = startsAt.minus(Duration.ofMinutes(lead));
+            if (due.isBefore(now)) {
+                continue;
+            }
+            if (reminders.find(eventId, userId, lead).isPresent()) {
+                continue;
+            }
+            reminders.save(EventReminderEntity.of(Uuid7.generate(), eventId, userId, lead, startsAt));
+        }
+    }
+
+    // ------------------------------------------------------------------ invitations
+
+    /**
+     * Invites accounts to an event. Host or co-host.
+     *
+     * <p>Each invitee is gated on the host's own {@code WHO_CAN_ADD_TO_GROUP}-shaped question — here
+     * {@code WHO_CAN_MESSAGE}, because an invitation is an unsolicited notification and that setting is the one a
+     * person uses to say who may reach them. An invitee whose setting refuses is skipped rather than failing the
+     * batch: a form naming twenty people must not fail because one of them has a strict setting.
+     *
+     * <p>The rate limit is spent per invitee, not per call, so one request naming 200 people costs 200 tokens.
+     *
+     * @return the invitees actually invited
+     */
+    @Transactional
+    public List<UUID> invite(NexoraPrincipal actor, UUID eventId, List<UUID> inviteeIds) {
+        EventEntity event = requireManageable(actor, eventId);
+        if (!event.getState().acceptsAttendance()) {
+            throw NexoraException.validation("state", "CLOSED",
+                    "This event is no longer accepting invitations.");
+        }
+        if (inviteeIds == null || inviteeIds.isEmpty()) {
+            return List.of();
+        }
+        if (inviteeIds.size() > MAX_INVITEES_PER_CALL) {
+            throw NexoraException.validation("inviteeIds", "TOO_MANY",
+                    "Up to %d people at a time.".formatted(MAX_INVITEES_PER_CALL));
+        }
+
+        UUID inviterId = actor.userId();
+        Instant now = clock.instant();
+        List<UUID> invited = new ArrayList<>();
+
+        for (UUID inviteeId : new LinkedHashSet<>(inviteeIds)) {
+            if (inviteeId == null || inviteeId.equals(inviterId)) {
+                continue;
+            }
+            if (invites.isInvited(eventId, inviteeId)) {
+                continue;
+            }
+            // One token per invitee. Spent before the privacy check so a caller cannot probe settings for free.
+            rateLimiter.consumeOrThrow(RateLimitPolicy.EVENT_INVITE, RateLimiter.userKey(inviterId));
+
+            boolean permitted = privacy.canInteract(actor, inviteeId,
+                    PrivacySetting.WHO_CAN_ADD_TO_GROUP, ErrorCode.GROUP_ADD_NOT_PERMITTED)
+                    .isAllowed();
+            if (!permitted) {
+                continue;
+            }
+
+            invites.save(EventInviteEntity.of(eventId, inviteeId, inviterId, now));
+            domainEvents.publish(new EventEvents.EventInvited(Uuid7.generate(), eventId, inviterId,
+                    inviteeId, event.getStartsAt(), now));
+            invited.add(inviteeId);
+        }
+
+        log.info("Event {} invited {} of {} requested by {}", eventId, invited.size(),
+                inviteeIds.size(), inviterId);
+        return List.copyOf(invited);
+    }
+
+    // ------------------------------------------------------------------ co-hosts
+
+    /**
+     * Adds a co-host. Host only.
+     *
+     * <p>Host only rather than manager only: a co-host who could add co-hosts could dilute the host's control over
+     * their own event, and the recovery path is a support ticket. The co-host must already be attending, for the
+     * same reason a community's ownership can only pass to a member — handing management of an event to somebody
+     * who has not said they are coming is handing it to somebody who may not know they have it.
+     */
+    @Transactional
+    public EventView addCohost(NexoraPrincipal actor, UUID eventId, UUID userId) {
+        EventEntity event = events.findAnyById(eventId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
+        gate.enforce(actor, event);
+        if (!event.getHostId().equals(actor.userId())) {
+            throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
+        if (userId == null || userId.equals(event.getHostId())) {
+            throw new NexoraException(ErrorCode.UNPROCESSABLE);
+        }
+        if (cohosts.isCohost(eventId, userId)) {
+            return projector.project(actor, event);
+        }
+        if (cohosts.findCohostIds(eventId, Limit.of(MAX_COHOSTS + 1)).size() >= MAX_COHOSTS) {
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
+        boolean attending = attendees.find(eventId, userId)
+                .map(row -> row.getStatus().wantsReminders())
+                .orElse(false);
+        if (!attending) {
+            throw NexoraException.validation("userId", "NOT_ATTENDING",
+                    "They need to be going to the event before they can co-host it.");
+        }
+
+        cohosts.save(EventCohostEntity.of(eventId, userId, clock.instant()));
+        log.info("Event {} co-host {} added by {}", eventId, userId, actor.userId());
+        return projector.project(actor, event);
+    }
+
+    /** Removes a co-host. Host only, or the co-host removing themselves. */
+    @Transactional
+    public EventView removeCohost(NexoraPrincipal actor, UUID eventId, UUID userId) {
+        EventEntity event = events.findAnyById(eventId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
+        gate.enforce(actor, event);
+        boolean isHost = event.getHostId().equals(actor.userId());
+        if (!isHost && !actor.userId().equals(userId)) {
+            throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
+        cohosts.find(eventId, userId).ifPresent(cohosts::delete);
+        return projector.project(actor, event);
+    }
+
+    // ------------------------------------------------------------------ EventAccess
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Summary> summary(UUID eventId) {
+        return events.findAnyById(eventId)
+                .filter(event -> !event.isCancelled())
+                .map(EventService::toSummary);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Summary> summaries(Collection<UUID> eventIds) {
+        if (eventIds == null || eventIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Summary> byId = new LinkedHashMap<>();
+        events.findAllByIdIn(Set.copyOf(eventIds)).forEach(event -> {
+            if (!event.isCancelled()) {
+                byId.put(event.getId(), toSummary(event));
+            }
+        });
+        return Map.copyOf(byId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<Candidate> upcomingPublicCandidates(Instant from, Collection<UUID> excludeHostIds,
+                                                    int limit) {
+        Set<UUID> excluded = excludeHostIds == null ? Set.of() : Set.copyOf(excludeHostIds);
+        // Over-fetched so the exclusion does not shorten the result below the ask, bounded at four times.
+        int scan = Math.min(Math.max(limit * 4, limit), 400);
+        List<Candidate> candidates = new ArrayList<>(limit);
+        for (EventEntity event : events.findCandidates(from, Limit.of(scan))) {
+            if (candidates.size() >= limit) {
+                break;
+            }
+            if (excluded.contains(event.getHostId())) {
+                continue;
+            }
+            candidates.add(new Candidate(event.getId(), event.getHostId(), event.getStartsAt(),
+                    event.getGoingCount()));
+        }
+        return List.copyOf(candidates);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private EventEntity requireManageable(NexoraPrincipal actor, UUID eventId) {
+        EventEntity event = events.findAnyById(eventId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
+        gate.enforce(actor, event);
+        if (!gate.canManage(actor.userId(), event)) {
+            // 403 rather than 404: the caller can plainly see the event, so pretending it is absent would make
+            // them reload rather than understand.
+            throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
+        return event;
+    }
+
+    private static Summary toSummary(EventEntity event) {
+        return new Summary(event.getId(), event.getHostId(), event.getCommunityId(),
+                event.getVisibility().name(), event.getState().name(), event.getStartsAt(),
+                event.getGoingCount());
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    // ------------------------------------------------------------------ commands
+
+    /** @param visibility defaults to {@code PUBLIC}; {@code COMMUNITY} requires {@code communityId} */
+    public record CreateCommand(
+            String title,
+            String description,
+            EventVisibility visibility,
+            UUID communityId,
+            UUID coverMediaId,
+            Instant startsAt,
+            Instant endsAt,
+            String timezone,
+            boolean online,
+            String onlineUrl,
+            String locationName,
+            Double locationLat,
+            Double locationLon
+    ) {
+    }
+
+    /**
+     * Null means "leave it alone".
+     *
+     * @param relocate whether the venue fields in this command should be applied at all. An explicit flag rather
+     *                 than inferring it from nulls, because "clear the venue" and "leave the venue" are both
+     *                 expressed with nulls and they are different instructions
+     */
+    public record UpdateCommand(
+            String title,
+            String description,
+            EventVisibility visibility,
+            UUID coverMediaId,
+            Instant startsAt,
+            Instant endsAt,
+            String timezone,
+            boolean relocate,
+            boolean online,
+            String onlineUrl,
+            String locationName,
+            Double locationLat,
+            Double locationLon
+    ) {
+    }
+}

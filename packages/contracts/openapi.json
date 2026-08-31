@@ -254,6 +254,27 @@
         ],
         "type": "object"
       },
+      "AssignRoleRequest": {
+        "properties": {
+          "role": {
+            "enum": [
+              "ADMIN",
+              "EDITOR",
+              "ANALYST"
+            ],
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "userId"
+        ],
+        "type": "object"
+      },
       "AuditEntry": {
         "properties": {
           "action": {
@@ -374,6 +395,19 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "CancelRequest": {
+        "properties": {
+          "reason": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
         "type": "object"
       },
       "Capabilities": {
@@ -738,6 +772,42 @@
         },
         "required": [
           "code"
+        ],
+        "type": "object"
+      },
+      "CohortView": {
+        "properties": {
+          "cohortDate": {
+            "format": "date",
+            "type": "string"
+          },
+          "cohortSize": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "dayOffset": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "retained": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "retentionRate": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "CohostRequest": {
+        "properties": {
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "userId"
         ],
         "type": "object"
       },
@@ -1214,6 +1284,78 @@
         ],
         "type": "object"
       },
+      "CreateEventRequest": {
+        "properties": {
+          "communityId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "coverMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 5000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "endsAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "locationLat": {
+            "format": "double",
+            "type": "number"
+          },
+          "locationLon": {
+            "format": "double",
+            "type": "number"
+          },
+          "locationName": {
+            "maxLength": 200,
+            "minLength": 0,
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "onlineUrl": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          },
+          "startsAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "timezone": {
+            "maxLength": 64,
+            "minLength": 0,
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "minLength": 0,
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "COMMUNITY",
+              "PRIVATE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "startsAt",
+          "title"
+        ],
+        "type": "object"
+      },
       "CreateGroupRequest": {
         "properties": {
           "memberIds": {
@@ -1232,6 +1374,36 @@
         "required": [
           "memberIds",
           "title"
+        ],
+        "type": "object"
+      },
+      "CreatePageRequest": {
+        "properties": {
+          "category": {
+            "maxLength": 48,
+            "minLength": 0,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 2000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "slug": {
+            "maxLength": 60,
+            "minLength": 3,
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "name",
+          "slug"
         ],
         "type": "object"
       },
@@ -1256,6 +1428,10 @@
             "minLength": 0,
             "type": "string"
           },
+          "communityId": {
+            "format": "uuid",
+            "type": "string"
+          },
           "customAudienceUserIds": {
             "items": {
               "format": "uuid",
@@ -1277,6 +1453,9 @@
             "minItems": 0,
             "type": "array"
           },
+          "poll": {
+            "$ref": "#/components/schemas/PollRequest"
+          },
           "replySettings": {
             "enum": [
               "EVERYONE",
@@ -1285,6 +1464,52 @@
               "MENTIONED",
               "NO_ONE"
             ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateStoryRequest": {
+        "properties": {
+          "audience": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "PRIVATE",
+              "CUSTOM"
+            ],
+            "type": "string"
+          },
+          "background": {
+            "maxLength": 32,
+            "minLength": 0,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "PHOTO",
+              "VIDEO",
+              "TEXT"
+            ],
+            "type": "string"
+          },
+          "mediaAssetId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "stickers": {
+            "items": {
+              "$ref": "#/components/schemas/StickerRequest"
+            },
+            "maxItems": 12,
+            "minItems": 0,
+            "type": "array"
+          },
+          "textBody": {
+            "maxLength": 500,
+            "minLength": 0,
             "type": "string"
           }
         },
@@ -1305,6 +1530,18 @@
         "required": [
           "contentType"
         ],
+        "type": "object"
+      },
+      "DailyPoint": {
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "gained": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "DeactivateResponse": {
@@ -1393,6 +1630,22 @@
         },
         "type": "object"
       },
+      "DecisionRequest": {
+        "properties": {
+          "approve": {
+            "type": "boolean"
+          },
+          "note": {
+            "maxLength": 1000,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "approve"
+        ],
+        "type": "object"
+      },
       "DeletionRequest": {
         "properties": {
           "password": {
@@ -1423,6 +1676,34 @@
           "requestId": {
             "format": "uuid",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DomainQuality": {
+        "properties": {
+          "acceptRate": {
+            "format": "double",
+            "type": "number"
+          },
+          "accepted": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dismissRate": {
+            "format": "double",
+            "type": "number"
+          },
+          "dismissed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "shown": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -1487,6 +1768,219 @@
           "note": {
             "maxLength": 500,
             "minLength": 0,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EventAttendeeView": {
+        "properties": {
+          "avatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "invited": {
+            "type": "boolean"
+          },
+          "respondedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "GOING",
+              "INTERESTED",
+              "NOT_GOING"
+            ],
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EventEnvelope": {
+        "properties": {
+          "anonymousId": {
+            "maxLength": 64,
+            "minLength": 0,
+            "type": "string"
+          },
+          "context": {
+            "additionalProperties": {
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "correlationId": {
+            "maxLength": 64,
+            "minLength": 0,
+            "type": "string"
+          },
+          "eventId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 0,
+            "type": "string"
+          },
+          "occurredAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "properties": {
+            "additionalProperties": {
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "schemaVersion": {
+            "format": "int32",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sessionId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context",
+          "eventId",
+          "name",
+          "occurredAt"
+        ],
+        "type": "object"
+      },
+      "EventView": {
+        "properties": {
+          "canManage": {
+            "type": "boolean"
+          },
+          "cancelReason": {
+            "type": "string"
+          },
+          "cohostIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "communityId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "coverMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "endsAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "goingCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "hostAvatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "hostDisplayName": {
+            "type": "string"
+          },
+          "hostHandle": {
+            "type": "string"
+          },
+          "hostId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "interestedCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "locationLat": {
+            "format": "double",
+            "type": "number"
+          },
+          "locationLon": {
+            "format": "double",
+            "type": "number"
+          },
+          "locationName": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "onlineUrl": {
+            "type": "string"
+          },
+          "pageId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "startsAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "SCHEDULED",
+              "CANCELLED",
+              "COMPLETED"
+            ],
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "viewerInvited": {
+            "type": "boolean"
+          },
+          "viewerRsvp": {
+            "enum": [
+              "GOING",
+              "INTERESTED",
+              "NOT_GOING"
+            ],
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "COMMUNITY",
+              "PRIVATE"
+            ],
             "type": "string"
           }
         },
@@ -1636,6 +2130,34 @@
           },
           "slaDeadline": {
             "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "FlagView": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "fullyRolledOut": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "killSwitch": {
+            "type": "boolean"
+          },
+          "rolloutPercent": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "ruleCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "type": {
             "type": "string"
           }
         },
@@ -1849,6 +2371,48 @@
         },
         "type": "object"
       },
+      "IngestRequest": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/EventEnvelope"
+            },
+            "maxItems": 100,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "IngestResult": {
+        "properties": {
+          "accepted": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "dropped": {
+            "additionalProperties": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "duplicates": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "rejected": {
+            "items": {
+              "$ref": "#/components/schemas/Rejection"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "InviteCount": {
         "properties": {
           "pending": {
@@ -1867,15 +2431,36 @@
         },
         "type": "object"
       },
+      "InviteReceipt": {
+        "properties": {
+          "invited": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "InviteRequest": {
         "properties": {
-          "userId": {
-            "format": "uuid",
-            "type": "string"
+          "inviteeIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [
-          "userId"
+          "inviteeIds"
         ],
         "type": "object"
       },
@@ -2152,6 +2737,51 @@
         },
         "type": "object"
       },
+      "MetricPoint": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "dimension": {
+            "type": "string"
+          },
+          "sampleSize": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "MetricResponse": {
+        "properties": {
+          "counterMetrics": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/MetricPoint"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/MetricPoint"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "MfaChallengeResponse": {
         "properties": {
           "expiresAt": {
@@ -2271,6 +2901,104 @@
         },
         "type": "object"
       },
+      "NexoraPrincipal": {
+        "properties": {
+          "accountState": {
+            "enum": [
+              "PENDING_VERIFICATION",
+              "ACTIVE",
+              "DEACTIVATED",
+              "SUSPENDED",
+              "BANNED",
+              "DELETION_PENDING",
+              "DELETED"
+            ],
+            "type": "string"
+          },
+          "ageBand": {
+            "enum": [
+              "MINOR_UNDER_13",
+              "MINOR_13_17",
+              "ADULT_18_PLUS"
+            ],
+            "type": "string"
+          },
+          "anonymous": {
+            "type": "boolean"
+          },
+          "authMethods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "breakGlassSession": {
+            "type": "boolean"
+          },
+          "breakGlassSessionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "lastStepUpAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "roles": {
+            "items": {
+              "enum": [
+                "USER",
+                "CREATOR",
+                "BUSINESS",
+                "SUPPORT",
+                "MODERATOR",
+                "SENIOR_MODERATOR",
+                "TRUST_SAFETY_ADMIN",
+                "ANALYST",
+                "OPERATIONS_ADMIN",
+                "ADMIN",
+                "SUPER_ADMIN",
+                "SERVICE_ACCOUNT"
+              ],
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "sessionId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "staff": {
+            "type": "boolean"
+          },
+          "trustLevel": {
+            "enum": [
+              "T0",
+              "T1",
+              "T2",
+              "T3",
+              "TR"
+            ],
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Notice": {
         "properties": {
           "action": {
@@ -2364,6 +3092,22 @@
         "required": [
           "userId"
         ],
+        "type": "object"
+      },
+      "Option": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "voteCount": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "Outcome": {
@@ -2491,6 +3235,82 @@
         },
         "type": "object"
       },
+      "PageEventAttendeeView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EventAttendeeView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PageEventView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EventView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PageInsights": {
+        "properties": {
+          "followerCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "followersGained": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "netGrowthOnly": {
+            "type": "boolean"
+          },
+          "pageId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/DailyPoint"
+            },
+            "type": "array"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PageJoinRequestView": {
         "properties": {
           "empty": {
@@ -2499,6 +3319,62 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/JoinRequestView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PageMemberView": {
+        "properties": {
+          "avatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "grantedBy": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "ADMIN",
+              "EDITOR",
+              "ANALYST"
+            ],
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PagePageView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PageView"
             },
             "type": "array"
           },
@@ -2529,6 +3405,150 @@
           "totalCount": {
             "format": "int64",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PageShortVideoView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ShortVideoView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PageStoryView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StoryView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PageStoryViewerView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StoryViewerView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PageView": {
+        "properties": {
+          "avatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "canPublish": {
+            "type": "boolean"
+          },
+          "category": {
+            "type": "string"
+          },
+          "contactEmail": {
+            "type": "string"
+          },
+          "contactPhone": {
+            "type": "string"
+          },
+          "coverMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ctaType": {
+            "type": "string"
+          },
+          "ctaUrl": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "followerCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ownerUserId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "DRAFT",
+              "PUBLISHED",
+              "UNPUBLISHED"
+            ],
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "viewerFollows": {
+            "type": "boolean"
+          },
+          "viewerRole": {
+            "enum": [
+              "ADMIN",
+              "EDITOR",
+              "ANALYST"
+            ],
+            "type": "string"
+          },
+          "websiteUrl": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -2616,6 +3636,83 @@
         },
         "type": "object"
       },
+      "PollRequest": {
+        "properties": {
+          "durationSeconds": {
+            "format": "int64",
+            "maximum": 604800,
+            "minimum": 300,
+            "type": "integer"
+          },
+          "multipleChoice": {
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "maxLength": 120,
+              "minLength": 0,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "minItems": 0,
+            "type": "array"
+          },
+          "question": {
+            "maxLength": 300,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "type": "object"
+      },
+      "PollView": {
+        "properties": {
+          "canVote": {
+            "type": "boolean"
+          },
+          "closed": {
+            "type": "boolean"
+          },
+          "closesAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "multipleChoice": {
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/Option"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          },
+          "resultsVisible": {
+            "type": "boolean"
+          },
+          "totalVotes": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "viewerOptionIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "PostView": {
         "properties": {
           "allowReshare": {
@@ -2643,6 +3740,10 @@
           "commentCount": {
             "format": "int32",
             "type": "integer"
+          },
+          "communityId": {
+            "format": "uuid",
+            "type": "string"
           },
           "createdAt": {
             "format": "date-time",
@@ -2682,6 +3783,15 @@
               "$ref": "#/components/schemas/MediaView"
             },
             "type": "array"
+          },
+          "originalPost": {
+            "$ref": "#/components/schemas/SharedPost"
+          },
+          "pendingApproval": {
+            "type": "boolean"
+          },
+          "poll": {
+            "$ref": "#/components/schemas/PollView"
           },
           "reactionCount": {
             "format": "int32",
@@ -2851,6 +3961,49 @@
         },
         "type": "object"
       },
+      "PublishRequest": {
+        "properties": {
+          "audience": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "PRIVATE",
+              "CUSTOM"
+            ],
+            "type": "string"
+          },
+          "caption": {
+            "maxLength": 2000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "coverMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "durationMs": {
+            "format": "int32",
+            "maximum": 180000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "language": {
+            "maxLength": 10,
+            "minLength": 0,
+            "type": "string"
+          },
+          "mediaAssetId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mediaAssetId"
+        ],
+        "type": "object"
+      },
       "QueueSummary": {
         "properties": {
           "depth": {
@@ -3012,6 +4165,52 @@
           "searchedAt": {
             "format": "date-time",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RecommendationView": {
+        "properties": {
+          "candidateId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "domain": {
+            "enum": [
+              "PEOPLE",
+              "COMMUNITIES",
+              "CREATORS",
+              "POSTS",
+              "SHORT_VIDEOS",
+              "TOPICS"
+            ],
+            "type": "string"
+          },
+          "explainable": {
+            "type": "boolean"
+          },
+          "reasonCode": {
+            "type": "string"
+          },
+          "reasonDetail": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "ReconcileReceipt": {
+        "properties": {
+          "alreadyCorrect": {
+            "type": "boolean"
+          },
+          "drift": {
+            "format": "int32",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -3180,6 +4379,20 @@
         "required": [
           "response"
         ],
+        "type": "object"
+      },
+      "Rejection": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "eventId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "RelationshipResponse": {
@@ -3532,6 +4745,36 @@
         ],
         "type": "object"
       },
+      "RolloutRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "rolloutPercent": {
+            "format": "int32",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "RsvpRequest": {
+        "properties": {
+          "status": {
+            "enum": [
+              "GOING",
+              "INTERESTED",
+              "NOT_GOING"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "RuleRequest": {
         "properties": {
           "description": {
@@ -3749,6 +4992,155 @@
         },
         "type": "object"
       },
+      "ShareRequest": {
+        "properties": {
+          "audience": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "PRIVATE",
+              "CUSTOM"
+            ],
+            "type": "string"
+          },
+          "body": {
+            "maxLength": 5000,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SharedPost": {
+        "properties": {
+          "authorDisplayName": {
+            "type": "string"
+          },
+          "authorHandle": {
+            "type": "string"
+          },
+          "authorId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "media": {
+            "items": {
+              "$ref": "#/components/schemas/MediaView"
+            },
+            "type": "array"
+          },
+          "unavailable": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "ShortVideoView": {
+        "properties": {
+          "audience": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "PRIVATE",
+              "CUSTOM"
+            ],
+            "type": "string"
+          },
+          "authorAvatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "authorDisplayName": {
+            "type": "string"
+          },
+          "authorHandle": {
+            "type": "string"
+          },
+          "authorId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "caption": {
+            "type": "string"
+          },
+          "commentCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "completionCount": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cover": {
+            "$ref": "#/components/schemas/MediaView"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "durationMs": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "hashtags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "media": {
+            "$ref": "#/components/schemas/MediaView"
+          },
+          "postId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "reactionCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "resumeAtMs": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "viewCount": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "viewerBookmarked": {
+            "type": "boolean"
+          },
+          "viewerFollowsAuthor": {
+            "type": "boolean"
+          },
+          "viewerReaction": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SignalRequest": {
         "properties": {
           "authorId": {
@@ -3830,6 +5222,36 @@
         },
         "type": "object"
       },
+      "StaleFlag": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fullyRolledOutAt": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StateRequest": {
+        "properties": {
+          "state": {
+            "enum": [
+              "DRAFT",
+              "PUBLISHED",
+              "UNPUBLISHED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "StatusResponse": {
         "properties": {
           "databaseWritable": {
@@ -3859,6 +5281,193 @@
           "validForSeconds": {
             "format": "int64",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "StickerRequest": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": {
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "positionX": {
+            "format": "double",
+            "type": "number"
+          },
+          "positionY": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "StoryStickerView": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": {
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "positionX": {
+            "format": "double",
+            "type": "number"
+          },
+          "positionY": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "StoryTrayEntry": {
+        "properties": {
+          "authorAvatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "authorDisplayName": {
+            "type": "string"
+          },
+          "authorHandle": {
+            "type": "string"
+          },
+          "authorId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "isSelf": {
+            "type": "boolean"
+          },
+          "newestAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "storyCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "unwatchedCount": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "StoryView": {
+        "properties": {
+          "archivedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "audience": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "PRIVATE",
+              "CUSTOM"
+            ],
+            "type": "string"
+          },
+          "authorAvatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "authorDisplayName": {
+            "type": "string"
+          },
+          "authorHandle": {
+            "type": "string"
+          },
+          "authorId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "background": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "PHOTO",
+              "VIDEO",
+              "TEXT"
+            ],
+            "type": "string"
+          },
+          "media": {
+            "$ref": "#/components/schemas/MediaView"
+          },
+          "stickers": {
+            "items": {
+              "$ref": "#/components/schemas/StoryStickerView"
+            },
+            "type": "array"
+          },
+          "textBody": {
+            "type": "string"
+          },
+          "viewCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "viewerHasViewed": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "StoryViewerView": {
+        "properties": {
+          "avatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "completed": {
+            "type": "boolean"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "viewedAt": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "type": "object"
@@ -4124,6 +5733,126 @@
         },
         "type": "object"
       },
+      "UpdateEventRequest": {
+        "properties": {
+          "coverMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 5000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "endsAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "locationLat": {
+            "format": "double",
+            "type": "number"
+          },
+          "locationLon": {
+            "format": "double",
+            "type": "number"
+          },
+          "locationName": {
+            "maxLength": 200,
+            "minLength": 0,
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "onlineUrl": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          },
+          "relocate": {
+            "type": "boolean"
+          },
+          "startsAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "timezone": {
+            "maxLength": 64,
+            "minLength": 0,
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "minLength": 1,
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "COMMUNITY",
+              "PRIVATE"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdatePageRequest": {
+        "properties": {
+          "avatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 48,
+            "minLength": 0,
+            "type": "string"
+          },
+          "contactEmail": {
+            "maxLength": 320,
+            "minLength": 0,
+            "type": "string"
+          },
+          "contactPhone": {
+            "maxLength": 20,
+            "minLength": 0,
+            "type": "string"
+          },
+          "coverMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "ctaType": {
+            "maxLength": 32,
+            "minLength": 0,
+            "type": "string"
+          },
+          "ctaUrl": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 2000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "websiteUrl": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateProfileRequest": {
         "properties": {
           "bio": {
@@ -4249,6 +5978,52 @@
         },
         "type": "object"
       },
+      "VerificationRequest": {
+        "properties": {
+          "evidence": {
+            "items": {
+              "maxLength": 500,
+              "minLength": 0,
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "VerificationRequestView": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decidedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decisionNote": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "pageId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "requestedBy": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "VerifyEmailRequest": {
         "properties": {
           "code": {
@@ -4297,6 +6072,82 @@
           }
         },
         "type": "object"
+      },
+      "ViewRequest": {
+        "properties": {
+          "completed": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "WatchEventRequest": {
+        "properties": {
+          "autoplay": {
+            "type": "boolean"
+          },
+          "completionRatio": {
+            "format": "float",
+            "type": "number"
+          },
+          "metered": {
+            "type": "boolean"
+          },
+          "replayIndex": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "type": {
+            "enum": [
+              "IMPRESSION",
+              "START",
+              "P25",
+              "P50",
+              "P75",
+              "COMPLETE",
+              "REPLAY",
+              "SKIP",
+              "REBUFFER"
+            ],
+            "type": "string"
+          },
+          "watchedMs": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "WatchReceipt": {
+        "properties": {
+          "accepted": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "WatchRequest": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/WatchEventRequest"
+            },
+            "maxItems": 50,
+            "minItems": 0,
+            "type": "array"
+          },
+          "positionMs": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
       }
     }
   },
@@ -4328,7 +6179,7 @@
     },
     "/api/v1/admin/audit": {
       "get": {
-        "operationId": "search_2",
+        "operationId": "search_3",
         "parameters": [
           {
             "in": "query",
@@ -4445,6 +6296,49 @@
         ]
       }
     },
+    "/api/v1/admin/cohorts": {
+      "get": {
+        "operationId": "cohorts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CohortView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "analytics-controller"
+        ]
+      }
+    },
     "/api/v1/admin/dashboard": {
       "get": {
         "operationId": "dashboard",
@@ -4462,6 +6356,255 @@
         },
         "tags": [
           "admin-audit-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/flags": {
+      "get": {
+        "operationId": "list_2",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FlagView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "feature-flag-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/flags/stale": {
+      "get": {
+        "operationId": "stale",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StaleFlag"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "feature-flag-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/flags/{flagKey}/rollout": {
+      "put": {
+        "operationId": "setRollout",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "flagKey",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/NexoraPrincipal"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlagView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "feature-flag-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "metric",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "analytics-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/page-verifications": {
+      "get": {
+        "operationId": "queue_2",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/VerificationRequestView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-verification-admin-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/page-verifications/{requestId}/decision": {
+      "post": {
+        "operationId": "decide_2",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "requestId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationRequestView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-verification-admin-controller"
+        ]
+      }
+    },
+    "/api/v1/admin/pages/{pageId}/verification/revoke": {
+      "post": {
+        "operationId": "revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-verification-admin-controller"
         ]
       }
     },
@@ -4490,7 +6633,7 @@
     },
     "/api/v1/admin/staff": {
       "get": {
-        "operationId": "roster_1",
+        "operationId": "roster_2",
         "responses": {
           "200": {
             "content": {
@@ -4513,7 +6656,7 @@
     },
     "/api/v1/admin/users": {
       "get": {
-        "operationId": "search_1",
+        "operationId": "search_2",
         "parameters": [
           {
             "in": "query",
@@ -4725,7 +6868,7 @@
     },
     "/api/v1/admin/users/{userId}/roles/{role}": {
       "delete": {
-        "operationId": "revoke",
+        "operationId": "revoke_1",
         "parameters": [
           {
             "in": "path",
@@ -4917,6 +7060,46 @@
         },
         "tags": [
           "admin-user-controller"
+        ]
+      }
+    },
+    "/api/v1/analytics/events": {
+      "post": {
+        "operationId": "ingest",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/NexoraPrincipal"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "analytics-controller"
         ]
       }
     },
@@ -5890,7 +8073,7 @@
     },
     "/api/v1/comments/{commentId}": {
       "delete": {
-        "operationId": "delete_2",
+        "operationId": "delete_5",
         "parameters": [
           {
             "in": "path",
@@ -5969,7 +8152,7 @@
     },
     "/api/v1/communities": {
       "get": {
-        "operationId": "discover",
+        "operationId": "discover_2",
         "parameters": [
           {
             "in": "query",
@@ -6014,7 +8197,7 @@
         ]
       },
       "post": {
-        "operationId": "create_2",
+        "operationId": "create_5",
         "requestBody": {
           "content": {
             "application/json": {
@@ -6044,7 +8227,7 @@
     },
     "/api/v1/communities/by-slug/{slug}": {
       "get": {
-        "operationId": "getBySlug",
+        "operationId": "getBySlug_1",
         "parameters": [
           {
             "in": "path",
@@ -6128,7 +8311,7 @@
     },
     "/api/v1/communities/invites/{inviteId}/accept": {
       "post": {
-        "operationId": "accept_2",
+        "operationId": "accept_3",
         "parameters": [
           {
             "in": "path",
@@ -6234,7 +8417,7 @@
     },
     "/api/v1/communities/mine": {
       "get": {
-        "operationId": "mine_4",
+        "operationId": "mine_6",
         "parameters": [
           {
             "in": "query",
@@ -6273,7 +8456,7 @@
     },
     "/api/v1/communities/search": {
       "get": {
-        "operationId": "search",
+        "operationId": "search_1",
         "parameters": [
           {
             "in": "query",
@@ -6337,7 +8520,7 @@
         ]
       },
       "get": {
-        "operationId": "get_1",
+        "operationId": "get_3",
         "parameters": [
           {
             "in": "path",
@@ -6366,7 +8549,7 @@
         ]
       },
       "patch": {
-        "operationId": "update_2",
+        "operationId": "update_4",
         "parameters": [
           {
             "in": "path",
@@ -6628,9 +8811,43 @@
         ]
       }
     },
+    "/api/v1/communities/{communityId}/events": {
+      "get": {
+        "operationId": "inCommunity",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "communityId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EventView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
     "/api/v1/communities/{communityId}/invites": {
       "post": {
-        "operationId": "invite",
+        "operationId": "invite_1",
         "parameters": [
           {
             "in": "path",
@@ -6858,7 +9075,7 @@
     },
     "/api/v1/communities/{communityId}/members": {
       "get": {
-        "operationId": "roster",
+        "operationId": "roster_1",
         "parameters": [
           {
             "in": "path",
@@ -7034,7 +9251,7 @@
     },
     "/api/v1/communities/{communityId}/owner": {
       "post": {
-        "operationId": "transferOwnership",
+        "operationId": "transferOwnership_1",
         "parameters": [
           {
             "in": "path",
@@ -7353,7 +9570,7 @@
     },
     "/api/v1/conversations/{conversationId}": {
       "get": {
-        "operationId": "get",
+        "operationId": "get_2",
         "parameters": [
           {
             "in": "path",
@@ -7989,6 +10206,486 @@
         ]
       }
     },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "discover_1",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageEventView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      },
+      "post": {
+        "operationId": "create_4",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventView"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
+    "/api/v1/events/invitations": {
+      "get": {
+        "operationId": "invitations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageEventView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
+    "/api/v1/events/mine": {
+      "get": {
+        "operationId": "mine_5",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageEventView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
+    "/api/v1/events/{eventId}": {
+      "get": {
+        "operationId": "get_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      },
+      "patch": {
+        "operationId": "update_3",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
+    "/api/v1/events/{eventId}/attendees": {
+      "get": {
+        "operationId": "attendees",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "GOING",
+                "INTERESTED",
+                "NOT_GOING"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageEventAttendeeView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
+    "/api/v1/events/{eventId}/cancel": {
+      "post": {
+        "operationId": "cancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
+    "/api/v1/events/{eventId}/cohosts": {
+      "post": {
+        "operationId": "addCohost",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CohostRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
+    "/api/v1/events/{eventId}/cohosts/{userId}": {
+      "delete": {
+        "operationId": "removeCohost",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
+    "/api/v1/events/{eventId}/invites": {
+      "post": {
+        "operationId": "invite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
+    "/api/v1/events/{eventId}/rsvp": {
+      "post": {
+        "operationId": "rsvp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RsvpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "event-controller"
+        ]
+      }
+    },
     "/api/v1/feed": {
       "get": {
         "operationId": "home",
@@ -8032,7 +10729,7 @@
     },
     "/api/v1/feed/following": {
       "get": {
-        "operationId": "following_1",
+        "operationId": "following_2",
         "parameters": [
           {
             "in": "query",
@@ -8169,6 +10866,39 @@
         },
         "tags": [
           "feed-controller"
+        ]
+      }
+    },
+    "/api/v1/flags": {
+      "get": {
+        "operationId": "myFlags",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "principal",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/NexoraPrincipal"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "feature-flag-controller"
         ]
       }
     },
@@ -8488,7 +11218,7 @@
     },
     "/api/v1/graph/following/{targetId}": {
       "get": {
-        "operationId": "following",
+        "operationId": "following_1",
         "parameters": [
           {
             "in": "path",
@@ -8532,7 +11262,7 @@
     },
     "/api/v1/graph/follows/{targetId}": {
       "delete": {
-        "operationId": "unfollow",
+        "operationId": "unfollow_1",
         "parameters": [
           {
             "in": "path",
@@ -8554,7 +11284,7 @@
         ]
       },
       "post": {
-        "operationId": "follow",
+        "operationId": "follow_1",
         "parameters": [
           {
             "in": "path",
@@ -8693,7 +11423,7 @@
     },
     "/api/v1/graph/friend-requests/{requestId}": {
       "delete": {
-        "operationId": "cancel",
+        "operationId": "cancel_1",
         "parameters": [
           {
             "in": "path",
@@ -8717,7 +11447,7 @@
     },
     "/api/v1/graph/friend-requests/{requestId}/accept": {
       "post": {
-        "operationId": "accept_1",
+        "operationId": "accept_2",
         "parameters": [
           {
             "in": "path",
@@ -9047,7 +11777,7 @@
     },
     "/api/v1/media/{assetId}": {
       "delete": {
-        "operationId": "delete_1",
+        "operationId": "delete_4",
         "parameters": [
           {
             "in": "path",
@@ -9215,7 +11945,7 @@
     },
     "/api/v1/message-requests/{requestId}/accept": {
       "post": {
-        "operationId": "accept",
+        "operationId": "accept_1",
         "parameters": [
           {
             "in": "path",
@@ -9456,7 +12186,7 @@
     },
     "/api/v1/moderation/cases/mine": {
       "get": {
-        "operationId": "mine_3",
+        "operationId": "mine_4",
         "responses": {
           "200": {
             "content": {
@@ -9913,9 +12643,721 @@
         ]
       }
     },
+    "/api/v1/pages": {
+      "get": {
+        "operationId": "discover",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagePageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      },
+      "post": {
+        "operationId": "create_3",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/by-slug/{slug}": {
+      "get": {
+        "operationId": "getBySlug",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/following": {
+      "get": {
+        "operationId": "following",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagePageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/mine": {
+      "get": {
+        "operationId": "mine_3",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagePageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/search": {
+      "get": {
+        "operationId": "search",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PageView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/{pageId}": {
+      "delete": {
+        "operationId": "delete_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      },
+      "get": {
+        "operationId": "get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      },
+      "patch": {
+        "operationId": "update_2",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/{pageId}/followers": {
+      "delete": {
+        "operationId": "unfollow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      },
+      "post": {
+        "operationId": "follow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/{pageId}/insights": {
+      "get": {
+        "operationId": "insights",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageInsights"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/{pageId}/insights/reconcile": {
+      "post": {
+        "operationId": "reconcile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconcileReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/{pageId}/owner": {
+      "post": {
+        "operationId": "transferOwnership",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferOwnershipRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/{pageId}/roles": {
+      "get": {
+        "operationId": "roster",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PageMemberView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      },
+      "post": {
+        "operationId": "assignRole_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PageMemberView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/{pageId}/roles/{userId}": {
+      "delete": {
+        "operationId": "removeRole",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/{pageId}/state": {
+      "post": {
+        "operationId": "setState",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
+    "/api/v1/pages/{pageId}/verification": {
+      "get": {
+        "operationId": "verificationHistory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/VerificationRequestView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      },
+      "post": {
+        "operationId": "requestVerification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerificationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationRequestView"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "page-controller"
+        ]
+      }
+    },
     "/api/v1/posts": {
       "post": {
-        "operationId": "create",
+        "operationId": "create_1",
         "requestBody": {
           "content": {
             "application/json": {
@@ -9996,6 +13438,169 @@
         ]
       }
     },
+    "/api/v1/posts/community/{communityId}": {
+      "get": {
+        "operationId": "communityTimeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "communityId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PostView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/community/{communityId}/pending": {
+      "get": {
+        "operationId": "communityApprovalQueue",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "communityId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PostView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/community/{communityId}/pending/{postId}/approve": {
+      "post": {
+        "operationId": "approveCommunityPost",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "communityId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "postId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/community/{communityId}/pending/{postId}/reject": {
+      "post": {
+        "operationId": "rejectCommunityPost",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "communityId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "postId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
     "/api/v1/posts/mine": {
       "get": {
         "operationId": "mine_2",
@@ -10015,6 +13620,41 @@
             "required": false,
             "schema": {
               "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PostView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/mine/pending": {
+      "get": {
+        "operationId": "myPendingPosts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
               "format": "int32",
               "type": "integer"
             }
@@ -10332,7 +13972,7 @@
         ]
       },
       "post": {
-        "operationId": "create_1",
+        "operationId": "create_2",
         "parameters": [
           {
             "in": "path",
@@ -10402,6 +14042,68 @@
         },
         "tags": [
           "comment-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/{postId}/share": {
+      "delete": {
+        "operationId": "unshare",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "postId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      },
+      "post": {
+        "operationId": "share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "postId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostView"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "post-controller"
         ]
       }
     },
@@ -10711,6 +14413,245 @@
         },
         "tags": [
           "reaction-controller"
+        ]
+      }
+    },
+    "/api/v1/recommendations/communities": {
+      "get": {
+        "operationId": "communities",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RecommendationView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "recommendation-controller"
+        ]
+      }
+    },
+    "/api/v1/recommendations/creators": {
+      "get": {
+        "operationId": "creators",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RecommendationView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "recommendation-controller"
+        ]
+      }
+    },
+    "/api/v1/recommendations/people": {
+      "get": {
+        "operationId": "people",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RecommendationView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "recommendation-controller"
+        ]
+      }
+    },
+    "/api/v1/recommendations/quality": {
+      "get": {
+        "operationId": "quality",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DomainQuality"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "recommendation-controller"
+        ]
+      }
+    },
+    "/api/v1/recommendations/short-videos": {
+      "get": {
+        "operationId": "shortVideos",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RecommendationView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "recommendation-controller"
+        ]
+      }
+    },
+    "/api/v1/recommendations/{domain}/{candidateId}/accept": {
+      "post": {
+        "operationId": "accept",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domain",
+            "required": true,
+            "schema": {
+              "enum": [
+                "PEOPLE",
+                "COMMUNITIES",
+                "CREATORS",
+                "POSTS",
+                "SHORT_VIDEOS",
+                "TOPICS"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "candidateId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "recommendation-controller"
+        ]
+      }
+    },
+    "/api/v1/recommendations/{domain}/{candidateId}/dismiss": {
+      "post": {
+        "operationId": "dismiss",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domain",
+            "required": true,
+            "schema": {
+              "enum": [
+                "PEOPLE",
+                "COMMUNITIES",
+                "CREATORS",
+                "POSTS",
+                "SHORT_VIDEOS",
+                "TOPICS"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "candidateId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "recommendation-controller"
         ]
       }
     },
@@ -11104,6 +15045,477 @@
         },
         "tags": [
           "search-controller"
+        ]
+      }
+    },
+    "/api/v1/shortvideos": {
+      "post": {
+        "operationId": "publish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShortVideoView"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "short-video-controller"
+        ]
+      }
+    },
+    "/api/v1/shortvideos/feed": {
+      "get": {
+        "operationId": "feed",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageShortVideoView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "short-video-controller"
+        ]
+      }
+    },
+    "/api/v1/shortvideos/users/{userId}": {
+      "get": {
+        "operationId": "byAuthor_1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageShortVideoView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "short-video-controller"
+        ]
+      }
+    },
+    "/api/v1/shortvideos/{itemId}": {
+      "delete": {
+        "operationId": "delete_3",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "itemId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "short-video-controller"
+        ]
+      },
+      "get": {
+        "operationId": "get_5",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "itemId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShortVideoView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "short-video-controller"
+        ]
+      }
+    },
+    "/api/v1/shortvideos/{itemId}/watch": {
+      "post": {
+        "operationId": "watch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "itemId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "short-video-controller"
+        ]
+      }
+    },
+    "/api/v1/stories": {
+      "post": {
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateStoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoryView"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "story-controller"
+        ]
+      }
+    },
+    "/api/v1/stories/archive": {
+      "get": {
+        "operationId": "archive",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageStoryView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "story-controller"
+        ]
+      }
+    },
+    "/api/v1/stories/tray": {
+      "get": {
+        "operationId": "tray",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StoryTrayEntry"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "story-controller"
+        ]
+      }
+    },
+    "/api/v1/stories/users/{userId}": {
+      "get": {
+        "operationId": "byAuthor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StoryView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "story-controller"
+        ]
+      }
+    },
+    "/api/v1/stories/{storyId}": {
+      "delete": {
+        "operationId": "delete_2",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "storyId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "story-controller"
+        ]
+      },
+      "get": {
+        "operationId": "get_4",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "storyId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoryView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "story-controller"
+        ]
+      }
+    },
+    "/api/v1/stories/{storyId}/viewers": {
+      "get": {
+        "operationId": "viewers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "storyId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageStoryViewerView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "story-controller"
+        ]
+      }
+    },
+    "/api/v1/stories/{storyId}/views": {
+      "post": {
+        "operationId": "markViewed",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "storyId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "story-controller"
         ]
       }
     },

@@ -342,5 +342,26 @@ public class NotificationService {
                                 String targetType, UUID targetId) {
             return new Notify(recipientId, category, actorId, targetType, targetId, null);
         }
+
+        /**
+         * A notification with no acting account.
+         *
+         * <p>For the cases where nothing a person did caused it: an event reminder, which a clock raised, and a
+         * verification decision, where naming the reviewing staff account would put an individual's identity in
+         * front of somebody who may be unhappy with the outcome.
+         *
+         * <p>A null actor is what makes this work rather than a special case: the self-check is
+         * {@code actorId != null && actorId.equals(recipientId)}, so a system notification addressed to the person it
+         * concerns is not mistaken for somebody notifying themselves. That is load-bearing for event reminders,
+         * whose recipient <em>is</em> the subject — an actor of "the recipient" would be silently dropped.
+         *
+         * <p>The cost is that grouping does not apply: {@code notify} groups only when there is an actor, because a
+         * group is "N people did X". A system notification is one fact from the platform, so there is nothing to
+         * collapse.
+         */
+        public static Notify system(UUID recipientId, NotificationCategory category,
+                                    String targetType, UUID targetId) {
+            return new Notify(recipientId, category, null, targetType, targetId, null);
+        }
     }
 }

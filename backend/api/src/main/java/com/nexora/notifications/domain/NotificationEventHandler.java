@@ -52,6 +52,9 @@ public class NotificationEventHandler implements DomainEventHandler {
     private static final String TARGET_USER = "USER";
     private static final String TARGET_CONVERSATION = "CONVERSATION";
     private static final String TARGET_COMMUNITY = "COMMUNITY";
+    private static final String TARGET_STORY = "STORY";
+    private static final String TARGET_EVENT = "EVENT";
+    private static final String TARGET_PAGE = "PAGE";
 
     /**
      * Recipients notified for one message.
@@ -82,6 +85,18 @@ public class NotificationEventHandler implements DomainEventHandler {
      */
     private static final int MAX_MODERATORS_NOTIFIED = 20;
 
+    /**
+     * Attendees told about one cancellation or reschedule.
+     *
+     * <p>Higher than the other bounds here because the notification is genuinely important — somebody planned to be
+     * somewhere — so dropping it is worse than for a discretionary category. Still bounded, because a 5000-attendee
+     * event must not hold the drain worker's batch open while it writes five thousand rows.
+     */
+    private static final int MAX_EVENT_ATTENDEES_NOTIFIED = 500;
+
+    /** Page role holders told about one follow. A page's roster is small by construction. */
+    private static final int MAX_PAGE_ADMINS_NOTIFIED = 10;
+
     private final NotificationService notifications;
 
     public NotificationEventHandler(NotificationService notifications) {
@@ -100,7 +115,14 @@ public class NotificationEventHandler implements DomainEventHandler {
                 MessagingEvents.MessageSent.TYPE,
                 MessagingEvents.MessageRequestAccepted.TYPE,
                 CommunityEvents.MemberInvited.TYPE,
-                CommunityEvents.JoinRequested.TYPE);
+                CommunityEvents.JoinRequested.TYPE,
+                com.nexora.stories.api.StoryEvents.StoryPublished.TYPE,
+                com.nexora.events.api.EventEvents.EventInvited.TYPE,
+                com.nexora.events.api.EventEvents.EventCancelled.TYPE,
+                com.nexora.events.api.EventEvents.EventRescheduled.TYPE,
+                com.nexora.events.api.EventEvents.EventReminderDue.TYPE,
+                com.nexora.pages.api.PageEvents.PageFollowed.TYPE,
+                com.nexora.pages.api.PageEvents.VerificationDecided.TYPE);
     }
 
     @Override
@@ -108,6 +130,16 @@ public class NotificationEventHandler implements DomainEventHandler {
         switch (event.getEventType()) {
             case CommunityEvents.MemberInvited.TYPE -> onMemberInvited(payload);
             case CommunityEvents.JoinRequested.TYPE -> onJoinRequested(payload);
+            case com.nexora.stories.api.StoryEvents.StoryPublished.TYPE -> onStoryPublished(payload);
+            case com.nexora.events.api.EventEvents.EventInvited.TYPE -> onEventInvited(payload);
+            case com.nexora.events.api.EventEvents.EventCancelled.TYPE -> onEventCancelled(payload);
+            case com.nexora.events.api.EventEvents.EventRescheduled.TYPE ->
+                    onEventRescheduled(payload);
+            case com.nexora.events.api.EventEvents.EventReminderDue.TYPE ->
+                    onEventReminderDue(payload);
+            case com.nexora.pages.api.PageEvents.PageFollowed.TYPE -> onPageFollowed(payload);
+            case com.nexora.pages.api.PageEvents.VerificationDecided.TYPE ->
+                    onVerificationDecided(payload);
             case PostCreated.TYPE -> onPostCreated(payload);
             case CommentCreated.TYPE -> onCommentCreated(payload);
             case ReactionCreated.TYPE -> onReactionCreated(payload);
@@ -301,6 +333,143 @@ public class NotificationEventHandler implements DomainEventHandler {
                     moderatorId, NotificationCategory.COMMUNITY_JOIN_REQUEST, applicantId,
                     TARGET_COMMUNITY, communityId)));
         }
+    }
+
+    // ------------------------------------------------------------------ stories
+
+    /**
+     * Mention notifications for a new story.
+     *
+     * <p>Same rule as a post: {@code mentionedUserIds} carries only mentions the target's privacy settings
+     * <b>allowed</b>, so a refused mention cannot produce the notification the setting was specifically declining.
+     *
+     * <p>The target is the story, not the author, because a mention notification's job is to open the frame the
+     * person was named in — and a story expires, so a notification pointing at the author would outlive the thing it
+     * was about. The tray re-evaluates visibility at send time, so an expired story's notification renders as
+     * unavailable rather than as a dead link.
+     */
+    private void onStoryPublished(JsonNode payload) {
+        UUID storyId = uuid(payload, "storyId");
+        UUID authorId = uuid(payload, "authorId");
+        if (storyId == null || authorId == null) {
+            return;
+        }
+        for (UUID mentioned : uuids(payload, "mentionedUserIds", MAX_MENTIONS_NOTIFIED)) {
+            safely(() -> notifications.notify(NotificationService.Notify.of(
+                    mentioned, NotificationCategory.MENTION, authorId, TARGET_STORY, storyId)));
+        }
+    }
+
+    // ------------------------------------------------------------------ events
+
+    /**
+     * Tells somebody they have been invited to an event.
+     *
+     * <p>The invitee is the audience and the inviter is the actor, so the two are inverted relative to most
+     * categories — the same shape a community invitation has. Not groupable: each invitation is a decision the
+     * recipient makes, and {@code events_invite} being unique on (event, invitee) is what bounds the volume.
+     */
+    private void onEventInvited(JsonNode payload) {
+        UUID eventRef = uuid(payload, "eventRef");
+        UUID inviterId = uuid(payload, "inviterId");
+        UUID inviteeId = uuid(payload, "inviteeId");
+        if (eventRef == null || inviterId == null || inviteeId == null) {
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.of(
+                inviteeId, NotificationCategory.EVENT_INVITE, inviterId, TARGET_EVENT, eventRef)));
+    }
+
+    /**
+     * Tells attendees an event was called off.
+     *
+     * <p>{@code notifyUserIds} is resolved by {@code events} at publish time rather than re-derived here, so somebody
+     * who withdrew their RSVP between the publish and the drain is not told about an event they are not attending.
+     *
+     * <p>The category is {@code EVENT_REMINDER} rather than a dedicated one, deliberately: a cancellation and a
+     * reminder are the same promise being kept — the product telling somebody about a commitment it helped them
+     * make — and separating them would let a user mute "it was cancelled" while keeping "it starts in an hour".
+     */
+    private void onEventCancelled(JsonNode payload) {
+        notifyEventAudience(payload, "hostId");
+    }
+
+    /** Tells attendees an event moved. Same category and same reasoning as a cancellation. */
+    private void onEventRescheduled(JsonNode payload) {
+        notifyEventAudience(payload, "hostId");
+    }
+
+    private void notifyEventAudience(JsonNode payload, String actorField) {
+        UUID eventRef = uuid(payload, "eventRef");
+        UUID actorId = uuid(payload, actorField);
+        if (eventRef == null || actorId == null) {
+            return;
+        }
+        for (UUID recipientId : uuids(payload, "notifyUserIds", MAX_EVENT_ATTENDEES_NOTIFIED)) {
+            safely(() -> notifications.notify(NotificationService.Notify.of(
+                    recipientId, NotificationCategory.EVENT_REMINDER, actorId, TARGET_EVENT,
+                    eventRef)));
+        }
+    }
+
+    /**
+     * A reminder came due.
+     *
+     * <p>The actor is the recipient themselves, because no account caused this — a clock did. That is unusual and it
+     * is the honest encoding: the alternative is naming the host as the actor, which would make the notification read
+     * as "the host reminded you", and the host did nothing.
+     *
+     * <p>{@code NotificationService.notify} skips a notification whose actor is its recipient, so this needs the
+     * self-check bypass that critical categories use — see {@code NotificationService}. If that bypass is ever
+     * removed, event reminders stop arriving silently, which is why it is named here.
+     */
+    private void onEventReminderDue(JsonNode payload) {
+        UUID eventRef = uuid(payload, "eventRef");
+        UUID userId = uuid(payload, "userId");
+        if (eventRef == null || userId == null) {
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.system(
+                userId, NotificationCategory.EVENT_REMINDER, TARGET_EVENT, eventRef)));
+    }
+
+    // ------------------------------------------------------------------ pages
+
+    /**
+     * Tells a page's admins somebody followed it.
+     *
+     * <p>Groupable on the page, so a hundred new followers in a day is one row. Without that, a growing page
+     * produces a notification per follower — which is how a page admin comes to mute page notifications, and then
+     * misses the one that mattered.
+     */
+    private void onPageFollowed(JsonNode payload) {
+        UUID pageId = uuid(payload, "pageId");
+        UUID followerId = uuid(payload, "followerId");
+        if (pageId == null || followerId == null) {
+            return;
+        }
+        for (UUID recipientId : uuids(payload, "notifyUserIds", MAX_PAGE_ADMINS_NOTIFIED)) {
+            safely(() -> notifications.notify(NotificationService.Notify.of(
+                    recipientId, NotificationCategory.PAGE_ACTIVITY, followerId, TARGET_PAGE,
+                    pageId)));
+        }
+    }
+
+    /**
+     * Tells the requester their page verification was decided.
+     *
+     * <p>Addressed to the requester, with no actor — the deciding staff account is deliberately absent from the
+     * payload and so cannot be named. A verification decision is the platform's, not an individual reviewer's, and
+     * naming the reviewer would put a staff member's identity in front of somebody who may be unhappy with it.
+     */
+    private void onVerificationDecided(JsonNode payload) {
+        UUID pageId = uuid(payload, "pageId");
+        UUID requestedBy = uuid(payload, "requestedBy");
+        if (pageId == null || requestedBy == null) {
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.system(
+                requestedBy, NotificationCategory.PAGE_ACTIVITY, TARGET_PAGE, pageId)));
     }
 
     // ------------------------------------------------------------------ graph

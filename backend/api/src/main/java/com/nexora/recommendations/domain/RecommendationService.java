@@ -1,0 +1,440 @@
+package com.nexora.recommendations.domain;
+
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.recommendations.api.RecommendationDomain;
+import com.nexora.recommendations.api.RecommendationView;
+import com.nexora.recommendations.infrastructure.CandidateRepository;
+import com.nexora.recommendations.infrastructure.ImpressionRepository;
+import com.nexora.shortvideo.api.ShortVideoAccess;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * The recommendation pipeline: generate, filter, rank, diversify, record.
+ *
+ * <h2>The five stages, and why the order is the contract</h2>
+ * <ol>
+ *   <li><b>Candidate generation</b> — per domain, cached for {@link RecommendationDomain#cacheTtl()}. The
+ *       expensive stage, and the reason it is cached rather than computed per request.</li>
+ *   <li><b>Safety and privacy filtering</b> — re-applied at <em>read</em> time against the live graph, not only at
+ *       generation time. This is the stage that must not be skippable: a cached candidate outlives the request that
+ *       produced it, so somebody blocked five minutes ago is still in the cache and must not be shown.</li>
+ *   <li><b>Ranking</b> — the score the generator produced. Heuristic, and the module says so rather than implying a
+ *       model.</li>
+ *   <li><b>Diversity</b> — at most {@link RecommendationDomain#maxPerOwner()} entries per owner, so a single
+ *       prolific author cannot fill a list.</li>
+ *   <li><b>Impression recording</b> — so accept and dismiss rates are measurable, per brief §47.</li>
+ * </ol>
+ *
+ * <h2>There is no model, and nothing here claims one</h2>
+ * Every score is a weighted sum of graph facts. {@code recommendations_feature} exists in the schema and is
+ * deliberately unwritten: a feature store with no model reading it is a table that looks like machine learning and
+ * is not. Brief §48 says heuristic first; this is what honouring that looks like, and the honest statement is on the
+ * endpoint as well as here.
+ */
+@Service
+public class RecommendationService {
+
+    private static final Logger log = LoggerFactory.getLogger(RecommendationService.class);
+
+    /** Entries returned in one request, whatever the caller asks for. */
+    private static final int PAGE_MAX = 30;
+
+    /** Candidates generated per domain per cycle. Larger than a page, because the read stage filters. */
+    private static final int GENERATE_TARGET = 90;
+
+    /** Dismissals read back for suppression. A size bound rather than a recency one — see the repository. */
+    private static final int DISMISSAL_SCAN = 500;
+
+    /** How long a shown-but-ignored candidate is held back before it may reappear. */
+    private static final Duration RECENTLY_SHOWN_WINDOW = Duration.ofDays(3);
+
+    /** Recently-shown candidates read back. */
+    private static final int RECENT_SCAN = 200;
+
+    private final CandidateRepository candidates;
+    private final ImpressionRepository impressions;
+    private final PeopleCandidateGenerator people;
+    private final CommunityCandidateGenerator communityGenerator;
+    private final ShortVideoAccess shortVideos;
+    private final PrivacyDecisionService privacy;
+    private final com.nexora.socialgraph.api.SocialGraph socialGraph;
+    private final java.time.Clock clock;
+
+    public RecommendationService(CandidateRepository candidates,
+                                 ImpressionRepository impressions,
+                                 PeopleCandidateGenerator people,
+                                 CommunityCandidateGenerator communityGenerator,
+                                 ShortVideoAccess shortVideos,
+                                 PrivacyDecisionService privacy,
+                                 com.nexora.socialgraph.api.SocialGraph socialGraph,
+                                 java.time.Clock clock) {
+        this.candidates = candidates;
+        this.impressions = impressions;
+        this.people = people;
+        this.communityGenerator = communityGenerator;
+        this.shortVideos = shortVideos;
+        this.privacy = privacy;
+        this.socialGraph = socialGraph;
+        this.clock = clock;
+    }
+
+    /**
+     * Recommendations for one domain, generating the set if the cache is cold or stale.
+     *
+     * <p>Generation happens inline on a cache miss rather than being left to a worker. That is a deliberate choice
+     * with a visible cost — the first Discover load after a cache expiry is slower — and the alternative is worse: a
+     * worker-only model means a new account sees an empty Discover page until the next cycle, which is precisely the
+     * account that needs suggestions most.
+     */
+    @Transactional
+    public List<RecommendationView> forDomain(NexoraPrincipal viewer, RecommendationDomain domain,
+                                              Integer limit) {
+        UUID viewerId = viewer.userId();
+        int size = Math.min(limit == null || limit <= 0 ? 10 : limit, PAGE_MAX);
+        Instant now = clock.instant();
+
+        if (domain == RecommendationDomain.TOPICS) {
+            // Topics are a curated vocabulary, not a per-viewer computation. Refused here rather than returning an
+            // empty list, so a client is told to use the interest catalogue instead of concluding there are no
+            // topics.
+            throw NexoraException.notImplemented("recommendations.topics");
+        }
+
+        if (candidates.countLive(viewerId, domain.name(), now) == 0) {
+            generate(viewerId, domain, now);
+        }
+
+        // Over-read, because the filter and diversity stages both shorten the list. Three times the page is enough
+        // headroom for a viewer with a large block list without becoming an unbounded read.
+        List<CandidateEntity> live = candidates.findLive(viewerId, domain.name(), now,
+                Limit.of(size * 3));
+        if (live.isEmpty()) {
+            return List.of();
+        }
+
+        List<CandidateEntity> permitted = filter(viewer, domain, live);
+        List<CandidateEntity> diversified = diversify(domain, permitted, size);
+
+        record(viewerId, domain, diversified, now);
+
+        List<RecommendationView> out = new ArrayList<>(diversified.size());
+        for (CandidateEntity candidate : diversified) {
+            out.add(new RecommendationView(candidate.getCandidateId(), domain, candidate.getScore(),
+                    candidate.getReasonCode(), null));
+        }
+        return List.copyOf(out);
+    }
+
+    // ------------------------------------------------------------------ stage 1: generate
+
+    /**
+     * Builds and stores a candidate set.
+     *
+     * <p>Replaces the domain's whole set rather than merging — see {@code CandidateRepository#deleteForDomain}.
+     * Suppressions are read first so a dismissed candidate never enters the set, which is what makes "not
+     * interested" survive a cache refresh.
+     */
+    private void generate(UUID viewerId, RecommendationDomain domain, Instant now) {
+        Set<UUID> suppressed = new LinkedHashSet<>(
+                impressions.findDismissed(viewerId, domain.name(), Limit.of(DISMISSAL_SCAN)));
+        suppressed.addAll(impressions.findRecentlyShown(viewerId, domain.name(),
+                now.minus(RECENTLY_SHOWN_WINDOW), Limit.of(RECENT_SCAN)));
+
+        List<PeopleCandidateGenerator.Scored> scored = switch (domain) {
+            case PEOPLE, CREATORS -> people.generate(viewerId, suppressed, GENERATE_TARGET);
+            case COMMUNITIES -> communityGenerator.generate(viewerId, suppressed, GENERATE_TARGET);
+            case SHORT_VIDEOS -> shortVideoCandidates(viewerId, suppressed, GENERATE_TARGET, now);
+            case POSTS -> List.of();
+            case TOPICS -> List.of();
+        };
+
+        candidates.deleteForDomain(viewerId, domain.name());
+        if (scored.isEmpty()) {
+            log.debug("No {} candidates for {}", domain, viewerId);
+            return;
+        }
+
+        CandidateEntity.CandidateType type = typeFor(domain);
+        List<CandidateEntity> rows = new ArrayList<>(scored.size());
+        for (PeopleCandidateGenerator.Scored candidate : scored) {
+            rows.add(CandidateEntity.of(Uuid7.generate(), viewerId, domain, type,
+                    candidate.candidateId(), candidate.score(), candidate.reasonCode(), now));
+        }
+        candidates.saveAll(rows);
+        log.debug("Generated {} {} candidate(s) for {}", rows.size(), domain, viewerId);
+    }
+
+    /**
+     * Short-video candidates: recent public videos from accounts the viewer does not already follow.
+     *
+     * <p>Ordered by the view count the catalogue already holds rather than by anything personalised, and the reason
+     * code says {@code TRENDING_NOW} only for videos above a threshold — below it the code is
+     * {@code FALLBACK_POPULAR}, so a client can tell a real signal from filling the list.
+     */
+    private List<PeopleCandidateGenerator.Scored> shortVideoCandidates(UUID viewerId,
+                                                                        Set<UUID> suppressed,
+                                                                        int limit, Instant now) {
+        Set<UUID> excludeAuthors = new LinkedHashSet<>(
+                socialGraph.activeFolloweeIdsByReach(viewerId, 300));
+        excludeAuthors.add(viewerId);
+
+        List<ShortVideoAccess.Candidate> raw = shortVideos.recentPublicCandidates(
+                now.minus(Duration.ofDays(7)), excludeAuthors, limit * 2);
+        if (raw.isEmpty()) {
+            return List.of();
+        }
+
+        // Blocks resolved in one batch over the authors, not per video. Applied here as well as at read time
+        // because a cached candidate outlives its request.
+        Set<UUID> blockedAuthors = socialGraph.blockedAmong(viewerId,
+                raw.stream().map(ShortVideoAccess.Candidate::authorId).toList());
+
+        List<PeopleCandidateGenerator.Scored> out = new ArrayList<>(limit);
+        for (ShortVideoAccess.Candidate candidate : raw) {
+            if (out.size() >= limit) {
+                break;
+            }
+            if (suppressed.contains(candidate.itemId())
+                    || blockedAuthors.contains(candidate.authorId())) {
+                continue;
+            }
+            // Recency and popularity together: a video posted an hour ago with fifty views is a better candidate
+            // than one posted six days ago with two hundred. The half-life is a day, which is the timescale this
+            // format actually operates on.
+            double ageHours = Math.max(0,
+                    Duration.between(candidate.createdAt(), now).toMinutes() / 60.0);
+            double freshness = Math.pow(0.5, ageHours / 24.0);
+            double score = Math.log1p(candidate.viewCount()) * (0.5 + freshness);
+            out.add(new PeopleCandidateGenerator.Scored(candidate.itemId(), score,
+                    candidate.viewCount() >= 100
+                            ? RecommendationView.TRENDING_NOW
+                            : RecommendationView.FALLBACK_POPULAR,
+                    null));
+        }
+        return List.copyOf(out);
+    }
+
+    private static CandidateEntity.CandidateType typeFor(RecommendationDomain domain) {
+        return switch (domain) {
+            case PEOPLE, CREATORS -> CandidateEntity.CandidateType.USER;
+            case COMMUNITIES -> CandidateEntity.CandidateType.COMMUNITY;
+            case POSTS -> CandidateEntity.CandidateType.POST;
+            case SHORT_VIDEOS -> CandidateEntity.CandidateType.SHORT_VIDEO;
+            case TOPICS -> CandidateEntity.CandidateType.TOPIC;
+        };
+    }
+
+    // ------------------------------------------------------------------ stage 2: filter
+
+    /**
+     * Re-applies the privacy gate against the live graph.
+     *
+     * <p>The stage that must never be skipped. A candidate set is generated once per TTL and served many times, so
+     * somebody who blocked an account or went private after generation is still in the cache — and a recommendation
+     * is the one surface where a stale allow is <em>proactive</em>: it introduces, unprompted, somebody the viewer
+     * specifically got away from.
+     *
+     * <p>For a {@code USER}-typed domain the gate is the profile gate, in one batch. For everything else there is no
+     * per-candidate gate available on this port, so the author-level block exclusion done at generation time is what
+     * applies — stated plainly rather than implied, because it is a weaker guarantee.
+     */
+    private List<CandidateEntity> filter(NexoraPrincipal viewer, RecommendationDomain domain,
+                                         List<CandidateEntity> live) {
+        if (live.isEmpty()) {
+            return List.of();
+        }
+        if (typeFor(domain) != CandidateEntity.CandidateType.USER) {
+            return live;
+        }
+        Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(viewer,
+                live.stream().map(CandidateEntity::getCandidateId).toList());
+
+        List<CandidateEntity> permitted = new ArrayList<>(live.size());
+        for (CandidateEntity candidate : live) {
+            PrivacyDecision decision = decisions.get(candidate.getCandidateId());
+            if (decision != null && decision.isAllowed()) {
+                permitted.add(candidate);
+            }
+        }
+        if (permitted.size() < live.size()) {
+            log.debug("Recommendation filter dropped {} of {} {} candidates for {}",
+                    live.size() - permitted.size(), live.size(), domain, viewer.userId());
+        }
+        return permitted;
+    }
+
+    // ------------------------------------------------------------------ stage 4: diversify
+
+    /**
+     * Caps how many entries one owner may contribute.
+     *
+     * <p>For {@code USER}-typed domains the owner <em>is</em> the candidate, so the cap is trivially satisfied and
+     * the stage is a no-op — which is why it is expressed as a general rule rather than skipped: the day a
+     * {@code POSTS} domain lands, the cap already applies.
+     */
+    private List<CandidateEntity> diversify(RecommendationDomain domain,
+                                            List<CandidateEntity> permitted, int size) {
+        int cap = domain.maxPerOwner();
+        if (cap == Integer.MAX_VALUE || typeFor(domain) == CandidateEntity.CandidateType.USER) {
+            return permitted.size() > size ? permitted.subList(0, size) : permitted;
+        }
+        Map<UUID, Integer> perOwner = new HashMap<>();
+        List<CandidateEntity> out = new ArrayList<>(size);
+        for (CandidateEntity candidate : permitted) {
+            if (out.size() >= size) {
+                break;
+            }
+            // The owner is not on the candidate row — it is on whatever the candidate points at — so this uses the
+            // candidate's own id as its owner for non-user domains. That makes the cap a no-op today rather than
+            // wrong, and it is recorded here so the next person wires a real owner rather than assuming it works.
+            UUID owner = candidate.getCandidateId();
+            int used = perOwner.getOrDefault(owner, 0);
+            if (used >= cap) {
+                continue;
+            }
+            perOwner.put(owner, used + 1);
+            out.add(candidate);
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ stage 5: record
+
+    /**
+     * Records that these were shown.
+     *
+     * <p>Written on the read, so the accept rate has a denominator. Without it a rising follow count could be the
+     * recommender working or the product growing, and the two are indistinguishable.
+     */
+    private void record(UUID viewerId, RecommendationDomain domain, List<CandidateEntity> shown,
+                        Instant now) {
+        if (shown.isEmpty()) {
+            return;
+        }
+        List<ImpressionEntity> rows = new ArrayList<>(shown.size());
+        for (int position = 0; position < shown.size(); position++) {
+            rows.add(ImpressionEntity.of(Uuid7.generate(), viewerId, domain,
+                    shown.get(position).getCandidateId(), position,
+                    ImpressionEntity.Outcome.SHOWN, now));
+        }
+        impressions.saveAll(rows);
+    }
+
+    // ------------------------------------------------------------------ feedback
+
+    /**
+     * Records that the viewer acted on a recommendation.
+     *
+     * <p>Called by a client after a follow or a join that came from a suggestion. Not inferred server-side from the
+     * follow itself, deliberately: a follow has many origins and attributing every one to the recommender would
+     * make the accept rate meaningless.
+     */
+    @Transactional
+    public void accept(NexoraPrincipal viewer, RecommendationDomain domain, UUID candidateId) {
+        resolve(viewer, domain, candidateId, ImpressionEntity.Outcome.ACCEPTED);
+    }
+
+    /**
+     * Records a dismissal, which also suppresses the candidate from future sets.
+     *
+     * <p>The suppression is the point. A "not interested" that only hid one card would bring the same suggestion
+     * back on the next refresh, which is the most common complaint about recommendation surfaces.
+     */
+    @Transactional
+    public void dismiss(NexoraPrincipal viewer, RecommendationDomain domain, UUID candidateId) {
+        resolve(viewer, domain, candidateId, ImpressionEntity.Outcome.DISMISSED);
+        // Removed from the live set immediately, not only from the next generation. A dismissal that took effect on
+        // the next cache cycle would leave the card there for up to a day.
+        candidates.findLive(viewer.userId(), domain.name(), clock.instant(), Limit.of(200)).stream()
+                .filter(candidate -> candidate.getCandidateId().equals(candidateId))
+                .forEach(candidates::delete);
+    }
+
+    private void resolve(NexoraPrincipal viewer, RecommendationDomain domain, UUID candidateId,
+                         ImpressionEntity.Outcome outcome) {
+        if (candidateId == null) {
+            throw new NexoraException(ErrorCode.UNPROCESSABLE);
+        }
+        Instant now = clock.instant();
+        impressions.findLatest(viewer.userId(), domain.name(), candidateId)
+                .ifPresentOrElse(
+                        impression -> {
+                            impression.resolve(outcome);
+                            impressions.save(impression);
+                        },
+                        // No impression exists — the client is reporting feedback on something it was shown before a
+                        // retention pass, or on a candidate it surfaced from elsewhere. Recorded anyway, at position
+                        // zero, because a dismissal must suppress whether or not we remember showing it.
+                        () -> impressions.save(ImpressionEntity.of(Uuid7.generate(), viewer.userId(),
+                                domain, candidateId, 0, outcome, now)));
+    }
+
+    /**
+     * Accept and dismiss rates per domain, for the operator dashboard.
+     *
+     * <p>Both numbers, always. Brief §47 requires counter-metrics, and a recommender whose accept rate rises while
+     * its dismiss rate rises faster is getting worse — which is invisible if only one is reported.
+     */
+    @Transactional(readOnly = true)
+    public List<DomainQuality> quality(Duration window) {
+        Instant since = clock.instant().minus(window);
+        Map<String, long[]> byDomain = new HashMap<>();
+        for (Object[] row : impressions.countByDomainAndOutcome(since)) {
+            String domain = (String) row[0];
+            String outcome = (String) row[1];
+            long count = ((Number) row[2]).longValue();
+            long[] totals = byDomain.computeIfAbsent(domain, key -> new long[3]);
+            switch (outcome) {
+                case "SHOWN" -> totals[0] += count;
+                case "ACCEPTED" -> totals[1] += count;
+                case "DISMISSED" -> totals[2] += count;
+                default -> {
+                    // A future outcome value. Counted into shown so the denominator stays whole rather than being
+                    // silently dropped.
+                    totals[0] += count;
+                }
+            }
+        }
+        List<DomainQuality> out = new ArrayList<>(byDomain.size());
+        byDomain.forEach((domain, totals) -> {
+            long shown = totals[0] + totals[1] + totals[2];
+            out.add(new DomainQuality(domain, shown, totals[1], totals[2],
+                    shown == 0 ? 0d : (double) totals[1] / shown,
+                    shown == 0 ? 0d : (double) totals[2] / shown));
+        });
+        return List.copyOf(out);
+    }
+
+    /**
+     * @param acceptRate  accepted ÷ shown
+     * @param dismissRate dismissed ÷ shown. The counter-metric; a rise here outweighs a rise in the accept rate
+     */
+    public record DomainQuality(
+            String domain,
+            long shown,
+            long accepted,
+            long dismissed,
+            double acceptRate,
+            double dismissRate
+    ) {
+    }
+}

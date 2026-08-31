@@ -226,6 +226,24 @@ public final class Permission {
      */
     public static final String EVENTS_ATTENDEE_READ_HOST = "events:attendee:read:host";
 
+    // ------------------------------------------------------------------ recommendations
+    /**
+     * Read one's own suggestions.
+     *
+     * <p>Own-scoped with no {@code :any} counterpart, and there will not be one. A suggestion set is derived from
+     * somebody's entire social graph — who they know, who follows them, what they are in — so it is one of the most
+     * revealing objects the product can produce about a person. No staff role has a reason to read one.
+     */
+    public static final String RECOMMENDATIONS_READ_OWN = "recommendations:read:own";
+    /**
+     * Record accept/dismiss feedback on one's own suggestions.
+     *
+     * <p>Separate from reading for the same reason {@code feed:signal:write:own} is separate from
+     * {@code feed:read:own}: a dismissal is something the person deliberately told the product, and it should be
+     * revocable independently of their ability to see suggestions at all.
+     */
+    public static final String RECOMMENDATIONS_FEEDBACK_WRITE_OWN = "recommendations:feedback:write:own";
+
     // ------------------------------------------------------------------ reports / appeals
     public static final String REPORTS_REPORT_CREATE = "reports:report:create";
     public static final String REPORTS_REPORT_READ_OWN = "reports:report:read:own";
@@ -316,8 +334,8 @@ public final class Permission {
     /** Domains are a closed set. A permission outside them fails {@code PermissionCatalogueTest}. */
     public static final java.util.Set<String> DOMAINS = java.util.Set.of(
             "auth", "users", "posts", "comments", "media", "messaging", "communities", "pages",
-            "events", "moderation", "reports", "appeals", "admin", "flags", "config",
-            "analytics", "audit", "security", "billing");
+            "events", "feed", "notifications", "recommendations", "moderation", "reports",
+            "appeals", "admin", "flags", "config", "analytics", "audit", "security", "billing");
 
     /** Validates the {@code <domain>:<action>[:<scope>]} grammar. */
     public static boolean isWellFormed(String permission) {

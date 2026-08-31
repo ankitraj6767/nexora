@@ -61,7 +61,7 @@ class ModuleBoundaryArchTest {
 
     /** Every package directly under {@code com.nexora} that is a product module. */
     private static final Set<String> MODULES = new TreeSet<>(Set.of(
-            "admin", "analytics", "auth", "comments", "communities", "creators", "events",
+            "admin", "analytics", "auth", "comments", "communities", "events",
             "featureflags", "feed", "identity", "media", "messaging", "moderation", "notifications",
             "pages", "posts", "privacy", "profiles", "reactions", "recommendations", "search",
             "security", "shortvideo", "socialgraph", "stories", "users"));
@@ -77,10 +77,11 @@ class ModuleBoundaryArchTest {
     /**
      * §3's "Depends on" column, transcribed.
      *
-     * <p>Every module in the source is listed. The six that previously had schema and no Java —
-     * {@code stories}, {@code shortvideo}, {@code pages}, {@code events}, {@code creators} and
-     * {@code recommendations} — are now implemented and declared here, which is what makes their dependency
-     * sets constrained rather than incidental.
+     * <p>Every module in the source is listed. Five of the six that previously had schema and no Java —
+     * {@code stories}, {@code shortvideo}, {@code pages}, {@code events} and {@code recommendations} — are now
+     * implemented and declared here, which is what makes their dependency sets constrained rather than incidental.
+     * {@code creators} is still schema-only and is therefore <b>absent</b> from both this table and
+     * {@link #MODULES}, so that adding it is a change here too and cannot arrive unconstrained.
      *
      * <h2>Two shapes worth noticing in the new entries</h2>
      * {@code recommendations} depends on a wide set — six modules — and that is inherent to what it is rather
@@ -126,18 +127,23 @@ class ModuleBoundaryArchTest {
             // because a tray row is a face and a name and `AccountDirectory.Account` carries no avatar.
             Map.entry("stories", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
                     "profiles")),
-            // `shortvideo` additionally depends on `posts`: every short video is also a post, so one composer,
-            // one moderation path and one reaction model. The immersive feed is a different surface, not a
-            // different content type — see the V1010 schema comment.
-            Map.entry("shortvideo", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
-                    "posts", "profiles", "reactions")),
-            Map.entry("pages", Set.of("identity", "privacy", "socialgraph", "media", "profiles")),
-            Map.entry("events", Set.of("identity", "privacy", "socialgraph", "media", "communities",
-                    "profiles")),
-            Map.entry("creators", Set.of("analytics", "pages", "posts", "shortvideo", "socialgraph",
-                    "identity")),
-            Map.entry("recommendations", Set.of("identity", "privacy", "socialgraph", "communities",
-                    "moderation", "posts", "profiles", "shortvideo")));
+            // `shortvideo` depends on `posts` and, notably, on nothing else that decides visibility. Every short
+            // video is also a post, so one composer, one moderation path and one reaction model — the immersive feed
+            // is a different surface, not a different content type (V1010's own schema comment). That is why there
+            // is no `moderation` here: labels reach it through the companion post's gate rather than being read
+            // again, so `ShortVideoVisibility` is one call to `PostAccess.resolveForActor`.
+            Map.entry("shortvideo", Set.of("media", "posts", "privacy", "profiles", "socialgraph")),
+            // `pages` depends on `profiles` alone, which is the shortest dependency set of any content module and is
+            // worth noticing: a page has its own role model, its own visibility rule and its own follower table, so
+            // it needs neither the social graph nor the privacy evaluator. Its only outside need is turning a user
+            // id into a face and a name for the roster.
+            Map.entry("pages", Set.of("profiles")),
+            Map.entry("events", Set.of("communities", "identity", "media", "privacy", "profiles",
+                    "socialgraph")),
+            // `recommendations` sits at the leaf of the graph: it depends on four modules and nothing depends on it.
+            // That direction is the point — a recommender can be extracted, replaced or switched off without
+            // touching anything upstream, which a recommender other modules called into could not be.
+            Map.entry("recommendations", Set.of("communities", "privacy", "shortvideo", "socialgraph")));
 
     private static JavaClasses production;
 

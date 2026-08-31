@@ -197,6 +197,30 @@ public class PrivacyDecisionServiceImpl implements PrivacyDecisionService {
     @Transactional(readOnly = true)
     public PrivacyDecision canViewContent(NexoraPrincipal viewer, UUID authorId, Audience audience,
                                           ErrorCode notFoundCode) {
+        return canViewContent(viewer, authorId, audience, false, null, notFoundCode);
+    }
+
+    /**
+     * The full single-item content gate, with the two inputs this module cannot resolve for itself.
+     *
+     * <p>Added so a module can apply the label stage without importing {@link VisibilityEvaluator}. Before it
+     * existed there were two options for a new content type — reach past this port into the evaluator, making a
+     * fourth place that decides what a viewer may see, or skip the label stage and let a moderated item stay
+     * readable. {@code ModuleBoundaryArchTest.onlyKnownCallersReachTheEvaluator} refused the first, which is how
+     * this overload came to exist rather than a fourth caller.
+     *
+     * @param customMember for {@link Audience#CUSTOM}, whether the viewer is on the item's list. The list lives in
+     *                     the owning module's own table, so only the caller can answer
+     * @param label        the item's active safety label, or null. Supplied rather than looked up because this
+     *                     module must not import {@code moderation} — report intake gates its target through this
+     *                     service, so the reverse import would be a cycle
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public PrivacyDecision canViewContent(NexoraPrincipal viewer, UUID authorId, Audience audience,
+                                          boolean customMember,
+                                          com.nexora.privacy.api.ContentLabel label,
+                                          ErrorCode notFoundCode) {
         UUID viewerId = viewerId(viewer);
         Optional<AccountDirectory.Account> author = accounts.findById(authorId);
         if (author.isEmpty()) {
@@ -209,10 +233,7 @@ public class PrivacyDecisionServiceImpl implements PrivacyDecisionService {
                 settings.level(PrivacySetting.POST_VISIBILITY_CEILING));
 
         return evaluator.evaluateContent(viewer, author.get(), relationship, settings, audience,
-                // CUSTOM membership is per-item and lives in the posts module, so a caller with a custom
-                // audience must use the batch form and supply it. Treated as non-member here, which is
-                // the safe direction.
-                false, false, notFoundCode);
+                customMember, false, label, notFoundCode);
     }
 
     /**

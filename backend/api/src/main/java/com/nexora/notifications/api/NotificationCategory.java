@@ -9,9 +9,13 @@ package com.nexora.notifications.api;
  * client knows how to render.
  *
  * <p>Only the values the platform can actually produce today are listed. The constraint permits more
- * ({@code EVENT_REMINDER}, {@code PAGE_ACTIVITY}, {@code REPOST} and others) because the schema was
- * written ahead of the modules; adding them here before those modules exist would create an enum a client
- * could switch on for notifications that can never arrive.
+ * ({@code TAG}, {@code REPOST}, {@code QUOTE}, {@code APPEAL_DECIDED}, {@code STRIKE_EXPIRED},
+ * {@code MEDIA_FAILED}, {@code DATA_REQUEST_READY} and {@code SYSTEM}) because the schema was written ahead of the
+ * modules; adding one here before something raises it would create an enum a client could switch on for
+ * notifications that can never arrive.
+ *
+ * <p>{@code EVENT_INVITE}, {@code EVENT_REMINDER}, {@code PAGE_ACTIVITY} and {@code CREATOR_UPDATE} are present
+ * because {@code events} and {@code pages} now publish the events behind them.
  */
 public enum NotificationCategory {
 
@@ -79,6 +83,52 @@ public enum NotificationCategory {
     MESSAGE_REQUEST_ACCEPTED,
 
     /**
+     * Somebody invited the recipient to an event.
+     *
+     * <p>Not groupable, and for the same reason {@link #COMMUNITY_INVITE} is not: an invitation is a decision the
+     * recipient has to make, and collapsing several behind a count would hide the individual events they are being
+     * asked to attend. The anti-nag protection is structural rather than a budget — {@code events_invite} is unique
+     * on (event, invitee), so one event can produce at most one invitation per person.
+     */
+    EVENT_INVITE,
+
+    /**
+     * An event the recipient is attending is starting soon, has moved, or was called off.
+     *
+     * <p>One category for all three rather than three, because they share the one property that matters: the
+     * recipient said they were going, so this is the product keeping a commitment it helped them make. Splitting
+     * them would let somebody mute "it was cancelled" while keeping "it starts in an hour", which is the wrong way
+     * round.
+     *
+     * <p>Groupable on the event, so a reschedule followed by a reminder is one row rather than two.
+     */
+    EVENT_REMINDER,
+
+    /**
+     * Something happened on a page the recipient administers.
+     *
+     * <p>Goes to the page's role holders, so the actor is somebody outside and the audience is a small set of other
+     * people — the same inversion {@code COMMUNITY_JOIN_REQUEST} has. The audience is resolved by {@code pages} at
+     * publish time, because a role revoked before the drain should not produce a notification to somebody who no
+     * longer administers the page.
+     *
+     * <p>Groupable on the page: a hundred new followers in a day is one fact about one page, and a notification per
+     * follower is how a page admin comes to turn page notifications off entirely.
+     */
+    PAGE_ACTIVITY,
+
+    /**
+     * A creator the recipient follows published something they asked to be told about.
+     *
+     * <p>Distinct from a feed entry: this is an explicit opt-in per creator, not a consequence of following. The
+     * distinction matters because the whole value is that it is rare — a category that fired for every post from
+     * every followed creator would be the feed, delivered as notifications.
+     *
+     * <p>Groupable on the creator.
+     */
+    CREATOR_UPDATE,
+
+    /**
      * Security-relevant, and never suppressed.
      *
      * <p>Exempt from the per-pair budget and from preference filtering. A user who has muted every
@@ -112,6 +162,7 @@ public enum NotificationCategory {
      * {@code messaging} passes the conversation id as the notification's target rather than the message id.
      */
     public boolean isGroupable() {
-        return this == REACTION || this == MESSAGE;
+        return this == REACTION || this == MESSAGE
+                || this == EVENT_REMINDER || this == PAGE_ACTIVITY || this == CREATOR_UPDATE;
     }
 }

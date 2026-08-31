@@ -183,6 +183,9 @@ public final class RolePermissions {
                 Permission.EVENTS_INVITE_WRITE_HOST,
                 Permission.EVENTS_ATTENDEE_READ_HOST,
 
+                Permission.RECOMMENDATIONS_READ_OWN,
+                Permission.RECOMMENDATIONS_FEEDBACK_WRITE_OWN,
+
                 Permission.REPORTS_REPORT_CREATE,
                 Permission.REPORTS_REPORT_READ_OWN,
                 Permission.REPORTS_REPORT_WITHDRAW_OWN,

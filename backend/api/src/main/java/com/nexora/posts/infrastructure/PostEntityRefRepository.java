@@ -31,4 +31,53 @@ public interface PostEntityRefRepository extends JpaRepository<PostEntityRef, UU
     @Modifying
     @Query("DELETE FROM PostEntityRef e WHERE e.postId = :postId")
     int deleteByPostId(@Param("postId") UUID postId);
+
+    /**
+     * Distinct authors per hashtag, over public posts created inside a window.
+     *
+     * <p>The source of the trending list. Four properties of this query are load-bearing and none of them is
+     * incidental:
+     *
+     * <ul>
+     *   <li><b>{@code COUNT(DISTINCT p.author_id)}</b>, not {@code COUNT(*)}. One account posting a tag two hundred
+     *       times contributes one, which is what makes gaming the trending list cost accounts rather than effort.</li>
+     *   <li><b>{@code p.audience = 'PUBLIC'}</b>. A trending list is a public surface, so counting followers-only
+     *       posts would let a closed group push a term onto it — and would make the number reflect activity nobody
+     *       reading the list can see.</li>
+     *   <li><b>{@code p.community_id IS NULL}</b>. A community post is gated by its container, so a private
+     *       community's activity must not reach a global list even when the post's own audience says {@code PUBLIC}.
+     *       This is the same composition rule {@code VisibilityEvaluator}'s container stage enforces, applied here
+     *       because an aggregate has no viewer to evaluate it for.</li>
+     *   <li><b>{@code h.blocked = false}</b>. A tag T&amp;S has blocked must never trend. Joined rather than
+     *       filtered afterwards, so a blocked tag cannot occupy a slot in the candidate limit and then be dropped —
+     *       which would silently shorten the list.</li>
+     * </ul>
+     *
+     * <p>Native because it spans three tables this entity graph deliberately does not associate — a JPA relationship
+     * from an entity span to a post would be a lazy proxy on a hot read path — and because {@code COUNT(DISTINCT …)}
+     * with a {@code LIMIT} on a grouped result is clearer in SQL than in JPQL.
+     *
+     * @return rows of {@code (hashtag, distinctAuthors)}, most-used first
+     */
+    @Query(value = """
+            SELECT e.hashtag, COUNT(DISTINCT p.author_id) AS authors
+              FROM posts_entity e
+              JOIN posts_post p ON p.id = e.post_id
+              JOIN posts_hashtag h ON h.tag = e.hashtag
+             WHERE e.kind = 'HASHTAG'
+               AND e.hashtag IS NOT NULL
+               AND h.blocked = false
+               AND p.deleted_at IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.audience = 'PUBLIC'
+               AND p.community_id IS NULL
+               AND p.created_at >= :from
+               AND p.created_at < :to
+             GROUP BY e.hashtag
+             ORDER BY authors DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<Object[]> countHashtagAuthors(@Param("from") java.time.Instant from,
+                                       @Param("to") java.time.Instant to,
+                                       @Param("max") int max);
 }

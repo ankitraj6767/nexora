@@ -2474,6 +2474,46 @@ is a test that calls the function directly.
 - [x] `analytics` ingestion with server-side consent re-verification; `DailyMetricsWorker`
 - [ ] Anti-spam: registration clustering, duplicate-content SimHash, link reputation, follow-churn brake, trust levels
 - [ ] Notification grouping and per-pair caps
+- [x] **Four notification categories the schema permitted and nothing produced.** `EVENT_INVITE`,
+      `EVENT_REMINDER`, `PAGE_ACTIVITY` and `CREATOR_UPDATE` were in
+      `notifications_notification_category_valid` from `V1006` and absent from the enum, deliberately — adding a
+      value before something raises it creates an enum a client can switch on for notifications that can never
+      arrive. `events` and `pages` now raise them, so they are present.
+
+      Three shaping decisions:
+
+      **`EVENT_REMINDER` covers "starting soon", "moved" and "cancelled".** One category rather than three, because
+      splitting them would let somebody mute "it was cancelled" while keeping "it starts in an hour", which is the
+      wrong way round. Groupable on the event, so a reschedule followed by a reminder is one row.
+
+      **`EVENT_INVITE` and `COMMUNITY_INVITE` are not groupable**, and that is not an oversight: an invitation is a
+      decision the recipient has to make, and collapsing several behind a count hides the individual things they are
+      being asked to attend. The anti-nag protection is structural instead — `events_invite` is unique on
+      `(event, invitee)`, so one event can produce at most one invitation per person.
+
+      **`NotificationService.Notify.system(…)` was added** for the two cases where no account caused the
+      notification: an event reminder, which a clock raised, and a verification decision, where naming the reviewing
+      staff account would put an individual's identity in front of somebody unhappy with the outcome. A null actor is
+      what makes it work rather than a special case — the self-check is `actorId != null && actorId.equals(recipientId)`,
+      so a system notification addressed to the person it concerns is not mistaken for somebody notifying themselves.
+      That is load-bearing for event reminders, whose recipient *is* the subject.
+
+- [x] **A fourth caller of `VisibilityEvaluator`, refused — and the fix is the reusable part.**
+      `StoryVisibility` originally imported the evaluator directly, and
+      `ModuleBoundaryArchTest.onlyKnownCallersReachTheEvaluator` failed. Correctly: that list is pinned at three
+      because whoever holds that import decides what a viewer may see.
+
+      The fix was **not** an entry on the list. The only reason the evaluator was needed there was the **label**
+      stage: `PrivacyDecisionService.canViewContent` did not take a `ContentLabel`, so going through the port would
+      have silently dropped safety-label enforcement and left a moderated story readable. So the port gained an
+      overload taking a `ContentLabel` and a `customMember` flag, and the story adapter went back to being an
+      adapter.
+
+      That overload is now the supported way for a new content type to get label enforcement without becoming a
+      fifth place that decides visibility, and it is the reason `EventGate` has label enforcement available to it
+      too. Worth recording because the arch test found a real design gap rather than a naming violation — the
+      evaluator-caller list was pinned and the port was missing the capability that made staying off it possible.
+
 - [ ] Email notification templates (branded from `platform.branding`, never hardcoded)
 - [ ] SSR/SEO: metadata, OpenGraph, JSON-LD, canonical URLs, sitemap shards, `robots.txt` — all privacy-gated
 - [ ] Web performance budgets in CI (LCP, CLS, INP, bundle size)
@@ -2578,8 +2618,38 @@ is a test that calls the function directly.
       `PostCreated` consumer inside `communities`, which would have needed
       `import com.nexora.posts.api.PostCreated` for its `TYPE` constant and closed the cycle.
 
-- [x] Search: people, posts, hashtags, autocomplete, recent searches. Pages and events wait on those
-      modules; trending waits on a worker that computes velocity rather than volume
+- [x] Search: people, posts, hashtags, autocomplete, recent searches. Pages and events have their own search now
+      (both modules carry a generated `search_vector` and query it directly, the same split `communities` uses);
+      they are deliberately **not** in the shared `search_document` index.
+- [x] **Trending, computed for the first time.** `search_trending.velocity` has had a producer-less column and a
+      comment reading "rate of change, not raw volume" since `V1010`. It now has `TrendingWorker`.
+
+      **The interesting part is where the data does not come from.** Both search tables were rejected as a source:
+      `search_query_log` stores the query **hashed** and carries no actor column at all — by design, so it can
+      answer "which searches return nothing" without being readable — so it can produce neither a readable term nor
+      a distinct-searcher count. And `search_recent_query` does hold readable text, per account, which would mean
+      aggregating everybody's private search history to build a public list. That contradicts the rule recorded on
+      `users:search-history:read:own` that no role reads a search history.
+
+      So the source is **hashtag usage in public posts**, through a new `posts.api.HashtagInsights` port. Content
+      people published deliberately, already world-readable, and what a trending list is actually about.
+
+      Two bounds are the anti-manipulation controls, and both are in the SQL rather than in the caller:
+      `COUNT(DISTINCT p.author_id)` so one account posting a tag two hundred times contributes one, and
+      `p.community_id IS NULL` so a private community's activity cannot reach a global list even when the post's own
+      audience says `PUBLIC` — the same container-composition rule the visibility evaluator enforces, applied where
+      there is no viewer to evaluate it for. Plus `h.blocked = false`, joined rather than filtered afterwards so a
+      blocked tag cannot occupy a candidate slot and then be dropped, silently shortening the list.
+
+      A term must have ≥25 distinct authors in the recent window to be eligible at all, and a flat or falling
+      velocity is excluded rather than published with a negative score — "trending" means rising, and including
+      stable tags would make it a popularity list wearing the wrong label.
+
+      _Not built:_ per-country trending. `search_trending.scope = 'COUNTRY'` is still unwritten, and
+      `TrendingRepository.findForCountry` deliberately does **not** fall back to the global list, so the surface can
+      say "not available for your region yet" rather than showing global trends under a country heading. Doing it
+      properly needs a country on each post, which the schema does not carry — and inferring one from the author's
+      region would make a trending list a statement about where its participants live.
 
 - [x] **Community search and discovery.** Served by `communities` rather than by the `search` module, and
       that is a deliberate split worth knowing about: `communities_community` carries its own generated
@@ -2598,12 +2668,157 @@ is a test that calls the function directly.
 
 # P2
 
-- [ ] Stories (photo/video/text, stickers, polls, viewers, archive)
-- [ ] Short video (immersive feed, watch telemetry, trim upload)
-- [ ] Video posts with an HLS ladder
-- [ ] Pages, events, creator profiles, Creator Studio
+- [x] **Stories** (photo/video/text, stickers, viewers, archive). 8 routes on the `V1010` schema — no migration
+      needed, which is true of all five modules in this batch: the tables have been there since `V1009`/`V1010` and
+      what was missing was Java.
+
+      Three decisions worth recording:
+
+      **Expiry is stored absolute at creation, never derived.** The obvious alternative — compare `created_at`
+      against the *current* configured duration on every read — is wrong in a way that only appears after somebody
+      changes the setting: shortening it retroactively expires stories people are mid-way through watching, and
+      lengthening it resurrects stories that had already gone. Both are the same bug, which is that a story's
+      lifetime is a promise made when it was posted.
+
+      **Four audiences, not six.** `stories_story_audience_valid` permits `PUBLIC`, `FOLLOWERS`, `FRIENDS` and
+      `CLOSE_FRIENDS`. `PRIVATE` is a story nobody can see, which is a note to self; `CUSTOM` needs a per-item
+      member list that the tray's grouped read cannot batch without a join per author. Both are valid for a *post*,
+      so a client will try them — they are refused in the factory with a field error rather than by the check
+      constraint with a 500, and a test asserts the permitted set is exactly four so a seventh `Audience` value
+      cannot become story-eligible by being added.
+
+      **The tray returns rows, not frames.** Grouped by author server-side, ordered own-first then unwatched then
+      recent. A flat list would mint a signed media URL for every frame the viewer will mostly never open, on the
+      first screen of the product.
+
+      _Not built:_ story polls beyond a stored sticker payload (the sticker is real and the vote is not), music
+      (the `MUSIC_PLACEHOLDER` kind renders as a label and is named that way in the schema so no client wires it to
+      a player), and replies (a story reply is a DM, and routing one needs a `messaging` write port that does not
+      exist).
+
+- [x] **Short video** (immersive feed, watch telemetry). 6 routes, and the module that reimplements the least.
+
+      **Every short video is also a post**, which `V1010`'s own schema comment asks for. So there is a new
+      `posts.api.PostComposition` port with exactly two methods — publish a companion, delete a companion — and
+      `shortvideo` calls it rather than duplicating the composer. The consequence is that reactions, comments,
+      bookmarks, reposts and reporting all work through the existing post routes, and `ShortVideoView.postId` is
+      what the client uses for them. `ShortVideoVisibility` is one call to `PostAccess.resolveForActor`; there is
+      deliberately no fourth visibility evaluator.
+
+      `PostComposition` is narrow on purpose: there is no `publish(CreatePostCommand)`, because a general write
+      port would let any module publish anything as anybody, putting the audience decision, the rate limit and the
+      community gate behind an interface whose callers are invisible from `posts`.
+
+      **The feed is strictly chronological and the endpoint says so.** Ranking it needs watch telemetry, which this
+      module has only just started collecting. A pseudo-personalised ordering today would be a claim the data does
+      not support.
+
+      Telemetry is nine event types, batched, with counted events (`START`, `COMPLETE`, `REPLAY`) deduplicated per
+      `(item, viewer, event)` inside ten minutes — because the counters are increments rather than recomputable
+      totals, so a client retry would inflate them. The author's own watches are recorded and do **not** advance
+      the public counters.
+
+      _Not built:_ upload trimming (client-side), and there is no transcoder — see the HLS item below, which is why
+      `POST /media/tickets` still returns `501` for every video type and a short video today can only carry an
+      already-encoded asset.
+
+- [ ] Video posts with an HLS ladder — still blocked on a transcoder. This is now the single largest gap in the
+      media pipeline, because two surfaces want it: video stories and short video both accept a `media_asset_id`
+      whose only supported types are images.
+- [x] **Pages.** 23 routes: create, discover, search, read by id and slug, update, publication state, ownership
+      transfer, delete, follow/unfollow, roster, role assign/remove, insights, reconcile, verification request and
+      history, plus a staff-only controller for the decision and revocation.
+
+      **Three roles, and the third is why the role model is worth having.** `ANALYST` can read insights and cannot
+      publish. "Let the agency see the numbers" is the most common reason a brand hands over an account, and a
+      model with only admin-and-editor forces exactly that — a contractor with publish rights they never needed is
+      how a brand account gets compromised.
+
+      **A draft page answers `404`, not `403`.** Whether a page exists is private until it is published; a `403`
+      would confirm that somebody has registered that slug, which is what a competitor watching for a launch would
+      use it for. Once published, refusals switch to `403`, because the page is plainly visible and hiding it would
+      make a client retry.
+
+      **The last admin cannot be removed or demoted**, and an admin cannot change their own role. A page with
+      editors and no admin cannot change its own roles, cannot be deleted and cannot request verification — it is
+      permanently stuck, and refusing the action is far cheaper than the recovery path.
+
+      _Not built, and each is stated rather than implied:_ publishing **as** a page (`posts_post.author_page_id` is
+      in the schema and nothing writes it, so `PageAccess.canPublishAs` is called by nothing yet); post-performance
+      insights, which follow from that; and audience demographics, which are deliberately absent because they need
+      a lawful basis this product has not established.
+
+      Follower insights report **gross** additions only: unfollowing deletes the row, so churn leaves no trace the
+      schema can count. `PageInsights.netGrowthOnly` carries that on the wire so a client labels the chart honestly
+      rather than hardcoding the caveat, and measuring churn needs an append-only follow-event log.
+
+- [x] **Events.** 14 routes: discover, mine, invitations, one event, community events, create, update, cancel,
+      RSVP, host-only roster, invite, add/remove co-host.
+
+      **Six visibilities, and two of them are not audiences.** `COMMUNITY` is a container question and `PRIVATE` is
+      a per-item invite list. Both **compose** with the audience stage rather than replacing it, for exactly the
+      reason there is no `Audience.COMMUNITY` for posts: as an audience, `COMMUNITY` would *replace* the tier check,
+      so a public-audience event inside a private community would come out world-readable. `EventVisibility.
+      toAudience()` maps `COMMUNITY → PUBLIC` deliberately, because the container is what narrows it — and a test
+      asserts that, because it reads like a bug.
+
+      **Coordinates are rounded to three decimal places (~110 m) in the entity, not the controller**, so no future
+      caller can bypass it. An event is the one object in the product where a precise coordinate is both natural to
+      send and a genuine safety problem, because "where I will be at 8pm on Friday" is the most sensitive thing a
+      social product can publish about somebody. `HALF_EVEN` rather than `HALF_UP`, so repeated writes do not drift
+      and there is no directional bias — which also means an edit that does not move the venue reports no change
+      and notifies nobody.
+
+      **The join link is withheld from everybody who has not said they are going.** A public online event that
+      ships its link in its own payload is an event anybody can crash, and that is the most common failure of
+      online-event features — the link gets treated as metadata when it is in fact the door.
+
+      **`NOT_GOING` is stored rather than deleting the row**, which costs a row and buys two things: a host can tell
+      "twenty people have not answered" from "twenty said no", and the reminder scheduler can tell a decline from an
+      unanswered invitation. Without it, it would keep nudging somebody who has already said no.
+
+      Reminders store `due_at` rather than deriving it, so a pass is an index scan over a partial index. The cost is
+      that a reschedule has to rewrite them — done in the same transaction, and `rescheduleFor` clears `sent_at`, so
+      somebody reminded about the old date is reminded about the new one.
+
+      _Not built:_ event discussions (a post into an event has no container gate), and the erasure participant
+      cancels a departed host's upcoming events **without** publishing `EventCancelled`, because an erasure
+      participant must be idempotent and a re-run would notify every attendee twice. Attendees learn from the
+      event's own state.
+
+- [ ] Creator profiles, Creator Studio — `creators` is the one module of the six that is still schema-only, and it
+      is deliberately absent from `ModuleBoundaryArchTest`'s module list so adding it is a change there too.
 - [ ] Personalised ranking behind a flag with counter-metric gating
-- [ ] People / community / creator / content recommendations
+- [x] **People / community / creator / short-video recommendations.** 7 routes and a five-stage pipeline:
+      generate → filter → rank → diversify → record.
+
+      **Stage 2 is the one that must not be skippable.** The privacy gate is re-applied at **read** time against
+      the live graph, not only at generation time. A candidate set is cached for up to a day and served many times,
+      so somebody who blocked an account after generation is still in the cache — and a recommendation is the one
+      surface where a stale allow is *proactive*: it introduces, unprompted, somebody the viewer specifically got
+      away from. Blocks are excluded at generation time as well, in one batch call rather than per candidate,
+      which is what makes doing it twice affordable.
+
+      **Dismissal suppresses future sets, not just the current card.** `ImpressionRepository.findDismissed` is read
+      by the generator, and `RecommendationReaper` deliberately never reaps a `DISMISSED` row. Without both, the
+      same suggestion returns on the next cache refresh — which is the single most common complaint about
+      recommendation surfaces, and would be caused here rather than by the recommender.
+
+      **`GET /recommendations/quality` reports accept *and* dismiss rates**, always, per brief §47. A recommender
+      whose accept rate rises while its dismiss rate rises faster is getting worse, and that is invisible if only
+      one number is published.
+
+      **No contact-book matching and no location.** Both would work and both are how a "people you may know"
+      feature becomes a privacy incident: a suggestion derived from an uploaded address book is indistinguishable
+      from any other suggestion, which makes the consented contact-discovery flow decorative. Named here so it is
+      a decision rather than an omission.
+
+      _Not built:_ the `POSTS` domain has no generator and returns an empty list; `TOPICS` returns `501` rather
+      than an empty list, so a client is told to use the interest catalogue instead of concluding there are no
+      topics. There is **no model** — every score is a weighted sum of graph facts, and
+      `recommendations_feature` is deliberately never written, because a feature store nothing reads is a table
+      that looks like machine learning and is not.
+
 - [ ] Transparency report generation
 - [ ] Voice notes
 - [ ] Scheduled posts

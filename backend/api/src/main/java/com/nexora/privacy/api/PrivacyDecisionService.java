@@ -113,6 +113,35 @@ public interface PrivacyDecisionService {
                                    com.nexora.platform.error.ErrorCode notFoundCode);
 
     /**
+     * The same gate, plus the two inputs this module cannot resolve for itself.
+     *
+     * <h2>Why this overload exists</h2>
+     * {@link com.nexora.privacy.domain.VisibilityEvaluator} is deliberately not behind an interface — it is the one
+     * algorithm every read path must run, and a second copy of its signature here would create a second place for
+     * the stages to drift out of order. The consequence is that a module needing the <b>label</b> stage had only two
+     * options: import the evaluator directly, becoming a fourth place that decides what a viewer may see, or skip
+     * the stage and let a moderated item stay readable.
+     *
+     * <p>Neither is acceptable, and {@code ModuleBoundaryArchTest.onlyKnownCallersReachTheEvaluator} pins the list
+     * of evaluator callers precisely so the first cannot happen quietly. So this overload takes the two values the
+     * caller owns and the evaluator needs, and the evaluator stays on one side of the port.
+     *
+     * @param customMember for {@link Audience#CUSTOM}, whether the viewer is on this item's list. The list lives in
+     *                     the owning module's own table — {@code posts_custom_audience_member},
+     *                     {@code events_invite} — so only the caller can answer. Pass {@code false} when the
+     *                     audience is not {@code CUSTOM}; that is the safe direction either way
+     * @param label        the item's active safety label, or {@code null} when it has none. Supplied rather than
+     *                     looked up because {@code privacy} must not import {@code moderation}: report intake gates
+     *                     its target through this service, so the reverse import would close a cycle
+     */
+    PrivacyDecision canViewContent(NexoraPrincipal viewer,
+                                   UUID authorId,
+                                   Audience audience,
+                                   boolean customMember,
+                                   ContentLabel label,
+                                   com.nexora.platform.error.ErrorCode notFoundCode);
+
+    /**
      * Batch form for list surfaces.
      *
      * <p>Resolves every author's relationship and settings in a fixed number of queries and returns a

@@ -248,6 +248,20 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/communities/{communityId}/rules`                               | `communities:rule:write:moderator`         |
 | DELETE | `/api/v1/communities/{communityId}/rules/{ruleId}`                      | `communities:rule:write:moderator`         |
 | PATCH  | `/api/v1/communities/{communityId}/rules/{ruleId}`                      | `communities:rule:write:moderator`         |
+|        | **`events`**                                                            |                                            |
+| GET    | `/api/v1/communities/{communityId}/events`                              | _anonymous_                                |
+| GET    | `/api/v1/events`                                                        | _anonymous_                                |
+| POST   | `/api/v1/events`                                                        | `events:event:create`                      |
+| GET    | `/api/v1/events/invitations`                                            | `events:event:read`                        |
+| GET    | `/api/v1/events/mine`                                                   | `events:event:read`                        |
+| GET    | `/api/v1/events/{eventId}`                                              | _anonymous_                                |
+| PATCH  | `/api/v1/events/{eventId}`                                              | `events:event:update:host`                 |
+| GET    | `/api/v1/events/{eventId}/attendees`                                    | `events:attendee:read:host`                |
+| POST   | `/api/v1/events/{eventId}/cancel`                                       | `events:event:cancel:host`                 |
+| POST   | `/api/v1/events/{eventId}/cohosts`                                      | `events:cohost:assign:host`                |
+| DELETE | `/api/v1/events/{eventId}/cohosts/{userId}`                             | `events:cohost:assign:host`                |
+| POST   | `/api/v1/events/{eventId}/invites`                                      | `events:invite:write:host`                 |
+| POST   | `/api/v1/events/{eventId}/rsvp`                                         | `events:rsvp:write`                        |
 |        | **`featureflags`**                                                      |                                            |
 | GET    | `/api/v1/admin/flags`                                                   | `flags:read`                               |
 | GET    | `/api/v1/admin/flags/stale`                                             | `flags:read`                               |
@@ -328,6 +342,30 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/notifications/read-all`                                        | `notifications:write:own`                  |
 | GET    | `/api/v1/notifications/unread-count`                                    | `notifications:read:own`                   |
 | POST   | `/api/v1/notifications/{notificationId}/read`                           | `notifications:write:own`                  |
+|        | **`pages`**                                                             |                                            |
+| GET    | `/api/v1/admin/page-verifications`                                      | `pages:verification:decide:any`            |
+| POST   | `/api/v1/admin/page-verifications/{requestId}/decision`                 | `pages:verification:decide:any`            |
+| POST   | `/api/v1/admin/pages/{pageId}/verification/revoke`                      | `pages:verification:decide:any`            |
+| GET    | `/api/v1/pages`                                                         | _anonymous_                                |
+| POST   | `/api/v1/pages`                                                         | `pages:page:create`                        |
+| GET    | `/api/v1/pages/by-slug/{slug}`                                          | _anonymous_                                |
+| GET    | `/api/v1/pages/following`                                               | `pages:page:read`                          |
+| GET    | `/api/v1/pages/mine`                                                    | `pages:page:read`                          |
+| GET    | `/api/v1/pages/search`                                                  | _anonymous_                                |
+| DELETE | `/api/v1/pages/{pageId}`                                                | `pages:page:delete:admin`                  |
+| GET    | `/api/v1/pages/{pageId}`                                                | _anonymous_                                |
+| PATCH  | `/api/v1/pages/{pageId}`                                                | `pages:page:update:admin`                  |
+| DELETE | `/api/v1/pages/{pageId}/followers`                                      | `pages:page:read`                          |
+| POST   | `/api/v1/pages/{pageId}/followers`                                      | `pages:page:read`                          |
+| GET    | `/api/v1/pages/{pageId}/insights`                                       | `pages:insights:read:admin`                |
+| POST   | `/api/v1/pages/{pageId}/insights/reconcile`                             | `pages:page:update:admin`                  |
+| POST   | `/api/v1/pages/{pageId}/owner`                                          | `pages:role:assign:admin`                  |
+| GET    | `/api/v1/pages/{pageId}/roles`                                          | `pages:role:assign:admin`                  |
+| POST   | `/api/v1/pages/{pageId}/roles`                                          | `pages:role:assign:admin`                  |
+| DELETE | `/api/v1/pages/{pageId}/roles/{userId}`                                 | `pages:role:assign:admin`                  |
+| POST   | `/api/v1/pages/{pageId}/state`                                          | `pages:page:update:admin`                  |
+| GET    | `/api/v1/pages/{pageId}/verification`                                   | `pages:verification:request:admin`         |
+| POST   | `/api/v1/pages/{pageId}/verification`                                   | `pages:verification:request:admin`         |
 |        | **`posts`**                                                             |                                            |
 | GET    | `/api/v1/bookmarks`                                                     | `posts:bookmark:write:own`                 |
 | GET    | `/api/v1/bookmarks/collections`                                         | `posts:bookmark:write:own`                 |
@@ -363,6 +401,14 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/reactions/{targetType}/{targetId}`                             | _anonymous_                                |
 | PUT    | `/api/v1/reactions/{targetType}/{targetId}`                             | `posts:reaction:write`                     |
 | GET    | `/api/v1/reactions/{targetType}/{targetId}/actors`                      | `posts:post:read`                          |
+|        | **`recommendations`**                                                   |                                            |
+| GET    | `/api/v1/recommendations/communities`                                   | `recommendations:read:own`                 |
+| GET    | `/api/v1/recommendations/creators`                                      | `recommendations:read:own`                 |
+| GET    | `/api/v1/recommendations/people`                                        | `recommendations:read:own`                 |
+| GET    | `/api/v1/recommendations/quality`                                       | `analytics:metric:read:aggregate`          |
+| GET    | `/api/v1/recommendations/short-videos`                                  | `recommendations:read:own`                 |
+| POST   | `/api/v1/recommendations/{domain}/{candidateId}/accept`                 | `recommendations:feedback:write:own`       |
+| POST   | `/api/v1/recommendations/{domain}/{candidateId}/dismiss`                | `recommendations:feedback:write:own`       |
 |        | **`search`**                                                            |                                            |
 | GET    | `/api/v1/search`                                                        | _anonymous_                                |
 | GET    | `/api/v1/search/hashtags`                                               | _anonymous_                                |
@@ -372,6 +418,13 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/search/trending`                                               | _anonymous_                                |
 | GET    | `/api/v1/search/users`                                                  | _anonymous_                                |
 | GET    | `/api/v1/search/users/suggest`                                          | _anonymous_                                |
+|        | **`shortvideo`**                                                        |                                            |
+| POST   | `/api/v1/shortvideos`                                                   | `posts:shortvideo:create`                  |
+| GET    | `/api/v1/shortvideos/feed`                                              | `posts:shortvideo:read`                    |
+| GET    | `/api/v1/shortvideos/users/{userId}`                                    | `posts:shortvideo:read`                    |
+| DELETE | `/api/v1/shortvideos/{itemId}`                                          | `posts:post:delete:own`                    |
+| GET    | `/api/v1/shortvideos/{itemId}`                                          | `posts:shortvideo:read`                    |
+| POST   | `/api/v1/shortvideos/{itemId}/watch`                                    | `posts:shortvideo:read`                    |
 |        | **`socialgraph`**                                                       |                                            |
 | GET    | `/api/v1/graph/blocks`                                                  | `users:block:read:own`                     |
 | DELETE | `/api/v1/graph/blocks/{targetId}`                                       | `users:block:write:own`                    |
@@ -401,6 +454,15 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/graph/relationship/{targetId}`                                 | `users:profile:read:public`                |
 | DELETE | `/api/v1/graph/restrictions/{targetId}`                                 | `users:restrict:write:own`                 |
 | POST   | `/api/v1/graph/restrictions/{targetId}`                                 | `users:restrict:write:own`                 |
+|        | **`stories`**                                                           |                                            |
+| POST   | `/api/v1/stories`                                                       | `posts:story:create`                       |
+| GET    | `/api/v1/stories/archive`                                               | `posts:story:read`                         |
+| GET    | `/api/v1/stories/tray`                                                  | `posts:story:read`                         |
+| GET    | `/api/v1/stories/users/{userId}`                                        | `posts:story:read`                         |
+| DELETE | `/api/v1/stories/{storyId}`                                             | `posts:story:delete:own`                   |
+| GET    | `/api/v1/stories/{storyId}`                                             | `posts:story:read`                         |
+| GET    | `/api/v1/stories/{storyId}/viewers`                                     | `posts:story:viewers:read:own`             |
+| POST   | `/api/v1/stories/{storyId}/views`                                       | `posts:story:read`                         |
 |        | **`users`**                                                             |                                            |
 | GET    | `/api/v1/users/me/data-requests`                                        | `users:account:read:own`                   |
 | POST   | `/api/v1/users/me/deactivate`                                           | `users:account:deactivate:own`             |
@@ -411,7 +473,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                   |
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`       |
 
-**237 routes.** Regenerate with `scripts/list-routes.sh`.
+**294 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 

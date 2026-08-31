@@ -136,6 +136,31 @@ public record RateLimitPolicy(
             open("search", 1_000, Duration.ofDays(1));
     public static final RateLimitPolicy COMMUNITY_CREATE =
             open("community.create", 5, Duration.ofDays(1));
+    /**
+     * Page creation. Same shape and the same number as {@link #COMMUNITY_CREATE}, for the same reason.
+     *
+     * <p>Creating pages is how somebody manufactures a plausible commercial surface to message people from, and
+     * the daily limit is what stops that being a bulk operation. A separate policy rather than sharing the
+     * community bucket because the two are independent product actions and exhausting one must not block the
+     * other — somebody setting up a community for their business should not then be unable to make its page.
+     */
+    public static final RateLimitPolicy PAGE_CREATE =
+            open("page.create", 5, Duration.ofDays(1));
+    /**
+     * Event creation. Higher than a page or a community, because events are the one container people
+     * legitimately make repeatedly — a venue posting a week of listings is normal.
+     */
+    public static final RateLimitPolicy EVENT_CREATE =
+            open("event.create", 20, Duration.ofDays(1));
+    /**
+     * Event invitations, per inviter per day.
+     *
+     * <p>The tightest of the three, because an invitation is an unsolicited notification to somebody who has not
+     * asked for it — which is exactly the shape of invitation spam. Counted per invitee rather than per call, so
+     * one request naming 200 people spends 200 tokens.
+     */
+    public static final RateLimitPolicy EVENT_INVITE =
+            open("event.invite", 200, Duration.ofDays(1));
     public static final RateLimitPolicy STORY_CREATE =
             open("story.create", 50, Duration.ofDays(1));
     public static final RateLimitPolicy DATA_EXPORT =

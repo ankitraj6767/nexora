@@ -1,0 +1,141 @@
+package com.nexora.events.domain;
+
+import com.nexora.events.api.EventEvents;
+import com.nexora.events.infrastructure.EventReminderRepository;
+import com.nexora.events.infrastructure.EventRepository;
+import com.nexora.platform.event.DomainEventPublisher;
+import com.nexora.platform.id.Uuid7;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Fires reminders and marks finished events complete.
+ *
+ * <h2>Reminders go through the outbox, not straight to the tray</h2>
+ * The worker publishes {@code EventReminderDue} and {@code notifications} turns it into a notification. That extra
+ * hop is what makes a reminder respect preferences, quiet hours and the per-pair budget like everything else — a
+ * reminder written directly to the tray would be the one notification a user cannot turn off, and that category is
+ * reserved for security and enforcement.
+ *
+ * <h2>Marking complete is bookkeeping, not enforcement</h2>
+ * A finished event stops accepting RSVPs because {@code EventService} compares the clock, not because the flag was
+ * set. So a worker outage delays a label rather than letting somebody RSVP to last week's event.
+ */
+@Component
+public class EventScheduleWorker {
+
+    private static final Logger log = LoggerFactory.getLogger(EventScheduleWorker.class);
+
+    /** Reminders fired per pass. Bounded so one backlog cannot hold a transaction open. */
+    private static final Limit REMINDER_BATCH = Limit.of(500);
+
+    /** Events completed per pass. */
+    private static final int COMPLETION_BATCH = 500;
+
+    private final EventRepository events;
+    private final EventReminderRepository reminders;
+    private final DomainEventPublisher domainEvents;
+    private final Clock clock;
+
+    public EventScheduleWorker(EventRepository events,
+                               EventReminderRepository reminders,
+                               DomainEventPublisher domainEvents,
+                               Clock clock) {
+        this.events = events;
+        this.reminders = reminders;
+        this.domainEvents = domainEvents;
+        this.clock = clock;
+    }
+
+    /**
+     * One pass over each.
+     *
+     * <p>Every minute. A reminder set for "one hour before" that fires up to sixty seconds late is a reminder that
+     * arrived on time; a per-second schedule would multiply the cost of an idle system by sixty for no benefit,
+     * because both queries are index scans that find nothing when there is nothing to do.
+     *
+     * <p>The two are in separate transactions so a failure in one does not roll back the other — a reminder that
+     * fired must stay fired even if the completion pass then throws.
+     */
+    @Scheduled(fixedDelayString = "${nexora.events.schedule-interval:PT1M}")
+    public void run() {
+        try {
+            fireDueReminders();
+        } catch (RuntimeException e) {
+            log.warn("Event reminder pass failed: {}", e.toString());
+        }
+        try {
+            completeFinishedEvents();
+        } catch (RuntimeException e) {
+            log.warn("Event completion pass failed: {}", e.toString());
+        }
+    }
+
+    /**
+     * Publishes {@code EventReminderDue} for every reminder that has come due.
+     *
+     * <p>{@code sent_at} is set in the same transaction as the publish, so the outbox row and the flag commit
+     * together — an at-least-once delivery is possible only if the drain re-runs, which is what the notification
+     * service's duplicate check already handles.
+     *
+     * <p>A reminder whose event has since been cancelled is discarded rather than fired. Cancelling already deletes
+     * unsent reminders, so this is the race where a cancel and a due time land in the same minute — and telling
+     * somebody about an event that was just called off is the worst notification the product can send.
+     */
+    @Transactional
+    public void fireDueReminders() {
+        Instant now = clock.instant();
+        List<EventReminderEntity> due = reminders.findDue(now, REMINDER_BATCH);
+        if (due.isEmpty()) {
+            return;
+        }
+
+        int fired = 0;
+        int discarded = 0;
+        for (EventReminderEntity reminder : due) {
+            Optional<EventEntity> event = events.findAnyById(reminder.getEventId());
+            if (event.isEmpty() || event.get().isCancelled()) {
+                reminders.delete(reminder);
+                discarded++;
+                continue;
+            }
+            domainEvents.publish(new EventEvents.EventReminderDue(Uuid7.generate(),
+                    reminder.getEventId(), reminder.getUserId(), reminder.getLeadMinutes(),
+                    event.get().getStartsAt(), now));
+            reminder.markSent(now);
+            fired++;
+        }
+        reminders.saveAll(due.stream().filter(EventReminderEntity::isSent).toList());
+
+        log.info("Event reminders: {} fired, {} discarded for cancelled or missing events",
+                fired, discarded);
+    }
+
+    /**
+     * Moves finished events to {@code COMPLETED}.
+     *
+     * <p>One transaction per batch rather than per event: the batch is bounded and each row is one write, so a
+     * batch transaction is short. A per-event transaction would be 500 commits a minute for no isolation benefit,
+     * because nothing else writes {@code state} for a finished event.
+     */
+    @Transactional
+    public void completeFinishedEvents() {
+        Instant now = clock.instant();
+        List<EventEntity> finished = events.findCompletable(now, COMPLETION_BATCH);
+        if (finished.isEmpty()) {
+            return;
+        }
+        finished.forEach(EventEntity::complete);
+        events.saveAll(finished);
+        log.info("Marked {} event(s) complete", finished.size());
+    }
+}

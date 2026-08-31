@@ -355,6 +355,27 @@ moderator can act only inside that community and can never see platform-level us
 | `events:invite:write:host`  | Invite users          | `IsEventHost`, `InviteRateWithinBudget`  |       |
 | `events:attendee:read:host` | See the attendee list | `IsEventHost`                            |       |
 
+### 3.9a `recommendations`
+
+| Permission                           | Description                                         | Guards   | Flags |
+| ------------------------------------ | --------------------------------------------------- | -------- | ----- |
+| `recommendations:read:own`           | Read one's own suggestions                          | `IsSelf` |       |
+| `recommendations:feedback:write:own` | Record accept / "not interested" on own suggestions | `IsSelf` |       |
+
+Both are own-scoped and **neither has an `:any` counterpart**, deliberately. A suggestion set is derived from
+somebody's entire social graph — who they know, who follows them, what they are in — so it is one of the most
+revealing objects the platform can produce about a person. No staff role has a reason to read one, and the
+endpoints take no parameter for whose recommendations to fetch, which is a stronger control than a permission
+check.
+
+They are separate for the same reason `feed:signal:write:own` is separate from `feed:read:own`: a dismissal is
+something the person deliberately told the product, and it should be revocable independently of their ability to
+see suggestions at all.
+
+Aggregate recommender quality (`GET /recommendations/quality`) is gated on
+`analytics:metric:read:aggregate` rather than on anything in this namespace — it reports accept and dismiss rates
+per domain across all accounts and names nobody.
+
 ### 3.10 `moderation`
 
 | Permission                          | Description                                                                               | Guards                                                                                                         | Flags    |
@@ -724,6 +745,27 @@ authority is not a platform role and grants nothing outside that community.
 | `events:rsvp:write`                | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
 | `events:invite:write:host`         | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
 | `events:attendee:read:host`        | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
+
+Notes on the `pages` rows: every `:admin` permission is granted to `CREATOR`/`BUSINESS` and decided **per page** by
+`PageAuthority`, exactly as the community `:owner` rows are decided per community. Holding
+`pages:page:update:admin` does not identify which page. `pages:page:read` is ✅ for `USER` because reading a
+published page is an ordinary product read; creating and administering one is not.
+
+The `events` `:host` rows are ✅ for product roles for the same reason: any user can host an event, and
+`IsEventHost` decides whether they host _this_ one. Host authority is not a platform role and grants nothing
+outside that event.
+
+### 4.8a `recommendations`
+
+| Permission                           | USR | CRE | BUS | SUP | MOD | SMOD | TSA | ANL | OPS | ADM | SA  | SVC |
+| ------------------------------------ | --- | --- | --- | --- | --- | ---- | --- | --- | --- | --- | --- | --- |
+| `recommendations:read:own`           | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
+| `recommendations:feedback:write:own` | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
+
+❌ for every staff role including `SUPER_ADMIN`, and there is no `:any` variant to grant. This is the same shape as
+`notifications:read:own` and `users:search-history:read:own`: a per-account derived surface that reveals the shape
+of somebody's whole social graph, with no support or investigative use that the account holder could not serve
+themselves.
 
 ### 4.9 `moderation`
 
