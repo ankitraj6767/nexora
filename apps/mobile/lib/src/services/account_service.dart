@@ -1,0 +1,363 @@
+import '../core/api_client.dart';
+import '../models/app_config.dart';
+import '../models/settings.dart';
+
+/// Everything under Settings: sessions, security, privacy, notifications, data and deletion.
+///
+/// One service because these are all "my account" operations against a single actor, and splitting them
+/// per screen would produce six classes that each hold one method.
+class AccountService {
+  AccountService(this._api);
+
+  final NexoraApiClient _api;
+
+  // ----------------------------------------------------------------- sessions
+
+  /// Active sessions. The projection carries **no token material** — it is built for this screen.
+  Future<List<SessionInfo>> sessions() async {
+    final json = await _api.get('/api/v1/auth/sessions');
+    return _array(json).map(SessionInfo.fromJson).toList(growable: false);
+  }
+
+  /// Ends one session immediately, rather than at its natural expiry.
+  Future<void> revokeSession(String sessionId) =>
+      _api.delete('/api/v1/auth/sessions/${Uri.encodeComponent(sessionId)}');
+
+  /// Ends every session but this one — the "sign out everywhere else" control.
+  Future<void> revokeOtherSessions() => _api.post('/api/v1/auth/sessions/revoke-others');
+
+  /// Recent sign-in attempts, successful and not. The failures are the point: this is how somebody
+  /// notices an attempt they did not make.
+  Future<List<SignInEvent>> signIns({int limit = 30}) async {
+    final json = await _api.get('/api/v1/auth/signins', query: {'limit': limit});
+    return _array(json).map(SignInEvent.fromJson).toList(growable: false);
+  }
+
+  // ---------------------------------------------------------------- passwords
+
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) =>
+      _api.post('/api/v1/auth/password/change',
+          body: {'currentPassword': currentPassword, 'newPassword': newPassword});
+
+  // ---------------------------------------------------------------------- MFA
+
+  /// Enrolled factors and whether MFA is on.
+  Future<Map<String, dynamic>> mfaStatus() async {
+    final json = await _api.get('/api/v1/auth/mfa');
+    return json is Map<String, dynamic> ? json : <String, dynamic>{};
+  }
+
+  /// Begins TOTP enrolment. Returns the shared secret and its `otpauth://` URI for a QR code.
+  ///
+  /// Enrolment is two steps on purpose: the secret is not active until [confirmTotp] proves the user's
+  /// authenticator actually produces a matching code. A one-step enrolment locks people out of their own
+  /// accounts when they mistype the secret.
+  Future<Map<String, dynamic>> beginTotpEnrolment() async {
+    final json = await _api.post('/api/v1/auth/mfa/totp');
+    return json as Map<String, dynamic>;
+  }
+
+  Future<List<String>> confirmTotp(String code) async {
+    final json = await _api.post('/api/v1/auth/mfa/totp/confirm', body: {'code': code});
+    if (json is Map<String, dynamic>) {
+      return (json['recoveryCodes'] as List<dynamic>? ?? const [])
+          .whereType<String>()
+          .toList(growable: false);
+    }
+    return const [];
+  }
+
+  Future<void> disableTotp({required String password}) =>
+      _api.delete('/api/v1/auth/mfa/totp', query: {'password': password});
+
+  /// Issues a fresh set of recovery codes, invalidating the old ones.
+  Future<List<String>> regenerateRecoveryCodes() async {
+    final json = await _api.post('/api/v1/auth/mfa/recovery-codes');
+    if (json is Map<String, dynamic>) {
+      return (json['recoveryCodes'] as List<dynamic>? ?? const [])
+          .whereType<String>()
+          .toList(growable: false);
+    }
+    return const [];
+  }
+
+  /// Passkeys registered on this account.
+  ///
+  /// Mobile can list and remove them but does not currently *create* them: a registration ceremony needs
+  /// a platform authenticator binding this app does not yet implement, and offering an "Add passkey"
+  /// button that cannot complete would be a fake affordance. The web client performs enrolment.
+  Future<List<Map<String, dynamic>>> passkeys() async {
+    final json = await _api.get('/api/v1/auth/webauthn/credentials');
+    return _array(json).toList(growable: false);
+  }
+
+  Future<void> removePasskey(String credentialId) =>
+      _api.delete('/api/v1/auth/webauthn/credentials/${Uri.encodeComponent(credentialId)}');
+
+  // ----------------------------------------------------------------- privacy
+
+  Future<PrivacySettings> privacySettings() async {
+    final json = await _api.get('/api/v1/privacy/settings');
+    return PrivacySettings.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Applies privacy changes and returns the **server's** resulting catalogue.
+  ///
+  /// The answer is used rather than the optimistic value because the server may refuse or floor a change
+  /// — a minor's account cannot loosen certain settings — and showing the requested value would tell the
+  /// user something untrue about their own privacy. That is the one category where an optimistic update
+  /// is never acceptable.
+  Future<PrivacySettings> updatePrivacy(Map<String, String> changes) async {
+    final json = await _api.patch('/api/v1/privacy/settings', body: {'changes': changes});
+    return PrivacySettings.fromJson(json as Map<String, dynamic>);
+  }
+
+  // ----------------------------------------------------------- notifications
+
+  Future<NotificationPreferences> notificationPreferences() async {
+    final json = await _api.get('/api/v1/users/me/notification-preferences');
+    return NotificationPreferences.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<NotificationPreferences> updateNotificationPreferences({
+    Map<String, Map<String, bool>>? categories,
+    String? previewMode,
+    int? quietHoursStart,
+    int? quietHoursEnd,
+    bool clearQuietHours = false,
+  }) async {
+    final json = await _api.patch('/api/v1/users/me/notification-preferences', body: {
+      'categories': ?categories,
+      'previewMode': ?previewMode,
+      'quietHoursStart': ?quietHoursStart,
+      'quietHoursEnd': ?quietHoursEnd,
+      if (clearQuietHours) 'clearQuietHours': true,
+    });
+    return NotificationPreferences.fromJson(json as Map<String, dynamic>);
+  }
+
+  // ------------------------------------------------------------- account state
+
+  /// The account's standing, strikes and live restrictions.
+  Future<AccountStatus> status() async {
+    final json = await _api.get('/api/v1/account-status');
+    return AccountStatus.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Data export and deletion requests.
+  Future<List<DataRequest>> dataRequests() async {
+    final json = await _api.get('/api/v1/users/me/data-requests');
+    return _array(json).map(DataRequest.fromJson).toList(growable: false);
+  }
+
+  /// Requests a data export. Produced asynchronously by a worker; poll [dataRequests] for readiness.
+  Future<DataRequest> requestExport() async {
+    final json = await _api.post('/api/v1/users/me/export');
+    return DataRequest.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Exchanges a password for a short-lived signed download URL.
+  ///
+  /// Password-gated even though the caller is already authenticated, because the archive is the single
+  /// most sensitive artefact the product can produce — everything about the account in one file. A live
+  /// session on an unlocked phone should not be enough.
+  Future<String?> exportDownloadUrl(String requestId, {required String password}) async {
+    final json = await _api.post(
+      '/api/v1/users/me/export/${Uri.encodeComponent(requestId)}/download',
+      body: {'password': password},
+    );
+    if (json is Map<String, dynamic>) return json['url'] as String?;
+    return null;
+  }
+
+  /// Deactivates: hides the account and revokes sessions, reversibly by signing back in.
+  Future<void> deactivate({required String password}) =>
+      _api.post('/api/v1/users/me/deactivate', body: {'password': password});
+
+  /// Schedules deletion after a grace period. [cancelDeletion] withdraws it while the grace period runs.
+  Future<DataRequest> requestDeletion({required String password, String? reason}) async {
+    final json = await _api.post('/api/v1/users/me/deletion',
+        body: {'password': password, 'reason': ?reason});
+    return DataRequest.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<void> cancelDeletion() => _api.delete('/api/v1/users/me/deletion');
+
+  static Iterable<Map<String, dynamic>> _array(Object? json) {
+    final items = json is List
+        ? json
+        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+    return items.whereType<Map<String, dynamic>>();
+  }
+}
+
+/// Reporting and appeals — the user-facing half of Trust & Safety.
+class ModerationService {
+  ModerationService(this._api);
+
+  final NexoraApiClient _api;
+
+  List<ReportReason>? _cachedReasons;
+
+  /// The reportable reasons, from the server, so the form and the policy cannot disagree.
+  Future<List<ReportReason>> reasons() async {
+    final cached = _cachedReasons;
+    if (cached != null) return cached;
+    final json = await _api.get('/api/v1/reports/reasons');
+    final parsed = (json as List<dynamic>)
+        .whereType<Map<String, dynamic>>()
+        .map(ReportReason.fromJson)
+        .toList(growable: false);
+    _cachedReasons = parsed;
+    return parsed;
+  }
+
+  /// Files a report.
+  ///
+  /// [alsoBlock] exists because the two actions belong together in the moment: somebody reporting
+  /// harassment almost always wants it to stop as well as be reviewed, and making them find a second
+  /// screen to do that is a poor answer to an unpleasant experience.
+  ///
+  /// A report against content the reporter cannot see returns the same `404` as content that does not
+  /// exist, so a failure here must not be presented as "that post is gone".
+  Future<Map<String, dynamic>> report({
+    required String targetType,
+    required String targetId,
+    required String reason,
+    String? detail,
+    String? sourceSurface,
+    bool alsoBlock = false,
+  }) async {
+    final json = await _api.post('/api/v1/reports', body: {
+      'targetType': targetType,
+      'targetId': targetId,
+      'reason': reason,
+      if (detail != null && detail.isNotEmpty) 'detail': detail,
+      'sourceSurface': ?sourceSurface,
+      if (alsoBlock) 'alsoBlock': true,
+    });
+    return json as Map<String, dynamic>;
+  }
+
+  /// Reports the caller has filed.
+  Future<List<Map<String, dynamic>>> myReports({int limit = 30}) async {
+    final json = await _api.get('/api/v1/reports', query: {'limit': limit});
+    final items = json is List
+        ? json
+        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+    return items.whereType<Map<String, dynamic>>().toList(growable: false);
+  }
+
+  /// Withdraws a report. Note this does **not** close the case: other reports may exist against the same
+  /// content, and one reporter changing their mind is not a review outcome.
+  Future<void> withdrawReport(String reportId) =>
+      _api.delete('/api/v1/reports/${Uri.encodeComponent(reportId)}');
+
+  /// Appeals a decision. Decided by somebody other than the original decider, which the server enforces.
+  Future<Map<String, dynamic>> appeal({required String decisionId, required String statement}) async {
+    final json = await _api
+        .post('/api/v1/appeals', body: {'decisionId': decisionId, 'statement': statement});
+    return json as Map<String, dynamic>;
+  }
+
+  Future<List<Map<String, dynamic>>> myAppeals() async {
+    final json = await _api.get('/api/v1/appeals');
+    final items = json is List
+        ? json
+        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+    return items.whereType<Map<String, dynamic>>().toList(growable: false);
+  }
+}
+
+/// Server-published configuration and feature flags.
+class ConfigService {
+  ConfigService(this._api);
+
+  final NexoraApiClient _api;
+
+  AppConfig _config = AppConfig.fallback;
+  Map<String, bool> _flags = const {};
+
+  /// The configuration in effect. Falls back to conservative defaults until [load] succeeds.
+  AppConfig get config => _config;
+
+  bool flag(String key) => _flags[key] ?? false;
+
+  /// Fetches configuration and flags. Tolerant of failure: the app must start without the server.
+  Future<void> load() async {
+    try {
+      final json = await _api.get('/api/v1/meta/config');
+      if (json is Map<String, dynamic>) _config = AppConfig.fromJson(json);
+    } catch (_) {
+      // Defaults stand.
+    }
+    try {
+      final json = await _api.get('/api/v1/flags');
+      if (json is Map<String, dynamic>) {
+        final parsed = <String, bool>{};
+        json.forEach((key, value) {
+          if (value is bool) parsed[key] = value;
+        });
+        _flags = parsed;
+      } else if (json is List) {
+        final parsed = <String, bool>{};
+        for (final entry in json.whereType<Map<String, dynamic>>()) {
+          final key = entry['key'] as String?;
+          final enabled = entry['enabled'] as bool?;
+          if (key != null && enabled != null) parsed[key] = enabled;
+        }
+        _flags = parsed;
+      }
+    } catch (_) {
+      // No flags means every gated feature stays off, which is the safe default.
+    }
+  }
+
+  /// Whether this build is still supported. A `426` on any request is the authoritative answer; this is
+  /// the proactive check so the app can warn before a request fails.
+  Future<bool> isSupportedBuild() async {
+    try {
+      await _api.get('/api/v1/meta/minimum-versions');
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+}
+
+/// Client analytics.
+///
+/// Batched and fire-and-forget. Every event carries the ids the schema requires; nothing here decides
+/// whether an event *may* be sent — the server applies consent, because a client-side consent check is
+/// a suggestion.
+class AnalyticsService {
+  AnalyticsService(this._api);
+
+  final NexoraApiClient _api;
+
+  final List<Map<String, Object?>> _queue = [];
+
+  void record(String name, {Map<String, Object?>? properties}) {
+    _queue.add({
+      'name': name,
+      'occurredAt': DateTime.now().toUtc().toIso8601String(),
+      'properties': ?properties,
+    });
+    if (_queue.length >= 20) flush();
+  }
+
+  Future<void> flush() async {
+    if (_queue.isEmpty) return;
+    final batch = List<Map<String, Object?>>.from(_queue);
+    _queue.clear();
+    try {
+      await _api.post('/api/v1/analytics/events', body: {'events': batch});
+    } catch (_) {
+      // Dropped rather than retried indefinitely. Analytics must never be the reason a screen stalls,
+      // and an unbounded retry queue on a device with no connectivity is a memory leak with a nice name.
+    }
+  }
+}

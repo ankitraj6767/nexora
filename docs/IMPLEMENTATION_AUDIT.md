@@ -16,22 +16,39 @@ that column is not pedantry. Verification counts come from `scripts/verify-all.s
 |                                               | Count                                                                                                                                                                                       |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Phase 0 architecture documents                | **20 / 20 built**                                                                                                                                                                           |
-| Backend modules (brief §4 lists 27)           | **25 built** — `stories`, `shortvideo`, `pages`, `events` and `recommendations` since the last revision. `creators` is the one left                                                         |
+| Backend modules (brief §4 lists 27)           | **26 built** — `creators` since the last revision, which was the one left. `groups` is folded into `communities` and `reports` into `moderation`, both deliberately                         |
 | HTTP endpoints                                | **293** (45 anonymous), all authorization-declared, verified at startup                                                                                                                     |
 | Verified assertions (`scripts/verify-all.sh`) | **1771 across 23 suites, 0 failures** — measured in one full run, not summed from standalone runs. See the breakdown below                                                                  |
 | Browser tests (Playwright)                    | **62** — 51 in `apps/web` including a full WebAuthn ceremony against a Chrome virtual authenticator and 7 for events, 11 in `apps/admin`. Every web spec runs at desktop and Pixel-7 widths |
 | Flyway migrations                             | **21**, 0 cross-module foreign keys. The five new modules needed **no migration** — `V1009`/`V1010` had their schema                                                                        |
-| Client applications                           | **2 of 4** — `apps/web` covers auth, feed, communities, messaging, notifications and events; `apps/admin` is the staff console. `mobile`, `creator-studio` empty                            |
+| Client applications                           | **4 of 4** — `apps/web` 46 routes, `apps/admin` staff console, `apps/creator-studio` 9 routes, `apps/mobile` ~40 Flutter screens. This row said "2 of 4 … `mobile`, `creator-studio` empty" |
 | Shared packages                               | **5 of 5** — all populated and typechecking                                                                                                                                                 |
 | CI/CD                                         | **built** — build, warnings, shell parse, route drift, JUnit, end-to-end suites, Playwright, **OSV dependency scan and CodeQL**                                                             |
-| JUnit test suite                              | **built** — **1101 tests, 0 failures** (platform 353, api 748)                                                                                                                              |
+| JUnit test suite                              | **built** — **1116 tests, 0 failures** (platform 368, api 748). The 15 new ones cover `IdempotencyInterceptor`                                                                              |
+| Mobile test suite                             | **built** — **74 tests, 0 failures**; `flutter analyze` clean with zero infos. Was 4 tests                                                                                                  |
+| `Idempotency-Key`                             | **built** — was the scaffolded-and-unreachable case again. Filter + interceptor; `scripts/smoke-idempotency.sh` **19 assertions** against the live API                                      |
 | OpenAPI contract                              | **247 paths, 236 schemas**, regenerated from the running API and typechecked                                                                                                                |
 | Development seed data                         | **built** — `scripts/seed-dev.sh`, idempotent, drives the HTTP API rather than `INSERT`ing                                                                                                  |
 
-The backend is still ahead of the clients, and that gap is the honest headline. `apps/web` covers auth, feed,
-communities, messaging, notifications, profiles, search, **events** and four settings screens; `apps/admin`
-covers the staff console. **Stories, short video, pages and recommendations exist only as API surface — there is
-no interface for any of them.** Media upload, onboarding and MFA-at-sign-in are also API-only.
+**The backend is no longer ahead of the clients, and the honest headline has changed.** Every module the brief
+lists now has a user interface on at least one platform. The paragraph that used to sit here said "Stories,
+short video, pages and recommendations exist only as API surface — there is no interface for any of them",
+plus "media upload, onboarding and MFA-at-sign-in are also API-only". All seven of those now have one:
+`apps/mobile` covers stories (tray, viewer, composer), reels with watch telemetry, pages with insights,
+recommendations on Discover, signed-URL media upload with alt text, a four-step onboarding flow that writes
+through on every step, and MFA inline at sign-in.
+
+What remains is **depth rather than presence**, and it is worth stating precisely because "has a client" is
+the kind of claim that hides a lot:
+
+- `apps/web` has 46 routes and Playwright coverage; `apps/mobile` has ~40 screens and 74 unit/widget tests
+  but **no integration or golden tests**, so its screens are analysed and type-checked rather than driven.
+- Four capabilities are genuinely absent **server-side**, and every client says so rather than hiding it:
+  video upload (no transcoder — `MediaService` answers 501), push notifications (no provider, no
+  device-token endpoint), publishing as a page (`posts_post.author_page_id` is in the schema and nothing
+  writes it), and end-to-end encryption (transport encryption only, disclaimed in three places).
+- Mobile screen copy is only partly localised. The ARB catalogues cover navigation, states, actions,
+  settings and auth; much body copy is still an English literal.
 
 Events is the first of the five new modules to get a UI, and it went first because it is the only one a default
 account can use end to end: pages needs the `CREATOR` role, stories and reels need a media upload that refuses
@@ -297,7 +314,7 @@ All twenty required documents exist. `docs/architecture/adr/` holds ADRs 0001–
 | §21 trending                                    | **built** — `TrendingWorker` computes velocity from hashtag usage in public posts, counted by distinct author. Global scope only; per-country is refused rather than falling back to global. `smoke-discovery.sh` asserts the envelope and the freshness semantics, **not the content**: a tag needs 25 distinct authors in six hours and the worker has no HTTP trigger                                                          |
 | §23 pages                                       | **built** — 23 routes: CRUD, three container-scoped roles, followers, publication state, ownership transfer, verification request + staff decision, follower-growth insights. `smoke-pages.sh`, 81 assertions. **No client**, and the staff verification decision is unreachable from a shell suite (WebAuthn-class factor) so its rules are pinned by `VerificationRequestEntityTest`                                            |
 | §24 events                                      | **built** — 14 routes: CRUD, six visibilities, RSVP with reminder scheduling, invitations, co-hosts, host-only roster, `EventScheduleWorker`. Coordinates rounded to ~110 m. `smoke-events.sh`, 146 assertions. **Web UI built** — `/events`, `/events/new`, `/e/[eventId]`, 7 browser tests. Editing, invitations and co-host management have server actions and no surface; a `COMMUNITY` event cannot be created from the form |
-| §25 creators                                    | **not started** — the one module of the six that is still schema-only                                                                                                                                                                                                                                                                                                                                                             |
+| §25 creators                                    | **built** — owns no tables; composes `PageAccess` + `PagePerformance` into a per-person dashboard. Closes `analytics:creator-insights:read:own`, which was granted and checked by no endpoint. No audience demographics, deliberately                                                                                                                                                                                             |
 | §48 recommendations                             | **built** — 7 routes, five-stage pipeline, heuristic scores only. Privacy gate re-applied at read time against the live graph. Dismissal suppresses future sets. `smoke-discovery.sh`. No model, and `recommendations_feature` deliberately unwritten. **`privacy.data.personalised_recommendations` is not read by this module** — the setting exists and nothing in the recommender consults it                                 |
 | §54 feature flags                               | scaffolded — table exists, nothing reads it                                                                                                                                                                                                                                                                                                                                                                                       |
 | §56 i18n                                        | not started                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -359,9 +376,19 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
   reciprocal follows, shared communities, recency, view count. `recommendations_feature` exists in the schema
   and is deliberately never written, because a feature store nothing reads is a table that looks like machine
   learning and is not. The `POSTS` domain has no generator and returns an empty list; `TOPICS` returns `501`.
-- **No page posting.** `posts_post.author_page_id` is in the schema and nothing writes it, so a page has
-  followers, roles, insights and a profile but publishes nothing. `PageAccess.canPublishAs` is the port that
-  would gate it and is called by nothing yet.
+- ~~**No page posting.**~~ **Built.** `posts_post.author_page_id` is written by `PostEntity.publishAsPage`,
+  gated by `PageAccess.publishAs`, fanned out to the page's own followers by `FeedFanoutHandler`, and read back
+  through `GET /api/v1/posts/page/{pageId}`. `V1022` adds the two constraints that make a page post coherent — it
+  is always `PUBLIC`, and never in a community — plus a `PAGE` value on `feed_timeline_entry.source`.
+
+  The load-bearing detail: `posts_post.author_id` still records the account that pressed publish, because
+  moderation, rate limiting, restrictions and audit all act on a person and a page can answer for nothing. The
+  read path withholds it — `PostView` sends no `authorId`, `authorHandle` or `authorDisplayName` on a page post,
+  even to the operator — so which employee posted for a brand is not public. Writing the smoke assertion for that
+  found a real bug in my own first version: the withholding keyed on whether the byline _resolved_, so
+  unpublishing a page made the operator's handle appear in place of the page's name. It keys on the row's
+  `author_page_id` now.
+
 - **Four modules have no client.** `stories`, `shortvideo`, `pages` and `recommendations` — 44 routes covered by
   end-to-end suites and called by nothing in `apps/web` or `apps/admin`. `events` now has one. See "Next" item 0.
 - **Three event capabilities have server actions and no surface.** `updateEvent`, `inviteToEvent`, `addCohost`
@@ -434,7 +461,7 @@ of them leads this list because it is the one most likely to be mistaken for fin
    - **`recommendations` has no `POSTS` generator.** The domain is catalogued and returns an empty list;
      `TOPICS` returns `501` rather than an empty list, so a client is told to use the interest catalogue
      rather than concluding there are no topics.
-   - **`creators` is still schema-only** and is deliberately absent from `ModuleBoundaryArchTest`'s module
+   - **`creators` is built** and is now in `ModuleBoundaryArchTest`'s module
      list, so adding it is a change there too and cannot arrive unconstrained.
 
 What follows is what was already on this list.

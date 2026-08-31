@@ -37,6 +37,16 @@ export async function createPost(
     ? (audienceRaw as Audience)
     : 'PUBLIC';
 
+  /*
+   * Which identity is publishing. Empty means the account itself.
+   *
+   * Not validated against the caller's pages here, deliberately. The server decides — it holds the role
+   * model, and a check here would be a second copy of it that can only ever be more permissive. What this
+   * does do is send the field only when it is set, because `authorPageId: ''` is not the same request as
+   * omitting it.
+   */
+  const authorPageId = formString(formData, 'authorPageId');
+
   if (!body) {
     // The API allows a media-only post, but the studio composer is text-only for now, so an empty
     // body here is a user error rather than a valid post.
@@ -47,7 +57,12 @@ export async function createPost(
   try {
     created = await api<PostView>('/api/v1/posts', {
       method: 'POST',
-      body: { body, audience },
+      body: authorPageId
+        ? // A page post is always PUBLIC and the server refuses anything else rather than reconciling it,
+          // so the audience is not sent at all here. Sending the composer's selected audience would turn
+          // "post as my page" into a validation error whenever the selector happened to be on Followers.
+          { body, authorPageId }
+        : { body, audience },
     });
   } catch (error) {
     if (error instanceof ApiError) {
@@ -67,10 +82,7 @@ export interface DeleteState {
   deletedId?: string;
 }
 
-export async function deletePost(
-  _previous: DeleteState,
-  formData: FormData,
-): Promise<DeleteState> {
+export async function deletePost(_previous: DeleteState, formData: FormData): Promise<DeleteState> {
   const postId = formString(formData, 'postId');
   if (!postId) {
     return { error: 'Nothing to delete.' };

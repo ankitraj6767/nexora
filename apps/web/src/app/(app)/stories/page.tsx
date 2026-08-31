@@ -46,7 +46,8 @@ export default async function StoriesPage() {
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">No stories right now</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-            When people you follow post a story, it appears here. Add one of your own to get started.
+            When people you follow post a story, it appears here. Add one of your own to get
+            started.
           </p>
         </div>
       ) : null}
@@ -60,8 +61,9 @@ export default async function StoriesPage() {
                 className="nx-focusable flex flex-col items-center gap-6 rounded-lg p-8 text-center hover:bg-surface-hover"
               >
                 <span
-                  className={`rounded-full p-2 ${entry.unwatchedCount === 0 ? 'ring-2 ring-border' : 'ring-2 ring-accent'
-                    }`}
+                  className={`rounded-full p-2 ${
+                    entry.unwatchedCount === 0 ? 'ring-2 ring-border' : 'ring-2 ring-accent'
+                  }`}
                 >
                   <Avatar displayName={entry.authorDisplayName} size="lg" />
                 </span>

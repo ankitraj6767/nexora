@@ -94,6 +94,15 @@ run auth    bash "$REPO_ROOT/scripts/smoke-auth.sh"    "$BASE" "$APP_LOG"
 run webauthn bash "$REPO_ROOT/scripts/smoke-webauthn.sh" "$BASE" "$APP_LOG"
 run privacy bash "$REPO_ROOT/scripts/smoke-privacy.sh" "$BASE" "$APP_LOG"
 run posts   bash "$REPO_ROOT/scripts/smoke-posts.sh"   "$BASE" "$APP_LOG"
+# Directly after posts, because it proves its point by creating posts and counting them: a working
+# dedupe and an ignored header both answer 201, so the only assertion that separates them is that the
+# author's post count went up by one rather than two.
+#
+# Self-contained apart from Redis, where it leaves entries under `nexora:v1:idem:*`. Those are keyed
+# by actor and this suite's accounts are its own, so no other suite can collide with them — but it is
+# also why the keys embed $SUFFIX, so a repeat run within the 24-hour completed-entry TTL does not
+# replay the previous run's responses.
+run idempotency bash "$REPO_ROOT/scripts/smoke-idempotency.sh" "$BASE" "$APP_LOG"
 run social  bash "$REPO_ROOT/scripts/smoke-social.sh"  "$BASE" "$APP_LOG"
 run friends bash "$REPO_ROOT/scripts/smoke-friends.sh" "$BASE" "$APP_LOG"
 # Directly after friends, because its last leg forms a friendship to prove that the profile gate
@@ -131,6 +140,11 @@ run communities bash "$REPO_ROOT/scripts/smoke-communities.sh" "$BASE" "$APP_LOG
 # unexplained 403s documented against moderation below.
 run stories bash "$REPO_ROOT/scripts/smoke-stories.sh" "$BASE" "$APP_LOG"
 run pages   bash "$REPO_ROOT/scripts/smoke-pages.sh"   "$BASE" "$APP_LOG"
+# Directly after pages, because it builds on the same role model and its most important assertions are
+# about what a page post does NOT contain. Kept separate from smoke-pages.sh rather than appended to it:
+# that script is about a page's own lifecycle and roster, this one is about `posts` — and the two would
+# otherwise share a fixture, so a failure in either would make the other unreadable.
+run page-posts bash "$REPO_ROOT/scripts/smoke-page-posts.sh" "$BASE" "$APP_LOG"
 run events  bash "$REPO_ROOT/scripts/smoke-events.sh"  "$BASE" "$APP_LOG"
 
 # Media and search last: both wait for real background workers rather than asserting

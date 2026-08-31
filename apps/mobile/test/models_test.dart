@@ -1,0 +1,425 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nexora_mobile/src/models/app_config.dart';
+import 'package:nexora_mobile/src/models/comment.dart';
+import 'package:nexora_mobile/src/models/community.dart';
+import 'package:nexora_mobile/src/models/conversation.dart';
+import 'package:nexora_mobile/src/models/cursor_page.dart';
+import 'package:nexora_mobile/src/models/event.dart';
+import 'package:nexora_mobile/src/models/media.dart';
+import 'package:nexora_mobile/src/models/message.dart';
+import 'package:nexora_mobile/src/models/post.dart';
+import 'package:nexora_mobile/src/models/profile.dart';
+import 'package:nexora_mobile/src/models/settings.dart';
+import 'package:nexora_mobile/src/models/user_summary.dart';
+
+/// Parsing tests.
+///
+/// These matter more than they look. Every one of these models is decoded from a server response the client
+/// does not control, and the failure mode of a wrong assumption is not an exception — it is a screen that
+/// renders a plausible lie. So the assertions here are mostly about **absence**: a hidden count is not zero,
+/// an unresolved mention is not a link, a withheld link is not present.
+void main() {
+  group('CursorPage', () {
+    test('a null cursor is the only end-of-list signal', () {
+      final page = CursorPage.fromJson<int>(
+        {'items': [], 'nextCursor': 'abc'},
+        (_) => 0,
+      );
+      // A page can be empty and still have more behind it: the privacy gate trims candidates during
+      // hydration. Treating a short or empty page as the end is the bug this pins.
+      expect(page.isEmpty, isTrue);
+      expect(page.hasMore, isTrue);
+
+      final last = CursorPage.fromJson<int>({'items': [], 'nextCursor': null}, (_) => 0);
+      expect(last.hasMore, isFalse);
+    });
+
+    test('an empty-string cursor counts as absent', () {
+      final page = CursorPage.fromJson<int>({'items': [], 'nextCursor': ''}, (_) => 0);
+      expect(page.hasMore, isFalse);
+    });
+
+    test('merge keeps the newer cursor', () {
+      final first = CursorPage<int>(items: const [1, 2], nextCursor: 'a');
+      final second = CursorPage<int>(items: const [3], nextCursor: null);
+      final merged = first.merge(second);
+      expect(merged.items, [1, 2, 3]);
+      expect(merged.hasMore, isFalse);
+    });
+  });
+
+  group('Post', () {
+    test('parses entities and keeps unresolved ones inert', () {
+      final post = Post.fromJson({
+        'id': 'p1',
+        'authorId': 'u1',
+        'body': 'hello @ghost and #dart',
+        'entities': [
+          {'kind': 'MENTION', 'start': 6, 'end': 12, 'resolved': false},
+          {'kind': 'HASHTAG', 'start': 17, 'end': 22, 'resolved': true, 'hashtag': 'dart'},
+        ],
+      });
+
+      expect(post.entities.length, 2);
+      // An unresolved mention means the server would not confirm the account to this viewer. It must stay
+      // plain text — linking it would leak the existence of an account that is hidden from the reader.
+      expect(post.entities.first.resolved, isFalse);
+      expect(post.entities.last.hashtag, 'dart');
+    });
+
+    test('defaults canReply to false rather than true', () {
+      final post = Post.fromJson({'id': 'p1'});
+      // Failing closed: a missing field must not grant a comment box the server would refuse.
+      expect(post.canReply, isFalse);
+    });
+
+    test('reports pending media so the card can say so', () {
+      final post = Post.fromJson({
+        'id': 'p1',
+        'media': [
+          {'id': 'm1', 'kind': 'IMAGE', 'status': 'PROCESSING'},
+        ],
+      });
+      expect(post.hasPendingMedia, isTrue);
+      expect(post.media.single.isReady, isFalse);
+    });
+
+    test('parses a nested quoted post', () {
+      final post = Post.fromJson({
+        'id': 'p2',
+        'kind': 'QUOTE',
+        'originalPost': {'id': 'p1', 'body': 'original'},
+      });
+      expect(post.isRepost, isTrue);
+      expect(post.originalPost?.body, 'original');
+    });
+  });
+
+  group('MediaAsset', () {
+    test('picks the smallest rendition at or above the target width', () {
+      final asset = MediaAsset.fromJson({
+        'id': 'm1',
+        'kind': 'IMAGE',
+        'status': 'READY',
+        'width': 2000,
+        'height': 1000,
+        'renditions': [
+          {'variant': 'THUMBNAIL', 'url': 't', 'width': 96},
+          {'variant': 'MEDIUM', 'url': 'm', 'width': 800},
+          {'variant': 'LARGE', 'url': 'l', 'width': 1600},
+        ],
+      });
+
+      expect(asset.renditionFor(targetWidth: 400)?.variant, 'MEDIUM');
+      expect(asset.renditionFor(targetWidth: 1000)?.variant, 'LARGE');
+      // Over-sized request falls back to the largest available rather than returning nothing.
+      expect(asset.renditionFor(targetWidth: 5000)?.variant, 'LARGE');
+      expect(asset.aspectRatio, 2.0);
+    });
+
+    test('aspect ratio degrades to 1 when the server reported no dimensions', () {
+      final asset = MediaAsset.fromJson({'id': 'm', 'kind': 'IMAGE', 'status': 'READY'});
+      // Used to reserve layout space, so it must never be zero or NaN — that would collapse the row.
+      expect(asset.aspectRatio, 1.0);
+    });
+  });
+
+  group('Profile', () {
+    test('a hidden count is null, not zero', () {
+      final profile = Profile.fromJson({
+        'userId': 'u1',
+        'handle': 'a',
+        'verified': false,
+        'canMessage': false,
+        'isSelf': false,
+      });
+      // "0 followers" is a claim the server never made. The UI renders "—" for null.
+      expect(profile.followerCount, isNull);
+      expect(profile.friendCount, isNull);
+    });
+
+    test('round-trips through toJson for the offline cache', () {
+      final original = Profile.fromJson({
+        'userId': 'u1',
+        'handle': 'ankit',
+        'displayName': 'Ankit',
+        'bio': 'hello',
+        'workplace': 'Nexora',
+        'followerCount': 12,
+        'verified': true,
+        'canMessage': true,
+        'isSelf': true,
+        'joinedAt': '2026-01-01T00:00:00Z',
+      });
+
+      final restored = Profile.fromJson(original.toJson());
+
+      expect(restored.userId, original.userId);
+      expect(restored.handle, original.handle);
+      expect(restored.bio, original.bio);
+      expect(restored.workplace, original.workplace);
+      expect(restored.followerCount, 12);
+      expect(restored.verified, isTrue);
+      expect(restored.joinedAt, original.joinedAt);
+    });
+  });
+
+  group('UserSummary', () {
+    test('indexes by id, because withheld ids are absent from the response', () {
+      final index = UserSummary.indexById([
+        {'userId': 'a', 'displayName': 'Aay', 'verified': false},
+        {'userId': 'c', 'handle': 'cee', 'verified': true},
+      ]);
+
+      // The caller asked for a, b and c; b is not visible to them. A positional match would label c as b.
+      expect(index.keys, ['a', 'c']);
+      expect(index['b'], isNull);
+      expect(index['c']!.title, '@cee');
+    });
+
+    test('falls back through display name, handle, then a neutral stub', () {
+      expect(UserSummary.fromJson({'userId': 'x'}).title, 'Someone');
+      expect(UserSummary.fromJson({'userId': 'x', 'handle': 'h'}).title, '@h');
+      expect(
+        UserSummary.fromJson({'userId': 'x', 'handle': 'h', 'displayName': 'D'}).title,
+        'D',
+      );
+    });
+  });
+
+  group('Comment', () {
+    test('parses nested replies as a tree', () {
+      final comment = Comment.fromJson({
+        'id': 'c1',
+        'depth': 0,
+        'replies': [
+          {'id': 'c2', 'depth': 1, 'replies': [{'id': 'c3', 'depth': 2}]},
+        ],
+      });
+
+      expect(comment.replies.single.id, 'c2');
+      expect(comment.replies.single.replies.single.id, 'c3');
+      expect(comment.replies.single.replies.single.depth, 2);
+    });
+
+    test('a held comment is labelled rather than dropped', () {
+      final comment = Comment.fromJson({'id': 'c', 'pendingReview': true, 'state': 'HELD'});
+      // Its author must see it and see that it is not public, or they will write it again.
+      expect(comment.pendingReview, isTrue);
+      expect(comment.state, 'HELD');
+    });
+  });
+
+  group('Message', () {
+    test('an optimistic bubble is marked local and never mistaken for a server id', () {
+      final message = Message.optimistic(
+        clientId: 'k1',
+        conversationId: 'c1',
+        senderId: 'u1',
+        body: 'hi',
+      );
+      expect(message.isOptimistic, isTrue);
+      expect(message.status, MessageStatus.sending);
+      // Prefixed so it cannot be sent anywhere expecting a real id.
+      expect(message.id.startsWith('local:'), isTrue);
+    });
+
+    test('resolves read state from readBy, ignoring the viewer', () {
+      final message = Message.fromJson({
+        'id': 'm1',
+        'senderId': 'me',
+        'readBy': ['me'],
+      });
+      // The sender reading their own message is not a read receipt.
+      expect(message.resolvedStatus(viewerId: 'me'), MessageStatus.sent);
+
+      final read = Message.fromJson({
+        'id': 'm2',
+        'senderId': 'me',
+        'readBy': ['me', 'them'],
+      });
+      expect(read.resolvedStatus(viewerId: 'me'), MessageStatus.read);
+    });
+
+    test('an unsent message carries no body', () {
+      final message = Message.fromJson({'id': 'm', 'deletedForEveryone': true, 'body': ''});
+      expect(message.deletedForEveryone, isTrue);
+      expect(message.body, isEmpty);
+    });
+  });
+
+  group('Conversation', () {
+    test('a direct conversation label excludes the viewer', () {
+      final conversation = Conversation.fromJson({
+        'id': 'c1',
+        'type': 'DIRECT',
+        'participants': [
+          {'userId': 'me', 'displayName': 'Me'},
+          {'userId': 'them', 'displayName': 'Priya'},
+        ],
+      });
+      // Otherwise every row in the inbox reads "Me, Priya".
+      expect(conversation.displayTitle(viewerId: 'me'), 'Priya');
+      expect(conversation.counterpart(viewerId: 'me')?.userId, 'them');
+    });
+
+    test('a capped unread count renders as 99+', () {
+      final capped = Conversation.fromJson({'id': 'c', 'unreadCount': 100, 'unreadCapped': true});
+      expect(capped.unreadLabel, '99+');
+
+      final exact = Conversation.fromJson({'id': 'c', 'unreadCount': 7});
+      expect(exact.unreadLabel, '7');
+    });
+  });
+
+  group('Community', () {
+    test('readability comes from the server, not from the visibility value', () {
+      final restricted = Community.fromJson({
+        'id': 'c1',
+        'visibility': 'RESTRICTED',
+        'canRead': false,
+      });
+      expect(restricted.canRead, isFalse);
+      expect(restricted.isMember, isFalse);
+
+      final member = Community.fromJson({
+        'id': 'c1',
+        'visibility': 'RESTRICTED',
+        'canRead': true,
+        'viewerRole': 'MEMBER',
+      });
+      expect(member.canRead, isTrue);
+      expect(member.canModerate, isFalse);
+    });
+
+    test('the role ladder is strict', () {
+      Community withRole(String? role) =>
+          Community.fromJson({'id': 'c', 'viewerRole': role});
+
+      expect(withRole('OWNER').canAdminister, isTrue);
+      expect(withRole('ADMIN').canAdminister, isTrue);
+      expect(withRole('MODERATOR').canAdminister, isFalse);
+      expect(withRole('MODERATOR').canModerate, isTrue);
+      expect(withRole('MEMBER').canModerate, isFalse);
+      expect(withRole(null).canModerate, isFalse);
+    });
+
+    test('a non-public community always needs approval to join', () {
+      expect(
+        Community.fromJson({'id': 'c', 'visibility': 'PRIVATE'}).joinNeedsApproval,
+        isTrue,
+      );
+      expect(
+        Community.fromJson({'id': 'c', 'visibility': 'PUBLIC'}).joinNeedsApproval,
+        isFalse,
+      );
+    });
+  });
+
+  group('Event', () {
+    test('a withheld joining link is absent, not empty', () {
+      final gated = Event.fromJson({
+        'id': 'e1',
+        'startsAt': '2026-09-01T18:00:00Z',
+        'online': true,
+        'viewerRsvp': 'INTERESTED',
+      });
+      // The server withholds the URL from anybody who has not answered GOING. The UI must render from
+      // this, never from state it flipped itself.
+      expect(gated.hasJoinLink, isFalse);
+
+      final granted = Event.fromJson({
+        'id': 'e1',
+        'startsAt': '2026-09-01T18:00:00Z',
+        'online': true,
+        'viewerRsvp': 'GOING',
+        'onlineUrl': 'https://meet.example/abc',
+      });
+      expect(granted.hasJoinLink, isTrue);
+      expect(granted.isGoing, isTrue);
+    });
+  });
+
+  group('AppConfig', () {
+    test('video is unavailable unless the server lists a type', () {
+      expect(AppConfig.fallback.videoUploadAvailable, isFalse);
+
+      final withVideo = AppConfig.fromJson({'allowedVideoTypes': ['video/mp4']});
+      expect(withVideo.videoUploadAvailable, isTrue);
+    });
+
+    test('falls back conservatively for missing limits', () {
+      final config = AppConfig.fromJson(const {});
+      // A limit higher than the server's loses a draft; the fallbacks must not be optimistic.
+      expect(config.postBodyMaxChars, AppConfig.fallback.postBodyMaxChars);
+      expect(config.allowedImageTypes, isNotEmpty);
+      expect(config.allowedVideoTypes, isEmpty);
+    });
+
+    test('audience values map to the server enum', () {
+      expect(Audience.fromWire('CLOSE_FRIENDS'), Audience.closeFriends);
+      // An unknown value degrades to the safest *renderable* option rather than throwing mid-build.
+      expect(Audience.fromWire('SOMETHING_NEW'), Audience.public);
+    });
+  });
+
+  group('NotificationPreferences', () {
+    test('channels default to unavailable', () {
+      final preferences = NotificationPreferences.fromJson(const {});
+      // Showing a push toggle in a deployment with no push provider is a control somebody would rely on
+      // for a security alert.
+      expect(preferences.pushAvailable, isFalse);
+      expect(preferences.emailAvailable, isFalse);
+    });
+  });
+
+  group('PrivacySetting', () {
+    test('distinguishes an explicit choice from a default', () {
+      final explicit = PrivacySetting.fromJson({
+        'key': 'privacy.profile.visibility',
+        'value': 'FRIENDS',
+        'defaultValue': 'EVERYONE',
+        'kind': 'AUDIENCE',
+        'explicit': true,
+      });
+      expect(explicit.isDefault, isFalse);
+
+      final implicit = PrivacySetting.fromJson({
+        'key': 'privacy.profile.visibility',
+        'value': 'EVERYONE',
+        'defaultValue': 'EVERYONE',
+        'kind': 'AUDIENCE',
+      });
+      // A default may change with policy; an explicit choice may not. They look identical if only `value`
+      // is rendered.
+      expect(implicit.isDefault, isTrue);
+    });
+
+    test('an unknown kind yields no options, so it renders read-only', () {
+      final setting = PrivacySetting.fromJson({
+        'key': 'privacy.new.thing',
+        'value': 'X',
+        'kind': 'SOMETHING_NEW',
+      });
+      expect(setting.options, isEmpty);
+    });
+  });
+
+  group('AccountStatus', () {
+    test('reports a specific capability restriction', () {
+      final status = AccountStatus.fromJson({
+        'inGoodStanding': false,
+        'activeStrikes': 1,
+        'restrictions': [
+          {'capability': 'COMMENT_CREATE'},
+        ],
+      });
+      expect(status.restricts('COMMENT_CREATE'), isTrue);
+      expect(status.restricts('POST_CREATE'), isFalse);
+    });
+
+    test('defaults to good standing when the server says nothing', () {
+      expect(AccountStatus.fromJson(const {}).inGoodStanding, isTrue);
+    });
+  });
+}

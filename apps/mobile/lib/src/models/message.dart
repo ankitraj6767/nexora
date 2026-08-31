@@ -1,0 +1,224 @@
+import 'media.dart';
+
+/// Local delivery state of a message, which is **not** a server field.
+///
+/// The server knows `sentAt`, `readBy` and whether it was delivered. It does not know about a bubble
+/// that is still in flight from this device, or one whose send failed — those exist only here, and
+/// conflating them with server state is how a failed message ends up looking sent.
+enum MessageStatus { sending, sent, delivered, read, failed }
+
+/// One message — the API's `MessageView`, plus the local-only [status] and [failureMessage].
+class Message {
+  Message({
+    required this.id,
+    required this.conversationId,
+    required this.senderId,
+    required this.senderHandle,
+    required this.senderDisplayName,
+    required this.body,
+    required this.sentAt,
+    required this.kind,
+    this.clientId,
+    this.replyToMessageId,
+    this.replyPreview,
+    required this.media,
+    required this.readBy,
+    required this.reactionCount,
+    this.ownReaction,
+    required this.deletedForEveryone,
+    required this.editedFlag,
+    required this.pendingReview,
+    this.status,
+    this.failureMessage,
+  });
+
+  final String id;
+  final String conversationId;
+  final String senderId;
+  final String senderHandle;
+  final String senderDisplayName;
+
+  /// Empty once unsent for everyone. The server actually clears the column rather than flagging it, so
+  /// there is no copy of the text left to leak through a client that ignores [deletedForEveryone].
+  final String body;
+  final DateTime sentAt;
+
+  /// `TEXT` | `IMAGE` | `VIDEO` | `DOCUMENT` | `VOICE` | `SYSTEM`.
+  final String kind;
+
+  /// The sender's own idempotency handle, echoed back. Used to match a confirmation to the optimistic
+  /// bubble that produced it, so a slow network shows one message rather than two.
+  final String? clientId;
+  final String? replyToMessageId;
+  final String? replyPreview;
+  final List<MediaAsset> media;
+
+  /// User ids that have read through this message. Empty is normal: a reader with read receipts off
+  /// never appears here, and their own unread badge still clears.
+  final List<String> readBy;
+  int reactionCount;
+  String? ownReaction;
+  final bool deletedForEveryone;
+  final bool editedFlag;
+  final bool pendingReview;
+
+  /// Local-only. Null for anything that came from the server, which is by definition at least `sent`.
+  MessageStatus? status;
+  String? failureMessage;
+
+  bool get isOptimistic => status == MessageStatus.sending || status == MessageStatus.failed;
+
+  String get senderTitle =>
+      senderDisplayName.isNotEmpty ? senderDisplayName : '@$senderHandle';
+
+  /// The status to render, resolving the local value against what the server reported.
+  MessageStatus resolvedStatus({required String viewerId}) {
+    final local = status;
+    if (local != null) return local;
+    if (readBy.any((id) => id != viewerId)) return MessageStatus.read;
+    return MessageStatus.sent;
+  }
+
+  factory Message.fromJson(Map<String, dynamic> json) => Message(
+        id: json['id'] as String,
+        conversationId: json['conversationId'] as String? ?? '',
+        senderId: json['senderId'] as String? ?? '',
+        senderHandle: json['senderHandle'] as String? ?? '',
+        senderDisplayName: json['senderDisplayName'] as String? ?? '',
+        body: json['body'] as String? ?? '',
+        sentAt: _date(json['sentAt']) ?? DateTime.now(),
+        kind: json['kind'] as String? ?? 'TEXT',
+        clientId: json['clientId'] as String?,
+        replyToMessageId: json['replyToMessageId'] as String?,
+        replyPreview: json['replyPreview'] is Map<String, dynamic>
+            ? (json['replyPreview'] as Map<String, dynamic>)['body'] as String?
+            : json['replyPreview'] as String?,
+        media: (json['media'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(MediaAsset.fromJson)
+            .toList(growable: false),
+        readBy: (json['readBy'] as List<dynamic>? ?? const [])
+            .map((entry) => entry is Map<String, dynamic>
+                ? (entry['userId'] as String? ?? '')
+                : '$entry')
+            .where((id) => id.isNotEmpty)
+            .toList(growable: false),
+        reactionCount: (json['reactionCount'] as num?)?.toInt() ?? 0,
+        ownReaction: json['ownReaction'] as String?,
+        deletedForEveryone: json['deletedForEveryone'] as bool? ?? false,
+        editedFlag: json['editedFlag'] as bool? ?? false,
+        pendingReview: json['pendingReview'] as bool? ?? false,
+      );
+
+  /// A local bubble for a message this device has just sent, before the server has confirmed it.
+  factory Message.optimistic({
+    required String clientId,
+    required String conversationId,
+    required String senderId,
+    required String body,
+    String? replyToMessageId,
+  }) =>
+      Message(
+        // The client id doubles as the local key. It is not a server id and must never be sent
+        // anywhere expecting one, which is why it is prefixed rather than looking like a UUID.
+        id: 'local:$clientId',
+        conversationId: conversationId,
+        senderId: senderId,
+        senderHandle: '',
+        senderDisplayName: '',
+        body: body,
+        sentAt: DateTime.now().toUtc(),
+        kind: 'TEXT',
+        clientId: clientId,
+        replyToMessageId: replyToMessageId,
+        replyPreview: null,
+        media: const [],
+        readBy: const [],
+        reactionCount: 0,
+        deletedForEveryone: false,
+        editedFlag: false,
+        pendingReview: false,
+        status: MessageStatus.sending,
+      );
+}
+
+/// A participant in a conversation.
+class Participant {
+  const Participant({
+    required this.userId,
+    this.handle,
+    this.displayName,
+    required this.admin,
+    required this.left,
+    this.joinedAt,
+  });
+
+  final String userId;
+  final String? handle;
+  final String? displayName;
+  final bool admin;
+  final bool left;
+  final DateTime? joinedAt;
+
+  String get title => (displayName != null && displayName!.isNotEmpty)
+      ? displayName!
+      : (handle != null && handle!.isNotEmpty ? '@$handle' : 'Someone');
+
+  factory Participant.fromJson(Map<String, dynamic> json) => Participant(
+        userId: json['userId'] as String? ?? '',
+        handle: json['handle'] as String?,
+        displayName: json['displayName'] as String?,
+        admin: json['admin'] as bool? ?? false,
+        left: json['left'] as bool? ?? false,
+        joinedAt: _date(json['joinedAt']),
+      );
+}
+
+/// A stranger's first message, held in a silent queue — the API's `MessageRequestView`.
+///
+/// "Silent" is the operative word and it is a product decision worth preserving in the client: a
+/// pending request produces **no notification**, so this list is the only place it surfaces. Declining
+/// is silent and permanent; the sender cannot tell the difference between declined and unread, which is
+/// the entire safety property.
+class MessageRequest {
+  const MessageRequest({
+    required this.requestId,
+    required this.conversationId,
+    required this.senderId,
+    this.senderHandle,
+    this.senderDisplayName,
+    this.preview,
+    this.createdAt,
+    required this.messageCount,
+  });
+
+  final String requestId;
+  final String conversationId;
+  final String senderId;
+  final String? senderHandle;
+  final String? senderDisplayName;
+  final String? preview;
+  final DateTime? createdAt;
+  final int messageCount;
+
+  String get title => (senderDisplayName != null && senderDisplayName!.isNotEmpty)
+      ? senderDisplayName!
+      : (senderHandle != null && senderHandle!.isNotEmpty ? '@$senderHandle' : 'Someone');
+
+  factory MessageRequest.fromJson(Map<String, dynamic> json) => MessageRequest(
+        requestId: (json['requestId'] ?? json['id'] ?? '') as String,
+        conversationId: json['conversationId'] as String? ?? '',
+        senderId: (json['senderId'] ?? json['requesterId'] ?? '') as String,
+        senderHandle: json['senderHandle'] as String?,
+        senderDisplayName: json['senderDisplayName'] as String?,
+        preview: json['preview'] as String? ??
+            (json['lastMessage'] is Map<String, dynamic>
+                ? (json['lastMessage'] as Map<String, dynamic>)['body'] as String?
+                : null),
+        createdAt: _date(json['createdAt']),
+        messageCount: (json['messageCount'] as num?)?.toInt() ?? 1,
+      );
+}
+
+DateTime? _date(Object? value) =>
+    value is String && value.isNotEmpty ? DateTime.tryParse(value) : null;

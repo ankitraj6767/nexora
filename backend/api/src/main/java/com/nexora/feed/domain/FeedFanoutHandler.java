@@ -56,17 +56,20 @@ public class FeedFanoutHandler implements DomainEventHandler {
     private final PullAuthorRepository pullAuthors;
     private final SocialGraph socialGraph;
     private final com.nexora.communities.api.CommunityAccess communities;
+    private final com.nexora.pages.api.PageAccess pages;
     private final NexoraProperties.Feed config;
 
     public FeedFanoutHandler(TimelineEntryRepository timeline,
                              PullAuthorRepository pullAuthors,
                              SocialGraph socialGraph,
                              com.nexora.communities.api.CommunityAccess communities,
+                             com.nexora.pages.api.PageAccess pages,
                              NexoraProperties properties) {
         this.timeline = timeline;
         this.pullAuthors = pullAuthors;
         this.socialGraph = socialGraph;
         this.communities = communities;
+        this.pages = pages;
         this.config = properties.feed();
     }
 
@@ -82,6 +85,7 @@ public class FeedFanoutHandler implements DomainEventHandler {
         Instant createdAt = instant(payload, "createdAt");
         String audience = text(payload, "audience");
         UUID communityId = uuid(payload, "communityId");
+        UUID authorPageId = uuid(payload, "authorPageId");
 
         if (postId == null || authorId == null || createdAt == null) {
             // A malformed payload will not become well-formed on retry. Returning normally sends it to
@@ -119,6 +123,23 @@ public class FeedFanoutHandler implements DomainEventHandler {
          */
         if (communityId != null) {
             fanOutToCommunity(communityId, postId, authorId, createdAt, written);
+            return;
+        }
+
+        /*
+         * A page post goes to the page's followers, not to the operator's.
+         *
+         * That is the whole point of publishing as a page: the reach belongs to the page. Falling through to the
+         * follower fan-out below would deliver a brand's announcement to the personal followers of whichever
+         * employee happened to press publish, and to none of the page's own audience — which is both a private
+         * detail leaking through a delivery decision and the feature not working.
+         *
+         * Returning rather than falling through also keeps the pull threshold out of it. A page's followers are
+         * walked in bounded batches exactly like a community's members; registering the *operator's* followers for
+         * read-time pull because a page they administer is popular would be the wrong list entirely.
+         */
+        if (authorPageId != null) {
+            fanOutToPage(authorPageId, postId, authorId, createdAt, written);
             return;
         }
 
@@ -200,6 +221,52 @@ public class FeedFanoutHandler implements DomainEventHandler {
         }
         log.debug("Fanned community post {} in {} out to {} timeline row(s) in {} batch(es)",
                 postId, communityId, written, batches);
+    }
+
+    /**
+     * Materialises a page post into its followers' timelines.
+     *
+     * <p>Keyset-paged through {@link com.nexora.pages.api.PageAccess#followerIds}, which pages by user id rather
+     * than by follow time for a reason worth restating here: follow times are not unique, so a boundary between
+     * two people who followed in the same millisecond would drop one of them, and a dropped follower silently
+     * receives nothing. The same guard-rail batch cap as follower fan-out applies and stops loudly for the same
+     * reason.
+     *
+     * <p>{@code Source.PAGE} rather than {@code FOLLOW}. It matters beyond bookkeeping — see the enum's own
+     * comment — because the purge path removes rows by source when somebody unfollows a page, and the
+     * followed-share floor is measured from the same column.
+     *
+     * <p>{@code authorId} on the row stays the operator, because the column is {@code NOT NULL} and holds the
+     * account that published. It is never rendered: hydration re-reads the post and {@code PostView} withholds the
+     * operator on a page post. Storing the page id here instead would mean a timeline row whose {@code author_id}
+     * points at no account, which the purge-on-block path reads.
+     */
+    private void fanOutToPage(UUID pageId, UUID postId, UUID authorId, Instant createdAt,
+                              int alreadyWritten) {
+        int written = alreadyWritten;
+        UUID cursor = null;
+        int batches = 0;
+        while (true) {
+            List<UUID> followers = pages.followerIds(pageId, cursor, config.fanoutBatchSize());
+            if (followers.isEmpty()) {
+                break;
+            }
+            written += insert(followers.toArray(UUID[]::new), postId, authorId, createdAt,
+                    TimelineEntryEntity.Source.PAGE);
+            cursor = followers.get(followers.size() - 1);
+            batches++;
+
+            if (followers.size() < config.fanoutBatchSize()) {
+                break;
+            }
+            if (batches > guardRailBatches()) {
+                log.error("Page fan-out for post {} as page {} exceeded {} batches; stopping.",
+                        postId, pageId, guardRailBatches());
+                break;
+            }
+        }
+        log.debug("Fanned page post {} as {} out to {} timeline row(s) in {} batch(es)",
+                postId, pageId, written, batches);
     }
 
     /**

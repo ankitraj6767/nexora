@@ -1,0 +1,226 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../l10n/generated/app_localizations.dart';
+import '../../models/community.dart';
+import '../../services/services.dart';
+import '../../theme/theme.dart';
+import '../../theme/tokens.dart';
+import '../../util/format.dart';
+import '../../widgets/paged_list.dart';
+import '../../widgets/states.dart';
+
+/// Community discovery, search, and the ones you are in.
+class CommunitiesScreen extends StatefulWidget {
+  const CommunitiesScreen({super.key});
+
+  @override
+  State<CommunitiesScreen> createState() => _CommunitiesScreenState();
+}
+
+class _CommunitiesScreenState extends State<CommunitiesScreen> {
+  final _search = TextEditingController();
+  Timer? _debounce;
+  String _query = '';
+  int _invites = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadInviteCount();
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadInviteCount() async {
+    final count = await NexoraScope.of(context).communities.invitationCount();
+    if (mounted) setState(() => _invites = count);
+  }
+
+  void _onSearchChanged(String value) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) setState(() => _query = value.trim());
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final services = NexoraScope.of(context);
+
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(l10n.communitiesTitle),
+          actions: [
+            if (_invites > 0)
+              IconButton(
+                onPressed: () => context.push('/communities/invites'),
+                icon: Badge(label: Text('$_invites'), child: const Icon(Icons.mail_outline)),
+                tooltip: l10n.communitiesInvitations,
+              ),
+            IconButton(
+              onPressed: () => context.push('/communities/new'),
+              icon: const Icon(Icons.add),
+              tooltip: l10n.communitiesCreate,
+            ),
+          ],
+          bottom: TabBar(
+            tabs: [
+              Tab(text: l10n.communitiesDiscover),
+              Tab(text: l10n.communitiesMine),
+            ],
+          ),
+        ),
+        body: TabBarView(
+          children: [
+            Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(Space.x12),
+                  child: TextField(
+                    controller: _search,
+                    onChanged: _onSearchChanged,
+                    decoration: const InputDecoration(
+                      hintText: 'Search communities',
+                      prefixIcon: Icon(Icons.search),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: PagedListView<Community>(
+                    // Keyed on the query so changing it rebuilds the list from its first page rather than
+                    // appending new results onto old ones.
+                    key: ValueKey('discover-$_query'),
+                    loader: (cursor) async {
+                      final page = _query.isEmpty
+                          ? await services.communities.discover(cursor: cursor as String?)
+                          : await services.communities.search(_query, cursor: cursor as String?);
+                      return PageResult(page.items, nextCursor: page.nextCursor);
+                    },
+                    emptyTitle: _query.isEmpty ? 'No communities yet' : 'No matches',
+                    emptyMessage: _query.isEmpty
+                        ? 'Communities people create will show up here.'
+                        : 'Try a different search.',
+                    emptyIcon: Icons.groups_outlined,
+                    itemBuilder: (context, community, index) => CommunityTile(community: community),
+                  ),
+                ),
+              ],
+            ),
+            PagedListView<Community>(
+              loader: (cursor) async {
+                final page = await services.communities.mine(cursor: cursor as String?);
+                return PageResult(page.items, nextCursor: page.nextCursor);
+              },
+              emptyTitle: 'Not in any communities',
+              emptyMessage: 'Join one from Discover, or create your own.',
+              emptyIcon: Icons.groups_outlined,
+              emptyAction: FilledButton(
+                onPressed: () => context.push('/communities/new'),
+                child: Text(l10n.communitiesCreate),
+              ),
+              itemBuilder: (context, community, index) => CommunityTile(community: community),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One community in a list.
+class CommunityTile extends StatelessWidget {
+  const CommunityTile({super.key, required this.community, this.trailing});
+
+  final Community community;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+
+    return ListTile(
+      onTap: () => context.push('/c/${community.id}'),
+      leading: Container(
+        width: 44,
+        height: 44,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: colors.surfaceSunken,
+          borderRadius: BorderRadius.circular(Radii.md),
+        ),
+        child: Icon(
+          community.visibility == 'PRIVATE'
+              ? Icons.lock_outline
+              : community.visibility == 'RESTRICTED'
+                  ? Icons.shield_outlined
+                  : Icons.groups_outlined,
+          size: 20,
+          color: colors.textMuted,
+        ),
+      ),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              community.name,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+            ),
+          ),
+          if (community.viewerRole != null) ...[
+            const SizedBox(width: Space.x6),
+            Pill(label: _roleLabel(community.viewerRole!)),
+          ],
+        ],
+      ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            [
+              '${compactCount(community.memberCount)} members',
+              _visibilityLabel(community.visibility),
+              if (community.viewerRequestPending) 'Request pending',
+            ].join(' · '),
+            style: TextStyle(color: colors.textMuted, fontSize: 12),
+          ),
+          if (community.description != null && community.description!.isNotEmpty)
+            Text(
+              community.description!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: colors.textSubtle, fontSize: 12),
+            ),
+        ],
+      ),
+      trailing: trailing,
+    );
+  }
+
+  static String _roleLabel(String role) => switch (role) {
+        'OWNER' => 'Owner',
+        'ADMIN' => 'Admin',
+        'MODERATOR' => 'Mod',
+        'MEMBER' => 'Member',
+        _ => role,
+      };
+
+  static String _visibilityLabel(String visibility) => switch (visibility) {
+        'PUBLIC' => 'Public',
+        'RESTRICTED' => 'Restricted',
+        'PRIVATE' => 'Private',
+        _ => visibility,
+      };
+}

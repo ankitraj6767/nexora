@@ -336,6 +336,28 @@
         },
         "type": "object"
       },
+      "AuthorPage": {
+        "properties": {
+          "avatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pageId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "BanRequest": {
         "properties": {
           "expiresAt": {
@@ -1423,6 +1445,10 @@
             ],
             "type": "string"
           },
+          "authorPageId": {
+            "format": "uuid",
+            "type": "string"
+          },
           "body": {
             "maxLength": 5000,
             "minLength": 0,
@@ -1530,6 +1556,32 @@
         "required": [
           "contentType"
         ],
+        "type": "object"
+      },
+      "CreatorDashboard": {
+        "properties": {
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/PageLine"
+            },
+            "type": "array"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "totalFollowers": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/Performance"
+          }
+        },
         "type": "object"
       },
       "DailyPoint": {
@@ -3332,6 +3384,43 @@
         },
         "type": "object"
       },
+      "PageLine": {
+        "properties": {
+          "canPublish": {
+            "type": "boolean"
+          },
+          "category": {
+            "type": "string"
+          },
+          "followerCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pageId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "performance": {
+            "$ref": "#/components/schemas/Performance"
+          },
+          "role": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "PageMemberView": {
         "properties": {
           "avatarMediaId": {
@@ -3636,6 +3725,35 @@
         },
         "type": "object"
       },
+      "Performance": {
+        "properties": {
+          "comments": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "engagementRate": {
+            "format": "double",
+            "type": "number"
+          },
+          "impressions": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "posts": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reactions": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "shares": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PollRequest": {
         "properties": {
           "durationSeconds": {
@@ -3730,6 +3848,9 @@
           "authorId": {
             "format": "uuid",
             "type": "string"
+          },
+          "authorPage": {
+            "$ref": "#/components/schemas/AuthorPage"
           },
           "body": {
             "type": "string"
@@ -6341,7 +6462,7 @@
     },
     "/api/v1/admin/dashboard": {
       "get": {
-        "operationId": "dashboard",
+        "operationId": "dashboard_1",
         "responses": {
           "200": {
             "content": {
@@ -10206,6 +10327,77 @@
         ]
       }
     },
+    "/api/v1/creators/me/dashboard": {
+      "get": {
+        "operationId": "dashboard",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatorDashboard"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "creator-controller"
+        ]
+      }
+    },
+    "/api/v1/creators/me/pages/{pageId}": {
+      "get": {
+        "operationId": "page",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageLine"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "creator-controller"
+        ]
+      }
+    },
     "/api/v1/events": {
       "get": {
         "operationId": "discover_1",
@@ -13655,6 +13847,59 @@
             "required": false,
             "schema": {
               "default": 25,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PostView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/page/{pageId}": {
+      "get": {
+        "operationId": "pageTimeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
               "format": "int32",
               "type": "integer"
             }

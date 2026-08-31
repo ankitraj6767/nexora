@@ -39,11 +39,33 @@ export interface EntitySpan {
  * studio's primary content-performance signal — they are on every post the author reads through
  * `GET /posts/mine`, so a content library needs no extra call per row to show how a post did.
  */
+/**
+ * `posts/api/PostView.AuthorPage` — the page a post was published as.
+ *
+ * Present on exactly the posts published as a page. Carries no owner and no operator: the server does not
+ * send which person published for a page, so the studio cannot display it even for its own author.
+ */
+export interface PostAuthorPage {
+  pageId: string;
+  slug: string;
+  name: string;
+  verified: boolean;
+  avatarMediaId?: string;
+}
+
 export interface PostView {
   id: string;
-  authorId: string;
-  authorHandle: string;
-  authorDisplayName: string;
+  /**
+   * Absent on a post published as a page, along with the handle and display name.
+   *
+   * Optional because the wire type is: the server withholds the operator's identity on a page post, so a
+   * component that treats these as strings renders `undefined`. Read `authorPage` first.
+   */
+  authorId?: string;
+  authorHandle?: string;
+  authorDisplayName?: string;
+  /** The page that published it, absent for a post by the account itself. */
+  authorPage?: PostAuthorPage;
   kind: string;
   body: string;
   audience: Audience;
@@ -75,6 +97,64 @@ export interface ReactionState {
   total: number;
   breakdown: Record<string, number>;
   ownReaction?: string;
+}
+
+// ---------------------------------------------------------------- creators
+
+/**
+ * `creators/api/CreatorDashboard.Performance`.
+ *
+ * `engagementRate` is **absent** when nothing was seen, rather than zero. That distinction is the point of
+ * the field: zero reads as "nobody engaged" when the truth is "nobody saw it", and the two call for
+ * opposite responses. Render "—" for the absent case, never "0%".
+ */
+export interface CreatorPerformance {
+  posts: number;
+  reactions: number;
+  comments: number;
+  shares: number;
+  /** Reconciled rather than exact — the only figure here that is not a count of deliberate actions. */
+  impressions: number;
+  engagementRate?: number;
+}
+
+/** `creators/api/CreatorDashboard.PageLine`. */
+export interface CreatorPageLine {
+  pageId: string;
+  slug: string;
+  name: string;
+  category: string;
+  state: PageState;
+  verified: boolean;
+  followerCount: number;
+  role: PageRole;
+  /**
+   * Whether this creator may post as this page right now — role and page state together.
+   *
+   * Computed on the server, so the studio never infers it from `role` and `state`. This is the value the
+   * composer's identity selector filters on: offering a page here that would be refused on submit is the
+   * defect the field exists to prevent.
+   */
+  canPublish: boolean;
+  performance: CreatorPerformance;
+}
+
+/**
+ * `GET /api/v1/creators/me/dashboard` — every page the caller holds a role on, with engagement.
+ *
+ * There are no audience demographics, and their absence is deliberate rather than pending: inferring them
+ * needs a lawful basis this product has not established, and the platform stores no such attributes to
+ * aggregate. Do not add placeholder charts for them.
+ *
+ * `totalFollowers` is a sum across pages, not a reach figure — somebody following three of these pages is
+ * counted three times. Label it as a total.
+ */
+export interface CreatorDashboard {
+  from: string;
+  to: string;
+  pages: CreatorPageLine[];
+  totals: CreatorPerformance;
+  totalFollowers: number;
 }
 
 // ---------------------------------------------------------------- pages

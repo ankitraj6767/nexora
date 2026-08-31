@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
+import '../core/local_store.dart';
 import '../core/token_store.dart';
 import '../models/profile.dart';
 import 'auth_service.dart';
@@ -15,6 +17,14 @@ enum AuthStatus {
 
   /// A validated session with a loaded profile.
   signedIn,
+
+  /// A held session that could not be *validated* because the server was unreachable, and no cached
+  /// profile was available to render a shell from.
+  ///
+  /// Distinct from [signedOut], and the distinction is the whole point: signed-out means the tokens
+  /// are gone, unreachable means they are intact and untested. Collapsing the two is how an app
+  /// ejects people to a sign-in screen on a train.
+  unreachable,
 }
 
 /// The single source of truth for "who is signed in", and the seam every screen listens to.
@@ -27,27 +37,50 @@ class SessionController extends ChangeNotifier {
   // Fields are private but the constructor parameters are public, so an initializing formal cannot
   // be used here without exposing the private names as parameter names.
   // ignore_for_file: prefer_initializing_formals
-  SessionController({required NexoraApiClient api, required AuthService auth})
-      : _api = api,
-        _auth = auth {
+  SessionController({
+    required NexoraApiClient api,
+    required AuthService auth,
+    required LocalStore store,
+  })  : _api = api,
+        _auth = auth,
+        _store = store {
     _api.onAuthLost = _handleAuthLost;
   }
 
   final NexoraApiClient _api;
   final AuthService _auth;
+  final LocalStore _store;
 
   AuthStatus _status = AuthStatus.unknown;
   Profile? _me;
+  bool _validated = false;
 
   AuthStatus get status => _status;
   Profile? get me => _me;
 
-  /// Restores a persisted session at startup and validates it with a real call. A present token is not
-  /// a valid session — the account may have been suspended — so the only honest check is `/users/me`.
+  /// Whether the current profile came from the server this launch, as opposed to the on-device cache.
+  ///
+  /// Surfaced so a screen can show an "offline — showing saved content" affordance rather than
+  /// presenting stale data as live. An unvalidated session is still usable; it is just not *proven*.
+  bool get isValidated => _validated;
+
+  /// Restores a persisted session at startup and validates it with a real call.
+  ///
+  /// A present token is not a valid session — the account may have been suspended — so the only
+  /// honest check is `/users/me`. But a *failed* check is two different situations that were
+  /// previously treated as one:
+  ///
+  ///  - the server answered and rejected the token: the session is genuinely dead, clear it;
+  ///  - the server could not be reached: nothing has been learned about the token, so destroying it
+  ///    would sign out a user whose only mistake was being in a tunnel.
+  ///
+  /// The API client already draws exactly this distinction when a refresh fails. This method used to
+  /// not, which made launching offline a silent sign-out — and because tokens were cleared, it was
+  /// unrecoverable: reconnecting did not bring the session back, the user had to type a password.
   Future<void> bootstrap() async {
     await _api.restore();
     if (!_api.hasSession) {
-      _set(AuthStatus.signedOut, null);
+      _set(AuthStatus.signedOut, null, validated: false);
       return;
     }
     await _loadProfileOrSignOut();
@@ -63,11 +96,24 @@ class SessionController extends ChangeNotifier {
   Future<void> refreshProfile() async {
     try {
       final json = await _api.get('/api/v1/users/me');
-      _me = Profile.fromJson(json as Map<String, dynamic>);
+      final profile = Profile.fromJson(json as Map<String, dynamic>);
+      _me = profile;
+      _validated = true;
+      await _cache(profile);
       notifyListeners();
     } catch (_) {
       // Non-fatal: keep the profile we have rather than blanking the UI.
     }
+  }
+
+  /// Retries validation after an [AuthStatus.unreachable] launch, or upgrades an unvalidated
+  /// signed-in session once connectivity returns.
+  Future<void> retryValidation() async {
+    if (!_api.hasSession) {
+      _set(AuthStatus.signedOut, null, validated: false);
+      return;
+    }
+    await _loadProfileOrSignOut();
   }
 
   /// Signs out. Revoke server-side first, then clear locally — the other order discards the token
@@ -79,28 +125,72 @@ class SessionController extends ChangeNotifier {
       // Already expired, revoked, or unreachable. The local tokens still have to go.
     }
     await _api.clear();
-    _set(AuthStatus.signedOut, null);
+    await _store.clearSessionScoped();
+    _set(AuthStatus.signedOut, null, validated: false);
   }
 
   Future<void> _loadProfileOrSignOut() async {
     try {
       final json = await _api.get('/api/v1/users/me');
-      _set(AuthStatus.signedIn, Profile.fromJson(json as Map<String, dynamic>));
+      final profile = Profile.fromJson(json as Map<String, dynamic>);
+      await _cache(profile);
+      _set(AuthStatus.signedIn, profile, validated: true);
+    } on ApiException catch (e) {
+      if (e.isNetwork) {
+        // The server was never reached. The token is untested, not rejected — keep it, and fall back
+        // to the last profile this device saw so the app opens into its shell. Any subsequent request
+        // that does reach the server will resolve the question: a genuinely revoked token produces a
+        // 401, the refresh fails, and `onAuthLost` signs out for real.
+        final cached = await _store.readProfile();
+        if (cached != null) {
+          try {
+            _set(AuthStatus.signedIn, Profile.fromJson(cached), validated: false);
+            return;
+          } catch (_) {
+            // A cached document this build can no longer parse. Fall through to `unreachable`.
+          }
+        }
+        _set(AuthStatus.unreachable, null, validated: false);
+        return;
+      }
+      // The server answered and would not turn this token into a profile: dead, revoked, suspended,
+      // or the account is gone. This is the only branch that may destroy credentials.
+      await _forget();
     } catch (_) {
-      // The token could not be turned into a profile — dead, revoked, or the account is gone.
-      await _api.clear();
-      _set(AuthStatus.signedOut, null);
+      // A malformed body from an otherwise-successful call. Treated as a dead session rather than a
+      // network fault, because the server did answer.
+      await _forget();
+    }
+  }
+
+  Future<void> _forget() async {
+    await _api.clear();
+    await _store.clearSessionScoped();
+    _set(AuthStatus.signedOut, null, validated: false);
+  }
+
+  Future<void> _cache(Profile profile) async {
+    try {
+      await _store.writeProfile(profile.toJson());
+    } catch (_) {
+      // Caching is a convenience. Failing to write it must not fail the sign-in that produced it.
     }
   }
 
   void _handleAuthLost() {
-    // Called from the API client when a refresh fails. Tokens are already cleared there.
-    _set(AuthStatus.signedOut, null);
+    // Called from the API client when a refresh fails against a server that answered. Tokens are
+    // already cleared there; the cached profile is this side's responsibility.
+    _me = null;
+    _validated = false;
+    _status = AuthStatus.signedOut;
+    notifyListeners();
+    _store.clearSessionScoped();
   }
 
-  void _set(AuthStatus status, Profile? me) {
+  void _set(AuthStatus status, Profile? me, {required bool validated}) {
     _status = status;
     _me = me;
+    _validated = validated;
     notifyListeners();
   }
 }

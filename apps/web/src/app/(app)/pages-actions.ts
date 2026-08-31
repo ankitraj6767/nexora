@@ -20,7 +20,9 @@ export interface ActionResult {
 
 export async function followPage(pageId: string): Promise<ActionResult> {
   try {
-    await api<PageView>(`/api/v1/pages/${encodeURIComponent(pageId)}/followers`, { method: 'POST' });
+    await api<PageView>(`/api/v1/pages/${encodeURIComponent(pageId)}/followers`, {
+      method: 'POST',
+    });
   } catch (error) {
     if (error instanceof ApiError) {
       return { ok: false, error: error.message, code: error.code };

@@ -1,0 +1,166 @@
+/// A page — the API's `PageView`. Businesses, creators, public figures, organisations and brands.
+///
+/// Named `PageProfile` rather than `Page` because `Page` is a Flutter widget and a route concept; a
+/// model that shadows either produces import ambiguity at exactly the call sites that matter.
+///
+/// A `DRAFT` page answers `404` to anybody without a role on it rather than `403`, so an unlaunched
+/// brand is indistinguishable from an unclaimed slug. That means the client cannot treat "not found" as
+/// evidence a slug is free.
+class PageProfile {
+  const PageProfile({
+    required this.id,
+    required this.slug,
+    required this.name,
+    this.description,
+    this.category,
+    required this.state,
+    required this.followerCount,
+    this.viewerRole,
+    required this.viewerFollows,
+    required this.verified,
+    this.avatarMediaId,
+    this.coverMediaId,
+    this.contactEmail,
+    this.contactPhone,
+    this.websiteUrl,
+    this.ctaLabel,
+    this.ctaUrl,
+    this.createdAt,
+    required this.canPublish,
+  });
+
+  final String id;
+  final String slug;
+  final String name;
+  final String? description;
+  final String? category;
+
+  /// `DRAFT` | `PUBLISHED` | `SUSPENDED`.
+  final String state;
+  final int followerCount;
+
+  /// `ADMIN` | `EDITOR` | `ANALYST`, or null when the viewer holds no role.
+  ///
+  /// `ANALYST` is the one that earns its place: "let the agency see the numbers" must not require
+  /// handing over the ability to post.
+  ///
+  /// These are the three values `pages/api/PageRole` defines. An earlier version of this comment and the
+  /// getters below said `OWNER`, which the server has never sent — the consequence was that a page's own
+  /// admin was treated as holding no role at all, so `canSeeInsights` was false for exactly the person the
+  /// insights are for and the button was hidden from them.
+  final String? viewerRole;
+  final bool viewerFollows;
+  final bool verified;
+  final String? avatarMediaId;
+  final String? coverMediaId;
+  final String? contactEmail;
+  final String? contactPhone;
+  final String? websiteUrl;
+  final String? ctaLabel;
+  final String? ctaUrl;
+  final DateTime? createdAt;
+
+  /// Whether the viewer may post as this page, as the **server** computed it.
+  ///
+  /// Role and page state together, which is why it is read rather than derived: an `EDITOR` on a page that
+  /// is still a draft cannot publish, and a client that inferred this from [viewerRole] alone would draw a
+  /// composer whose submit is refused.
+  final bool canPublish;
+
+  bool get isDraft => state == 'DRAFT';
+
+  /// Whether the viewer administers the page: roles, deletion, verification, settings.
+  bool get isAdmin => viewerRole == 'ADMIN';
+
+  /// Whether the viewer may change the page's own settings. `ADMIN` only — an `EDITOR` publishes.
+  bool get canEdit => viewerRole == 'ADMIN';
+
+  /// Everybody with any role reads insights. Mirrors `PageRole.canReadInsights`.
+  bool get canSeeInsights => viewerRole != null;
+
+  bool get hasCta => ctaLabel != null && ctaLabel!.isNotEmpty && ctaUrl != null && ctaUrl!.isNotEmpty;
+
+  factory PageProfile.fromJson(Map<String, dynamic> json) => PageProfile(
+        id: json['id'] as String,
+        slug: json['slug'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        description: json['description'] as String?,
+        category: json['category'] as String?,
+        state: json['state'] as String? ?? 'DRAFT',
+        followerCount: (json['followerCount'] as num?)?.toInt() ?? 0,
+        viewerRole: json['viewerRole'] as String?,
+        viewerFollows: json['viewerFollows'] as bool? ?? false,
+        verified: json['verified'] as bool? ?? false,
+        avatarMediaId: json['avatarMediaId'] as String?,
+        coverMediaId: json['coverMediaId'] as String?,
+        contactEmail: json['contactEmail'] as String?,
+        contactPhone: json['contactPhone'] as String?,
+        websiteUrl: json['websiteUrl'] as String?,
+        ctaLabel: json['ctaLabel'] as String?,
+        ctaUrl: json['ctaUrl'] as String?,
+        createdAt: _date(json['createdAt']),
+        // Defaults to false, which is the safe direction: a missing field hides a composer rather than
+        // offering one that would be refused.
+        canPublish: json['canPublish'] as bool? ?? false,
+      );
+}
+
+/// Page insights — the API's `PageInsightsView`.
+///
+/// The absences are documented server-side and are reproduced here rather than filled in with plausible
+/// numbers: there is no unfollow count, no per-post performance and no audience demographics. A client
+/// that renders a zero for an absent metric is asserting something the server never said.
+class PageInsights {
+  const PageInsights({
+    required this.pageId,
+    required this.followerCount,
+    required this.followerGrowth,
+    required this.postCount,
+    this.reachEstimate,
+    this.computedAt,
+    required this.omissions,
+  });
+
+  final String pageId;
+  final int followerCount;
+
+  /// New followers per day, most recent last.
+  final List<InsightPoint> followerGrowth;
+  final int postCount;
+  final int? reachEstimate;
+  final DateTime? computedAt;
+
+  /// Metrics the server explicitly does not compute yet, so the UI can say so.
+  final List<String> omissions;
+
+  factory PageInsights.fromJson(Map<String, dynamic> json) => PageInsights(
+        pageId: json['pageId'] as String? ?? '',
+        followerCount: (json['followerCount'] as num?)?.toInt() ?? 0,
+        followerGrowth: (json['followerGrowth'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(InsightPoint.fromJson)
+            .toList(growable: false),
+        postCount: (json['postCount'] as num?)?.toInt() ?? 0,
+        reachEstimate: (json['reachEstimate'] as num?)?.toInt(),
+        computedAt: _date(json['computedAt']),
+        omissions: (json['omissions'] as List<dynamic>? ?? const [])
+            .whereType<String>()
+            .toList(growable: false),
+      );
+}
+
+/// One point on an insights series.
+class InsightPoint {
+  const InsightPoint({required this.date, required this.value});
+
+  final DateTime date;
+  final int value;
+
+  factory InsightPoint.fromJson(Map<String, dynamic> json) => InsightPoint(
+        date: _date(json['date'] ?? json['day']) ?? DateTime.now(),
+        value: (json['value'] as num?)?.toInt() ?? (json['count'] as num?)?.toInt() ?? 0,
+      );
+}
+
+DateTime? _date(Object? value) =>
+    value is String && value.isNotEmpty ? DateTime.tryParse(value) : null;

@@ -75,7 +75,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["dashboard"];
+        readonly get: operations["dashboard_1"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -1684,6 +1684,38 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/creators/me/dashboard": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["dashboard"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/creators/me/pages/{pageId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["page"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/events": {
         readonly parameters: {
             readonly query?: never;
@@ -3124,6 +3156,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/posts/page/{pageId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["pageTimeline"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/posts/public": {
         readonly parameters: {
             readonly query?: never;
@@ -4070,6 +4118,15 @@ export interface components {
             /** Format: uuid */
             readonly targetUserId?: string;
         };
+        readonly AuthorPage: {
+            /** Format: uuid */
+            readonly avatarMediaId?: string;
+            readonly name?: string;
+            /** Format: uuid */
+            readonly pageId?: string;
+            readonly slug?: string;
+            readonly verified?: boolean;
+        };
         readonly BanRequest: {
             /** Format: date-time */
             readonly expiresAt?: string;
@@ -4458,6 +4515,8 @@ export interface components {
             readonly allowReshare?: boolean;
             /** @enum {string} */
             readonly audience?: "PUBLIC" | "FOLLOWERS" | "FRIENDS" | "CLOSE_FRIENDS" | "PRIVATE" | "CUSTOM";
+            /** Format: uuid */
+            readonly authorPageId?: string;
             readonly body?: string;
             /** Format: uuid */
             readonly communityId?: string;
@@ -4483,6 +4542,16 @@ export interface components {
             /** Format: int64 */
             readonly byteSize?: number;
             readonly contentType: string;
+        };
+        readonly CreatorDashboard: {
+            /** Format: date-time */
+            readonly from?: string;
+            readonly pages?: readonly components["schemas"]["PageLine"][];
+            /** Format: date-time */
+            readonly to?: string;
+            /** Format: int64 */
+            readonly totalFollowers?: number;
+            readonly totals?: components["schemas"]["Performance"];
         };
         readonly DailyPoint: {
             readonly date?: string;
@@ -5111,6 +5180,20 @@ export interface components {
             /** Format: int64 */
             readonly totalCount?: number;
         };
+        readonly PageLine: {
+            readonly canPublish?: boolean;
+            readonly category?: string;
+            /** Format: int32 */
+            readonly followerCount?: number;
+            readonly name?: string;
+            /** Format: uuid */
+            readonly pageId?: string;
+            readonly performance?: components["schemas"]["Performance"];
+            readonly role?: string;
+            readonly slug?: string;
+            readonly state?: string;
+            readonly verified?: boolean;
+        };
         readonly PageMemberView: {
             /** Format: uuid */
             readonly avatarMediaId?: string;
@@ -5226,6 +5309,20 @@ export interface components {
             /** Format: uuid */
             readonly userId?: string;
         };
+        readonly Performance: {
+            /** Format: int64 */
+            readonly comments?: number;
+            /** Format: double */
+            readonly engagementRate?: number;
+            /** Format: int64 */
+            readonly impressions?: number;
+            /** Format: int64 */
+            readonly posts?: number;
+            /** Format: int64 */
+            readonly reactions?: number;
+            /** Format: int64 */
+            readonly shares?: number;
+        };
         readonly PollRequest: {
             /** Format: int64 */
             readonly durationSeconds?: number;
@@ -5255,6 +5352,7 @@ export interface components {
             readonly authorHandle?: string;
             /** Format: uuid */
             readonly authorId?: string;
+            readonly authorPage?: components["schemas"]["AuthorPage"];
             readonly body?: string;
             readonly canReply?: boolean;
             /** Format: int32 */
@@ -6106,6 +6204,7 @@ export type SchemaAssertionOptions = components['schemas']['AssertionOptions'];
 export type SchemaAssertionRequest = components['schemas']['AssertionRequest'];
 export type SchemaAssignRoleRequest = components['schemas']['AssignRoleRequest'];
 export type SchemaAuditEntry = components['schemas']['AuditEntry'];
+export type SchemaAuthorPage = components['schemas']['AuthorPage'];
 export type SchemaBanRequest = components['schemas']['BanRequest'];
 export type SchemaBanView = components['schemas']['BanView'];
 export type SchemaBlockedView = components['schemas']['BlockedView'];
@@ -6144,6 +6243,7 @@ export type SchemaCreatePageRequest = components['schemas']['CreatePageRequest']
 export type SchemaCreatePostRequest = components['schemas']['CreatePostRequest'];
 export type SchemaCreateStoryRequest = components['schemas']['CreateStoryRequest'];
 export type SchemaCreateTicketRequest = components['schemas']['CreateTicketRequest'];
+export type SchemaCreatorDashboard = components['schemas']['CreatorDashboard'];
 export type SchemaDailyPoint = components['schemas']['DailyPoint'];
 export type SchemaDeactivateResponse = components['schemas']['DeactivateResponse'];
 export type SchemaDecideAppealRequest = components['schemas']['DecideAppealRequest'];
@@ -6216,6 +6316,7 @@ export type SchemaPageEventAttendeeView = components['schemas']['PageEventAttend
 export type SchemaPageEventView = components['schemas']['PageEventView'];
 export type SchemaPageInsights = components['schemas']['PageInsights'];
 export type SchemaPageJoinRequestView = components['schemas']['PageJoinRequestView'];
+export type SchemaPageLine = components['schemas']['PageLine'];
 export type SchemaPageMemberView = components['schemas']['PageMemberView'];
 export type SchemaPagePageView = components['schemas']['PagePageView'];
 export type SchemaPagePostView = components['schemas']['PagePostView'];
@@ -6228,6 +6329,7 @@ export type SchemaPasswordChangedResponse = components['schemas']['PasswordChang
 export type SchemaPending = components['schemas']['Pending'];
 export type SchemaPendingCountResponse = components['schemas']['PendingCountResponse'];
 export type SchemaPendingFollowView = components['schemas']['PendingFollowView'];
+export type SchemaPerformance = components['schemas']['Performance'];
 export type SchemaPollRequest = components['schemas']['PollRequest'];
 export type SchemaPollView = components['schemas']['PollView'];
 export type SchemaPostView = components['schemas']['PostView'];
@@ -6424,7 +6526,7 @@ export interface operations {
             };
         };
     };
-    readonly dashboard: {
+    readonly dashboard_1: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -9111,6 +9213,52 @@ export interface operations {
             };
         };
     };
+    readonly dashboard: {
+        readonly parameters: {
+            readonly query?: {
+                readonly days?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CreatorDashboard"];
+                };
+            };
+        };
+    };
+    readonly page: {
+        readonly parameters: {
+            readonly query?: {
+                readonly days?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly pageId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageLine"];
+                };
+            };
+        };
+    };
     readonly discover_1: {
         readonly parameters: {
             readonly query?: {
@@ -11450,6 +11598,31 @@ export interface operations {
             };
             readonly header?: never;
             readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["PostView"][];
+                };
+            };
+        };
+    };
+    readonly pageTimeline: {
+        readonly parameters: {
+            readonly query?: {
+                readonly before?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly pageId: string;
+            };
             readonly cookie?: never;
         };
         readonly requestBody?: never;

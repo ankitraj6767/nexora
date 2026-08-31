@@ -40,7 +40,9 @@ export function VerificationForm({ pageId }: { pageId: string }) {
           name="evidence"
           rows={4}
           className="nx-input resize-y"
-          placeholder={'One link or reference per line\nhttps://example.com/press-coverage\n@your_official_handle'}
+          placeholder={
+            'One link or reference per line\nhttps://example.com/press-coverage\n@your_official_handle'
+          }
         />
         <p className="mt-4 text-xs text-text-subtle">
           Up to 10 references that establish this page represents a real, notable entity.

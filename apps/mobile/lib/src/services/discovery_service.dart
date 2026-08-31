@@ -1,0 +1,196 @@
+import '../core/api_client.dart';
+import '../core/local_store.dart';
+import '../models/cursor_page.dart';
+import '../models/post.dart';
+import '../models/search.dart';
+
+/// Search, trending and recommendations — everything on the Discover surface.
+class DiscoveryService {
+  DiscoveryService(this._api, this._store);
+
+  final NexoraApiClient _api;
+  final LocalStore _store;
+
+  // ------------------------------------------------------------------ search
+
+  /// Universal search across people, posts, hashtags, communities, pages and events.
+  Future<SearchResponse> search(String query, {int limit = 20}) async {
+    final json = await _api.get('/api/v1/search', query: {'q': query, 'limit': limit});
+    return SearchResponse.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<List<SearchResult>> searchUsers(String query, {int limit = 20}) =>
+      _results('/api/v1/search/users', query, limit);
+
+  Future<List<SearchResult>> searchHashtags(String query, {int limit = 20}) =>
+      _results('/api/v1/search/hashtags', query, limit);
+
+  /// Typeahead. Kept separate from [searchUsers] because it is called per keystroke and the server
+  /// answers it from a narrower index.
+  Future<List<SearchResult>> suggestUsers(String query, {int limit = 8}) =>
+      _results('/api/v1/search/users/suggest', query, limit);
+
+  Future<CursorPage<Post>> searchPosts(String query, {String? cursor, int limit = 20}) async {
+    final json = await _api
+        .get('/api/v1/search/posts', query: {'q': query, 'cursor': cursor, 'limit': limit});
+    if (json is Map<String, dynamic>) {
+      // The posts endpoint returns `results` rather than `items` on some builds; both are accepted so a
+      // shape change does not silently render an empty list.
+      if (json['items'] == null && json['results'] is List) {
+        return CursorPage.fromJson({...json, 'items': json['results']}, Post.fromJson);
+      }
+      return CursorPage.fromJson(json, Post.fromJson);
+    }
+    return CursorPage.fromArray(json, Post.fromJson);
+  }
+
+  /// Trending terms.
+  ///
+  /// Computed from hashtag usage in public posts counted by distinct **author** — not from the search
+  /// log, which is hashed and carries no actor. So this is not "what people searched for".
+  Future<List<TrendingTerm>> trending({String? country, int limit = 10}) async {
+    final json = await _api.get('/api/v1/search/trending', query: {'country': country, 'limit': limit});
+    if (json is Map<String, dynamic>) {
+      return (json['terms'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(TrendingTerm.fromJson)
+          .toList(growable: false);
+    }
+    return const [];
+  }
+
+  // ---------------------------------------------------------- recent searches
+
+  /// The account's own recent searches, from the server.
+  ///
+  /// Mirrored into [LocalStore] so the search screen has something to show instantly and offline. The
+  /// server copy stays authoritative — clearing it clears both.
+  Future<List<String>> recentSearches() async {
+    try {
+      final json = await _api.get('/api/v1/search/recent');
+      final items = json is List
+          ? json
+          : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+      final terms = items
+          .map((entry) =>
+              entry is Map<String, dynamic> ? (entry['term'] as String? ?? '') : '$entry')
+          .where((term) => term.isNotEmpty)
+          .toList(growable: false);
+      await _store.writeRecentSearches(terms);
+      return terms;
+    } catch (_) {
+      return _store.readRecentSearches();
+    }
+  }
+
+  Future<void> clearRecentSearches() async {
+    await _store.writeRecentSearches(const []);
+    try {
+      await _api.delete('/api/v1/search/recent');
+    } catch (_) {
+      // The local copy is already gone, which is what the user asked for and can see.
+    }
+  }
+
+  // ------------------------------------------------------- recommendations
+
+  Future<List<Recommendation>> people({int limit = 10}) =>
+      _recommendations('/api/v1/recommendations/people', limit);
+
+  Future<List<Recommendation>> creators({int limit = 10}) =>
+      _recommendations('/api/v1/recommendations/creators', limit);
+
+  Future<List<Recommendation>> communities({int limit = 10}) =>
+      _recommendations('/api/v1/recommendations/communities', limit);
+
+  Future<List<Recommendation>> shortVideos({int limit = 10}) =>
+      _recommendations('/api/v1/recommendations/short-videos', limit);
+
+  /// Records that a suggestion was acted on, so it stops being suggested.
+  Future<void> acceptRecommendation({required String domain, required String candidateId}) async {
+    try {
+      await _api.post(
+          '/api/v1/recommendations/${Uri.encodeComponent(domain)}/${Uri.encodeComponent(candidateId)}/accept');
+    } catch (_) {
+      // The follow itself already succeeded; this only tidies the candidate set.
+    }
+  }
+
+  /// Suppresses a suggestion from **future** sets as well as this one.
+  ///
+  /// That is the difference between "not interested" being a control and being an animation, so unlike
+  /// accept this failure is surfaced to the caller.
+  Future<void> dismissRecommendation({required String domain, required String candidateId}) =>
+      _api.post(
+          '/api/v1/recommendations/${Uri.encodeComponent(domain)}/${Uri.encodeComponent(candidateId)}/dismiss');
+
+  // ----------------------------------------------------------- feed signals
+
+  /// Negative feedback on a feed item: `NOT_INTERESTED`, `HIDE_POST`, `HIDE_AUTHOR`.
+  ///
+  /// These are hard filters applied before ranking, not weights — which is why they take effect
+  /// immediately and the client may remove the row optimistically.
+  Future<void> feedSignal(String signal, {String? postId, String? authorId}) => _api.post(
+        '/api/v1/feed/signals/${Uri.encodeComponent(signal)}',
+        body: {
+          'postId': ?postId,
+          'authorId': ?authorId,
+        },
+      );
+
+  Future<List<SearchResult>> _results(String path, String query, int limit) async {
+    final json = await _api.get(path, query: {'q': query, 'limit': limit});
+    final items = json is List
+        ? json
+        : (json is Map<String, dynamic>
+            ? (json['results'] as List<dynamic>? ?? json['items'] as List<dynamic>? ?? const [])
+            : const []);
+    return items.whereType<Map<String, dynamic>>().map(SearchResult.fromJson).toList(growable: false);
+  }
+
+  Future<List<Recommendation>> _recommendations(String path, int limit) async {
+    final json = await _api.get(path, query: {'limit': limit});
+    final items = json is List
+        ? json
+        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+    return items.whereType<Map<String, dynamic>>().map(Recommendation.fromJson).toList(growable: false);
+  }
+}
+
+/// Saved posts.
+class BookmarkService {
+  BookmarkService(this._api);
+
+  final NexoraApiClient _api;
+
+  Future<CursorPage<Post>> list({String? collection, String? cursor, int limit = 20}) async {
+    final json = await _api.get('/api/v1/bookmarks',
+        query: {'collection': collection, 'cursor': cursor, 'limit': limit});
+    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Post.fromJson);
+    return CursorPage.fromArray(json, Post.fromJson);
+  }
+
+  Future<List<String>> collections() async {
+    final json = await _api.get('/api/v1/bookmarks/collections');
+    if (json is List) {
+      return json
+          .map((entry) => entry is Map<String, dynamic> ? (entry['name'] as String? ?? '') : '$entry')
+          .where((name) => name.isNotEmpty)
+          .toList(growable: false);
+    }
+    return const [];
+  }
+
+  Future<void> renameCollection({required String from, required String to}) =>
+      _api.post('/api/v1/bookmarks/collections/rename', body: {'from': from, 'to': to});
+
+  Future<int> count() async {
+    try {
+      final json = await _api.get('/api/v1/bookmarks/count');
+      if (json is Map<String, dynamic>) return (json['count'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      // Non-fatal.
+    }
+    return 0;
+  }
+}

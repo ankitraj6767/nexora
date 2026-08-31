@@ -43,15 +43,17 @@ export default async function SavedPage({
 
   // Only offer collection chips when there is a labelled one beyond the default; otherwise the row
   // is noise. The type guard narrows `name` to a definite string so no non-null assertion is needed.
-  const namedCollections = collections.filter(
-    (c): c is BookmarkCollection & { name: string } => Boolean(c.name),
+  const namedCollections = collections.filter((c): c is BookmarkCollection & { name: string } =>
+    Boolean(c.name),
   );
 
   return (
     <div className="space-y-16">
       <header>
         <h1 className="text-xl">Saved</h1>
-        <p className="mt-4 text-sm text-text-muted">Posts you saved for later. Only you can see these.</p>
+        <p className="mt-4 text-sm text-text-muted">
+          Posts you saved for later. Only you can see these.
+        </p>
       </header>
 
       {namedCollections.length > 0 ? (
@@ -59,8 +61,11 @@ export default async function SavedPage({
           <Link
             href="/saved"
             aria-current={!collection ? 'page' : undefined}
-            className={`nx-focusable rounded-full border px-12 py-4 text-sm ${!collection ? 'border-accent text-text' : 'border-border text-text-muted hover:text-text'
-              }`}
+            className={`nx-focusable rounded-full border px-12 py-4 text-sm ${
+              !collection
+                ? 'border-accent text-text'
+                : 'border-border text-text-muted hover:text-text'
+            }`}
           >
             All
           </Link>
@@ -69,10 +74,11 @@ export default async function SavedPage({
               key={c.name}
               href={`/saved?collection=${encodeURIComponent(c.name)}`}
               aria-current={collection === c.name ? 'page' : undefined}
-              className={`nx-focusable rounded-full border px-12 py-4 text-sm ${collection === c.name
-                ? 'border-accent text-text'
-                : 'border-border text-text-muted hover:text-text'
-                }`}
+              className={`nx-focusable rounded-full border px-12 py-4 text-sm ${
+                collection === c.name
+                  ? 'border-accent text-text'
+                  : 'border-border text-text-muted hover:text-text'
+              }`}
             >
               {c.name} <span className="text-text-subtle">{c.count}</span>
             </Link>
@@ -127,7 +133,9 @@ export default async function SavedPage({
               </Link>
             </div>
           ) : (
-            <p className="pb-32 text-center text-sm text-text-muted">That is everything you saved.</p>
+            <p className="pb-32 text-center text-sm text-text-muted">
+              That is everything you saved.
+            </p>
           )}
         </>
       ) : null}

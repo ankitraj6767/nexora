@@ -86,7 +86,11 @@ export default async function PageInsightsPage({
         </p>
       ) : (
         <div className="nx-card p-16">
-          <div className="flex h-40 items-end gap-2" role="img" aria-label="Daily new followers bar chart">
+          <div
+            className="flex h-40 items-end gap-2"
+            role="img"
+            aria-label="Daily new followers bar chart"
+          >
             {series.map((point) => (
               <div
                 key={point.date}

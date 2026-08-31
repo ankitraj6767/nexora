@@ -117,7 +117,10 @@ export default async function PagesDiscoverPage({
 
       {nextCursor ? (
         <div className="flex justify-center pb-32">
-          <Link href={`/pages?cursor=${encodeURIComponent(nextCursor)}`} className="nx-btn-secondary">
+          <Link
+            href={`/pages?cursor=${encodeURIComponent(nextCursor)}`}
+            className="nx-btn-secondary"
+          >
             Show more
           </Link>
         </div>

@@ -79,8 +79,8 @@ export function AccessNotice({ what }: { what: string }) {
     <div className="nx-card p-24">
       <h2 className="text-lg">Not available to this account</h2>
       <p className="mt-4 text-sm text-text-muted">
-        Your account does not currently have access to {what}. This usually means it needs a creator or
-        business role, which is granted from the main app.
+        Your account does not currently have access to {what}. This usually means it needs a creator
+        or business role, which is granted from the main app.
       </p>
     </div>
   );

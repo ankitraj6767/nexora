@@ -1,18 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:go_router/go_router.dart';
 
-import 'features/auth/login_screen.dart';
-import 'features/home/home_shell.dart';
+import 'l10n/generated/app_localizations.dart';
+import 'router.dart';
 import 'services/services.dart';
-import 'services/session_controller.dart';
 import 'theme/brand.dart';
 import 'theme/theme.dart';
+import 'widgets/splash.dart';
 
 /// The root widget.
 ///
-/// Holds the [Services] container for the app's lifetime, provides it through [NexoraScope], and swaps
-/// the whole tree between a splash, the sign-in stack and the signed-in shell based purely on
-/// [SessionController.status]. Routing is a function of auth state rather than a stack somebody can get
-/// wedged — a signed-out user cannot end up behind the shell, and a lost session drops out of it.
+/// Holds the [Services] container for the app's lifetime, provides it through [NexoraScope], and hands
+/// routing to `go_router` — which decides what is on screen from the session state rather than from a
+/// navigation stack somebody can get wedged behind.
+///
+/// Three cross-cutting concerns live here because there is nowhere else they can be applied once:
+/// the theme mode, the locale, and the forced-update gate.
 class NexoraApp extends StatefulWidget {
   const NexoraApp({super.key, required this.services});
 
@@ -23,64 +27,84 @@ class NexoraApp extends StatefulWidget {
 }
 
 class _NexoraAppState extends State<NexoraApp> {
+  late final GoRouter _router = buildRouter(widget.services);
+  bool _updateRequired = false;
+
   @override
   void initState() {
     super.initState();
-    // Restore any persisted session and validate it. The result flips status away from `unknown`.
-    widget.services.session.bootstrap();
+
+    // A 426 from any request means the server refuses this build entirely, so it is handled once here
+    // rather than by each call site. See NexoraApiClient.onUpdateRequired.
+    widget.services.api.onUpdateRequired = () {
+      if (mounted && !_updateRequired) setState(() => _updateRequired = true);
+    };
+
+    _bootstrap();
+  }
+
+  /// Startup order matters and is worth stating.
+  ///
+  /// Preferences load **first** and are awaited, so the first frame is already in the chosen theme and
+  /// language — otherwise the app visibly flashes from the default appearance into the user's. Only then
+  /// does session validation begin, which is the slow part because it makes a network call.
+  Future<void> _bootstrap() async {
+    await widget.services.settings.load();
+    if (!mounted) return;
+    setState(() {});
+    // Loaded before the session so that anything queued offline is already known when the session
+    // controller announces a signed-in state and triggers the drain.
+    await widget.services.outbox.load();
+    await widget.services.session.bootstrap();
+    // Configuration is fetched after the session because most of it describes limits for a signed-in
+    // actor, and it must never block reaching the sign-in screen.
+    widget.services.config.load();
   }
 
   @override
   Widget build(BuildContext context) {
+    final settings = widget.services.settings;
+
     return NexoraScope(
       services: widget.services,
-      child: MaterialApp(
-        title: Brand.name,
-        debugShowCheckedModeBanner: false,
-        theme: nexoraLightTheme,
-        darkTheme: nexoraDarkTheme,
-        themeMode: ThemeMode.system,
-        home: ListenableBuilder(
-          listenable: widget.services.session,
-          builder: (context, _) {
-            switch (widget.services.session.status) {
-              case AuthStatus.unknown:
-                return const _Splash();
-              case AuthStatus.signedOut:
-                return const LoginScreen();
-              case AuthStatus.signedIn:
-                return const HomeShell();
-            }
-          },
-        ),
-      ),
-    );
-  }
-}
+      child: ListenableBuilder(
+        listenable: settings,
+        builder: (context, _) {
+          return MaterialApp.router(
+            title: Brand.name,
+            debugShowCheckedModeBanner: false,
+            theme: nexoraLightTheme,
+            darkTheme: nexoraDarkTheme,
+            themeMode: settings.themeMode,
+            locale: settings.locale,
+            localizationsDelegates: const [
+              L10n.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            supportedLocales: L10n.supportedLocales,
+            routerConfig: _router,
+            builder: (context, child) {
+              // The update gate wraps the router rather than being a route, because a refused build must
+              // not be navigable away from — every request would fail anyway.
+              if (_updateRequired) return const UpdateRequiredScreen();
 
-/// Shown only while the persisted session is being validated at startup.
-class _Splash extends StatelessWidget {
-  const _Splash();
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Scaffold(
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              Brand.name,
-              style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: colors.accent,
+              // The app's text-size preference composes with the platform's rather than replacing it, so
+              // somebody who enlarged text at the OS level keeps that and can still adjust here.
+              final media = MediaQuery.of(context);
+              return MediaQuery(
+                data: media.copyWith(
+                  textScaler: media.textScaler.clamp(
+                    minScaleFactor: settings.textScale,
+                    maxScaleFactor: settings.textScale * 1.4,
                   ),
-            ),
-            const SizedBox(height: 24),
-            const CircularProgressIndicator(),
-          ],
-        ),
+                ),
+                child: child ?? const SizedBox.shrink(),
+              );
+            },
+          );
+        },
       ),
     );
   }

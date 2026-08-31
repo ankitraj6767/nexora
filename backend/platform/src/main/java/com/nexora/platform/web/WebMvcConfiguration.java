@@ -1,6 +1,7 @@
 package com.nexora.platform.web;
 
 import com.nexora.platform.i18n.LocaleNegotiator;
+import com.nexora.platform.idempotency.IdempotencyInterceptor;
 import com.nexora.platform.security.AuthorizationInterceptor;
 import com.nexora.platform.security.CurrentPrincipal;
 import com.nexora.platform.security.NexoraPrincipal;
@@ -17,9 +18,9 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import java.util.List;
 
 /**
- * Registers the authorization interceptor and the {@link NexoraPrincipal} argument resolver.
+ * Registers the MVC interceptors and the {@link NexoraPrincipal} argument resolver.
  *
- * <p>The interceptor is registered for {@code /**} with no exclusions. Excluding a path here would
+ * <p>Both interceptors are registered for {@code /**} with no exclusions. Excluding a path here would
  * create a second, easily-forgotten place where authorization does not run — the interceptor itself
  * decides what is public, based on {@link com.nexora.platform.security.PermitAnonymous}, so there is
  * exactly one source of that truth.
@@ -28,14 +29,26 @@ import java.util.List;
 public class WebMvcConfiguration implements WebMvcConfigurer {
 
     private final AuthorizationInterceptor authorizationInterceptor;
+    private final IdempotencyInterceptor idempotencyInterceptor;
 
-    public WebMvcConfiguration(AuthorizationInterceptor authorizationInterceptor) {
+    public WebMvcConfiguration(AuthorizationInterceptor authorizationInterceptor,
+                               IdempotencyInterceptor idempotencyInterceptor) {
         this.authorizationInterceptor = authorizationInterceptor;
+        this.idempotencyInterceptor = idempotencyInterceptor;
     }
 
+    /**
+     * Order is positional and load-bearing.
+     *
+     * <p>Authorization runs first so that a request about to be refused for authentication, permission or
+     * account state never claims an idempotency key — and so the actor id that scopes an idempotency entry
+     * is known by the time it is needed. Reversing these two would mean an unauthenticated caller could
+     * occupy a key, and that a refused request would leave a claim behind for its whole TTL.
+     */
     @Override
     public void addInterceptors(@NonNull InterceptorRegistry registry) {
         registry.addInterceptor(authorizationInterceptor).addPathPatterns("/**");
+        registry.addInterceptor(idempotencyInterceptor).addPathPatterns("/**");
     }
 
     /**

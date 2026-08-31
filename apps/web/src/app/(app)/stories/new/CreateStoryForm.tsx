@@ -69,8 +69,9 @@ export function CreateStoryForm() {
               onClick={() => setBackground(colour)}
               aria-label={`Background ${colour}`}
               aria-pressed={background === colour}
-              className={`size-32 rounded-full focus-visible:shadow-focus ${background === colour ? 'ring-2 ring-offset-2 ring-accent' : ''
-                }`}
+              className={`size-32 rounded-full focus-visible:shadow-focus ${
+                background === colour ? 'ring-2 ring-offset-2 ring-accent' : ''
+              }`}
               style={{ backgroundColor: colour }}
             />
           ))}

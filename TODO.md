@@ -5,12 +5,47 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-08-30 · Current phase: **5 — Communities** (the container is built; posting into one is
-not, and no client renders any of it)
+Last updated: 2026-08-31 · Current phase: **4/5 — clients catching up with the backend**
 
-Phase 3's gateway now exists, so the phase marker has moved. Read that narrowly: `communities` is a backend
-module with a smoke suite and no user interface, and a community you cannot post in is a container rather
-than a place. Both gaps are itemised below.
+## This pass: the mobile client, and `Idempotency-Key` becoming real
+
+Two things, and the second is the one worth reading first because it is a category of defect this file has
+recorded three times already.
+
+**`Idempotency-Key` was scaffolded and unreachable.** `IdempotencyStore`, both implementations, their
+contract tests, `IdempotencyScope`, the `Idempotency-Key` header constant, its CORS allow-list entry, and
+`IDEMPOTENCY_KEY_REUSED` / `IDEMPOTENCY_UNAVAILABLE` **with copy in both language bundles** all existed.
+Nothing called any of it. A client could send the header and be silently ignored — which is worse than not
+offering it, because the client would reasonably conclude it was protected. Now wired:
+`IdempotencyBuffering` (a filter, because a fingerprint needs the request body before argument resolution
+and the response body after the handler) and `IdempotencyInterceptor`, registered **after**
+`AuthorizationInterceptor` so a request about to be refused never claims a key and the actor id that scopes
+an entry is known by the time it is needed.
+
+Verified against the running API by `scripts/smoke-idempotency.sh` — **19 assertions, 0 failures**. The one
+that earns its place is not a status code: two identical sends must leave the author's post count **one**
+higher, not two. Every other assertion in that suite passes equally well against a server that ignores the
+header entirely, because both answer `201`.
+
+**`apps/mobile` went from 9 screens to ~40**, from 13 wired endpoints to essentially the whole product
+surface, and from 4 tests to 74. It also had a real P0: launching without connectivity signed the user out,
+irrecoverably. Both are detailed under "`apps/mobile` — the client build".
+
+The two halves are connected. A durable offline outbox cannot be built honestly without server-side
+deduplication, because the case an outbox must handle — the request arrived and the response was lost — is
+exactly the case a blind retry turns into a second post. That is why the interceptor came first.
+
+Also fixed, and pre-existing: **`scripts/verify.sh` was failing on `main`.** `apps/creator-studio` reads
+`NEXORA_CREATOR_COOKIE_SECURE` and `.env.example` never documented it, so the repository-hygiene gate had
+been red since that app merged. All 12 checks pass now.
+
+---
+
+The phase marker moved because the gap is no longer "the backend has no client" — every module the brief
+lists now has one on at least one platform. What remains is depth rather than presence: the surfaces that
+exist on web and not on mobile, the copy that is not yet translated, and the four capabilities the server
+genuinely cannot do yet (video, push, page authorship, E2EE), each of which is stated in the UI rather than
+hidden.
 
 **`messaging` and `communities` now both have clients.** `apps/web` went from 18 routes to 30:
 
@@ -371,8 +406,10 @@ been **executed and observed to work**, because those are different claims.
   **Not** yet covered by Playwright — the existing 44 tests still pass unchanged because nothing they
   touch was modified, but the new screens have no E2E coverage of their own yet.
 
-**Not started at all:** the Flutter app (`apps/mobile` is an empty directory) and `apps/creator-studio`
-(likewise empty).
+**Both of those are now built.** This paragraph used to read "Not started at all: the Flutter app
+(`apps/mobile` is an empty directory) and `apps/creator-studio` (likewise empty)", which stopped being true
+two merges before it was last edited — `apps/creator-studio` has nine routes and `apps/mobile` is a real
+Flutter client. See "`apps/mobile` — the client build" below for what it covers and what it does not.
 
 `apps/admin` covers the console's overview, moderation queues and cases, account search and detail, the
 staff roster, the role → permission matrix and the audit trail. It has no content-management, feature-flag,
@@ -2206,9 +2243,31 @@ is a test that calls the function directly.
       because of the `@PermitStaffFactorEnrolment` carve-out. The alternative was string-matching server
       prose.
 
-- [ ] Mobile: design system, go_router, Riverpod, Dio with refresh interceptor, auth + onboarding + feed + composer + profile + settings
-- [ ] Mobile: offline cache (Drift) and durable mutation queue — nothing a user typed is lost
-- [ ] Mobile: `426` forced-update handling
+- [x] Mobile: design system, `go_router`, auth + onboarding + feed + composer + profile + settings.
+      Riverpod and Dio were **not** adopted: the app has exactly one piece of global state (the session)
+      plus three small controllers, and `ChangeNotifier` + an `InheritedWidget` covers it without a second
+      idiom to learn. Dio's interceptors would have replaced a refresh-on-401 that already collapses
+      concurrent callers onto one attempt and is now covered by tests — a rewrite with no behaviour to gain.
+- [x] Mobile: durable mutation queue — nothing a user typed is lost. `Outbox` persists a composed post and
+      retries it, and the retry is **safe** rather than hopeful: it reuses one `Idempotency-Key` per entry,
+      which the server now honours (see below). Drift was not adopted; the queue and the cached first feed
+      page live in the same secure store as the tokens, because both are other people's content sitting on
+      the device after the app closes and `shared_preferences` is world-readable on a rooted phone.
+- [x] Mobile: `426` forced-update handling — one `onUpdateRequired` on the API client raises a blocking
+      screen, rather than each call site deciding.
+- [ ] Mobile: video. The server refuses a video ticket (`501`, no transcoder), so the composer, story
+      composer and reels screen each say so rather than offering a control that always fails. Reel _upload_
+      is the piece that lands when the pipeline does.
+- [ ] Mobile: push notifications. No provider and no device-token endpoint exist server-side, so there is
+      nothing to register with. Surfaced as unavailable in Settings → Notifications and in About rather than
+      shown as a toggle somebody would rely on for a security alert.
+- [ ] Mobile: passkey _enrolment_. Listing and removing credentials works; creating one needs a platform
+      authenticator binding this app does not implement, so Security says enrolment is on the web.
+- [ ] Mobile: appeal form. `POST /appeals` exists and the mobile Settings screen points at the web app
+      instead of pretending to submit one.
+- [ ] Mobile: screen-level copy is only partly localised. The ARB catalogues (en, hi) cover navigation,
+      states, actions, settings and auth; a good deal of body copy inside individual screens is still an
+      English literal. The infrastructure is done, the translation pass is not.
 
 ## Infrastructure and CI
 
@@ -2865,10 +2924,16 @@ is a test that calls the function directly.
       editors and no admin cannot change its own roles, cannot be deleted and cannot request verification — it is
       permanently stuck, and refusing the action is far cheaper than the recovery path.
 
-      _Not built, and each is stated rather than implied:_ publishing **as** a page (`posts_post.author_page_id` is
-      in the schema and nothing writes it, so `PageAccess.canPublishAs` is called by nothing yet); post-performance
-      insights, which follow from that; and audience demographics, which are deliberately absent because they need
-      a lawful basis this product has not established.
+      _Publishing **as** a page now works_ (`V1022`, `PostEntity.publishAsPage`, 82 assertions in
+      `scripts/smoke-page-posts.sh`). `PageAccess.canPublishAs` became `publishAs` returning an enum, because a
+      boolean could not carry the three refusals `pages` owes the caller — 404 for a page the caller cannot see,
+      403 for one they can see but hold no publish role on, and a field-shaped 400 naming the state for a page they
+      could publish from that is not itself published. Post-performance insights follow from it and are served by
+      `creators` (`GET /api/v1/creators/me/dashboard`).
+
+      _Still not built:_ audience demographics, deliberately, because they need a lawful basis this product has not
+      established and the platform stores no such attributes to aggregate. And resharing **as** a page — a reshare
+      is always by the account, stated at the `PostCreated` call site in `shareOrQuote` rather than half-built.
 
       Follower insights report **gross** additions only: unfollowing deletes the row, so churn leaves no trace the
       schema can count. `PageInsights.netGrowthOnly` carries that on the wire so a client labels the chart honestly
@@ -2908,8 +2973,19 @@ is a test that calls the function directly.
       participant must be idempotent and a re-run would notify every attendee twice. Attendees learn from the
       event's own state.
 
-- [ ] Creator profiles, Creator Studio — `creators` is the one module of the six that is still schema-only, and it
-      is deliberately absent from `ModuleBoundaryArchTest`'s module list so adding it is a change there too.
+- [x] **Creator profiles, Creator Studio.** `creators` is now built and is the only module in the graph that owns
+      **no tables at all**: it is a read-only composition over `PageAccess` and `PagePerformance`, because the
+      question it answers is about a _person_ and the answer spans two modules. Two routes, both `/me`-scoped with
+      no id in a path to substitute — `GET /creators/me/dashboard` and `GET /creators/me/pages/{pageId}`.
+
+      This closed a permission that was granted and checked by nothing: `analytics:creator-insights:read:own` is
+      granted to CREATOR and BUSINESS at `RolePermissions.java:202` and, until now, no endpoint consulted it — so a
+      role that claimed to unlock creator insights unlocked nothing. Added to `ModuleBoundaryArchTest`'s module list
+      and dependency table at the same time, which is what makes its two-module dependency set constrained.
+
+      `engagementRate` is **absent** rather than zero when there were no impressions. Zero reads as "nobody
+      engaged" when the truth is "nobody saw it", and the two call for opposite responses from whoever is reading.
+
 - [ ] Personalised ranking behind a flag with counter-metric gating
 - [x] **People / community / creator / short-video recommendations.** 7 routes and a five-stage pipeline:
       generate → filter → rank → diversify → record.
@@ -3004,27 +3080,47 @@ create, edit, publish/unpublish, role roster, verification, follower-growth insi
 What it deliberately does **not** claim: audience demographics and post reach (the API does not compute
 them), media in the composer, and page role assignment (needs handle search, which is in the main app).
 
-### `apps/mobile` — built and verified
+### `apps/mobile` — the client build
 
-A real Flutter app (`flutter create` scaffolding for android/ios/web plus a hand-written `lib/`). Two
-runtime dependencies only: `http` and `flutter_secure_storage` (tokens live in the Keychain/Keystore,
-the mobile equivalent of the web app's httpOnly cookie).
+Grew from 9 screens and 13 wired endpoints to roughly 40 screens covering every product area the API
+serves. Verified this pass:
 
-- **`flutter pub get`** — resolves.
-- **`flutter analyze`** — **No issues found.**
-- **`flutter test`** — 4 tests pass (formatting units + an `EmptyStateView` widget test).
+- **`flutter analyze`** — **No issues found**, with zero infos. CI runs it with `--fatal-infos`, so a
+  widget deprecation from a Flutter upgrade is a red build rather than a slow accumulation.
+- **`flutter test`** — **74 tests pass** (was 4).
+- **`flutter gen-l10n`** — generates `en` and `hi` from ARB.
 
-Flows, all against the real API: register → verify-email (auto sign-in) → login with an inline MFA
-step; a three-feed home (For you / Following / Friends) with cursor pagination, pull-to-refresh and
-optimistic reactions that roll back on failure; Discover (public posts); Activity (notifications);
-Messages (inbox); Profile (own profile + posts + sign-out); and a full-screen composer.
+**Two defects fixed, and the first mattered.** `bootstrap()` treated _any_ failure of `GET /users/me` as a
+dead session and cleared the tokens — so **launching without connectivity signed the user out**, and
+because the credentials were gone, reconnecting did not bring the session back. The API client had drawn
+the network-vs-revoked distinction correctly all along; the startup path had not. There is now an
+`AuthStatus.unreachable`, a cached last-known profile, and `retryValidation()`; seven tests pin the three
+outcomes apart. Second: `PostCard`'s comment button took a callback **no caller ever passed** and its share
+button had no `onTap` at all, so both were inert on every surface in the app — brief §69. They now open the
+post detail and a real share sheet, alongside an overflow menu (save, copy link, audience, delete, not
+interested, hide, mute, block, report).
 
-Routing is a pure function of `SessionController.status`, so a signed-out user cannot land behind the
-shell and a lost session (a failed refresh anywhere) drops out of it exactly once. The theme mirrors
-`packages/design-tokens` for light and dark.
+**A third defect was found by a test I wrote rather than by inspection**: `subscribe()` before the socket's
+`READY` frame queued a `SUB` _and_ replayed it from the desired set, sending each subscription twice. The
+gateway treats a duplicate `SUB` as idempotent, so nothing looked wrong — but it doubled the frame cost of
+opening a screen, and the frame budget is enforced by closing the socket with 4429.
 
-Honestly-marked gaps in the UI: opening a message thread, media in the composer, stories / short-video
-capture, and avatar images (no avatar rendition endpoint exists yet, so avatars render initials).
+What the tests cover is chosen rather than uniform: the single-flight refresh under three concurrent 401s,
+the offline-launch branch, realtime resubscribe-after-reconnect and no-reconnect-after-4401, the outbox
+reusing one idempotency key across a retry, and a set of model assertions about **absence** — a hidden
+follower count is `null` and renders as "—" rather than `0`, an unresolved mention stays plain text rather
+than becoming a link to an account the reader cannot see, and a withheld event joining link is absent
+rather than empty.
+
+Deliberate non-adoptions, each because the thing it would replace already works: Riverpod (one piece of
+global state), Dio (the refresh logic is tested), Drift (the cache belongs in the secure store, since it
+holds other people's content).
+
+Honestly-marked gaps in the UI, each stated on the screen rather than hidden: video upload and reel
+capture (the server has no transcoder), push notifications (no provider or device-token endpoint exists),
+passkey enrolment (needs a platform authenticator binding), the appeal form, avatar images (there is still
+no avatar rendition endpoint, so avatars render initials — the same reason the web client does), and page
+post timelines (`posts_post.author_page_id` is in the schema and nothing writes it).
 
 ### Configuration the deployment must supply
 

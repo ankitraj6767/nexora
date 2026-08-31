@@ -32,11 +32,34 @@ export interface EntitySpan {
 
 export type Audience = 'PUBLIC' | 'FOLLOWERS' | 'FRIENDS' | 'CLOSE_FRIENDS' | 'PRIVATE' | 'CUSTOM';
 
+/**
+ * The page that published a post, when a page did rather than an account.
+ *
+ * Enough to render a byline and link to the page, and deliberately nothing more. There is no owner and no
+ * operator here: which person published for a brand is not public, and the server does not send it.
+ */
+export interface PostAuthorPage {
+  pageId: string;
+  slug: string;
+  name: string;
+  verified: boolean;
+  avatarMediaId?: string;
+}
+
 export interface PostView {
   id: string;
-  authorId: string;
-  authorHandle: string;
-  authorDisplayName: string;
+  /**
+   * The account that wrote it — absent when a page published it.
+   *
+   * Exactly one of `authorId` and `authorPage` is present. Use `postByline()` rather than reading these
+   * three fields directly: a component that assumes `authorDisplayName` is a string renders `undefined`
+   * on a page post.
+   */
+  authorId?: string;
+  authorHandle?: string;
+  authorDisplayName?: string;
+  /** The page that published it, absent for a post by an account. */
+  authorPage?: PostAuthorPage;
   kind: string;
   body: string;
   audience: Audience;
@@ -560,15 +583,15 @@ export interface MessageView {
   senderHandle?: string;
   senderDisplayName?: string;
   kind:
-  | 'TEXT'
-  | 'IMAGE'
-  | 'VIDEO'
-  | 'AUDIO'
-  | 'DOCUMENT'
-  | 'GIF'
-  | 'STICKER'
-  | 'SYSTEM'
-  | 'STORY_REPLY';
+    | 'TEXT'
+    | 'IMAGE'
+    | 'VIDEO'
+    | 'AUDIO'
+    | 'DOCUMENT'
+    | 'GIF'
+    | 'STICKER'
+    | 'SYSTEM'
+    | 'STORY_REPLY';
   /** Absent when unsent, and for a media-only message. */
   body?: string;
   replyToMessageId?: string;

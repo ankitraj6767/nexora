@@ -61,7 +61,7 @@ class ModuleBoundaryArchTest {
 
     /** Every package directly under {@code com.nexora} that is a product module. */
     private static final Set<String> MODULES = new TreeSet<>(Set.of(
-            "admin", "analytics", "auth", "comments", "communities", "events",
+            "admin", "analytics", "auth", "comments", "communities", "creators", "events",
             "featureflags", "feed", "identity", "media", "messaging", "moderation", "notifications",
             "pages", "posts", "privacy", "profiles", "reactions", "recommendations", "search",
             "security", "shortvideo", "socialgraph", "stories", "users"));
@@ -77,11 +77,10 @@ class ModuleBoundaryArchTest {
     /**
      * §3's "Depends on" column, transcribed.
      *
-     * <p>Every module in the source is listed. Five of the six that previously had schema and no Java —
-     * {@code stories}, {@code shortvideo}, {@code pages}, {@code events} and {@code recommendations} — are now
-     * implemented and declared here, which is what makes their dependency sets constrained rather than incidental.
-     * {@code creators} is still schema-only and is therefore <b>absent</b> from both this table and
-     * {@link #MODULES}, so that adding it is a change here too and cannot arrive unconstrained.
+     * <p>Every module in the source is listed. All six that previously had schema and no Java —
+     * {@code stories}, {@code shortvideo}, {@code pages}, {@code events}, {@code recommendations} and now
+     * {@code creators} — are implemented and declared here, which is what makes their dependency sets
+     * constrained rather than incidental.
      *
      * <h2>Two shapes worth noticing in the new entries</h2>
      * {@code recommendations} depends on a wide set — six modules — and that is inherent to what it is rather
@@ -91,10 +90,18 @@ class ModuleBoundaryArchTest {
      * be extracted, replaced or switched off without touching anything upstream. A recommender that other
      * modules called into would be the version that cannot fail independently.
      *
-     * <p>{@code creators} depends on {@code analytics}, {@code pages}, {@code posts}, {@code shortvideo} and
-     * {@code socialgraph} and owns <b>no tables at all</b>. It is a read-only composition over other modules'
-     * ports — which is why it is a module rather than a package inside {@code analytics}: it has a distinct
-     * authorization story (own-account insights) and no schema of its own to justify a table prefix.
+     * <p>{@code creators} depends on {@code pages} and {@code posts} and owns <b>no tables at all</b>. It is a
+     * read-only composition over two other modules' ports — which is why it is a module rather than a package
+     * inside either: the question it answers is about a <em>person</em> and the answer spans both, so putting it
+     * in {@code pages} would need {@code posts_*} and putting it in {@code posts} would need the page role model.
+     * It has a distinct authorization story (own-account insights) and no schema of its own to justify a table
+     * prefix.
+     *
+     * <p>An earlier version of this comment predicted {@code creators} would also depend on {@code analytics},
+     * {@code shortvideo} and {@code socialgraph}. It does not, and the narrower set is the honest one: the
+     * dashboard reports what a page published and how those posts performed, and neither the event pipeline nor
+     * the follower graph is involved. A declared-but-unused entry is reported by
+     * {@link DeclaredMatchesActual#everyDeclaredDependencyIsReal}, which is what caught the prediction.
      */
     private static final Map<String, Set<String>> DECLARED = Map.ofEntries(
             Map.entry("identity", Set.of()),
@@ -107,12 +114,18 @@ class ModuleBoundaryArchTest {
             Map.entry("profiles", Set.of("identity", "privacy", "socialgraph")),
             Map.entry("privacy", Set.of("identity", "socialgraph")),
             Map.entry("socialgraph", Set.of("identity", "privacy")),
+            // `pages` is the newest edge and the second one added to `posts` for the same shape of reason as
+            // `communities`: publishing as a page needs the publish gate and rendering one needs the byline, and
+            // neither is something `posts` can answer itself. One-way — `pages` imports nothing from `posts`, so
+            // there is no cycle for the graph check to find.
             Map.entry("posts", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
-                    "communities", "reactions")),
+                    "communities", "reactions", "pages")),
             Map.entry("media", Set.of()),
             Map.entry("comments", Set.of("posts", "privacy", "socialgraph", "identity", "reactions")),
             Map.entry("reactions", Set.of()),
-            Map.entry("feed", Set.of("posts", "socialgraph", "privacy", "communities")),
+            // `pages` for the same reason `communities` is here: fan-out has to know whose followers receive a
+            // post, and for a page post that is the page's followers rather than the publishing account's.
+            Map.entry("feed", Set.of("posts", "socialgraph", "privacy", "communities", "pages")),
             Map.entry("messaging", Set.of("identity", "privacy", "socialgraph", "media", "reactions")),
             Map.entry("notifications", Set.of("socialgraph")),
             Map.entry("search", Set.of("privacy", "socialgraph", "identity", "moderation", "posts",
@@ -143,7 +156,11 @@ class ModuleBoundaryArchTest {
             // `recommendations` sits at the leaf of the graph: it depends on four modules and nothing depends on it.
             // That direction is the point — a recommender can be extracted, replaced or switched off without
             // touching anything upstream, which a recommender other modules called into could not be.
-            Map.entry("recommendations", Set.of("communities", "privacy", "shortvideo", "socialgraph")));
+            Map.entry("recommendations", Set.of("communities", "privacy", "shortvideo", "socialgraph")),
+            // `creators` owns no tables and sits at the leaf of the graph like `recommendations`: nothing depends
+            // on it, so the whole creator surface can be extracted or switched off without touching either module
+            // it reads from.
+            Map.entry("creators", Set.of("pages", "posts")));
 
     private static JavaClasses production;
 

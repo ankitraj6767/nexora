@@ -54,7 +54,8 @@ import java.util.UUID;
  * public". Doing only the second would show the author a wider audience than the post really has.
  */
 @Service
-public class PostService implements com.nexora.posts.api.PostComposition {
+public class PostService implements com.nexora.posts.api.PostComposition,
+        com.nexora.posts.api.PagePerformance {
 
     private static final Logger log = LoggerFactory.getLogger(PostService.class);
 
@@ -110,6 +111,18 @@ public class PostService implements com.nexora.posts.api.PostComposition {
      * only ever planned.
      */
     private final com.nexora.communities.api.CommunityAccess communities;
+    /**
+     * The pages port.
+     *
+     * <p>One-way, like {@code communities} above: {@code pages} imports nothing from {@code posts}, so
+     * {@code ModuleBoundaryArchTest} has no cycle to catch. Used for two things and nothing else — deciding
+     * whether an account may publish as a page, and resolving the byline of a post one already did.
+     *
+     * <p>Note what it is <em>not</em> used for: the privacy gate. A page post is {@code PUBLIC} by construction
+     * ({@code posts_post_page_is_public}), so no page-shaped stage is added to the evaluator and there is no
+     * second place for a visibility rule to live.
+     */
+    private final com.nexora.pages.api.PageAccess pages;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
 
@@ -130,6 +143,7 @@ public class PostService implements com.nexora.posts.api.PostComposition {
                        RateLimiter rateLimiter,
                        DomainEventPublisher events,
                        com.nexora.communities.api.CommunityAccess communities,
+                       com.nexora.pages.api.PageAccess pages,
                        Clock clock,
                        NexoraProperties properties) {
         this.posts = posts;
@@ -149,6 +163,7 @@ public class PostService implements com.nexora.posts.api.PostComposition {
         this.rateLimiter = rateLimiter;
         this.events = events;
         this.communities = communities;
+        this.pages = pages;
         this.clock = clock;
         this.limits = properties.limits();
     }
@@ -200,6 +215,55 @@ public class PostService implements com.nexora.posts.api.PostComposition {
         }
 
         /*
+         * Publishing as a page.
+         *
+         * Resolved before the audience is chosen, because it changes the rule that chooses it, and before the post
+         * id is generated so a refusal costs nothing but the rate-limit token.
+         *
+         * The rate limit and the restriction check above deliberately still key on the operator, not on the page.
+         * A suspended account cannot post at all, and a page is not a way around that — otherwise the response to
+         * a posting restriction would be to create a page.
+         */
+        UUID authorPageId = command.authorPageId();
+        if (authorPageId != null) {
+            if (command.communityId() != null) {
+                // Refused rather than supported. Community membership is held by an account and a page cannot
+                // hold one, so the container gate — which reads `author_id` — would admit the post on the
+                // strength of the operator's membership and readers would see a brand posting in a community it
+                // had never joined. `posts_post_page_not_in_community` refuses it again in the database.
+                throw NexoraException.validation("communityId", "PAGE_POST_IN_COMMUNITY",
+                        "A page posts to its followers, not into a community.");
+            }
+            switch (pages.publishAs(authorPageId, author.userId())) {
+                case ALLOWED -> {
+                    // Fall through to the audience rule below.
+                }
+                // 404 rather than 403, because a DRAFT page is secret: answering "forbidden" would confirm to
+                // anybody holding an id that the page exists. Same refusal `pages` gives for the same page.
+                case PAGE_NOT_VISIBLE -> throw NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND);
+                // Visible but not theirs to publish from. An ANALYST lands here, which is the role's whole point.
+                case NOT_A_PUBLISHER -> throw new NexoraException(ErrorCode.FORBIDDEN);
+                // Field-shaped rather than a bare 403: only somebody who holds the role reaches this, the fix is
+                // in the page's own settings, and they can perform it. Mirrors PageAuthority.requirePublisher.
+                case PAGE_NOT_PUBLISHED -> throw NexoraException.validation("state", "NOT_PUBLISHED",
+                        "Publish the page before posting from it.");
+            }
+            if (command.audience() != null && command.audience() != Audience.PUBLIC) {
+                /*
+                 * Refused, not narrowed and not widened.
+                 *
+                 * Every audience below PUBLIC is defined by the *author's* relationship graph, and on a page post
+                 * the author is an employee: a FRIENDS page post is a brand announcement visible to one operator's
+                 * friends and to nobody else. Silently promoting it to PUBLIC would be worse — a client that
+                 * asked for a narrow audience meant it, and quietly publishing to everybody is the one mistake
+                 * that cannot be taken back.
+                 */
+                throw NexoraException.validation("audience", "PAGE_POSTS_ARE_PUBLIC",
+                        "Posts from a page are public. A page has followers, not friends.");
+            }
+        }
+
+        /*
          * The account's standing ceiling narrows the chosen audience. Narrower always wins.
          *
          * A community post that names no audience defaults to PUBLIC rather than to the author's
@@ -220,18 +284,35 @@ public class PostService implements com.nexora.posts.api.PostComposition {
          * An explicit audience is always honoured, so an author who genuinely wants a friends-only post inside a
          * community can still send one.
          */
-        Audience chosen = command.audience() != null
-                ? command.audience()
-                : command.communityId() != null
-                        ? Audience.PUBLIC
-                        : privacy.settingsOf(author.userId()).audience(PrivacySetting.DEFAULT_POST_AUDIENCE);
-        PrivacyLevel ceiling = privacy.settingsOf(author.userId())
-                .level(PrivacySetting.POST_VISIBILITY_CEILING);
-        Audience effective = evaluator.effectiveAudience(chosen, ceiling);
+        Audience effective;
+        if (authorPageId != null) {
+            /*
+             * A page post is PUBLIC, and the operator's ceiling does not apply to it.
+             *
+             * That second half is the substantive decision rather than an omission. POST_VISIBILITY_CEILING is a
+             * rule a person set about their own timeline presence — "nothing I write goes wider than my
+             * followers" — and applying it here would let one employee's private preference silently narrow
+             * everything a brand publishes. The page's own gate is PageState: an unpublished page accepts no
+             * content at all, which is the ceiling that belongs to a page.
+             *
+             * A non-PUBLIC audience was already refused above, so nothing is being overridden here.
+             */
+            effective = Audience.PUBLIC;
+        } else {
+            Audience chosen = command.audience() != null
+                    ? command.audience()
+                    : command.communityId() != null
+                            ? Audience.PUBLIC
+                            : privacy.settingsOf(author.userId())
+                                    .audience(PrivacySetting.DEFAULT_POST_AUDIENCE);
+            PrivacyLevel ceiling = privacy.settingsOf(author.userId())
+                    .level(PrivacySetting.POST_VISIBILITY_CEILING);
+            effective = evaluator.effectiveAudience(chosen, ceiling);
 
-        if (effective != chosen) {
-            log.debug("Audience narrowed from {} to {} by the author's ceiling {}",
-                    chosen, effective, ceiling);
+            if (effective != chosen) {
+                log.debug("Audience narrowed from {} to {} by the author's ceiling {}",
+                        chosen, effective, ceiling);
+            }
         }
 
         // Near-duplicate signal. Computed here because the plaintext is in hand.
@@ -324,14 +405,22 @@ public class PostService implements com.nexora.posts.api.PostComposition {
                 ? PostEntity.ReplySettings.EVERYONE
                 : command.replySettings();
 
-        // Two factories rather than one with a nullable community, because `community_id` is `updatable = false`
-        // and the initial state differs. See PostEntity.publishToCommunity.
-        PostEntity post = communityId == null
-                ? PostEntity.publish(postId, author.userId(), kind, body, effective, replySettings,
-                        command.allowReshare(), command.language(), simhash, now)
-                : PostEntity.publishToCommunity(postId, author.userId(), kind, body, effective,
-                        replySettings, command.allowReshare(), command.language(), simhash,
-                        communityId, heldForApproval, now);
+        // Three factories rather than one with two nullable ids, because `community_id` and `author_page_id` are
+        // both `updatable = false` and must be set at construction, and because the initial state differs. See
+        // PostEntity.publishToCommunity and PostEntity.publishAsPage. The page and community cases are mutually
+        // exclusive — refused above, and again by posts_post_page_not_in_community — so the branch is total.
+        PostEntity post;
+        if (authorPageId != null) {
+            post = PostEntity.publishAsPage(postId, author.userId(), authorPageId, kind, body, effective,
+                    replySettings, command.allowReshare(), command.language(), simhash, now);
+        } else if (communityId == null) {
+            post = PostEntity.publish(postId, author.userId(), kind, body, effective, replySettings,
+                    command.allowReshare(), command.language(), simhash, now);
+        } else {
+            post = PostEntity.publishToCommunity(postId, author.userId(), kind, body, effective,
+                    replySettings, command.allowReshare(), command.language(), simhash,
+                    communityId, heldForApproval, now);
+        }
 
         posts.save(post);
 
@@ -359,10 +448,14 @@ public class PostService implements com.nexora.posts.api.PostComposition {
             persistCustomAudience(postId, author, command.customAudienceUserIds());
         }
 
-        log.info("{} post {} by {} with audience {}{} ({} entit(ies), {} mention(s) to notify, "
+        log.info("{} post {} by {}{} with audience {}{} ({} entit(ies), {} mention(s) to notify, "
                         + "{} media asset(s))",
                 heldForApproval ? "Held for approval:" : "Published",
-                postId, author.userId(), effective,
+                postId, author.userId(),
+                // Logged, unlike in the projection, and deliberately both: the operator is what an incident
+                // review needs and the page is what makes the log line legible. Neither is user content.
+                authorPageId == null ? "" : " as page " + authorPageId,
+                effective,
                 communityId == null ? "" : " in community " + communityId,
                 extraction.spans().size(), extraction.notifiable().size(), attachedMedia.size());
 
@@ -380,7 +473,7 @@ public class PostService implements com.nexora.posts.api.PostComposition {
         if (!heldForApproval) {
             events.publish(new PostCreated(
                     Uuid7.generate(), postId, author.userId(), effective, extraction.notifiable(),
-                    communityId, post.getCreatedAt(), clock.instant()));
+                    communityId, authorPageId, post.getCreatedAt(), clock.instant()));
 
             // The counter moves with visibility, not with creation. A held post does not count toward "how much
             // is here", because it is not here yet — approving it is what increments.
@@ -390,6 +483,38 @@ public class PostService implements com.nexora.posts.api.PostComposition {
         }
 
         return viewOf(author, post, extraction.spans(), null);
+    }
+
+    // ------------------------------------------------------------------ page posts
+
+    /**
+     * A page's posts, newest first.
+     *
+     * <p>Gated on the page's own visibility before anything is read, so a {@code DRAFT} page answers
+     * {@code PAGE_NOT_FOUND} rather than returning an empty list — an empty list would confirm the page exists,
+     * which is the one thing {@code DRAFT} is for. {@link com.nexora.pages.api.PageAccess#summary} already
+     * encodes that rule, so this does not re-derive it.
+     *
+     * <p>The per-post gate in {@link #project} still runs and is not redundant, even though every page post is
+     * {@code PUBLIC} by construction: it is what applies the moderation label, so a page post removed by
+     * moderation disappears from the page's timeline exactly as it disappears from a feed. Skipping it here on the
+     * grounds that the audience stage cannot refuse anything would leave one surface where a taken-down post is
+     * still readable.
+     *
+     * <p>A page's own role holders see the same list as everybody else. There is deliberately no
+     * publisher-visible extra: a page post has no draft or pending state — {@code posts_post_page_is_public} and
+     * {@code posts_post_page_not_in_community} between them leave no room for one — so there is nothing for a
+     * privileged view to show.
+     *
+     * @throws NexoraException {@code PAGE_NOT_FOUND} when the page is absent, deleted or not published
+     */
+    @Transactional(readOnly = true)
+    public List<PostView> pageTimeline(NexoraPrincipal viewer, UUID pageId, Instant before, int limit) {
+        if (pages.summary(pageId).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND);
+        }
+        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        return project(viewer, posts.findPageTimeline(pageId, before, Limit.of(size)));
     }
 
     // ------------------------------------------------------------------ community posts
@@ -499,9 +624,11 @@ public class PostService implements com.nexora.posts.api.PostComposition {
                 .distinct()
                 .toList();
 
+        // No page on an approved community post: posts_post_page_not_in_community means a page post can never be
+        // held for approval, so there is no page id for this path to carry.
         events.publish(new PostCreated(
                 Uuid7.generate(), postId, post.getAuthorId(), post.getAudience(), notifiable,
-                communityId, post.getCreatedAt(), clock.instant()));
+                communityId, null, post.getCreatedAt(), clock.instant()));
         communities.adjustPostCount(communityId, 1);
 
         log.info("Post {} in community {} approved by {}", postId, communityId, moderator.userId());
@@ -700,10 +827,14 @@ public class PostService implements com.nexora.posts.api.PostComposition {
         // resharing *into* a community would need its own membership check, its own approval routing and its own
         // answer to whether it counts toward the community's post count. That is a feature rather than a
         // parameter, and threading `communityId` through here would half-build it.
+        // No page on a reshare either, and for a reason of its own rather than by omission: resharing as a page
+        // is a distinct feature — it needs the publish gate, the page's own audience rule and an answer to whether
+        // the reshare counts toward the page's engagement or the original author's. Threading the id through here
+        // would half-build it, so a reshare is always by the account, including when the original was by a page.
         events.publish(new PostCreated(
                 Uuid7.generate(), postId, author.userId(), effective,
                 isQuote ? extractNotifiable(spans) : List.of(),
-                null, share.getCreatedAt(), clock.instant()));
+                null, null, share.getCreatedAt(), clock.instant()));
 
         return viewOf(author, share, spans, null);
     }
@@ -934,7 +1065,7 @@ public class PostService implements com.nexora.posts.api.PostComposition {
     public void delete(NexoraPrincipal author, UUID postId) {
         PostEntity post = posts.findLive(postId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
-        requireAuthor(author, post);
+        requireAuthorOrPageAdmin(author, post);
 
         Instant deletedAt = clock.instant();
         post.softDelete(deletedAt);
@@ -1124,6 +1255,22 @@ public class PostService implements com.nexora.posts.api.PostComposition {
 
         Map<UUID, PostView.SharedPost> sharedByPost = sharedPostsFor(viewer, allowed);
 
+        // Page bylines for the whole page in one query, and only when a page post is actually present — a feed of
+        // ordinary posts must not pay for a feature it is not using. Resolved after the gate like the media, for
+        // the weaker version of the same reason: a byline is not a capability, but resolving one for a post the
+        // viewer cannot see is work with no reader.
+        List<UUID> bylinePageIds = allowed.stream()
+                .map(PostEntity::getAuthorPageId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        Map<UUID, PostView.AuthorPage> bylines = bylinePageIds.isEmpty()
+                ? Map.of()
+                : pages.summaries(bylinePageIds).values().stream()
+                        .collect(java.util.stream.Collectors.toMap(
+                                com.nexora.pages.api.PageAccess.Summary::pageId,
+                                PostService::authorPageOf));
+
         List<PostView> visible = new ArrayList<>(allowed.size());
         for (PostEntity post : allowed) {
             visible.add(viewOf(viewer, post,
@@ -1133,7 +1280,11 @@ public class PostService implements com.nexora.posts.api.PostComposition {
                     saved.contains(post.getId()),
                     mediaByPost.getOrDefault(post.getId(), List.of()),
                     pollsByPost.get(post.getId()),
-                    sharedByPost.get(post.getId())));
+                    sharedByPost.get(post.getId()),
+                    // A miss means the page is deleted or unpublished, and null is then the correct byline: the
+                    // post renders with no author rather than falling back to the operator, because a page coming
+                    // down must not retroactively out the person who posted for it.
+                    post.getAuthorPageId() == null ? null : bylines.get(post.getAuthorPageId())));
         }
         return List.copyOf(visible);
     }
@@ -1238,6 +1389,29 @@ public class PostService implements com.nexora.posts.api.PostComposition {
         };
     }
 
+    /**
+     * The byline of a page post, or null for a post by an account.
+     *
+     * <p>Resolved through {@link com.nexora.pages.api.PageAccess#summary}, which returns empty for a page that is
+     * deleted or not published. A null return therefore means either "not a page post" or "a page post whose page
+     * is no longer visible", and the two are <b>not</b> interchangeable — which is why
+     * {@link #viewOf(NexoraPrincipal, PostEntity, List, AccountDirectory.Account, String, boolean, List, PollView,
+     * PostView.SharedPost, PostView.AuthorPage)} decides whether to withhold the operator from
+     * {@code post.getAuthorPageId()} rather than from this method's result. See the comment there.
+     */
+    private PostView.AuthorPage authorPageOf(PostEntity post) {
+        UUID pageId = post.getAuthorPageId();
+        if (pageId == null) {
+            return null;
+        }
+        return pages.summary(pageId).map(PostService::authorPageOf).orElse(null);
+    }
+
+    private static PostView.AuthorPage authorPageOf(com.nexora.pages.api.PageAccess.Summary page) {
+        return new PostView.AuthorPage(page.pageId(), page.slug(), page.name(), page.verified(),
+                page.avatarMediaId());
+    }
+
     private PostView viewOf(NexoraPrincipal viewer, PostEntity post,
                             List<PostEntityRef> spans, AccountDirectory.Account cachedAuthor) {
         // Single-post path: one extra query each for the viewer's own reaction and bookmark. Acceptable here
@@ -1255,7 +1429,8 @@ public class PostService implements com.nexora.posts.api.PostComposition {
         return viewOf(viewer, post, spans, cachedAuthor, ownReaction, saved,
                 mediaFor(List.of(post)).getOrDefault(post.getId(), List.of()),
                 poll,
-                sharedPostFor(viewer, post));
+                sharedPostFor(viewer, post),
+                authorPageOf(post));
     }
 
     /**
@@ -1297,24 +1472,57 @@ public class PostService implements com.nexora.posts.api.PostComposition {
                 original.getCreatedAt());
     }
 
+    /**
+     * @param authorPage the page byline, or null for a post by an account. When it is present the operator's
+     *                   identity is withheld from the result — see the comment at the assignment
+     */
     private PostView viewOf(NexoraPrincipal viewer, PostEntity post, List<PostEntityRef> spans,
                             AccountDirectory.Account cachedAuthor, String ownReaction,
                             boolean viewerBookmarked,
                             List<com.nexora.media.api.MediaView> media,
                             PollView poll,
-                            PostView.SharedPost originalPost) {
+                            PostView.SharedPost originalPost,
+                            PostView.AuthorPage authorPage) {
         AccountDirectory.Account author = cachedAuthor != null
                 ? cachedAuthor
                 : accounts.findById(post.getAuthorId()).orElse(null);
 
+        // Computed from the row before the operator is withheld below, so the person who published as the page
+        // keeps their own controls — the delete affordance a client draws from `isOwn` still appears for them and
+        // for nobody else.
         boolean own = viewer != null && !viewer.isAnonymous()
                 && viewer.userId().equals(post.getAuthorId());
 
+        /*
+         * On a page post the operator is withheld from everybody, including the operator.
+         *
+         * Which employee published for a brand is not public information, and the cheapest way to guarantee a
+         * client never leaks it is to never send it. Withholding it from the operator too is not an oversight: it
+         * keeps one shape for the response rather than a viewer-dependent one, so a cached page post cannot leak
+         * an identity by being served to the wrong reader, and `isOwn` already carries everything their own client
+         * needs to act.
+         *
+         * `author_id` is still on the row. Moderation, rate limiting, restrictions and audit all read it, because
+         * they act on a person and a page cannot answer for anything. This is a projection rule, not missing data.
+         *
+         * Keyed on the ROW's author_page_id, not on whether `authorPage` resolved — and that distinction is a bug
+         * this code had until a smoke assertion caught it. `authorPage` is null when the page is unpublished or
+         * deleted, so keying on it meant that unpublishing a page retroactively disclosed the employee who had
+         * posted for it: the byline vanished and the operator's handle appeared in its place. That is the worst
+         * possible moment for it, because taking a page down is exactly when somebody goes looking for who ran it.
+         *
+         * So the two questions are separated. "Is this a page post" is a fact about the row and never changes.
+         * "Which page, and what is it called" is a lookup that can fail, and when it does the post renders with no
+         * author at all.
+         */
+        boolean byPage = post.getAuthorPageId() != null;
+
         return new PostView(
                 post.getId(),
-                post.getAuthorId(),
-                author == null ? null : author.handle(),
-                author == null ? null : author.displayName(),
+                byPage ? null : post.getAuthorId(),
+                byPage || author == null ? null : author.handle(),
+                byPage || author == null ? null : author.displayName(),
+                authorPage,
                 post.getKind().name(),
                 post.getBody(),
                 post.getAudience().name(),
@@ -1403,12 +1611,66 @@ public class PostService implements com.nexora.posts.api.PostComposition {
         customAudience.saveAll(members);
     }
 
+    // ------------------------------------------------------------------ PagePerformance
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>One aggregate query. Deliberately not a page of posts summed in Java: the number of posts a page has
+     * published is the one dimension of a successful page that grows without bound, so the loop version gets
+     * slower the more the feature is used.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Totals totalsForPage(UUID pageId, Instant since) {
+        if (pageId == null || since == null) {
+            return Totals.NONE;
+        }
+        com.nexora.posts.infrastructure.PageEngagementRow row = posts.sumEngagementByPage(pageId, since);
+        if (row == null) {
+            // Not expected — an aggregate over no rows still returns a row — but a null here would otherwise
+            // surface as an NPE inside a dashboard, where zeros are both correct and what a new page should see.
+            return Totals.NONE;
+        }
+        return new Totals(row.postsOrZero(), row.reactionsOrZero(), row.commentsOrZero(),
+                row.sharesOrZero(), row.impressionsOrZero());
+    }
+
     private void requireAuthor(NexoraPrincipal actor, PostEntity post) {
         if (!post.getAuthorId().equals(actor.userId())) {
             // 404, not 403. Confirming that a post exists but belongs to someone else is a disclosure,
             // and the id space is guessable enough to matter.
             throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
         }
+    }
+
+    /**
+     * The delete gate: the account that published it, or an {@code ADMIN} of the page it was published as.
+     *
+     * <p>Editing stays strictly with the author — {@link #edit} still calls {@link #requireAuthor} — and that
+     * asymmetry is deliberate. Editing puts new words in somebody else's byline; deleting only removes words the
+     * page already published, and a page that cannot take down a post by a departed editor has no way to correct
+     * itself. Every other platform reaches the same split for the same reason.
+     *
+     * <p>{@code ADMIN} rather than {@code EDITOR}: an editor can publish and can delete their own, which is
+     * {@link #requireAuthor}'s branch. Letting any editor delete any other editor's post makes a contractor able
+     * to erase a brand's history, which is the failure {@link com.nexora.pages.api.PageRole}'s own comment is
+     * about.
+     *
+     * <p>Refuses with the same {@code 404} for the same reason: a stranger must not learn that the post exists.
+     */
+    private void requireAuthorOrPageAdmin(NexoraPrincipal actor, PostEntity post) {
+        if (post.getAuthorId().equals(actor.userId())) {
+            return;
+        }
+        UUID pageId = post.getAuthorPageId();
+        if (pageId != null
+                && pages.rolesOf(actor.userId()).get(pageId) == com.nexora.pages.api.PageRole.ADMIN) {
+            log.info("Post {} is being deleted by page {} admin {}, not by its author",
+                    post.getId(), pageId, actor.userId());
+            return;
+        }
+        throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
     }
 
     /**
@@ -1434,6 +1696,12 @@ public class PostService implements com.nexora.posts.api.PostComposition {
      *                      composer retry must not lose the text somebody wrote. An asset belonging to another
      *                      account is refused, because that is not a stale id
      */
+    /**
+     * @param authorPageId publish as this page rather than as the account. Null for an ordinary post.
+     *                     <p>Mutually exclusive with {@code communityId}, and the audience must be
+     *                     {@code PUBLIC} or absent. Both are refused rather than reconciled — see
+     *                     {@link #create}.
+     */
     public record CreatePostCommand(
             String body,
             Audience audience,
@@ -1444,10 +1712,11 @@ public class PostService implements com.nexora.posts.api.PostComposition {
             List<UUID> mediaAssetIds,
             PollService.CreatePollCommand poll,
             UUID communityId,
+            UUID authorPageId,
             PostEntity.Kind kindOverride
     ) {
         /**
-         * An ordinary post, outside any community.
+         * An ordinary post, outside any community and by an account rather than a page.
          *
          * <p>Kept so the eight-argument shape still compiles at the call sites that predate community posting,
          * and so "no community" is expressed by choosing this factory rather than by remembering to pass null.
@@ -1459,17 +1728,17 @@ public class PostService implements com.nexora.posts.api.PostComposition {
                                                  List<UUID> mediaAssetIds,
                                                  PollService.CreatePollCommand poll) {
             return new CreatePostCommand(body, audience, replySettings, allowReshare, language,
-                    customAudienceUserIds, mediaAssetIds, poll, null, null);
+                    customAudienceUserIds, mediaAssetIds, poll, null, null, null);
         }
 
         /** Never prints the body. */
         @Override
         public String toString() {
             return "CreatePostCommand[audience=%s, replySettings=%s, media=%d, poll=%s, community=%s, "
-                    + "kindOverride=%s]"
+                    + "page=%s, kindOverride=%s]"
                     .formatted(audience, replySettings,
                             mediaAssetIds == null ? 0 : mediaAssetIds.size(),
-                            poll != null, communityId, kindOverride);
+                            poll != null, communityId, authorPageId, kindOverride);
         }
     }
 
@@ -1504,6 +1773,7 @@ public class PostService implements com.nexora.posts.api.PostComposition {
                 command.language(),
                 List.of(),
                 command.mediaAssetId() == null ? List.of() : List.of(command.mediaAssetId()),
+                null,
                 null,
                 null,
                 kind));

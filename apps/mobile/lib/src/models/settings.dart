@@ -1,0 +1,430 @@
+/// One privacy setting — the API's `PrivacySettingView`.
+///
+/// The catalogue is **server-published**: keys, allowed values and defaults all come from the server, and
+/// the client renders whatever it is given. That is not laziness, it is the only way the setting list
+/// stays in step with enforcement — a hardcoded client list either offers a control the server does not
+/// honour, or hides one it does.
+///
+/// [explicit] distinguishes "the user chose this" from "this is the default". They look identical in a
+/// UI that only shows [value], and they are not the same thing: a default may change with policy, an
+/// explicit choice may not.
+class PrivacySetting {
+  const PrivacySetting({
+    required this.key,
+    required this.value,
+    required this.defaultValue,
+    required this.kind,
+    required this.explicit,
+  });
+
+  final String key;
+  final String value;
+  final String defaultValue;
+
+  /// The value domain, e.g. `AUDIENCE`, `BOOLEAN`, `WHO_CAN`. Drives which control is rendered.
+  final String kind;
+  final bool explicit;
+
+  bool get isDefault => !explicit;
+
+  /// The allowed values for this setting's [kind].
+  ///
+  /// Derived from the kind rather than fetched per setting, because the server groups them that way and
+  /// an unrecognised kind falls back to a read-only display rather than a broken control.
+  List<String> get options => switch (kind) {
+        'BOOLEAN' => const ['YES', 'NO'],
+        'AUDIENCE' => const ['EVERYONE', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'NO_ONE'],
+        'WHO_CAN' => const ['EVERYONE', 'FOLLOWERS', 'FRIENDS', 'NO_ONE'],
+        'VISIBILITY' => const ['EVERYONE', 'FRIENDS', 'ONLY_ME'],
+        _ => const [],
+      };
+
+  factory PrivacySetting.fromJson(Map<String, dynamic> json) => PrivacySetting(
+        key: json['key'] as String,
+        value: json['value'] as String? ?? '',
+        defaultValue: json['defaultValue'] as String? ?? '',
+        kind: json['kind'] as String? ?? 'UNKNOWN',
+        explicit: json['explicit'] as bool? ?? false,
+      );
+}
+
+/// The whole privacy catalogue for one account.
+///
+/// [minor] matters: when the account is a minor the server applies stricter floors and refuses to
+/// loosen certain settings. The client shows that as a stated reason rather than as a mysterious
+/// refusal.
+class PrivacySettings {
+  const PrivacySettings({required this.settings, required this.minor});
+
+  final List<PrivacySetting> settings;
+  final bool minor;
+
+  PrivacySetting? byKey(String key) {
+    for (final setting in settings) {
+      if (setting.key == key) return setting;
+    }
+    return null;
+  }
+
+  /// Grouped for display by the first segment of the dotted key, e.g. `privacy.profile.*`.
+  Map<String, List<PrivacySetting>> get grouped {
+    final result = <String, List<PrivacySetting>>{};
+    for (final setting in settings) {
+      final parts = setting.key.split('.');
+      final group = parts.length > 1 ? parts[1] : 'general';
+      result.putIfAbsent(group, () => []).add(setting);
+    }
+    return result;
+  }
+
+  factory PrivacySettings.fromJson(Map<String, dynamic> json) => PrivacySettings(
+        settings: (json['settings'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(PrivacySetting.fromJson)
+            .toList(growable: false),
+        minor: json['minor'] as bool? ?? false,
+      );
+}
+
+/// Per-category notification preference across the three channels.
+class NotificationCategoryPreference {
+  const NotificationCategoryPreference({
+    required this.category,
+    required this.inApp,
+    required this.push,
+    required this.email,
+  });
+
+  final String category;
+  final bool inApp;
+  final bool push;
+  final bool email;
+
+  factory NotificationCategoryPreference.fromJson(Map<String, dynamic> json) =>
+      NotificationCategoryPreference(
+        category: json['category'] as String? ?? '',
+        inApp: json['inApp'] as bool? ?? true,
+        push: json['push'] as bool? ?? false,
+        email: json['email'] as bool? ?? false,
+      );
+}
+
+/// Notification preferences — the API's `NotificationPreferencesView`.
+///
+/// [pushAvailable] and [emailAvailable] are the server telling the client which channels this
+/// deployment can actually deliver on. They are honoured rather than ignored: showing a push toggle in a
+/// deployment with no push provider is exactly the fake affordance brief §69 rules out, and it is worse
+/// than useless because the user will rely on it.
+class NotificationPreferences {
+  const NotificationPreferences({
+    required this.categories,
+    required this.pushAvailable,
+    required this.emailAvailable,
+    required this.customised,
+    this.previewMode,
+    this.quietHoursStart,
+    this.quietHoursEnd,
+  });
+
+  final List<NotificationCategoryPreference> categories;
+  final bool pushAvailable;
+  final bool emailAvailable;
+  final bool customised;
+
+  /// `FULL` | `SENDER_ONLY` | `HIDDEN` — how much a notification may reveal on a lock screen.
+  final String? previewMode;
+  final int? quietHoursStart;
+  final int? quietHoursEnd;
+
+  bool get hasQuietHours => quietHoursStart != null && quietHoursEnd != null;
+
+  factory NotificationPreferences.fromJson(Map<String, dynamic> json) => NotificationPreferences(
+        categories: (json['categories'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(NotificationCategoryPreference.fromJson)
+            .toList(growable: false),
+        pushAvailable: json['pushAvailable'] as bool? ?? false,
+        emailAvailable: json['emailAvailable'] as bool? ?? false,
+        customised: json['customised'] as bool? ?? false,
+        previewMode: json['previewMode'] as String?,
+        quietHoursStart: (json['quietHoursStart'] as num?)?.toInt(),
+        quietHoursEnd: (json['quietHoursEnd'] as num?)?.toInt(),
+      );
+}
+
+/// An active session — the API's `SessionView`. Note it carries **no token material**; it is a
+/// projection built for exactly this screen.
+class SessionInfo {
+  const SessionInfo({
+    required this.sessionId,
+    this.platform,
+    this.appVersion,
+    this.approximateCity,
+    required this.authMethods,
+    required this.current,
+    this.createdAt,
+    this.lastSeenAt,
+  });
+
+  final String sessionId;
+  final String? platform;
+  final String? appVersion;
+
+  /// Coarse by design. A precise location per session would itself be a tracking surface.
+  final String? approximateCity;
+
+  /// How this session was authenticated, e.g. `pwd`, `otp`, `webauthn`. Shown so a user can tell a
+  /// password-only session from one backed by a hardware key.
+  final List<String> authMethods;
+  final bool current;
+  final DateTime? createdAt;
+  final DateTime? lastSeenAt;
+
+  String get deviceLabel {
+    final parts = [
+      if (platform != null && platform!.isNotEmpty) _platformName(platform!),
+      if (appVersion != null && appVersion!.isNotEmpty) 'v$appVersion',
+    ];
+    return parts.isEmpty ? 'Unknown device' : parts.join(' · ');
+  }
+
+  static String _platformName(String raw) => switch (raw.toLowerCase()) {
+        'android' => 'Android',
+        'ios' => 'iPhone or iPad',
+        'web' => 'Web browser',
+        'macos' => 'Mac',
+        _ => raw,
+      };
+
+  factory SessionInfo.fromJson(Map<String, dynamic> json) => SessionInfo(
+        sessionId: json['sessionId'] as String,
+        platform: json['platform'] as String?,
+        appVersion: json['appVersion'] as String?,
+        approximateCity: json['approximateCity'] as String?,
+        authMethods: (json['authMethods'] as List<dynamic>? ?? const [])
+            .whereType<String>()
+            .toList(growable: false),
+        current: json['current'] as bool? ?? false,
+        createdAt: _date(json['createdAt']),
+        lastSeenAt: _date(json['lastSeenAt']),
+      );
+}
+
+/// A past sign-in, for the security screen.
+class SignInEvent {
+  const SignInEvent({
+    required this.outcome,
+    this.platform,
+    this.approximateCity,
+    this.at,
+    this.method,
+  });
+
+  final String outcome;
+  final String? platform;
+  final String? approximateCity;
+  final DateTime? at;
+  final String? method;
+
+  bool get failed => outcome != 'SUCCESS';
+
+  factory SignInEvent.fromJson(Map<String, dynamic> json) => SignInEvent(
+        outcome: json['outcome'] as String? ?? 'SUCCESS',
+        platform: json['platform'] as String?,
+        approximateCity: json['approximateCity'] as String?,
+        at: _date(json['at'] ?? json['createdAt']),
+        method: json['method'] as String?,
+      );
+}
+
+/// A reportable reason, from `GET /reports/reasons`.
+///
+/// Fetched rather than hardcoded so the policy list and the report form cannot disagree.
+/// [isCatchAll] marks the "something else" entry, which is the only one that should require a written
+/// explanation.
+class ReportReason {
+  const ReportReason({required this.reason, required this.isCatchAll});
+
+  final String reason;
+  final bool isCatchAll;
+
+  /// A readable label from the server's enum name.
+  String get label => reason
+      .split('_')
+      .map((word) => word.isEmpty
+          ? word
+          : '${word[0].toUpperCase()}${word.substring(1).toLowerCase()}')
+      .join(' ');
+
+  factory ReportReason.fromJson(Map<String, dynamic> json) => ReportReason(
+        reason: json['reason'] as String? ?? 'OTHER',
+        isCatchAll: json['isCatchAll'] as bool? ?? false,
+      );
+}
+
+/// A live enforcement against the account.
+class EnforcementNotice {
+  const EnforcementNotice({
+    required this.enforcementId,
+    required this.action,
+    this.reason,
+    this.policyRule,
+    required this.appealable,
+    this.decisionId,
+    this.createdAt,
+    this.expiresAt,
+  });
+
+  final String enforcementId;
+  final String action;
+  final String? reason;
+  final String? policyRule;
+  final bool appealable;
+  final String? decisionId;
+  final DateTime? createdAt;
+  final DateTime? expiresAt;
+
+  factory EnforcementNotice.fromJson(Map<String, dynamic> json) => EnforcementNotice(
+        enforcementId: (json['enforcementId'] ?? json['id'] ?? '') as String,
+        action: json['action'] as String? ?? '',
+        reason: json['reason'] as String?,
+        policyRule: json['policyRule'] as String?,
+        appealable: json['appealable'] as bool? ?? false,
+        decisionId: json['decisionId'] as String?,
+        createdAt: _date(json['createdAt']),
+        expiresAt: _date(json['expiresAt']),
+      );
+}
+
+/// A capability the account currently cannot use.
+class CapabilityRestriction {
+  const CapabilityRestriction({required this.capability, this.expiresAt});
+
+  final String capability;
+  final DateTime? expiresAt;
+
+  factory CapabilityRestriction.fromJson(Map<String, dynamic> json) => CapabilityRestriction(
+        capability: json['capability'] as String? ?? '',
+        expiresAt: _date(json['expiresAt']),
+      );
+}
+
+/// The account's standing — the API's answer to `GET /account-status`.
+///
+/// Exists so enforcement is legible to the person it applies to. An account that cannot comment should
+/// be told that, with the reason and the expiry and an appeal route, rather than discovering it as a
+/// comment box that refuses to work.
+class AccountStatus {
+  const AccountStatus({
+    required this.inGoodStanding,
+    required this.activeStrikes,
+    required this.activeStrikeWeight,
+    this.nextStrikeExpiry,
+    required this.notices,
+    required this.restrictions,
+  });
+
+  final bool inGoodStanding;
+  final int activeStrikes;
+  final double activeStrikeWeight;
+  final DateTime? nextStrikeExpiry;
+  final List<EnforcementNotice> notices;
+  final List<CapabilityRestriction> restrictions;
+
+  bool restricts(String capability) =>
+      restrictions.any((restriction) => restriction.capability == capability);
+
+  factory AccountStatus.fromJson(Map<String, dynamic> json) => AccountStatus(
+        inGoodStanding: json['inGoodStanding'] as bool? ?? true,
+        activeStrikes: (json['activeStrikes'] as num?)?.toInt() ?? 0,
+        activeStrikeWeight: (json['activeStrikeWeight'] as num?)?.toDouble() ?? 0,
+        nextStrikeExpiry: _date(json['nextStrikeExpiry']),
+        notices: (json['notices'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(EnforcementNotice.fromJson)
+            .toList(growable: false),
+        restrictions: (json['restrictions'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(CapabilityRestriction.fromJson)
+            .toList(growable: false),
+      );
+}
+
+/// A data export or deletion request — the API's `DataRequestView`.
+class DataRequest {
+  const DataRequest({
+    required this.requestId,
+    required this.kind,
+    required this.status,
+    this.requestedAt,
+    this.completedAt,
+    this.expiresAt,
+    this.digest,
+    this.scheduledFor,
+  });
+
+  final String requestId;
+
+  /// `EXPORT` | `DELETION`.
+  final String kind;
+
+  /// `PENDING` | `RUNNING` | `READY` | `FAILED` | `EXPIRED`.
+  final String status;
+  final DateTime? requestedAt;
+  final DateTime? completedAt;
+
+  /// When the produced archive stops being downloadable. A different value from the signed URL's own
+  /// expiry, which is much shorter.
+  final DateTime? expiresAt;
+
+  /// SHA-256 of the manifest, so a downloader can verify the archive is the one the server built.
+  final String? digest;
+
+  /// For a deletion request: when the grace period ends and deletion proceeds.
+  final DateTime? scheduledFor;
+
+  bool get isReady => status == 'READY';
+
+  factory DataRequest.fromJson(Map<String, dynamic> json) => DataRequest(
+        requestId: (json['requestId'] ?? json['id'] ?? '') as String,
+        kind: json['kind'] as String? ?? 'EXPORT',
+        status: json['status'] as String? ?? 'PENDING',
+        requestedAt: _date(json['requestedAt'] ?? json['createdAt']),
+        completedAt: _date(json['completedAt']),
+        expiresAt: _date(json['expiresAt']),
+        digest: json['digest'] as String?,
+        scheduledFor: _date(json['scheduledFor']),
+      );
+}
+
+/// A blocked account, for the block list.
+class BlockedAccount {
+  const BlockedAccount({
+    required this.userId,
+    this.handle,
+    this.displayName,
+    this.avatarMediaId,
+    this.blockedAt,
+  });
+
+  final String userId;
+  final String? handle;
+  final String? displayName;
+  final String? avatarMediaId;
+  final DateTime? blockedAt;
+
+  String get title => (displayName != null && displayName!.isNotEmpty)
+      ? displayName!
+      : (handle != null ? '@$handle' : 'Someone');
+
+  factory BlockedAccount.fromJson(Map<String, dynamic> json) => BlockedAccount(
+        userId: (json['userId'] ?? json['targetId'] ?? '') as String,
+        handle: json['handle'] as String?,
+        displayName: json['displayName'] as String?,
+        avatarMediaId: json['avatarMediaId'] as String?,
+        blockedAt: _date(json['blockedAt'] ?? json['createdAt']),
+      );
+}
+
+DateTime? _date(Object? value) =>
+    value is String && value.isNotEmpty ? DateTime.tryParse(value) : null;

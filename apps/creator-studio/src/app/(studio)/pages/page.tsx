@@ -2,7 +2,13 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { apiOrForbidden } from '@/lib/api';
 import { compactCount, relativeTime } from '@/lib/format';
-import { PageHeader, EmptyState, AccessNotice, PageStatePill, VerifiedBadge } from '@/components/ui';
+import {
+  PageHeader,
+  EmptyState,
+  AccessNotice,
+  PageStatePill,
+  VerifiedBadge,
+} from '@/components/ui';
 import type { Page, PageView } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Pages' };

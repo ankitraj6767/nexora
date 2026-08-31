@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -7,13 +8,11 @@ import '../config/environment.dart';
 import 'api_exception.dart';
 import 'token_store.dart';
 
-/// The one place the app talks to the Nexora API.
+/// The one place a request leaves this app.
 ///
-/// Centralised for the same reason the web client is: refresh-on-401 must happen in exactly one
-/// place. Scattered refresh logic means several concurrent requests each try to rotate the same
-/// single-use refresh token, and the server revokes the whole family for replay — signing the user
-/// out for loading two tabs at once. Here a single in-flight refresh [Future] is shared by every
-/// waiter.
+/// Everything funnels through [_send] for the same reason the web client funnels through one module:
+/// refresh-on-401 must happen in exactly one place, or a second call site eventually forgets it and
+/// produces a session that expires mid-scroll.
 class NexoraApiClient {
   NexoraApiClient({required TokenStore tokenStore, http.Client? httpClient})
       // ignore: prefer_initializing_formals — the field is private but the parameter is public.
@@ -29,6 +28,21 @@ class NexoraApiClient {
   /// Invoked when a refresh fails and the session is unrecoverable, so the app can drop to sign-in.
   /// Set once by the session controller.
   void Function()? onAuthLost;
+
+  /// Invoked when the server refuses this build outright with `426 Upgrade Required`.
+  ///
+  /// The server enforces a minimum-version floor against `X-Nexora-App-Version` (brief §64). A 426 is
+  /// not an error to retry or show inline — every subsequent request will get the same answer — so it
+  /// is surfaced as its own event and the app puts up a blocking update screen. Handled here rather
+  /// than per call site because a floor that is only honoured on the endpoints somebody remembered is
+  /// not a floor.
+  void Function()? onUpdateRequired;
+
+  /// Invoked when a request fails because the server could not be reached, and when one subsequently
+  /// succeeds. Lets the shell show an offline banner without every screen polling.
+  void Function(bool reachable)? onReachabilityChanged;
+
+  bool? _reachable;
 
   TokenPair? get tokens => _tokens;
   bool get hasSession => _tokens != null;
@@ -55,16 +69,112 @@ class NexoraApiClient {
     await _tokenStore.clear();
   }
 
-  Future<dynamic> get(String path) => _send('GET', path);
+  // ------------------------------------------------------------------ verbs
 
-  Future<dynamic> post(String path, {Object? body, bool anonymous = false}) =>
-      _send('POST', path, body: body, anonymous: anonymous);
+  Future<dynamic> get(String path, {Map<String, Object?>? query}) =>
+      _send('GET', _withQuery(path, query));
+
+  /// [idempotencyKey] is sent as `Idempotency-Key`.
+  ///
+  /// The server scopes an entry to `{actor, route, key}` and fingerprints the body, so the same key with
+  /// the same body replays the original response instead of executing again, and the same key with a
+  /// *different* body is refused with 409 rather than quietly doing something else. That is what makes the
+  /// outbox's retry safe: the ambiguous case — the request arrived and the response was lost — is exactly
+  /// the case a retry has to handle, and without server-side dedupe it would double-post.
+  ///
+  /// Keys must be 8–128 characters of `[A-Za-z0-9-_:.]`; the server answers 400 otherwise.
+  Future<dynamic> post(
+    String path, {
+    Object? body,
+    bool anonymous = false,
+    Map<String, Object?>? query,
+    String? idempotencyKey,
+  }) =>
+      _send('POST', _withQuery(path, query),
+          body: body, anonymous: anonymous, idempotencyKey: idempotencyKey);
 
   Future<dynamic> patch(String path, {Object? body}) => _send('PATCH', path, body: body);
 
   Future<dynamic> put(String path, {Object? body}) => _send('PUT', path, body: body);
 
-  Future<dynamic> delete(String path) => _send('DELETE', path);
+  Future<dynamic> delete(String path, {Map<String, Object?>? query}) =>
+      _send('DELETE', _withQuery(path, query));
+
+  /// Appends a query string, omitting null values.
+  ///
+  /// Null-omitting rather than null-sending, because `?before=null` is a string the server would have
+  /// to parse and reject. A cursor that is absent means "the first page"; a cursor that is the literal
+  /// text "null" means a 400 on the very first request of every list in the app.
+  static String _withQuery(String path, Map<String, Object?>? query) {
+    if (query == null || query.isEmpty) return path;
+    final pairs = <String>[];
+    query.forEach((key, value) {
+      if (value == null) return;
+      if (value is Iterable) {
+        for (final item in value) {
+          if (item != null) pairs.add('$key=${Uri.encodeQueryComponent('$item')}');
+        }
+        return;
+      }
+      pairs.add('$key=${Uri.encodeQueryComponent('$value')}');
+    });
+    if (pairs.isEmpty) return path;
+    return '$path${path.contains('?') ? '&' : '?'}${pairs.join('&')}';
+  }
+
+  // ------------------------------------------------------------------ uploads
+
+  /// Uploads raw bytes to a signed storage URL issued by `POST /api/v1/media/tickets`.
+  ///
+  /// Deliberately **not** routed through [_send]: this does not go to the API at all, it goes straight
+  /// to object storage (brief §11 — never proxy large uploads through the application server). So it
+  /// carries no bearer token, gets no refresh-on-401 (a 401 here means the signature expired, which a
+  /// new ticket fixes and a new access token does not), and uses the method and headers the ticket
+  /// named rather than any of this client's own.
+  ///
+  /// The signature is pinned to the byte length and content type, so sending anything other than
+  /// exactly the bytes the ticket was issued for is refused by storage. That is the property the media
+  /// design rests on, which is why the ticket's own [headers] are passed through untouched.
+  Future<void> uploadToSignedUrl({
+    required String url,
+    required String method,
+    required Map<String, String> headers,
+    required Uint8List bytes,
+    Duration timeout = const Duration(minutes: 5),
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final request = http.Request(method.toUpperCase(), Uri.parse(url))
+      ..headers.addAll(headers)
+      ..bodyBytes = bytes;
+
+    late http.StreamedResponse response;
+    try {
+      // Progress is reported as a single completion step rather than streamed. `http` cannot report
+      // upload progress without replacing the request body with a chunked stream, and chunking breaks
+      // a signature pinned to Content-Length. Honest coarse progress beats a smooth fake one.
+      onProgress?.call(0, bytes.length);
+      response = await _http.send(request).timeout(timeout);
+      await response.stream.drain<void>();
+      onProgress?.call(bytes.length, bytes.length);
+    } on TimeoutException {
+      _setReachable(false);
+      throw ApiException.network();
+    } catch (_) {
+      _setReachable(false);
+      throw ApiException.network();
+    }
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiException(
+        status: response.statusCode,
+        code: 'UPLOAD_REJECTED',
+        message: 'Storage rejected the upload. Start the upload again.',
+      );
+    }
+    _setReachable(true);
+  }
+
+  // ------------------------------------------------------------------ internals
 
   Future<dynamic> _send(
     String method,
@@ -72,12 +182,16 @@ class NexoraApiClient {
     Object? body,
     bool anonymous = false,
     bool retrying = false,
+    String? idempotencyKey,
   }) async {
     final uri = Uri.parse('${Environment.apiBaseUrl}$path');
     final headers = <String, String>{..._clientHeaders};
     if (body != null) headers['Content-Type'] = 'application/json';
     if (!anonymous && _tokens != null) {
       headers['Authorization'] = 'Bearer ${_tokens!.accessToken}';
+    }
+    if (idempotencyKey != null && idempotencyKey.isNotEmpty) {
+      headers['Idempotency-Key'] = idempotencyKey;
     }
 
     late http.Response response;
@@ -87,17 +201,33 @@ class NexoraApiClient {
       final streamed = await _http.send(request).timeout(const Duration(seconds: 20));
       response = await http.Response.fromStream(streamed);
     } on TimeoutException {
+      _setReachable(false);
       throw ApiException.network();
     } catch (_) {
       // Any transport-level failure (DNS, connection refused, TLS) is a network error, not a
       // rejected session — cookies/tokens are left alone so a blip does not sign the user out.
+      _setReachable(false);
       throw ApiException.network();
+    }
+
+    _setReachable(true);
+
+    if (response.statusCode == 426) {
+      // The server will refuse every request from this build until it is updated. Announce once and
+      // still throw, so the caller's own error handling does not hang waiting for a result.
+      onUpdateRequired?.call();
+      throw _errorFrom(response);
     }
 
     if (response.statusCode == 401 && !anonymous && !retrying) {
       // Access token expired mid-session, which is expected rather than exceptional. Try one refresh.
+      //
+      // The same idempotency key is carried into the replay deliberately. A refreshed token does not make
+      // this a different operation, and sending a fresh key would defeat the dedupe in the one case where
+      // the original request may already have been executed.
       if (await _refresh()) {
-        return _send(method, path, body: body, anonymous: anonymous, retrying: true);
+        return _send(method, path,
+            body: body, anonymous: anonymous, retrying: true, idempotencyKey: idempotencyKey);
       }
     }
 
@@ -107,6 +237,12 @@ class NexoraApiClient {
     }
 
     throw _errorFrom(response);
+  }
+
+  void _setReachable(bool value) {
+    if (_reachable == value) return;
+    _reachable = value;
+    onReachabilityChanged?.call(value);
   }
 
   ApiException _errorFrom(http.Response response) {

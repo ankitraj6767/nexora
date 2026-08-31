@@ -23,11 +23,7 @@ function humaniseRole(role: string): string {
  * `apiOrForbidden`: an editor sees the page and its details but not the management sections, which
  * degrade to nothing rather than taking down the screen.
  */
-export default async function ManagePagePage({
-  params,
-}: {
-  params: Promise<{ pageId: string }>;
-}) {
+export default async function ManagePagePage({ params }: { params: Promise<{ pageId: string }> }) {
   const { pageId } = await params;
 
   let page: PageView;
@@ -73,9 +69,7 @@ export default async function ManagePagePage({
           {page.verified ? <VerifiedBadge /> : null}
         </div>
         <div className="text-sm text-text-muted">
-          <span className="nx-num font-semibold text-text">
-            {compactCount(page.followerCount)}
-          </span>{' '}
+          <span className="nx-num font-semibold text-text">{compactCount(page.followerCount)}</span>{' '}
           followers
         </div>
         {canManage ? (
@@ -96,8 +90,8 @@ export default async function ManagePagePage({
         </>
       ) : (
         <p className="mb-24 text-sm text-text-muted">
-          You have a viewer or analyst role on this page, so you can see its performance but not edit
-          its details.
+          You have a viewer or analyst role on this page, so you can see its performance but not
+          edit its details.
         </p>
       )}
 

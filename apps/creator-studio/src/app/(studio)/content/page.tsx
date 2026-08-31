@@ -3,9 +3,9 @@ import Link from 'next/link';
 import { api, apiOrForbidden } from '@/lib/api';
 import { compactCount, relativeTime } from '@/lib/format';
 import { PageHeader, EmptyState } from '@/components/ui';
-import { Composer } from './Composer';
+import { Composer, type PublishablePage } from './Composer';
 import { PostActions } from './PostActions';
-import type { MetaConfig, PostView } from '@/lib/types';
+import type { CreatorDashboard, MetaConfig, PostView } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Content' };
 
@@ -33,11 +33,29 @@ export default async function ContentPage() {
   const posts = (await apiOrForbidden<PostView[]>('/api/v1/posts/mine?limit=30')) ?? [];
   const pending = (await apiOrForbidden<PostView[]>('/api/v1/posts/mine/pending?limit=25')) ?? [];
 
+  /*
+   * Which identities this creator can publish as.
+   *
+   * `apiOrForbidden` because the creator-insights permission is granted to CREATOR and BUSINESS accounts
+   * only: a plain account reaching this screen gets 403 here and simply sees no identity selector, rather
+   * than the whole content library failing over a control they would not have used.
+   *
+   * `canPublish` is the server's own conjunction of role and page state, so a page held as ANALYST and a
+   * page still in draft are both excluded — the selector offers exactly what would succeed.
+   */
+  const dashboard = await apiOrForbidden<CreatorDashboard>('/api/v1/creators/me/dashboard?days=1');
+  const publishable: PublishablePage[] = (dashboard?.pages ?? [])
+    .filter((page) => page.canPublish)
+    .map((page) => ({ pageId: page.pageId, name: page.name }));
+
   return (
     <>
-      <PageHeader title="Content" description="Publish a post and review how your recent posts did." />
+      <PageHeader
+        title="Content"
+        description="Publish a post and review how your recent posts did."
+      />
 
-      <Composer maxChars={config.postBodyMaxChars} />
+      <Composer maxChars={config.postBodyMaxChars} pages={publishable} />
 
       {pending.length > 0 ? (
         <section className="mb-24">
@@ -77,6 +95,25 @@ function PostRow({ post, pending = false }: { post: PostView; pending?: boolean 
   return (
     <article className="nx-card p-16">
       <div className="mb-8 flex items-center gap-8 text-xs text-text-subtle">
+        {/*
+          Which identity published it. Shown on page posts only — on a post by the account itself it would
+          be the creator's own name on every row of their own library, which is noise.
+
+          It matters here more than anywhere else in the product: `/posts/mine` is keyed on the account, so
+          a creator's library mixes their personal posts and their pages' posts in one list, and without
+          this the two are indistinguishable.
+        */}
+        {post.authorPage ? (
+          <>
+            <Link
+              href={`/pages/${post.authorPage.pageId}`}
+              className="nx-focusable rounded-sm font-medium text-text hover:underline"
+            >
+              {post.authorPage.name}
+            </Link>
+            <span aria-hidden>·</span>
+          </>
+        ) : null}
         <span>{relativeTime(post.createdAt)}</span>
         <span aria-hidden>·</span>
         <span>{AUDIENCE_LABEL[post.audience] ?? post.audience}</span>

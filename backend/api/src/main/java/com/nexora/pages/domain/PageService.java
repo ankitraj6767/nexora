@@ -751,6 +751,16 @@ public class PageService implements PageAccess {
                 .map(PageService::toSummary);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The {@link PageEntity#isPubliclyVisible} filter is the same one {@link #summary} applies, and it was
+     * missing here. That was a latent divergence rather than a harmless one: the two methods answer the same
+     * question, so a caller that resolved one page at a time and a caller that batched would disagree about an
+     * unpublished page — and the first surface to use both was a post byline, where it would have shown a page's
+     * name in a feed and no name at all on the same post's own screen. Found by writing that caller; fixed here
+     * rather than worked around there, because the contract this port documents is the one that was right.
+     */
     @Override
     @Transactional(readOnly = true)
     public Map<UUID, Summary> summaries(Collection<UUID> pageIds) {
@@ -758,24 +768,58 @@ public class PageService implements PageAccess {
             return Map.of();
         }
         Map<UUID, Summary> byId = new LinkedHashMap<>();
-        pages.findAllLiveByIdIn(Set.copyOf(pageIds))
+        pages.findAllLiveByIdIn(Set.copyOf(pageIds)).stream()
+                .filter(PageEntity::isPubliclyVisible)
                 .forEach(page -> byId.put(page.getId(), toSummary(page)));
         return Map.copyOf(byId);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Ordered so the secret is kept first. The role is resolved before the state is judged, because whether a
+     * draft page is invisible or merely unpublished depends on whether this caller holds a role on it — the same
+     * rule {@link PageAuthority#attach} applies, expressed here without throwing, because a port answers a
+     * question and the caller owns the refusal.
+     */
     @Override
     @Transactional(readOnly = true)
-    public boolean canPublishAs(UUID pageId, UUID userId) {
+    public PublishEligibility publishAs(UUID pageId, UUID userId) {
         if (pageId == null || userId == null) {
-            return false;
+            return PublishEligibility.PAGE_NOT_VISIBLE;
         }
-        Optional<PageEntity> page = pages.findAnyById(pageId);
-        if (page.isEmpty() || !page.get().getState().acceptsContent() || page.get().isDeleted()) {
-            return false;
+        Optional<PageEntity> found = pages.findAnyById(pageId);
+        if (found.isEmpty() || found.get().isDeleted()) {
+            return PublishEligibility.PAGE_NOT_VISIBLE;
         }
-        return roles.find(pageId, userId)
-                .map(row -> row.getRole().canPublish())
-                .orElse(false);
+        PageEntity page = found.get();
+        PageRole role = roles.find(pageId, userId).map(PageRoleEntity::getRole).orElse(null);
+
+        // A page nobody may see stays invisible even to a refusal. Mirrors PageAuthority.attach: a role holder
+        // sees their own draft, everybody else gets nothing to distinguish "draft" from "never existed".
+        if (!page.getState().isPublic() && role == null) {
+            return PublishEligibility.PAGE_NOT_VISIBLE;
+        }
+        if (role == null || !role.canPublish()) {
+            return PublishEligibility.NOT_A_PUBLISHER;
+        }
+        // Role first, state second. Reversing these would tell an ANALYST — who can never publish from this page
+        // whatever its state — to go and publish the page, which is advice they cannot act on and which discloses
+        // the state to somebody whose answer does not depend on it.
+        if (!page.getState().acceptsContent()) {
+            return PublishEligibility.PAGE_NOT_PUBLISHED;
+        }
+        return PublishEligibility.ALLOWED;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> followerIds(UUID pageId, UUID afterUserId, int limit) {
+        if (pageId == null) {
+            return List.of();
+        }
+        return followers.findFollowerIds(pageId, afterUserId,
+                Limit.of(Math.min(Math.max(limit, 1), 1000)));
     }
 
     @Override

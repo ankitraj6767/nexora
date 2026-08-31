@@ -5,6 +5,7 @@ import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import type { CommentView, PostView } from '@/lib/types';
 import { absoluteTime, audienceLabel, compactCount, relativeTime } from '@/lib/format';
+import { postByline } from '@/lib/byline';
 import { Avatar } from '../../Avatar';
 import { PostBody } from '../../PostBody';
 import { CommentThread } from './CommentThread';
@@ -51,18 +52,22 @@ export async function generateMetadata({
      */
     const isPublic = post.audience === 'PUBLIC';
 
+    // Resolved through the shared helper so a page post's title says the page's name rather than
+    // "undefined on Nexora" — which is what interpolating the optional field directly produces.
+    const byline = postByline(post);
+
     return {
-      title: `${post.authorDisplayName} on ${brand.name}`,
+      title: `${byline.name} on ${brand.name}`,
       ...(isPublic
         ? {
-          // Truncated for a link preview rather than shipping 5000 characters into a meta tag.
-          description: post.body.slice(0, 200),
-          openGraph: {
-            title: `${post.authorDisplayName} (@${post.authorHandle})`,
+            // Truncated for a link preview rather than shipping 5000 characters into a meta tag.
             description: post.body.slice(0, 200),
-            type: 'article',
-          },
-        }
+            openGraph: {
+              title: byline.secondary ? `${byline.name} (${byline.secondary})` : byline.name,
+              description: post.body.slice(0, 200),
+              type: 'article',
+            },
+          }
         : { robots: { index: false, follow: false } }),
     };
   } catch {
@@ -98,24 +103,43 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
     post.isOwn ? Promise.resolve([]) : reportReasons(),
   ]);
 
+  const byline = postByline(post);
+
   return (
     <div className="space-y-16">
       <article className="nx-card p-16">
         <header className="mb-12 flex items-start justify-between gap-8">
           <div className="flex min-w-0 items-center gap-8">
-            <Link href={`/u/${post.authorHandle}`} className="nx-focusable rounded-full">
-              <Avatar displayName={post.authorDisplayName} size="md" />
-            </Link>
+            {byline.href ? (
+              <Link href={byline.href} className="nx-focusable rounded-full">
+                <Avatar displayName={byline.name} size="md" />
+              </Link>
+            ) : (
+              <Avatar displayName={byline.name} size="md" />
+            )}
 
             <div className="min-w-0">
-              <Link
-                href={`/u/${post.authorHandle}`}
-                className="nx-focusable block truncate rounded-sm text-sm font-semibold text-text hover:underline"
-              >
-                {post.authorDisplayName}
-              </Link>
+              {byline.href ? (
+                <Link
+                  href={byline.href}
+                  className="nx-focusable block truncate rounded-sm text-sm font-semibold text-text hover:underline"
+                >
+                  {byline.name}
+                  {byline.verified ? (
+                    <span className="ml-4 text-accent">
+                      <span aria-hidden="true">✓</span>
+                      <span className="sr-only">Verified page</span>
+                    </span>
+                  ) : null}
+                </Link>
+              ) : (
+                <span className="block truncate text-sm font-semibold text-text">
+                  {byline.name}
+                </span>
+              )}
               <p className="flex flex-wrap items-center gap-6 text-xs text-text-muted">
-                <span className="truncate">@{post.authorHandle}</span>
+                {byline.secondary ? <span className="truncate">{byline.secondary}</span> : null}
+                {byline.isPage ? <span className="truncate">· Page</span> : null}
                 <span aria-hidden="true">·</span>
                 <time dateTime={post.createdAt} title={absoluteTime(post.createdAt)}>
                   {/* The full timestamp on a detail page, not the compact one. There is room, and the

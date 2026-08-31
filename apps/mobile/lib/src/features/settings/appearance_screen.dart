@@ -1,0 +1,173 @@
+import 'package:flutter/material.dart';
+
+import '../../l10n/generated/app_localizations.dart';
+import '../../services/services.dart';
+import '../../theme/theme.dart';
+import '../../theme/tokens.dart';
+import '../../widgets/states.dart';
+
+/// Appearance and language.
+///
+/// Both are device-local, not server state: they describe this screen rather than being enforcement
+/// decisions, and routing them through the API would make the app's own theme depend on connectivity.
+/// They survive sign-out for the same reason — a person's eyesight is not a property of their session.
+class AppearanceScreen extends StatelessWidget {
+  const AppearanceScreen({super.key});
+
+  /// Stands in for "follow the device language" in the radio group.
+  ///
+  /// Needed because `null` is the value that means "follow the device", and a radio group treats a null
+  /// group value as "nothing selected" — so following the device would render as no option chosen.
+  static const _systemLocaleValue = '__system__';
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final services = NexoraScope.of(context);
+    final settings = services.settings;
+
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.settingsAppearance)),
+      body: ListenableBuilder(
+        listenable: settings,
+        builder: (context, _) => ListView(
+          children: [
+            SettingsSection(
+              title: l10n.settingsAppearance,
+              children: [
+                RadioGroup<ThemeMode>(
+                  groupValue: settings.themeMode,
+                  onChanged: (value) => settings.setThemeMode(value ?? ThemeMode.system),
+                  child: Column(
+                    children: [
+                      RadioListTile<ThemeMode>(
+                        value: ThemeMode.system,
+                        title: Text(l10n.settingsAppearanceSystem),
+                        subtitle: const Text('Follows your phone\u2019s light or dark setting'),
+                      ),
+                      RadioListTile<ThemeMode>(
+                        value: ThemeMode.light,
+                        title: Text(l10n.settingsAppearanceLight),
+                      ),
+                      RadioListTile<ThemeMode>(
+                        value: ThemeMode.dark,
+                        title: Text(l10n.settingsAppearanceDark),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            SettingsSection(
+              title: l10n.settingsLanguage,
+              // Two languages today. The architecture takes any number — adding one is an ARB file and a
+              // line in supportedLocales — so this list is a content gap rather than a design limit.
+              footnote: 'More languages are on the way.',
+              children: [
+                RadioGroup<String>(
+                  // The sentinel stands in for "follow the device", because a RadioGroup cannot
+                  // distinguish a null selection from no selection at all.
+                  groupValue: settings.locale?.languageCode ?? _systemLocaleValue,
+                  onChanged: (value) => settings.setLocale(
+                    value == null || value == _systemLocaleValue ? null : Locale(value),
+                  ),
+                  child: Column(
+                    children: [
+                      RadioListTile<String>(
+                        value: _systemLocaleValue,
+                        title: Text(l10n.settingsLanguageSystem),
+                      ),
+                      const RadioListTile<String>(
+                        value: 'en',
+                        title: Text('English'),
+                      ),
+                      const RadioListTile<String>(
+                        value: 'hi',
+                        // Rendered in the language itself, not in English. A language list a reader
+                        // cannot read is not a language list.
+                        title: Text('हिन्दी'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: Space.x32),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Text size and motion.
+class AccessibilityScreenBody extends StatelessWidget {
+  const AccessibilityScreenBody({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    final settings = NexoraScope.of(context).settings;
+
+    return ListenableBuilder(
+      listenable: settings,
+      builder: (context, _) => ListView(
+        children: [
+          SettingsSection(
+            title: l10n.settingsTextSize,
+            footnote: 'This adds to your phone\u2019s own text size setting rather than replacing it.',
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(Space.x16, Space.x8, Space.x16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'The quick brown fox jumps over the lazy dog.',
+                      style: TextStyle(fontSize: 15 * settings.textScale, height: 1.4),
+                    ),
+                    const SizedBox(height: Space.x8),
+                    Slider(
+                      value: settings.textScale,
+                      min: 0.85,
+                      max: 1.4,
+                      divisions: 11,
+                      label: '${(settings.textScale * 100).round()}%',
+                      onChanged: settings.setTextScale,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          SettingsSection(
+            title: 'Motion',
+            children: [
+              SwitchListTile(
+                value: settings.reduceMotion,
+                onChanged: settings.setReduceMotion,
+                title: Text(l10n.settingsReduceMotion),
+                subtitle: Text(
+                  l10n.settingsReduceMotionBody,
+                  style: TextStyle(color: colors.textMuted, fontSize: 12),
+                ),
+              ),
+              if (MediaQuery.maybeOf(context)?.disableAnimations == true)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(Space.x16, 0, Space.x16, Space.x12),
+                  child: Text(
+                    // Worth stating: the OS setting already covers this, so the switch above looks
+                    // ineffective. The app honours the union of the two.
+                    'Your phone already asks apps to reduce motion, so this is on regardless.',
+                    style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: Space.x32),
+        ],
+      ),
+    );
+  }
+}

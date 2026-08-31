@@ -29,11 +29,11 @@ pnpm --filter @nexora/creator-studio lint
 
 ## Configuration
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `NEXORA_API_URL` | `http://localhost:8080` | Where the backend API lives. |
-| `NEXORA_CREATOR_COOKIE_SECURE` | unset → `true` off dev | Force `Secure` on session cookies. Set `false` only for local plain-HTTP. |
-| `NEXT_PUBLIC_APP_VERSION` | `0.1.0` | Sent as `X-Nexora-App-Version` for the server's version floor. |
+| Variable                       | Default                 | Meaning                                                                   |
+| ------------------------------ | ----------------------- | ------------------------------------------------------------------------- |
+| `NEXORA_API_URL`               | `http://localhost:8080` | Where the backend API lives.                                              |
+| `NEXORA_CREATOR_COOKIE_SECURE` | unset → `true` off dev  | Force `Secure` on session cookies. Set `false` only for local plain-HTTP. |
+| `NEXT_PUBLIC_APP_VERSION`      | `0.1.0`                 | Sent as `X-Nexora-App-Version` for the server's version floor.            |
 
 Session cookies are named `nxcr_at` / `nxcr_rt` — distinct from the public app (`nx_`) and the
 console (`nxs_`) so the three sessions stay independent when served from one host.

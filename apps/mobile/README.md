@@ -35,10 +35,10 @@ flutter test
 
 ## Configuration (compile-time `--dart-define`)
 
-| Define | Default | Meaning |
-| --- | --- | --- |
-| `NEXORA_API_URL` | `http://localhost:8080` | Backend base URL. |
-| `NEXORA_APP_VERSION` | `0.1.0` | Sent as `X-Nexora-App-Version`. |
+| Define               | Default                 | Meaning                         |
+| -------------------- | ----------------------- | ------------------------------- |
+| `NEXORA_API_URL`     | `http://localhost:8080` | Backend base URL.               |
+| `NEXORA_APP_VERSION` | `0.1.0`                 | Sent as `X-Nexora-App-Version`. |
 
 `X-Nexora-Platform` is derived automatically (`android` / `ios`).
 

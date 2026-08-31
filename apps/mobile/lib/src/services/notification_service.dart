@@ -7,8 +7,15 @@ class NotificationService {
 
   final NexoraApiClient _api;
 
-  Future<List<AppNotification>> list({DateTime? before, int limit = 30}) async {
+  /// [tab] filters server-side: `ALL`, `MENTIONS`, `REQUESTS`, `SECURITY`.
+  ///
+  /// Filtered on the server rather than in the client, because a client-side filter over one page would
+  /// show three mentions out of forty rows and call it "all your mentions".
+  Future<List<AppNotification>> list({DateTime? before, int limit = 30, String? tab}) async {
     final query = <String>['limit=$limit'];
+    if (tab != null && tab != 'ALL') {
+      query.add('tab=${Uri.encodeQueryComponent(tab)}');
+    }
     if (before != null) {
       query.add('before=${Uri.encodeQueryComponent(before.toUtc().toIso8601String())}');
     }

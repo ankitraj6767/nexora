@@ -10,7 +10,16 @@ import { api } from '@/lib/api';
  * `IMPRESSION` means the item genuinely entered the viewport — the client fires it from an
  * IntersectionObserver, not on mount — so the count means what it says.
  */
-export type WatchEvent = 'IMPRESSION' | 'START' | 'P25' | 'P50' | 'P75' | 'COMPLETE' | 'REPLAY' | 'SKIP' | 'REBUFFER';
+export type WatchEvent =
+  | 'IMPRESSION'
+  | 'START'
+  | 'P25'
+  | 'P50'
+  | 'P75'
+  | 'COMPLETE'
+  | 'REPLAY'
+  | 'SKIP'
+  | 'REBUFFER';
 
 export async function recordWatch(itemId: string, type: WatchEvent): Promise<void> {
   try {

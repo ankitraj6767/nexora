@@ -15,7 +15,10 @@ export function LoginForm() {
     signIn,
     {},
   );
-  const [mfaState, mfaAction, mfaPending] = useActionState<AuthFormState, FormData>(completeMfa, {});
+  const [mfaState, mfaAction, mfaPending] = useActionState<AuthFormState, FormData>(
+    completeMfa,
+    {},
+  );
 
   const ticket = mfaState.mfaTicket ?? passwordState.mfaTicket;
 
@@ -26,9 +29,7 @@ export function LoginForm() {
 
         <div>
           <h1 className="text-xl">Confirm it&rsquo;s you</h1>
-          <p className="mt-4 text-sm text-text-muted">
-            This account has a second factor enrolled.
-          </p>
+          <p className="mt-4 text-sm text-text-muted">This account has a second factor enrolled.</p>
         </div>
 
         {mfaState.error ? (
@@ -66,9 +67,7 @@ export function LoginForm() {
     <form action={passwordAction} className="space-y-16" noValidate>
       <div>
         <h1 className="text-xl">Sign in to Studio</h1>
-        <p className="mt-4 text-sm text-text-muted">
-          Manage your posts, pages and audience.
-        </p>
+        <p className="mt-4 text-sm text-text-muted">Manage your posts, pages and audience.</p>
       </div>
 
       {passwordState.error ? (

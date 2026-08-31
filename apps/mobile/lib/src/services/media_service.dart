@@ -1,0 +1,188 @@
+import 'dart:typed_data';
+
+import '../core/api_client.dart';
+import '../core/api_exception.dart';
+import '../models/media.dart';
+
+/// Progress of one upload, for a composer that has to be honest about what is happening.
+enum UploadPhase { requestingTicket, uploading, finalising, processing, ready, failed, cancelled }
+
+/// An upload in flight.
+class UploadProgress {
+  const UploadProgress({
+    required this.phase,
+    this.assetId,
+    this.sentBytes = 0,
+    this.totalBytes = 0,
+    this.asset,
+    this.error,
+  });
+
+  final UploadPhase phase;
+  final String? assetId;
+  final int sentBytes;
+  final int totalBytes;
+  final MediaAsset? asset;
+  final String? error;
+
+  double get fraction => totalBytes <= 0 ? 0 : (sentBytes / totalBytes).clamp(0.0, 1.0);
+
+  bool get isTerminal =>
+      phase == UploadPhase.ready || phase == UploadPhase.failed || phase == UploadPhase.cancelled;
+}
+
+/// The media pipeline, client side.
+///
+/// The three-step shape is the whole point and must not be collapsed:
+///
+///   1. ask the API for a **ticket** — a signed URL pinned to an exact byte length and content type;
+///   2. `PUT` the bytes **straight to object storage**, never through the API (brief §12);
+///   3. tell the API the upload **completed**, which is when it compares storage against what it
+///      authorised and hands the asset to the processing worker.
+///
+/// Step 3 is not optional bookkeeping. Without it the asset stays `PENDING` for ever, no renditions are
+/// produced, and the post it was attached to silently drops it.
+class MediaService {
+  MediaService(this._api);
+
+  final NexoraApiClient _api;
+
+  /// Uploads one image and drives it to a terminal state, reporting progress along the way.
+  ///
+  /// The returned stream is single-subscription and closes when the asset is `READY`, has `FAILED`, or
+  /// polling gives up. It does **not** claim readiness on a timeout: an asset still processing is
+  /// reported as [UploadPhase.processing] and the caller may attach it anyway, because the server
+  /// accepts an uploaded-but-unprocessed asset and the feed renders its pending state.
+  Stream<UploadProgress> upload({
+    required Uint8List bytes,
+    required String contentType,
+    String? altText,
+  }) async* {
+    yield const UploadProgress(phase: UploadPhase.requestingTicket);
+
+    late UploadTicket ticket;
+    try {
+      ticket = await requestTicket(byteSize: bytes.length, contentType: contentType);
+    } on ApiException catch (e) {
+      // A refusal here is the server's own policy answer — an unsupported type, an oversized file, or a
+      // deployment that cannot accept video at all. Its message is written for the user, so it is passed
+      // through rather than replaced with a generic one.
+      yield UploadProgress(phase: UploadPhase.failed, error: e.message);
+      return;
+    }
+
+    yield UploadProgress(
+      phase: UploadPhase.uploading,
+      assetId: ticket.assetId,
+      totalBytes: bytes.length,
+    );
+
+    try {
+      await _api.uploadToSignedUrl(
+        url: ticket.url,
+        method: ticket.method,
+        headers: ticket.headers,
+        bytes: bytes,
+      );
+    } on ApiException catch (e) {
+      yield UploadProgress(phase: UploadPhase.failed, assetId: ticket.assetId, error: e.message);
+      return;
+    }
+
+    yield UploadProgress(
+      phase: UploadPhase.finalising,
+      assetId: ticket.assetId,
+      sentBytes: bytes.length,
+      totalBytes: bytes.length,
+    );
+
+    MediaAsset asset;
+    try {
+      asset = await complete(ticket.assetId);
+    } on ApiException catch (e) {
+      yield UploadProgress(phase: UploadPhase.failed, assetId: ticket.assetId, error: e.message);
+      return;
+    }
+
+    if (altText != null && altText.trim().isNotEmpty) {
+      try {
+        await setAltText(ticket.assetId, altText.trim());
+      } catch (_) {
+        // Alt text is worth retrying later, not worth failing an upload over.
+      }
+    }
+
+    // Poll until the worker finishes. Bounded, with a widening interval: the common case is a second or
+    // two, and a fixed tight poll would hammer the API for the tail case that takes a minute.
+    var attempt = 0;
+    while (!asset.isReady && !asset.hasFailed && attempt < 12) {
+      yield UploadProgress(
+        phase: UploadPhase.processing,
+        assetId: asset.id,
+        sentBytes: bytes.length,
+        totalBytes: bytes.length,
+        asset: asset,
+      );
+      await Future<void>.delayed(Duration(milliseconds: 500 + (attempt * 350)));
+      attempt++;
+      try {
+        asset = await byId(asset.id);
+      } catch (_) {
+        break;
+      }
+    }
+
+    if (asset.hasFailed) {
+      yield UploadProgress(
+        phase: UploadPhase.failed,
+        assetId: asset.id,
+        asset: asset,
+        error: 'That file could not be processed. Try a different one.',
+      );
+      return;
+    }
+
+    yield UploadProgress(
+      phase: asset.isReady ? UploadPhase.ready : UploadPhase.processing,
+      assetId: asset.id,
+      sentBytes: bytes.length,
+      totalBytes: bytes.length,
+      asset: asset,
+    );
+  }
+
+  /// Requests a signed upload ticket.
+  ///
+  /// [byteSize] and [contentType] are what the signature is pinned to, so they must describe the bytes
+  /// that will actually be sent. Declaring a different length is refused by storage, not by the API,
+  /// which makes it look like a network fault — hence measuring rather than estimating.
+  Future<UploadTicket> requestTicket({
+    required int byteSize,
+    required String contentType,
+  }) async {
+    final json = await _api.post('/api/v1/media/tickets', body: {
+      'byteSize': byteSize,
+      'contentType': contentType,
+    });
+    return UploadTicket.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<MediaAsset> complete(String assetId) async {
+    final json = await _api.post('/api/v1/media/${Uri.encodeComponent(assetId)}/complete');
+    return MediaAsset.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<MediaAsset> byId(String assetId) async {
+    final json = await _api.get('/api/v1/media/${Uri.encodeComponent(assetId)}');
+    return MediaAsset.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Sets alt text. Accessibility rather than decoration — brief §40 — so the composer offers it on
+  /// every image and does not bury it.
+  Future<void> setAltText(String assetId, String altText) => _api.patch(
+      '/api/v1/media/${Uri.encodeComponent(assetId)}/alt-text',
+      body: {'altText': altText});
+
+  Future<void> delete(String assetId) =>
+      _api.delete('/api/v1/media/${Uri.encodeComponent(assetId)}');
+}

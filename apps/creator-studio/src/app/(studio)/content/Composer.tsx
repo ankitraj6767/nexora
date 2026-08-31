@@ -11,6 +11,12 @@ const AUDIENCE_OPTIONS: { value: string; label: string }[] = [
   { value: 'PRIVATE', label: 'Only me' },
 ];
 
+/** A page the signed-in creator may publish from. */
+export interface PublishablePage {
+  pageId: string;
+  name: string;
+}
+
 /**
  * The post composer.
  *
@@ -20,11 +26,28 @@ const AUDIENCE_OPTIONS: { value: string; label: string }[] = [
  *
  * The character limit is passed in from `GET /meta/config` rather than hardcoded, so the count is
  * honest about the limit the server will actually enforce.
+ *
+ * <h2>Publishing as a page</h2>
+ * `pages` lists only the pages this creator can publish from *right now* — the server computes that from
+ * role and page state together, so a page they hold ANALYST on and a page still in draft are both absent.
+ * Rendering every page and refusing on submit would be the same information delivered as a failure.
+ *
+ * When a page is selected the audience control is replaced rather than disabled. A page post is always
+ * public and the server refuses any other audience, so leaving a Followers option visible would offer a
+ * choice that does not exist.
  */
-export function Composer({ maxChars }: { maxChars: number }) {
+export function Composer({
+  maxChars,
+  pages = [],
+}: {
+  maxChars: number;
+  pages?: PublishablePage[];
+}) {
   const [state, action, pending] = useActionState<ComposerState, FormData>(createPost, {});
   const [body, setBody] = useState('');
+  const [authorPageId, setAuthorPageId] = useState('');
   const formRef = useRef<HTMLFormElement>(null);
+  const asPage = authorPageId !== '';
 
   // Clear the field once a post is created. Keyed on the returned id so a second identical post is
   // still cleared.
@@ -32,6 +55,9 @@ export function Composer({ maxChars }: { maxChars: number }) {
     if (state.createdId) {
       setBody('');
       formRef.current?.reset();
+      // The identity selector is deliberately NOT reset. Somebody posting for a page usually posts for it
+      // again, and silently reverting to their own account between posts is how a personal update ends up
+      // on a brand's timeline.
     }
   }, [state.createdId]);
 
@@ -46,10 +72,7 @@ export function Composer({ maxChars }: { maxChars: number }) {
         </p>
       ) : null}
       {state.createdId ? (
-        <p
-          role="status"
-          className="rounded-md bg-success-subtle px-12 py-8 text-sm text-success"
-        >
+        <p role="status" className="rounded-md bg-success-subtle px-12 py-8 text-sm text-success">
           Posted.
         </p>
       ) : null}
@@ -77,18 +100,51 @@ export function Composer({ maxChars }: { maxChars: number }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-12">
-        <div>
-          <label htmlFor="audience" className="sr-only">
-            Audience
-          </label>
-          <select id="audience" name="audience" className="nx-input w-auto" defaultValue="PUBLIC">
-            {AUDIENCE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </div>
+        {pages.length > 0 ? (
+          <div>
+            <label htmlFor="authorPageId" className="sr-only">
+              Publish as
+            </label>
+            <select
+              id="authorPageId"
+              name="authorPageId"
+              className="nx-input w-auto"
+              value={authorPageId}
+              onChange={(event) => setAuthorPageId(event.target.value)}
+            >
+              <option value="">Post as yourself</option>
+              {pages.map((page) => (
+                <option key={page.pageId} value={page.pageId}>
+                  {page.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
+        {asPage ? (
+          /*
+            Not a disabled <select>. A page post is public and cannot be anything else, so a greyed-out
+            audience control would imply the choice exists and is temporarily unavailable. This states the
+            rule instead, and `aria-live` announces it when the identity changes.
+          */
+          <p className="text-xs text-text-muted" aria-live="polite">
+            Posts from a page are public.
+          </p>
+        ) : (
+          <div>
+            <label htmlFor="audience" className="sr-only">
+              Audience
+            </label>
+            <select id="audience" name="audience" className="nx-input w-auto" defaultValue="PUBLIC">
+              {AUDIENCE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <button
           type="submit"
           className="nx-btn-primary ml-auto"

@@ -66,6 +66,18 @@ class AuthService {
     await _api.post('/api/v1/auth/password/forgot', anonymous: true, body: {'email': email});
   }
 
+  /// Completes a password reset with the emailed token.
+  ///
+  /// Anonymous: the whole point of the flow is that the caller cannot sign in. The server invalidates
+  /// every existing session on success, so the app returns to sign-in rather than adopting a session
+  /// here — a reset that left other devices signed in would not be a reset.
+  Future<void> resetPassword({required String token, required String newPassword}) async {
+    await _api.post('/api/v1/auth/password/reset', anonymous: true, body: {
+      'token': token,
+      'newPassword': newPassword,
+    });
+  }
+
   /// Revokes the current session server-side. The caller clears local tokens after.
   Future<void> logout() async {
     await _api.post('/api/v1/auth/logout');

@@ -43,6 +43,18 @@ import java.util.UUID;
  *                         <p>Note that a post held for a community's approval raises <b>no</b> event at all —
  *                         it is not published yet, so there is nothing to fan out or index. The approval raises
  *                         one instead.
+ * @param authorPageId     the page this post was published as, or null for a post by an account.
+ *                         <p>Here for the same reason {@code communityId} is: fan-out needs it to decide
+ *                         <em>whose</em> followers receive the post, and a page post goes to the page's
+ *                         followers rather than to the operator's. Carrying it means {@code feed} does not have
+ *                         to load the post to find out, which on the drain path would be a reach back into
+ *                         {@code posts} for every event.
+ *                         <p>Satisfies the payload rules for the same reason too: {@code author_page_id} is
+ *                         {@code updatable = false}, so a post cannot change which page published it and this
+ *                         is not a mutable projection.
+ *                         <p>{@code authorId} is still the account that pressed publish, and consumers that act
+ *                         on a person — notifications, moderation — must keep using it. A page cannot receive a
+ *                         notification or answer for a post.
  */
 public record PostCreated(
         UUID eventId,
@@ -51,6 +63,7 @@ public record PostCreated(
         Audience audience,
         java.util.List<UUID> mentionedUserIds,
         UUID communityId,
+        UUID authorPageId,
         Instant createdAt,
         Instant occurredAt
 ) implements DomainEvent {

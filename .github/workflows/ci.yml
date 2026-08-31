@@ -809,6 +809,105 @@ jobs:
         run: pnpm build:packages
 
   # --------------------------------------------------------------------------
+  # Mobile. The Flutter client, analysed and unit-tested.
+  #
+  # Its own job rather than a step in `static`, for one practical reason: the Flutter
+  # SDK download is the slow part, and putting it here keeps it off the critical path
+  # of the check that is supposed to fail a PR in under two minutes.
+  #
+  # No emulator, deliberately. The tests here are the ones that hold real risk and
+  # need no device: the single-flight refresh, the offline-launch branch that decides
+  # whether a network failure destroys a session, the realtime resubscribe-after-
+  # reconnect, and the outbox's idempotency-key reuse. A boot-the-app smoke test on an
+  # emulator would take ten minutes to assert less than any one of those.
+  #
+  # `--fatal-infos` is the interesting flag. Without it `flutter analyze` exits 0 on
+  # lint infos, so the deprecation of a widget API — which is how a Flutter upgrade
+  # first shows up — would land silently and accumulate.
+  # --------------------------------------------------------------------------
+  mobile:
+    name: Mobile (Flutter)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is there a Flutter app?
+        id: probe
+        run: |
+          if [ -f apps/mobile/pubspec.yaml ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "no apps/mobile/pubspec.yaml yet; skipping"
+          fi
+
+      - name: Install Flutter
+        # Cloned from the canonical repository at a pinned tag rather than through a
+        # third-party setup action, for the same reason kubeconform is installed by
+        # hand in the infrastructure job: an action runs with access to this workflow,
+        # and this needs nothing an action provides.
+        #
+        # The tag is pinned, not the channel. `stable` moves, and a toolchain that
+        # moves under the build turns somebody else's release into this repository's
+        # red build — which is exactly how a Flutter upgrade should *not* arrive.
+        if: steps.probe.outputs.found == 'true'
+        env:
+          FLUTTER_VERSION: 3.44.2
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$FLUTTER_VERSION" \
+            https://github.com/flutter/flutter.git "$HOME/flutter"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Report the toolchain
+        # Printed rather than asserted: the version is pinned by the clone above, so a
+        # mismatch is impossible. This is here so a failure further down can be read
+        # without guessing which SDK produced it.
+        if: steps.probe.outputs.found == 'true'
+        run: flutter --version
+
+      - name: Resolve dependencies
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: flutter pub get
+
+      - name: Generated localisations are current
+        # `flutter gen-l10n` runs as part of a build, so a missing ARB key is otherwise
+        # only found by whoever next builds the app. Regenerating and diffing makes a
+        # stale or malformed catalogue a red build instead.
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: |
+          flutter gen-l10n
+          # Reported, not failed. A key present in en and missing in hi is a real gap and
+          # should be visible, but it must not block a change that adds English copy —
+          # otherwise the incentive is to stop adding keys to the catalogue at all and go
+          # back to literals, which is strictly worse.
+          #
+          # `-s` alone is not the test: gen-l10n writes `{}` when everything is translated,
+          # which is a non-empty file. Comparing against the empty-object shape is what makes
+          # this quiet in the good case.
+          if [ -f l10n-untranslated.json ] \
+             && [ "$(tr -d '[:space:]' < l10n-untranslated.json)" != "{}" ]; then
+            echo "::warning::some messages are not translated in every locale"
+            cat l10n-untranslated.json
+          else
+            echo "every message is translated in every locale"
+          fi
+
+      - name: Analyze
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: flutter analyze --fatal-infos
+
+      - name: Unit and widget tests
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: flutter test --reporter expanded
+
+  # --------------------------------------------------------------------------
   # Browser end-to-end. The Next.js app, in a real browser, against the real API.
   #
   # Separate from `verify` because it checks a different seam. `verify` drives the

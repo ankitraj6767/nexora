@@ -10,13 +10,7 @@ import { followPage, unfollowPage } from '../pages-actions';
  * label flips immediately and rolls back if the action rejects. The initial state comes from the
  * server-rendered `viewerFollows`, so this is correct on first paint rather than assumed.
  */
-export function FollowPageButton({
-  pageId,
-  following,
-}: {
-  pageId: string;
-  following: boolean;
-}) {
+export function FollowPageButton({ pageId, following }: { pageId: string; following: boolean }) {
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useOptimistic(following, (_, next: boolean) => next);

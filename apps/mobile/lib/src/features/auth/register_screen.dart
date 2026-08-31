@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/api_exception.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
-import 'verify_screen.dart';
 
 /// Account creation. On success the API returns a uniform pending acknowledgement (identical whether
 /// the address was free or taken), and the flow moves to email verification with the address carried
@@ -78,9 +78,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
         birthDate: birthDate,
       );
       if (!mounted) return;
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(builder: (_) => VerifyScreen(email: email)),
-      );
+      // `go` rather than `push`: the register screen must not stay on the stack behind verification,
+      // or the back gesture returns to a filled-in form for an account that already exists.
+      context.go('/verify?email=${Uri.encodeQueryComponent(email)}');
     } on ApiException catch (e) {
       setState(() => _error = e.message);
     } catch (_) {

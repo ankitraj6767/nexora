@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/api_exception.dart';
 import '../../models/auth.dart';
@@ -6,8 +7,6 @@ import '../../services/services.dart';
 import '../../theme/brand.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
-import 'register_screen.dart';
-import 'verify_screen.dart';
 
 /// Sign-in, with the second-factor step inline.
 ///
@@ -174,21 +173,21 @@ class _LoginScreenState extends State<LoginScreen> {
             ? const _ButtonSpinner()
             : const Text('Continue'),
       ),
-      const SizedBox(height: Space.x16),
+      const SizedBox(height: Space.x8),
+      // `AuthService.forgotPassword` existed from the start and nothing called it, so there was no way
+      // to recover an account from the mobile app at all. Brief §72 lists account recovery as launch
+      // scope, which makes a missing entry point a launch blocker rather than a polish item.
       TextButton(
-        onPressed: _busy
-            ? null
-            : () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const RegisterScreen()),
-                ),
+        onPressed: _busy ? null : () => context.push('/forgot-password'),
+        child: const Text('Forgot password?'),
+      ),
+      const SizedBox(height: Space.x8),
+      TextButton(
+        onPressed: _busy ? null : () => context.push('/register'),
         child: const Text('Create an account'),
       ),
       TextButton(
-        onPressed: _busy
-            ? null
-            : () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const VerifyScreen()),
-                ),
+        onPressed: _busy ? null : () => context.push('/verify'),
         child: const Text('I have a verification code'),
       ),
     ];

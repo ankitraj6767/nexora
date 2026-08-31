@@ -1,0 +1,352 @@
+import '../core/api_client.dart';
+import '../models/community.dart';
+import '../models/cursor_page.dart';
+import '../models/event.dart';
+
+/// Communities — which are also groups; there is no second concept.
+class CommunityService {
+  CommunityService(this._api);
+
+  final NexoraApiClient _api;
+
+  Future<CursorPage<Community>> discover({String? category, String? cursor, int limit = 20}) async {
+    final json = await _api
+        .get('/api/v1/communities', query: {'category': category, 'cursor': cursor, 'limit': limit});
+    return _page(json);
+  }
+
+  Future<CursorPage<Community>> search(String query, {String? cursor, int limit = 20}) async {
+    final json = await _api
+        .get('/api/v1/communities/search', query: {'q': query, 'cursor': cursor, 'limit': limit});
+    return _page(json);
+  }
+
+  Future<CursorPage<Community>> mine({String? cursor, int limit = 30}) async {
+    final json = await _api.get('/api/v1/communities/mine', query: {'cursor': cursor, 'limit': limit});
+    return _page(json);
+  }
+
+  Future<Community> byId(String communityId) async {
+    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}');
+    return Community.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// By slug.
+  ///
+  /// A `PRIVATE` community answers `404` here with the same error code as a slug that was never
+  /// registered, so a not-found result is **not** evidence the slug is free.
+  Future<Community> bySlug(String slug) async {
+    final json = await _api.get('/api/v1/communities/by-slug/${Uri.encodeComponent(slug)}');
+    return Community.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<Community> create({
+    required String name,
+    required String slug,
+    String? description,
+    String visibility = 'PUBLIC',
+    String? category,
+    bool approvalRequired = false,
+    bool postApprovalRequired = false,
+    bool memberInviteEnabled = true,
+  }) async {
+    final json = await _api.post('/api/v1/communities', body: {
+      'name': name,
+      'slug': slug,
+      'visibility': visibility,
+      'approvalRequired': approvalRequired,
+      'postApprovalRequired': postApprovalRequired,
+      'memberInviteEnabled': memberInviteEnabled,
+      'description': ?description,
+      'category': ?category,
+    });
+    return Community.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<Community> update(String communityId, Map<String, Object?> changes) async {
+    final json =
+        await _api.patch('/api/v1/communities/${Uri.encodeComponent(communityId)}', body: changes);
+    return Community.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<void> delete(String communityId) =>
+      _api.delete('/api/v1/communities/${Uri.encodeComponent(communityId)}');
+
+  /// Joins, or requests to join when approval is required. Reload rather than assuming which happened.
+  Future<void> join(String communityId, {String? message}) => _api.post(
+        '/api/v1/communities/${Uri.encodeComponent(communityId)}/join',
+        body: message == null ? null : {'message': message},
+      );
+
+  /// Leaves. The owner cannot — ownership must be transferred first, which the server enforces.
+  Future<void> leave(String communityId) =>
+      _api.post('/api/v1/communities/${Uri.encodeComponent(communityId)}/leave');
+
+  Future<void> transferOwnership(String communityId, String userId) => _api.post(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/owner',
+      body: {'userId': userId});
+
+  // ------------------------------------------------------------------ members
+
+  Future<CursorPage<CommunityMember>> members(String communityId,
+      {String? cursor, int limit = 30}) async {
+    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}/members',
+        query: {'cursor': cursor, 'limit': limit});
+    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, CommunityMember.fromJson);
+    return CursorPage.fromArray(json, CommunityMember.fromJson);
+  }
+
+  Future<void> removeMember(String communityId, String memberId) => _api.delete(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/members/${Uri.encodeComponent(memberId)}');
+
+  Future<void> setMemberRole(String communityId, String memberId, String role) => _api.put(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/members/${Uri.encodeComponent(memberId)}/role',
+      body: {'role': role});
+
+  // --------------------------------------------------------------------- bans
+
+  /// Bans an account. Removes the membership row in the same transaction — a ban that left somebody
+  /// inside would be a label the moderator believes is a control.
+  Future<void> ban(String communityId, String userId, {String? reason, DateTime? until}) => _api.post(
+        '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans',
+        body: {
+          'userId': userId,
+          'reason': ?reason,
+          if (until != null) 'until': until.toUtc().toIso8601String(),
+        },
+      );
+
+  Future<void> unban(String communityId, String userId) => _api.delete(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans/${Uri.encodeComponent(userId)}');
+
+  Future<List<Map<String, dynamic>>> bans(String communityId, {int limit = 30}) async {
+    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}/bans',
+        query: {'limit': limit});
+    return _array(json).toList(growable: false);
+  }
+
+  // -------------------------------------------------------------------- rules
+
+  Future<List<CommunityRule>> rules(String communityId) async {
+    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}/rules');
+    return _array(json).map(CommunityRule.fromJson).toList(growable: false);
+  }
+
+  Future<void> addRule(String communityId, {required String title, String? detail}) => _api.post(
+        '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules',
+        body: {'title': title, 'detail': ?detail},
+      );
+
+  Future<void> updateRule(String communityId, String ruleId, Map<String, Object?> changes) =>
+      _api.patch(
+          '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules/${Uri.encodeComponent(ruleId)}',
+          body: changes);
+
+  /// Removes a rule. The others are deliberately **not** renumbered, because past moderation decisions
+  /// cite them by position.
+  Future<void> removeRule(String communityId, String ruleId) => _api.delete(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules/${Uri.encodeComponent(ruleId)}');
+
+  // ------------------------------------------------------------ announcements
+
+  Future<List<CommunityAnnouncement>> announcements(String communityId, {int limit = 20}) async {
+    final json = await _api.get(
+        '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements',
+        query: {'limit': limit});
+    return _array(json).map(CommunityAnnouncement.fromJson).toList(growable: false);
+  }
+
+  Future<void> postAnnouncement(String communityId, String body) => _api.post(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements',
+      body: {'body': body});
+
+  Future<void> deleteAnnouncement(String communityId, String announcementId) => _api.delete(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements/${Uri.encodeComponent(announcementId)}');
+
+  // ------------------------------------------------------------------ invites
+
+  /// Invites accounts. A declined invitation blocks a re-invite from *anybody* in that community, so a
+  /// failure here can mean "they said no once", which the server's message explains.
+  Future<void> invite(String communityId, List<String> userIds) => _api.post(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/invites',
+      body: {'userIds': userIds});
+
+  Future<List<CommunityInvite>> invitations({int limit = 30}) async {
+    final json = await _api.get('/api/v1/communities/invites', query: {'limit': limit});
+    return _array(json).map(CommunityInvite.fromJson).toList(growable: false);
+  }
+
+  Future<int> invitationCount() async {
+    try {
+      final json = await _api.get('/api/v1/communities/invites/count');
+      if (json is Map<String, dynamic>) return (json['count'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      // Non-fatal.
+    }
+    return 0;
+  }
+
+  Future<void> acceptInvite(String inviteId) =>
+      _api.post('/api/v1/communities/invites/${Uri.encodeComponent(inviteId)}/accept');
+
+  Future<void> declineInvite(String inviteId) =>
+      _api.post('/api/v1/communities/invites/${Uri.encodeComponent(inviteId)}/decline');
+
+  // ----------------------------------------------------------- join requests
+
+  Future<List<CommunityJoinRequest>> joinRequests(String communityId, {int limit = 30}) async {
+    final json = await _api.get(
+        '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests',
+        query: {'limit': limit});
+    return _array(json).map(CommunityJoinRequest.fromJson).toList(growable: false);
+  }
+
+  Future<void> approveJoinRequest(String communityId, String requestId) => _api.post(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests/${Uri.encodeComponent(requestId)}/approve');
+
+  Future<void> denyJoinRequest(String communityId, String requestId) => _api.post(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests/${Uri.encodeComponent(requestId)}/deny');
+
+  Future<List<CommunityJoinRequest>> myJoinRequests() async {
+    final json = await _api.get('/api/v1/communities/join-requests/mine');
+    return _array(json).map(CommunityJoinRequest.fromJson).toList(growable: false);
+  }
+
+  Future<void> withdrawJoinRequest(String requestId) =>
+      _api.delete('/api/v1/communities/join-requests/${Uri.encodeComponent(requestId)}');
+
+  // ----------------------------------------------------------------- logs
+
+  Future<List<Map<String, dynamic>>> moderationLog(String communityId, {int limit = 50}) async {
+    final json = await _api.get(
+        '/api/v1/communities/${Uri.encodeComponent(communityId)}/moderation-log',
+        query: {'limit': limit});
+    return _array(json).toList(growable: false);
+  }
+
+  Future<CursorPage<Event>> events(String communityId, {String? cursor, int limit = 20}) async {
+    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}/events',
+        query: {'cursor': cursor, 'limit': limit});
+    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Event.fromJson);
+    return CursorPage.fromArray(json, Event.fromJson);
+  }
+
+  static CursorPage<Community> _page(Object? json) {
+    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Community.fromJson);
+    return CursorPage.fromArray(json, Community.fromJson);
+  }
+
+  static Iterable<Map<String, dynamic>> _array(Object? json) {
+    final items = json is List
+        ? json
+        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+    return items.whereType<Map<String, dynamic>>();
+  }
+}
+
+/// Events.
+class EventService {
+  EventService(this._api);
+
+  final NexoraApiClient _api;
+
+  Future<CursorPage<Event>> discover({String? cursor, int limit = 20}) async {
+    final json = await _api.get('/api/v1/events', query: {'cursor': cursor, 'limit': limit});
+    return _page(json);
+  }
+
+  Future<CursorPage<Event>> mine({String? cursor, int limit = 20}) async {
+    final json = await _api.get('/api/v1/events/mine', query: {'cursor': cursor, 'limit': limit});
+    return _page(json);
+  }
+
+  Future<List<Event>> invitations() async {
+    final json = await _api.get('/api/v1/events/invitations');
+    final items = json is List
+        ? json
+        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+    return items.whereType<Map<String, dynamic>>().map(Event.fromJson).toList(growable: false);
+  }
+
+  Future<Event> byId(String eventId) async {
+    final json = await _api.get('/api/v1/events/${Uri.encodeComponent(eventId)}');
+    return Event.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<Event> create({
+    required String title,
+    required DateTime startsAt,
+    DateTime? endsAt,
+    String? description,
+    String visibility = 'PUBLIC',
+    bool online = false,
+    String? onlineUrl,
+    String? locationName,
+    double? locationLat,
+    double? locationLon,
+    String? timezone,
+    String? communityId,
+    String? coverMediaId,
+  }) async {
+    final json = await _api.post('/api/v1/events', body: {
+      'title': title,
+      'startsAt': startsAt.toUtc().toIso8601String(),
+      'visibility': visibility,
+      'online': online,
+      if (endsAt != null) 'endsAt': endsAt.toUtc().toIso8601String(),
+      'description': ?description,
+      'onlineUrl': ?onlineUrl,
+      'locationName': ?locationName,
+      'locationLat': ?locationLat,
+      'locationLon': ?locationLon,
+      'timezone': ?timezone,
+      'communityId': ?communityId,
+      'coverMediaId': ?coverMediaId,
+    });
+    return Event.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<Event> update(String eventId, Map<String, Object?> changes) async {
+    final json = await _api.patch('/api/v1/events/${Uri.encodeComponent(eventId)}', body: changes);
+    return Event.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Answers an event.
+  ///
+  /// Returns the reloaded event, and the caller **must** render from it rather than from optimistic
+  /// local state: the joining link is withheld from anybody who has not answered `GOING`, so a client
+  /// that flips its own state and reuses a link it already held would leak it after a withdrawal.
+  Future<Event> rsvp(String eventId, String response) async {
+    final json = await _api
+        .post('/api/v1/events/${Uri.encodeComponent(eventId)}/rsvp', body: {'response': response});
+    return Event.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<void> cancel(String eventId, {String? reason}) => _api.post(
+        '/api/v1/events/${Uri.encodeComponent(eventId)}/cancel',
+        body: reason == null ? null : {'reason': reason},
+      );
+
+  Future<List<EventAttendee>> attendees(String eventId, {String? rsvp, int limit = 50}) async {
+    final json = await _api.get('/api/v1/events/${Uri.encodeComponent(eventId)}/attendees',
+        query: {'rsvp': rsvp, 'limit': limit});
+    final items = json is List
+        ? json
+        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+    return items.whereType<Map<String, dynamic>>().map(EventAttendee.fromJson).toList(growable: false);
+  }
+
+  Future<void> invite(String eventId, List<String> userIds) => _api
+      .post('/api/v1/events/${Uri.encodeComponent(eventId)}/invites', body: {'userIds': userIds});
+
+  Future<void> addCohost(String eventId, String userId) => _api
+      .post('/api/v1/events/${Uri.encodeComponent(eventId)}/cohosts', body: {'userId': userId});
+
+  Future<void> removeCohost(String eventId, String userId) => _api.delete(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/cohosts/${Uri.encodeComponent(userId)}');
+
+  static CursorPage<Event> _page(Object? json) {
+    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Event.fromJson);
+    return CursorPage.fromArray(json, Event.fromJson);
+  }
+}

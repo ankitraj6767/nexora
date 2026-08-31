@@ -68,7 +68,9 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
         className="relative flex aspect-[9/16] max-h-[70vh] items-center justify-center overflow-hidden rounded-xl p-24 text-center"
         style={background ? { backgroundColor: background } : undefined}
       >
-        {!background ? <div className="absolute inset-0 bg-accent-subtle" aria-hidden="true" /> : null}
+        {!background ? (
+          <div className="absolute inset-0 bg-accent-subtle" aria-hidden="true" />
+        ) : null}
 
         <div className="relative">
           {frame.kind === 'TEXT' ? (

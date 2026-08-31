@@ -1,0 +1,187 @@
+/// Server-published operational configuration — the API's answer to `GET /meta/config`.
+///
+/// Fetched at startup rather than hardcoded, because every one of these is a product setting the
+/// operator may change without shipping an app (brief §55). Hardcoding `postBodyMaxChars` produces a
+/// composer that either refuses text the server would accept or accepts text the server rejects, and the
+/// second is worse: the user finds out after writing it.
+///
+/// The defaults below exist only so the app is usable before the first successful fetch and after a
+/// failed one. They are deliberately conservative — a limit lower than the server's causes a needless
+/// refusal, whereas a limit higher than the server's causes a lost draft.
+class AppConfig {
+  const AppConfig({
+    required this.productName,
+    required this.postBodyMaxChars,
+    required this.commentBodyMaxChars,
+    required this.messageBodyMaxChars,
+    required this.bioMaxChars,
+    required this.displayNameMaxChars,
+    required this.altTextMaxChars,
+    required this.mediaPerPostMax,
+    required this.pollOptionsMax,
+    required this.maxImageBytes,
+    required this.maxVideoBytes,
+    required this.maxVideoSeconds,
+    required this.allowedImageTypes,
+    required this.allowedVideoTypes,
+    required this.storyDurationSeconds,
+    required this.commentMaxDepth,
+    required this.postEditWindowSeconds,
+    required this.commentEditWindowSeconds,
+    required this.messageDeleteWindowSeconds,
+    required this.pageSizeDefault,
+    required this.pageSizeMax,
+    required this.supportedLocales,
+    required this.capabilities,
+  });
+
+  final String productName;
+  final int postBodyMaxChars;
+  final int commentBodyMaxChars;
+  final int messageBodyMaxChars;
+  final int bioMaxChars;
+  final int displayNameMaxChars;
+  final int altTextMaxChars;
+  final int mediaPerPostMax;
+  final int pollOptionsMax;
+  final int maxImageBytes;
+  final int maxVideoBytes;
+  final int maxVideoSeconds;
+  final List<String> allowedImageTypes;
+
+  /// Empty when the deployment cannot accept video at all.
+  ///
+  /// This is the honest signal for a capability the server currently refuses: the media service answers
+  /// `501` for a video ticket because there is no transcoder. The client reads this list rather than
+  /// offering a "record a reel" button that always fails — brief §69, no affordance that cannot work.
+  final List<String> allowedVideoTypes;
+  final int storyDurationSeconds;
+  final int commentMaxDepth;
+  final int postEditWindowSeconds;
+  final int commentEditWindowSeconds;
+  final int messageDeleteWindowSeconds;
+  final int pageSizeDefault;
+  final int pageSizeMax;
+  final List<String> supportedLocales;
+
+  /// Named capability flags the server derives from its own configuration, e.g. `webauthn`, `email`.
+  final Map<String, bool> capabilities;
+
+  /// Whether this deployment can accept a video upload at all.
+  bool get videoUploadAvailable => allowedVideoTypes.isNotEmpty;
+
+  bool capability(String key) => capabilities[key] ?? false;
+
+  static const AppConfig fallback = AppConfig(
+    productName: 'Nexora',
+    postBodyMaxChars: 5000,
+    commentBodyMaxChars: 2000,
+    messageBodyMaxChars: 4000,
+    bioMaxChars: 300,
+    displayNameMaxChars: 50,
+    altTextMaxChars: 1000,
+    mediaPerPostMax: 10,
+    pollOptionsMax: 4,
+    maxImageBytes: 10 * 1024 * 1024,
+    maxVideoBytes: 0,
+    maxVideoSeconds: 0,
+    allowedImageTypes: ['image/jpeg', 'image/png', 'image/webp'],
+    // Empty rather than a guess: claiming video is allowed when the server refuses it produces an
+    // upload that fails after the user has waited for it.
+    allowedVideoTypes: [],
+    storyDurationSeconds: 86400,
+    commentMaxDepth: 3,
+    postEditWindowSeconds: 900,
+    commentEditWindowSeconds: 300,
+    messageDeleteWindowSeconds: 3600,
+    pageSizeDefault: 20,
+    pageSizeMax: 100,
+    supportedLocales: ['en', 'hi'],
+    capabilities: {},
+  );
+
+  factory AppConfig.fromJson(Map<String, dynamic> json) {
+    List<String> strings(String key) => (json[key] as List<dynamic>? ?? const [])
+        .whereType<String>()
+        .toList(growable: false);
+    int number(String key, int fallbackValue) =>
+        (json[key] as num?)?.toInt() ?? fallbackValue;
+
+    final capabilities = <String, bool>{};
+    final rawCapabilities = json['capabilities'];
+    if (rawCapabilities is Map<String, dynamic>) {
+      rawCapabilities.forEach((key, value) {
+        if (value is bool) capabilities[key] = value;
+      });
+    }
+
+    return AppConfig(
+      productName: json['productName'] as String? ?? fallback.productName,
+      postBodyMaxChars: number('postBodyMaxChars', fallback.postBodyMaxChars),
+      commentBodyMaxChars: number('commentBodyMaxChars', fallback.commentBodyMaxChars),
+      messageBodyMaxChars: number('messageBodyMaxChars', fallback.messageBodyMaxChars),
+      bioMaxChars: number('bioMaxChars', fallback.bioMaxChars),
+      displayNameMaxChars: number('displayNameMaxChars', fallback.displayNameMaxChars),
+      altTextMaxChars: number('altTextMaxChars', fallback.altTextMaxChars),
+      mediaPerPostMax: number('mediaPerPostMax', fallback.mediaPerPostMax),
+      pollOptionsMax: number('pollOptionsMax', fallback.pollOptionsMax),
+      maxImageBytes: number('maxImageBytes', fallback.maxImageBytes),
+      maxVideoBytes: number('maxVideoBytes', fallback.maxVideoBytes),
+      maxVideoSeconds: number('maxVideoSeconds', fallback.maxVideoSeconds),
+      allowedImageTypes: strings('allowedImageTypes').isEmpty
+          ? fallback.allowedImageTypes
+          : strings('allowedImageTypes'),
+      allowedVideoTypes: strings('allowedVideoTypes'),
+      storyDurationSeconds: number('storyDurationSeconds', fallback.storyDurationSeconds),
+      commentMaxDepth: number('commentMaxDepth', fallback.commentMaxDepth),
+      postEditWindowSeconds: number('postEditWindowSeconds', fallback.postEditWindowSeconds),
+      commentEditWindowSeconds:
+          number('commentEditWindowSeconds', fallback.commentEditWindowSeconds),
+      messageDeleteWindowSeconds:
+          number('messageDeleteWindowSeconds', fallback.messageDeleteWindowSeconds),
+      pageSizeDefault: number('pageSizeDefault', fallback.pageSizeDefault),
+      pageSizeMax: number('pageSizeMax', fallback.pageSizeMax),
+      supportedLocales: strings('supportedLocales').isEmpty
+          ? fallback.supportedLocales
+          : strings('supportedLocales'),
+      capabilities: capabilities,
+    );
+  }
+}
+
+/// The audience values a post may carry. Six, matching the server's `Audience` enum.
+///
+/// `CUSTOM` needs a per-item member list, so the mobile composer offers the five that need no extra
+/// picker and says nothing about the sixth rather than showing an option that cannot be completed.
+enum Audience {
+  public('PUBLIC', 'Public', 'Anyone on Nexora'),
+  followers('FOLLOWERS', 'Followers', 'People who follow you'),
+  friends('FRIENDS', 'Friends', 'Your friends only'),
+  closeFriends('CLOSE_FRIENDS', 'Close friends', 'Your close friends list'),
+  private('PRIVATE', 'Only me', 'Nobody else can see this');
+
+  const Audience(this.wire, this.label, this.description);
+
+  final String wire;
+  final String label;
+  final String description;
+
+  static Audience fromWire(String? wire) => Audience.values.firstWhere(
+        (value) => value.wire == wire,
+        orElse: () => Audience.public,
+      );
+}
+
+/// Who may reply to a post.
+enum ReplySettings {
+  everyone('EVERYONE', 'Everyone'),
+  followers('FOLLOWERS', 'People who follow you'),
+  friends('FRIENDS', 'Your friends'),
+  mentioned('MENTIONED', 'Only people you mention'),
+  nobody('NOBODY', 'Nobody');
+
+  const ReplySettings(this.wire, this.label);
+
+  final String wire;
+  final String label;
+}

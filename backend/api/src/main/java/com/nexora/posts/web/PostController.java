@@ -66,11 +66,39 @@ public class PostController {
                 request.mediaAssetIds(),
                 request.poll() == null ? null : request.poll().toCommand(),
                 request.communityId(),
+                request.authorPageId(),
                 // The composer never chooses a kind: it is derived from what was actually attached. The
                 // override exists solely for PostComposition's companion posts and is deliberately not
                 // reachable from a request body — a client that could name the kind could publish a
                 // SHORT_VIDEO post with no video in it.
                 null));
+    }
+
+    // ------------------------------------------------------------------ page posts
+
+    /**
+     * A page's posts, newest first.
+     *
+     * <p>Anonymous-permitted for the same reason a community's timeline is: a page is a public presence and a
+     * shared link has to open. Every page post is {@code PUBLIC} by construction, so there is nothing here an
+     * account would be shown that an anonymous reader would not — but the gate still runs, and an unpublished or
+     * deleted page answers {@code 404} to both.
+     *
+     * <p>On {@code posts} rather than on {@code PageController} because it returns {@code PostView}s and the gate
+     * that produces them lives here. {@code pages} does not import {@code posts}, and keeping it that way is what
+     * stops the dependency between the two becoming a cycle.
+     */
+    @GetMapping("/page/{pageId}")
+    @PermitAnonymous(reason = "A page is a public presence and its posts open from a shared link without an "
+            + "account, the same way a public post does. Every page post is PUBLIC by construction "
+            + "(posts_post_page_is_public), so anonymous and authenticated readers see the same list; an "
+            + "unpublished, draft or deleted page answers 404 to both.",
+            enrichedWhenAuthenticated = true)
+    public List<PostView> pageTimeline(
+            @PathVariable UUID pageId,
+            @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.pageTimeline(CurrentPrincipal.get(), pageId, before, limit);
     }
 
     // ------------------------------------------------------------------ community posts
@@ -300,14 +328,27 @@ public class PostController {
              * gate rather than a replacement, so a FRIENDS post in a community reaches people who are both. That
              * is why there is no `COMMUNITY` audience value to send here instead.
              */
-            UUID communityId
+            UUID communityId,
+            /*
+             * Publish as this page rather than as the account. Null for an ordinary post.
+             *
+             * The caller must hold EDITOR or better on the page and the page must be published — checked
+             * server-side against `pages`, so a client cannot post as a page by guessing an id. A draft page
+             * answers 404 rather than 403, because whether a draft page exists is not public.
+             *
+             * Mutually exclusive with `communityId`, and the audience must be PUBLIC or omitted. Both are refused
+             * with a field-shaped error rather than reconciled: a page has followers rather than friends, so every
+             * narrower audience would be resolved against the operator's own graph and would mean something the
+             * reader would not expect.
+             */
+            UUID authorPageId
     ) {
         /** Never prints the body. */
         @Override
         public String toString() {
-            return "CreatePostRequest[audience=%s, bodyLength=%d, media=%d, poll=%s]"
+            return "CreatePostRequest[audience=%s, bodyLength=%d, media=%d, poll=%s, page=%s]"
                     .formatted(audience, body == null ? 0 : body.length(),
-                            mediaAssetIds == null ? 0 : mediaAssetIds.size(), poll != null);
+                            mediaAssetIds == null ? 0 : mediaAssetIds.size(), poll != null, authorPageId);
         }
     }
 

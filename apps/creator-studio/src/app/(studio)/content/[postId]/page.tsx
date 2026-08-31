@@ -117,8 +117,8 @@ export default async function PostInsightsPage({
       )}
 
       <p className="mt-24 text-xs text-text-subtle">
-        Impression and reach analytics are not yet available — this product does not fabricate a view
-        count it cannot measure. These figures are the real engagement the post received.
+        Impression and reach analytics are not yet available — this product does not fabricate a
+        view count it cannot measure. These figures are the real engagement the post received.
       </p>
     </>
   );

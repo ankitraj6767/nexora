@@ -1,0 +1,17 @@
+# Localisation generation for the mobile client. Brief §56.
+#
+# `flutter gen-l10n` reads this at build time (pubspec's `generate: true`) and emits
+# lib/src/l10n/generated/. The output is committed-adjacent rather than committed: it is regenerated on
+# every build, so a missing key is a compile error rather than a runtime blank.
+#
+# `nullable-getter: false` is the important line. With the default, `AppLocalizations.of(context)`
+# returns a nullable and every call site grows a `!` — which works until one of them is reached before
+# the delegate is installed, and then it throws in release for one locale only. A non-nullable getter
+# turns that into a startup failure everywhere, which is where a missing delegate should be found.
+arb-dir: lib/src/l10n
+template-arb-file: app_en.arb
+output-localization-file: app_localizations.dart
+output-class: L10n
+output-dir: lib/src/l10n/generated
+nullable-getter: false
+untranslated-messages-file: l10n-untranslated.json

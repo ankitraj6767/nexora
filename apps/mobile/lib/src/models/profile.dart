@@ -13,6 +13,9 @@ class Profile {
     this.locationText,
     this.websiteUrl,
     this.avatarMediaId,
+    this.coverMediaId,
+    this.workplace,
+    this.education,
     required this.verified,
     this.joinedAt,
     this.followerCount,
@@ -31,6 +34,9 @@ class Profile {
   final String? locationText;
   final String? websiteUrl;
   final String? avatarMediaId;
+  final String? coverMediaId;
+  final String? workplace;
+  final String? education;
   final bool verified;
   final DateTime? joinedAt;
   final int? followerCount;
@@ -53,6 +59,9 @@ class Profile {
       locationText: json['locationText'] as String?,
       websiteUrl: json['websiteUrl'] as String?,
       avatarMediaId: json['avatarMediaId'] as String?,
+      coverMediaId: json['coverMediaId'] as String?,
+      workplace: json['workplace'] as String?,
+      education: json['education'] as String?,
       verified: json['verified'] as bool? ?? false,
       joinedAt: _parseDate(json['joinedAt']),
       followerCount: (json['followerCount'] as num?)?.toInt(),
@@ -63,6 +72,34 @@ class Profile {
       isSelf: json['isSelf'] as bool? ?? false,
     );
   }
+
+  /// Round-trips through [Profile.fromJson], so this is the wire shape rather than a second one.
+  ///
+  /// Exists only for the offline cache: the app persists the last-known self-profile so a launch
+  /// without connectivity can render a signed-in shell instead of ejecting to sign-in. Field names
+  /// match the API's `ProfileView` on purpose — a cached document written by one release has to be
+  /// readable by the next, and the API's names are the ones already under a compatibility promise.
+  Map<String, dynamic> toJson() => {
+        'userId': userId,
+        'handle': handle,
+        'displayName': displayName,
+        'bio': bio,
+        'pronouns': pronouns,
+        'locationText': locationText,
+        'websiteUrl': websiteUrl,
+        'avatarMediaId': avatarMediaId,
+        'coverMediaId': coverMediaId,
+        'workplace': workplace,
+        'education': education,
+        'verified': verified,
+        'joinedAt': joinedAt?.toIso8601String(),
+        'followerCount': followerCount,
+        'followingCount': followingCount,
+        'friendCount': friendCount,
+        'relationshipLabel': relationshipLabel,
+        'canMessage': canMessage,
+        'isSelf': isSelf,
+      };
 }
 
 DateTime? _parseDate(Object? value) {

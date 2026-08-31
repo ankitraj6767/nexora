@@ -46,8 +46,8 @@ export default async function OnboardingPeople() {
         <div className="nx-card p-24 text-center">
           <p className="text-sm text-text">No suggestions yet.</p>
           <p className="mx-auto mt-4 max-w-prose text-xs text-text-muted">
-            Suggestions are built from who you already know. Use Search to find people, and this fills
-            up as you connect.
+            Suggestions are built from who you already know. Use Search to find people, and this
+            fills up as you connect.
           </p>
           <Link href="/search" className="nx-btn-secondary mt-16">
             Search for people

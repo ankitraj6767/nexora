@@ -35,7 +35,9 @@ export default async function ReelsPage({
     <div className="space-y-16">
       <header>
         <h1 className="text-xl">Reels</h1>
-        <p className="mt-4 text-sm text-text-muted">Short videos from across Nexora, newest first.</p>
+        <p className="mt-4 text-sm text-text-muted">
+          Short videos from across Nexora, newest first.
+        </p>
       </header>
 
       {error ? (

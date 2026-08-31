@@ -4,6 +4,7 @@ import { useOptimistic, useTransition, useState } from 'react';
 import Link from 'next/link';
 import type { PostView } from '@/lib/types';
 import { relativeTime, absoluteTime, compactCount, audienceLabel } from '@/lib/format';
+import { postByline, bylineInitial } from '@/lib/byline';
 import { PostBody } from './PostBody';
 import { react, unreact, feedSignal } from './actions';
 
@@ -40,6 +41,7 @@ export function PostCard({ post }: { post: PostView }) {
   );
 
   const liked = Boolean(optimistic.own);
+  const byline = postByline(post);
 
   function toggleReaction() {
     setError(null);
@@ -90,18 +92,38 @@ export function PostCard({ post }: { post: PostView }) {
             aria-hidden="true"
             className="flex size-40 shrink-0 items-center justify-center rounded-full bg-accent-subtle text-sm font-semibold text-accent-text"
           >
-            {post.authorDisplayName.slice(0, 1).toUpperCase()}
+            {bylineInitial(byline)}
           </span>
 
           <div className="min-w-0">
-            <Link
-              href={`/u/${post.authorHandle}`}
-              className="nx-focusable block truncate rounded-sm text-sm font-semibold text-text hover:underline"
-            >
-              {post.authorDisplayName}
-            </Link>
+            {/*
+              A page byline links to the page and a person's links to their profile. When the server withheld
+              the identity — a deleted account, or a page unpublished after it posted — there is no href and
+              this renders as plain text rather than as a link to nowhere.
+            */}
+            {byline.href ? (
+              <Link
+                href={byline.href}
+                className="nx-focusable block truncate rounded-sm text-sm font-semibold text-text hover:underline"
+              >
+                {byline.name}
+                {byline.verified ? (
+                  <span className="ml-4 text-accent" title="Verified page">
+                    <span aria-hidden="true">✓</span>
+                    <span className="sr-only">Verified page</span>
+                  </span>
+                ) : null}
+              </Link>
+            ) : (
+              <span className="block truncate text-sm font-semibold text-text">{byline.name}</span>
+            )}
             <p className="flex items-center gap-6 text-xs text-text-muted">
-              <span className="truncate">@{post.authorHandle}</span>
+              {byline.secondary ? <span className="truncate">{byline.secondary}</span> : null}
+              {/*
+                The word "Page" beside the handle, because a page name and a person's name are otherwise
+                indistinguishable and readers judge a post partly by which it is.
+              */}
+              {byline.isPage ? <span className="truncate">· Page</span> : null}
               <span aria-hidden="true">·</span>
               {/*
                 <time> with a machine-readable datetime and the full timestamp as the title, so the

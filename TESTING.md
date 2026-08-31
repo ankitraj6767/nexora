@@ -11,15 +11,16 @@ PostgreSQL and Redis in containers — no stubs, no mocks.
 | Check                                                          | Command                                                | Status                                         |
 | -------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------- |
 | `platform` and `api` compile clean                             | `scripts/mvnq.sh -pl api -am compile`                  | passing, zero warnings                         |
-| All 20 Flyway migrations apply                                 | boot the API; Flyway runs at startup                   | passing, 203 tables                            |
+| All 22 Flyway migrations apply                                 | boot the API; Flyway runs at startup                   | passing, 203 tables                            |
 | Hibernate validates every entity against the migrated schema   | `spring.jpa.hibernate.ddl-auto=validate` at boot       | passing                                        |
-| Deny-by-default endpoint coverage                              | enforced at startup by `EndpointAuthorizationCoverage` | passing, 222 endpoints declared / 35 anonymous |
-| JUnit suite over the decision logic                            | `pnpm backend:test`                                    | passing, **389 tests**, 0 failures             |
+| Deny-by-default endpoint coverage                              | enforced at startup by `EndpointAuthorizationCoverage` | passing, 296 endpoints declared / 46 anonymous |
+| JUnit suite over the decision logic                            | `pnpm backend:test`                                    | passing, **1130 tests**, 0 failures            |
 | Schema invariants                                              | `scripts/verify-schema.sh`                             | passing                                        |
 | Auth flow end to end                                           | `scripts/smoke-auth.sh`                                | passing, 48 assertions                         |
 | Passkeys / WebAuthn surface                                    | `scripts/smoke-webauthn.sh`                            | passing, 79 assertions                         |
 | Privacy and visibility end to end                              | `scripts/smoke-privacy.sh`                             | passing, 49 assertions                         |
 | Post audiences end to end                                      | `scripts/smoke-posts.sh`                               | passing, 61 assertions                         |
+| Publishing as a page, and what a page post withholds           | `scripts/smoke-page-posts.sh`                          | passing, 82 assertions                         |
 | Reactions and comments end to end                              | `scripts/smoke-social.sh`                              | passing, 78 assertions                         |
 | Friend requests, follow approval, block list                   | `scripts/smoke-friends.sh`                             | passing, 128 assertions                        |
 | Route inventory in `API_SPEC.md` matches the source            | `scripts/verify-routes.sh`                             | passing, 180 routes                            |
@@ -544,12 +545,16 @@ NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/admin test:e2e   # 11 t
 pnpm --filter @nexora/web test:e2e -- --project=chromium
 pnpm typecheck                                       # tsc --noEmit across every workspace
 
+cd apps/mobile && flutter analyze --fatal-infos      # 0 issues; also a CI job
+cd apps/mobile && flutter test                       # 74 tests
+cd backend && mvn test -Dtest='ModuleBoundaryArchTest'  # module boundaries and the cycle check
+
 # Not written yet — listed as intent, not as available commands:
 #   pnpm --filter @nexora/web test                   # Vitest unit + component
 #   pnpm --filter @nexora/web test:a11y              # axe per component
 #   cd backend && mvn verify                         # Testcontainers integration layer
-#   cd backend && mvn test -Dtest='*ArchTest'        # module boundaries, layers, guard purity
-#   cd apps/mobile && flutter test                   # there is no Flutter app
+#   cd backend && mvn test -Dtest='LayerArchTest'    # layers, guard purity — still absent
+#   cd apps/mobile && flutter test integration_test  # no integration or golden tests yet
 
 # What a PR gate runs today, in order of how fast it fails
 pnpm format:check && bash scripts/verify-format.sh && pnpm typecheck && \

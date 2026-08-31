@@ -28,9 +28,28 @@ import java.util.UUID;
  */
 public record PostView(
         UUID id,
+        /*
+         * The account that wrote it — or null when a page did.
+         *
+         * Nullable, and a client that assumes otherwise will break on a page post. That is deliberate: on a page
+         * post this field, `authorHandle` and `authorDisplayName` are all null and `authorPage` carries the
+         * identity instead. Which employee published for a brand is not public information, and a client cannot
+         * accidentally reveal a value it was never sent.
+         *
+         * The account is still recorded on the row — moderation, rate limiting and audit act on a person, never on
+         * a page — so this is a projection rule rather than missing data. `isOwn` is still computed against it, so
+         * the operator keeps their own controls on their own post.
+         */
         UUID authorId,
         String authorHandle,
         String authorDisplayName,
+        /*
+         * The page that published it, or null for a post by an account.
+         *
+         * Exactly one of `authorPage` and `authorId` is non-null. Clients branch on this field: when it is
+         * present, render the page as the author and link to the page rather than to a profile.
+         */
+        AuthorPage authorPage,
         String kind,
         String body,
         String audience,
@@ -75,6 +94,27 @@ public record PostView(
          */
         boolean pendingApproval
 ) {
+
+    /**
+     * The page that published a post, as its readers see it.
+     *
+     * <p>Enough to render the byline and link to the page, and nothing more. No owner, no roles, no follower
+     * count: a byline is not a page profile, and the operator behind a page post is deliberately absent from this
+     * record as well as from its parent — see {@link PostView#authorId}.
+     *
+     * @param slug     the form that appears in a link, so a client can route to the page without a second fetch
+     * @param verified whether the page carries a badge. Rendered beside the name, so it has to travel with it —
+     *                 a client that fetched it separately would show an unverified byline until the second
+     *                 request landed, which on a feed is every byline
+     */
+    public record AuthorPage(
+            UUID pageId,
+            String slug,
+            String name,
+            boolean verified,
+            UUID avatarMediaId
+    ) {
+    }
 
     /**
      * The post a {@code REPOST} or {@code QUOTE} points at.

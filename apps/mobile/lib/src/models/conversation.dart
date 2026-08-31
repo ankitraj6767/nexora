@@ -1,57 +1,111 @@
-/// One conversation — the API's `ConversationView`, thinned for the inbox list.
+import 'message.dart';
+
+/// One conversation — the API's `ConversationView`.
 ///
-/// `title` is null for a direct conversation (its name is "whoever the other person is", which differs
-/// per viewer), so the inbox derives a label from [participantNames]. `GET /conversations` returns a
-/// bare array, not a paged envelope.
+/// [title] is null for a direct conversation (its name is "whoever the other person is", which differs
+/// per viewer), so the inbox derives a label from [participants]. `GET /conversations` returns a bare
+/// array rather than a paged envelope, so pagination is by passing the last row's [lastMessageAt] as
+/// `before`.
 class Conversation {
   const Conversation({
     required this.id,
     required this.type,
     this.title,
-    required this.participantNames,
-    this.lastMessagePreview,
+    required this.participants,
+    this.lastMessage,
     required this.unreadCount,
     required this.unreadCapped,
     this.lastMessageAt,
+    this.createdAt,
+    required this.muted,
+    this.mutedUntil,
+    this.notificationLevel,
+    this.ownRole,
+    required this.isRequest,
   });
 
   final String id;
-  final String type; // DIRECT | GROUP
+
+  /// `DIRECT` | `GROUP`.
+  final String type;
   final String? title;
-  final List<String> participantNames;
-  final String? lastMessagePreview;
+  final List<Participant> participants;
+  final Message? lastMessage;
   final int unreadCount;
+
+  /// True when the server stopped counting rather than reporting an exact number. A badge must render
+  /// "99+" in that case instead of the capped figure, which would otherwise claim precision it doesn't
+  /// have.
   final bool unreadCapped;
   final DateTime? lastMessageAt;
+  final DateTime? createdAt;
+  final bool muted;
+  final DateTime? mutedUntil;
+
+  /// `ALL` | `MENTIONS` | `NONE`.
+  final String? notificationLevel;
+
+  /// The viewer's own role in a group: `ADMIN` | `MEMBER`.
+  final String? ownRole;
+
+  /// True while this is still a pending message request rather than an accepted conversation.
+  final bool isRequest;
 
   bool get hasUnread => unreadCount > 0;
+  bool get isGroup => type == 'GROUP';
+  bool get isOwnAdmin => ownRole == 'ADMIN';
+
+  String get unreadLabel => unreadCapped || unreadCount > 99 ? '99+' : '$unreadCount';
 
   /// A label for the row: the group title, or the other participants joined for a direct thread.
-  String get displayTitle {
+  ///
+  /// Excludes the viewer for a direct conversation. Without that, every direct thread in the inbox
+  /// reads "You, Priya" — technically accurate and useless as a distinguishing label.
+  String displayTitle({String? viewerId}) {
     if (title != null && title!.isNotEmpty) return title!;
-    if (participantNames.isNotEmpty) return participantNames.join(', ');
+    final others = participants
+        .where((p) => viewerId == null || p.userId != viewerId)
+        .map((p) => p.title)
+        .toList();
+    if (others.isNotEmpty) return others.join(', ');
+    if (participants.isNotEmpty) return participants.map((p) => p.title).join(', ');
     return 'Conversation';
   }
 
+  /// The other party in a direct conversation, for opening their profile from the header.
+  Participant? counterpart({required String viewerId}) {
+    if (isGroup) return null;
+    for (final participant in participants) {
+      if (participant.userId != viewerId) return participant;
+    }
+    return null;
+  }
+
   factory Conversation.fromJson(Map<String, dynamic> json) {
-    final participants = (json['participants'] as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map((p) => (p['displayName'] as String?) ?? (p['handle'] as String?) ?? 'Someone')
-        .toList();
-
-    final lastMessage = json['lastMessage'] as Map<String, dynamic>?;
-
+    final lastMessage = json['lastMessage'];
     return Conversation(
       id: json['id'] as String,
       type: json['type'] as String? ?? 'DIRECT',
       title: json['title'] as String?,
-      participantNames: participants,
-      lastMessagePreview: lastMessage?['body'] as String?,
+      participants: (json['participants'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(Participant.fromJson)
+          .toList(growable: false),
+      lastMessage: lastMessage is Map<String, dynamic>
+          ? Message.fromJson({...lastMessage, 'conversationId': json['id']})
+          : null,
       unreadCount: (json['unreadCount'] as num?)?.toInt() ?? 0,
       unreadCapped: json['unreadCapped'] as bool? ?? false,
-      lastMessageAt: json['lastMessageAt'] is String && (json['lastMessageAt'] as String).isNotEmpty
-          ? DateTime.tryParse(json['lastMessageAt'] as String)
-          : null,
+      lastMessageAt: _date(json['lastMessageAt']),
+      createdAt: _date(json['createdAt']),
+      muted: json['muted'] as bool? ?? false,
+      mutedUntil: _date(json['mutedUntil']),
+      notificationLevel: json['notificationLevel'] as String?,
+      ownRole: json['ownRole'] as String?,
+      isRequest: json['request'] != null,
     );
   }
 }
+
+DateTime? _date(Object? value) =>
+    value is String && value.isNotEmpty ? DateTime.tryParse(value) : null;

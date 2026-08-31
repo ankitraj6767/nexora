@@ -221,6 +221,53 @@ public class PostEntity {
     }
 
     /**
+     * A post published as a page.
+     *
+     * <p>A separate factory for the same reason {@link #publishToCommunity} is one: {@code author_page_id} is
+     * {@code updatable = false} and must be set at construction. Widening {@link #publish} with another nullable
+     * id would let any caller turn an ordinary post into a page post by passing one more argument, and the two
+     * are not variations of each other — a page post carries different audience rules, a different fan-out
+     * target and a different author in the projection.
+     *
+     * <h2>authorId is still an account, and still required</h2>
+     * {@code authorId} holds whoever pressed publish, not the page. That is what a moderation case, a rate limit,
+     * a posting restriction and the audit trail act on, and none of them can act on a page: a page holds no
+     * session, cannot be suspended and cannot answer for what it said. Which operator it was is then withheld
+     * from {@code PostView} — see {@code PostService.viewOf} — so the record exists for accountability without
+     * being public. {@code V1022} states the same thing on the column.
+     *
+     * <h2>PUBLIC, and not the author's ceiling</h2>
+     * Refused here rather than narrowed, and {@code posts_post_page_is_public} refuses it again in the database.
+     * Every audience narrower than {@code PUBLIC} is defined by the <em>author's</em> relationship graph, and on
+     * a page post the author is an employee: a {@code FRIENDS} page post would be a brand announcement visible
+     * to one operator's friends. There is no narrower audience a page could set that would mean what a reader
+     * would take it to mean, so the honest options are {@code PUBLIC} or a refusal.
+     *
+     * @param authorPageId the page. Required — an ordinary post uses {@link #publish}
+     * @param authorId     the account publishing on the page's behalf. Required
+     * @throws IllegalArgumentException when the page is absent or the audience is not {@code PUBLIC}
+     */
+    public static PostEntity publishAsPage(UUID id, UUID authorId, UUID authorPageId, Kind kind,
+                                           String body, Audience audience,
+                                           ReplySettings replySettings, boolean allowReshare,
+                                           String language, Long simhash, Instant now) {
+        if (authorPageId == null) {
+            throw new IllegalArgumentException(
+                    "publishAsPage() requires a page; use publish() for a post by an account");
+        }
+        if (audience != Audience.PUBLIC) {
+            // Mirrors posts_post_page_is_public. Refused here so the message names the problem rather than
+            // surfacing as a constraint violation.
+            throw new IllegalArgumentException(
+                    "A page post is PUBLIC; " + audience + " is defined by the author's own graph");
+        }
+        PostEntity post = new PostEntity(id, authorId, kind, body, audience, replySettings,
+                allowReshare, language, simhash, now);
+        post.authorPageId = authorPageId;
+        return post;
+    }
+
+    /**
      * A repost or a quote of an existing post.
      *
      * <p>A separate factory rather than an extra argument on {@link #publish}, because

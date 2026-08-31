@@ -1,0 +1,300 @@
+import 'package:flutter/material.dart';
+
+import 'states.dart';
+
+/// One page of results and the cursor for the next, whatever shape the endpoint used.
+///
+/// Deliberately generic over the cursor type: some endpoints page on an opaque string, others on the
+/// last row's own timestamp. Both are just "what to pass next", so the loader owns the difference and
+/// the list widget never has to know.
+class PageResult<T> {
+  const PageResult(this.items, {this.nextCursor});
+
+  final List<T> items;
+
+  /// Null means the list has ended. **A short page does not mean the end** — the privacy gate trims
+  /// candidates during hydration, so a page can be shorter than the limit and still have more behind it.
+  final Object? nextCursor;
+}
+
+/// A paginated list with every state the brief requires, implemented once.
+///
+/// Written as one widget rather than copied into twenty screens because the states that get dropped are
+/// always the same ones — the pagination-failure retry row and the distinction between "empty" and
+/// "failed to load" — and dropping them is invisible until a user is on a bad connection.
+///
+/// The states it guarantees:
+///  - **skeleton** on first load, not a spinner, so the scroll extent does not jump;
+///  - **empty** distinct from **error**, because "there is nothing" and "we could not find out" need
+///    different words and different affordances;
+///  - **offline** as a distinct error presentation, from the API client's own network signal;
+///  - **pull to refresh**, which never blanks a list that already has content;
+///  - **pagination retry**, so a failed next page says so instead of looking like the end.
+class PagedListView<T> extends StatefulWidget {
+  const PagedListView({
+    super.key,
+    required this.loader,
+    required this.itemBuilder,
+    required this.emptyTitle,
+    required this.emptyMessage,
+    this.emptyIcon = Icons.inbox_outlined,
+    this.emptyAction,
+    this.header,
+    this.separator,
+    this.pageSize = 20,
+    this.controller,
+    this.padding,
+    this.endLabel,
+    this.physics,
+    this.onLoaded,
+  });
+
+  /// Loads one page. Receives the cursor from the previous page, or null for the first.
+  final Future<PageResult<T>> Function(Object? cursor) loader;
+
+  final Widget Function(BuildContext context, T item, int index) itemBuilder;
+
+  final String emptyTitle;
+  final String emptyMessage;
+  final IconData emptyIcon;
+  final Widget? emptyAction;
+
+  /// Pinned above the list and shown even when the list is empty, so a tray or a filter row does not
+  /// disappear exactly when the user needs it to get out of an empty state.
+  final Widget? header;
+
+  final Widget? separator;
+  final int pageSize;
+  final ScrollController? controller;
+  final EdgeInsets? padding;
+
+  /// Shown once the list has ended, when there is something worth saying.
+  final String? endLabel;
+
+  final ScrollPhysics? physics;
+
+  /// Called after each successful load, with the full accumulated list. Used for caching a first page.
+  final void Function(List<T> items, bool isFirstPage)? onLoaded;
+
+  @override
+  State<PagedListView<T>> createState() => PagedListViewState<T>();
+}
+
+class PagedListViewState<T> extends State<PagedListView<T>> {
+  final List<T> _items = [];
+  late final ScrollController _scrollController =
+      widget.controller ?? ScrollController();
+
+  Object? _cursor;
+  bool _hasMore = true;
+  bool _loadingFirst = true;
+  bool _loadingMore = false;
+  Object? _firstError;
+  Object? _pageError;
+
+  List<T> get items => List.unmodifiable(_items);
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+    _loadFirst();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_onScroll);
+    if (widget.controller == null) _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    // 600px of runway rather than "at the bottom": on a fast scroll, waiting for the edge produces a
+    // visible stall at the end of every page.
+    if (position.pixels >= position.maxScrollExtent - 600) {
+      _loadMore();
+    }
+  }
+
+  Future<void> _loadFirst() async {
+    setState(() {
+      _loadingFirst = true;
+      _firstError = null;
+    });
+    try {
+      final page = await widget.loader(null);
+      if (!mounted) return;
+      setState(() {
+        _items
+          ..clear()
+          ..addAll(page.items);
+        _cursor = page.nextCursor;
+        _hasMore = page.nextCursor != null;
+        _loadingFirst = false;
+      });
+      widget.onLoaded?.call(List.unmodifiable(_items), true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loadingFirst = false;
+        _firstError = error;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore || _loadingFirst || _pageError != null) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await widget.loader(_cursor);
+      if (!mounted) return;
+      setState(() {
+        _items.addAll(page.items);
+        _cursor = page.nextCursor;
+        _hasMore = page.nextCursor != null;
+        _loadingMore = false;
+      });
+      widget.onLoaded?.call(List.unmodifiable(_items), false);
+    } catch (error) {
+      if (!mounted) return;
+      // Held rather than shown as a snackbar, so the retry lives at the point of failure — the bottom of
+      // the list — where the user is already looking.
+      setState(() {
+        _loadingMore = false;
+        _pageError = error;
+      });
+    }
+  }
+
+  void _retryPage() {
+    setState(() => _pageError = null);
+    _loadMore();
+  }
+
+  /// Reloads from the first page. Safe to call from a parent via the state key.
+  Future<void> refresh() async {
+    try {
+      final page = await widget.loader(null);
+      if (!mounted) return;
+      setState(() {
+        _items
+          ..clear()
+          ..addAll(page.items);
+        _cursor = page.nextCursor;
+        _hasMore = page.nextCursor != null;
+        _firstError = null;
+        _pageError = null;
+      });
+      widget.onLoaded?.call(List.unmodifiable(_items), true);
+    } catch (_) {
+      // A failed pull-to-refresh deliberately leaves the existing list alone. Blanking content the user
+      // can already read, because a refresh failed, is strictly worse than showing slightly stale rows.
+      if (mounted && _items.isEmpty) setState(() {});
+    }
+  }
+
+  /// Removes an item locally — for a post that was deleted, hidden, or whose author was blocked.
+  void removeAt(int index) {
+    if (index < 0 || index >= _items.length) return;
+    setState(() => _items.removeAt(index));
+  }
+
+  void removeWhere(bool Function(T item) test) {
+    setState(() => _items.removeWhere(test));
+  }
+
+  /// Inserts at the top — for a post the user just composed.
+  void prepend(T item) {
+    setState(() => _items.insert(0, item));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final header = widget.header;
+
+    if (_loadingFirst && _items.isEmpty) {
+      return Column(
+        children: [
+          ?header,
+          const Expanded(child: SkeletonFeed()),
+        ],
+      );
+    }
+
+    if (_firstError != null && _items.isEmpty) {
+      return Column(
+        children: [
+          ?header,
+          Expanded(child: ErrorStateView(error: _firstError!, onRetry: _loadFirst)),
+        ],
+      );
+    }
+
+    if (_items.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: refresh,
+        child: Column(
+          children: [
+            ?header,
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                    child: EmptyStateView(
+                      title: widget.emptyTitle,
+                      message: widget.emptyMessage,
+                      icon: widget.emptyIcon,
+                      action: widget.emptyAction,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final separator = widget.separator;
+
+    return RefreshIndicator(
+      onRefresh: refresh,
+      child: Column(
+        children: [
+          ?header,
+          Expanded(
+            child: ListView.builder(
+              controller: _scrollController,
+              physics: widget.physics ?? const AlwaysScrollableScrollPhysics(),
+              padding: widget.padding ?? EdgeInsets.zero,
+              // +1 for the footer, which carries the next-page spinner, the retry row, or the end label.
+              itemCount: _items.length * (separator == null ? 1 : 2) + 1,
+              itemBuilder: (context, index) {
+                final lastIndex = _items.length * (separator == null ? 1 : 2);
+                if (index == lastIndex) {
+                  return PaginationFooter(
+                    isLoading: _loadingMore,
+                    error: _pageError,
+                    onRetry: _retryPage,
+                    hasMore: _hasMore,
+                    endLabel: widget.endLabel,
+                  );
+                }
+                if (separator != null) {
+                  if (index.isOdd) return separator;
+                  final itemIndex = index ~/ 2;
+                  return widget.itemBuilder(context, _items[itemIndex], itemIndex);
+                }
+                return widget.itemBuilder(context, _items[index], index);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

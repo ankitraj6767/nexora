@@ -74,6 +74,94 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
                 : findAuthorTimelineAfter(authorId, before, limit);
     }
 
+    // ------------------------------------------------------------------ page posts
+
+    /**
+     * A page's posts, newest first.
+     *
+     * <p>Served by {@code posts_post_page_idx} from {@code V1005}, whose predicate is
+     * {@code author_page_id IS NOT NULL AND deleted_at IS NULL} — the index has been there since the column was,
+     * waiting for a write path.
+     *
+     * <p>Split into first-page and next-page forms for the reason given on the author timeline above: the
+     * combined {@code AND (:before IS NULL OR p.createdAt < :before)} sends an untyped null that PostgreSQL
+     * refuses, so the endpoint 500s on its first request and works on every one after it.
+     *
+     * <p>No {@code state} predicate beyond {@code PUBLISHED} is needed and none is possible to skip:
+     * {@code posts_post_page_not_in_community} means a page post can never be {@code PENDING_APPROVAL}, so this
+     * filter is here for the scheduled and draft states rather than for an approval queue that cannot exist.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorPageId = :pageId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+             ORDER BY p.createdAt DESC
+            """)
+    List<PostEntity> findPageTimelineFirstPage(@Param("pageId") UUID pageId, Limit limit);
+
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorPageId = :pageId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.createdAt < :before
+             ORDER BY p.createdAt DESC
+            """)
+    List<PostEntity> findPageTimelineAfter(@Param("pageId") UUID pageId,
+                                           @Param("before") Instant before,
+                                           Limit limit);
+
+    /** Dispatches on the cursor so callers do not repeat the branch. */
+    default List<PostEntity> findPageTimeline(UUID pageId, Instant before, Limit limit) {
+        return before == null
+                ? findPageTimelineFirstPage(pageId, limit)
+                : findPageTimelineAfter(pageId, before, limit);
+    }
+
+    /**
+     * Live post count for one page. The "posts" number on a page's own header.
+     *
+     * <p>Counted rather than denormalised onto {@code pages_page}, unlike the follower count. A follower count is
+     * read on every card in every discovery list and is worth a column; a post count is read once, on the page
+     * itself, and a column would be a second thing for the delete path to keep in step across a module boundary.
+     */
+    @Query("""
+            SELECT COUNT(p) FROM PostEntity p
+             WHERE p.authorPageId = :pageId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+            """)
+    long countLiveByPage(@Param("pageId") UUID pageId);
+
+    /**
+     * Engagement totals across one page's live posts, for the creator dashboard.
+     *
+     * <p>One row, computed in the database. The alternative — loading a page's posts and summing in Java — is
+     * unbounded in the number of posts, which is the one dimension of a successful page that grows without limit.
+     *
+     * <p>{@code COALESCE} because {@code SUM} over no rows is null, and a page that has published nothing must
+     * report zeros rather than fail. A new page is the common case for this query, not an edge.
+     *
+     * <p>A constructor expression rather than an {@code Object[]}: an array of five aggregates is five chances to
+     * read the wrong index, and Hibernate's array-versus-list-of-array return shape for a single-row aggregate is
+     * a well-known source of {@code ClassCastException} at runtime rather than at compile time.
+     */
+    @Query("""
+            SELECT new com.nexora.posts.infrastructure.PageEngagementRow(
+                       COALESCE(SUM(p.reactionCount), 0L),
+                       COALESCE(SUM(p.commentCount), 0L),
+                       COALESCE(SUM(p.shareCount), 0L),
+                       COALESCE(SUM(p.impressionCount), 0L),
+                       COUNT(p))
+              FROM PostEntity p
+             WHERE p.authorPageId = :pageId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.createdAt >= :since
+            """)
+    PageEngagementRow sumEngagementByPage(@Param("pageId") UUID pageId, @Param("since") Instant since);
+
     // ------------------------------------------------------------------ community posts
 
     /**

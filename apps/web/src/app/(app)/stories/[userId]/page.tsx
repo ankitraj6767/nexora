@@ -14,11 +14,7 @@ export const metadata: Metadata = { title: 'Story' };
  * on purpose. Stories are session-only — there is no anonymous view — so this always renders behind
  * the app shell's gate.
  */
-export default async function StoryAuthorPage({
-  params,
-}: {
-  params: Promise<{ userId: string }>;
-}) {
+export default async function StoryAuthorPage({ params }: { params: Promise<{ userId: string }> }) {
   const { userId } = await params;
 
   let frames: StoryView[];

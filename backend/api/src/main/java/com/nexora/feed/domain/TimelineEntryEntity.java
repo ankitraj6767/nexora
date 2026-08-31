@@ -46,7 +46,20 @@ public class TimelineEntryEntity {
         FRIEND,
         COMMUNITY,
         REPOST,
-        RECOMMENDED
+        RECOMMENDED,
+        /**
+         * A post published by a page this viewer follows.
+         *
+         * <p>Distinct from {@link #FOLLOW} rather than folded into it, and not for tidiness. Two things read this
+         * column and both would get the wrong answer from a shared value: the purge path removes rows by source
+         * when a relationship ends, so unfollowing a page would either leave its posts in the timeline for ever or
+         * take posts by still-followed accounts with them; and the followed-share floor is measured from this
+         * column, so page posts counted as {@code FOLLOW} would inflate the measurement of a floor that exists to
+         * be measured honestly.
+         *
+         * <p>Mirrors {@code feed_timeline_entry_source_valid} as widened by {@code V1022}.
+         */
+        PAGE
     }
 
     @Id

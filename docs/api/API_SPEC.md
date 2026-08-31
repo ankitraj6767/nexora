@@ -33,12 +33,47 @@ https://api.nexora.example/api/v1/...
 | `X-Nexora-Platform`           | Yes on mobile                           | `android` \| `ios` \| `web` \| `admin`                               |
 | `X-Nexora-App-Version`        | Yes on mobile                           | Semver. Drives the `426` version floor                               |
 | `X-Nexora-Device-Id`          | Yes on mobile                           | Client-generated opaque id; hashed server-side, binds refresh tokens |
-| `Idempotency-Key`             | Yes on unsafe non-idempotent writes     | Scoped `{actorId, route, key}`, retained 24 h                        |
+| `Idempotency-Key`             | Optional, client's choice               | Scoped `{actorId, route, key}`, retained 24 h. See §1.3              |
 | `X-Nexora-Csrf`               | Web/admin BFF only                      | Double-submit CSRF token                                             |
 | `X-Nexora-Justification`      | Staff privileged actions                | ≥ 20 characters                                                      |
 | `Accept-Language`             | Optional                                | BCP 47; drives localised `error.message`                             |
 
-### 1.3 Response shapes
+### 1.3 `Idempotency-Key`
+
+Send it on any unsafe method (`POST`, `PUT`, `PATCH`, `DELETE`) to make that request retryable. It is
+**opt-in per request**, not required, and this row previously said "Yes on unsafe non-idempotent writes"
+while nothing on the server read the header at all — so a client that complied got no protection.
+
+Opt-in is the right shape because only the client knows whether it intends to retry. The same
+`POST /posts` is a fresh compose when somebody taps Post and a retry when an offline outbox drains, and the
+server cannot tell those apart from the payload.
+
+**Grammar.** 8–128 characters of `[A-Za-z0-9-_:.]`. Anything else is `400 VALIDATION_FAILED`.
+
+**Scope.** An entry is `{actorId, route, key}`. The actor is included so two clients that both choose
+`"1"` cannot read each other's stored responses; the route is included so a key reused against a different
+endpoint cannot be answered with the wrong operation's result.
+
+**Outcomes.**
+
+| Situation                             | Answer                                                                                                                |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| First use                             | Executes. The response is stored for 24 h                                                                             |
+| Same key, same request                | Replays the stored response **with its original status**, plus `Idempotency-Replayed: true`. The handler does not run |
+| Same key, different body              | `409 IDEMPOTENCY_KEY_REUSED`. Neither executed nor replayed                                                           |
+| Same key, first attempt still running | `503 IDEMPOTENCY_UNAVAILABLE` with `Retry-After: 1`                                                                   |
+| Request failed (non-2xx)              | The claim is released, so a retry gets a fresh attempt rather than the stored error                                   |
+| Store unreachable                     | `503 IDEMPOTENCY_UNAVAILABLE` — **fails closed**, the operation does not run                                          |
+
+**Not honoured** for: safe methods (ignored, not refused, so a client may attach the header uniformly),
+anonymous callers (no stable identity to scope an entry to), and requests whose body could not be buffered
+— no `Content-Length`, or above 256 KiB. In the last case the request proceeds without protection rather
+than being fingerprinted over a truncated body that does not describe it.
+
+Reactions deliberately need none of this: `PUT /reactions/{type}/{id}` is idempotent by construction. See
+§2.4.
+
+### 1.4 Response shapes
 
 Single resource — the object directly, no envelope:
 
@@ -80,7 +115,7 @@ Error — always this shape, never anything else:
 `message` is user-safe and localised. Stack traces are never serialised; a 5xx body carries only
 `code`, `message`, `requestId`.
 
-### 1.4 Status codes
+### 1.5 Status codes
 
 | Code | Used for                                                                             |
 | ---- | ------------------------------------------------------------------------------------ |
@@ -104,13 +139,13 @@ Error — always this shape, never anything else:
 | 501  | `NOT_IMPLEMENTED` — the reserved `billing` namespace                                 |
 | 503  | Dependency unavailable, with `Retry-After`                                           |
 
-### 1.5 Pagination
+### 1.6 Pagination
 
 Cursor only (`adr/0006`). `?limit=20&cursor=<opaque>`. `limit` max 50, default 20. There is no
 `page` or `offset` parameter anywhere in the API. A cursor is bound to the issuing principal and
 endpoint; replaying another user's cursor returns `400 INVALID_CURSOR`.
 
-### 1.6 Rate-limit headers
+### 1.7 Rate-limit headers
 
 ```
 X-RateLimit-Limit: 30
@@ -248,6 +283,9 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/communities/{communityId}/rules`                               | `communities:rule:write:moderator`         |
 | DELETE | `/api/v1/communities/{communityId}/rules/{ruleId}`                      | `communities:rule:write:moderator`         |
 | PATCH  | `/api/v1/communities/{communityId}/rules/{ruleId}`                      | `communities:rule:write:moderator`         |
+|        | **`creators`**                                                          |                                            |
+| GET    | `/api/v1/creators/me/dashboard`                                         | `analytics:creator-insights:read:own`      |
+| GET    | `/api/v1/creators/me/pages/{pageId}`                                    | `analytics:creator-insights:read:own`      |
 |        | **`events`**                                                            |                                            |
 | GET    | `/api/v1/communities/{communityId}/events`                              | _anonymous_                                |
 | GET    | `/api/v1/events`                                                        | _anonymous_                                |
@@ -379,6 +417,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/posts/community/{communityId}/pending/{postId}/reject`         | `posts:post:read`                          |
 | GET    | `/api/v1/posts/mine`                                                    | `posts:post:read`                          |
 | GET    | `/api/v1/posts/mine/pending`                                            | `posts:post:read`                          |
+| GET    | `/api/v1/posts/page/{pageId}`                                           | _anonymous_                                |
 | GET    | `/api/v1/posts/public`                                                  | _anonymous_                                |
 | DELETE | `/api/v1/posts/{postId}`                                                | `posts:post:delete:own`                    |
 | GET    | `/api/v1/posts/{postId}`                                                | _anonymous_                                |
@@ -473,7 +512,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                   |
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`       |
 
-**294 routes.** Regenerate with `scripts/list-routes.sh`.
+**297 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -594,6 +633,54 @@ queries exist in `FollowRepository`, but only the friends list has a route. Trac
 `PUT` rather than `POST` for reactions is deliberate: reacting is idempotent, and a double-tap on a
 flaky connection must not create two reactions or need an `Idempotency-Key`.
 
+#### Publishing as a page
+
+`POST /posts` accepts an optional `authorPageId`. The caller must hold `EDITOR` or better on that page and the
+page must be published; both are decided server-side, so a client cannot post as a page by guessing an id.
+
+| Refusal                                                 | Status                                     | Why that status                                                                  |
+| ------------------------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------- |
+| the caller cannot see the page (absent, deleted, draft) | `404` `PAGE_NOT_FOUND`                     | Whether a draft page exists is not public. `403` would confirm the slug is taken |
+| the caller can see it but holds no publish role         | `403` `FORBIDDEN`                          | They are looking at the page; pretending it is absent would make them reload     |
+| the caller may publish but the page is not published    | `400` `state/NOT_PUBLISHED`                | They hold the role and the fix is in the page's own settings                     |
+| `audience` is anything other than `PUBLIC`              | `400` `audience/PAGE_POSTS_ARE_PUBLIC`     | Refused, never coerced — see below                                               |
+| `communityId` is also set                               | `400` `communityId/PAGE_POST_IN_COMMUNITY` | A page holds no community membership                                             |
+
+A page post is **always `PUBLIC`**, and a narrower audience is refused rather than reconciled. Every audience
+below `PUBLIC` is defined by the _author's_ relationship graph, and on a page post the author is an employee —
+a `FRIENDS` page post would be a brand announcement visible to one operator's friends. Silently promoting it to
+`PUBLIC` would be worse, because publishing wider than asked cannot be taken back. The author's standing
+`POST_VISIBILITY_CEILING` is likewise not applied: a ceiling is a rule a person set about their own timeline,
+and it must not narrow what a brand publishes.
+
+**`PostView` withholds the operator.** On a page post, `authorId`, `authorHandle` and `authorDisplayName` are
+absent and `authorPage` carries the identity instead:
+
+```json
+"authorPage": { "pageId": "…", "slug": "acme", "name": "Acme", "verified": true, "avatarMediaId": null }
+```
+
+Exactly one of `authorId` and `authorPage` is present, so **treat all three author fields as nullable**. Which
+person published for a page is not public information, and it is withheld from the operator too — one response
+shape rather than a viewer-dependent one, so a cached page post cannot leak an identity by being served to the
+wrong reader. `isOwn` is still computed against the account, so the publisher keeps their own controls.
+`posts_post.author_id` still records them, because moderation, rate limiting and audit act on a person.
+
+`authorPage` is absent — while the post remains readable — once the page is unpublished or deleted. The post
+then renders with no author at all rather than falling back to the operator: a page coming down is exactly when
+somebody goes looking for who ran it.
+
+| Method | Path                                  | Perm        | Notes                                                                                                                                   |
+| ------ | ------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/posts/page/{pageId}?before=&limit=` | _anonymous_ | A page's own timeline. `404` for a draft, unpublished or deleted page — so an empty list means the page has genuinely published nothing |
+
+Deleting a page post is permitted to the account that published it **or** to an `ADMIN` of the page; editing
+stays with the publisher alone. A page that cannot take down a post by a departed editor has no way to correct
+itself, whereas editing puts new words in somebody else's byline.
+
+Resharing **as** a page is not built. A reshare is always by the account, including when the original was by a
+page — it would need its own publish gate and its own answer to whose engagement the reshare counts toward.
+
 ### 2.5 `/api/v1/feed`
 
 | Method | Path                                      | Notes                                                                                               |
@@ -678,6 +765,35 @@ flaky connection must not create two reactions or need an `Idempotency-Key`.
 | POST · GET · PATCH          | `/events` (`/{id}`)                                                         | `events:event:*`                                    |
 | POST                        | `/events/{id}/rsvp` · `/invites` · `/cancel` · `/cohosts`                   | `events:*`                                          |
 | GET                         | `/events/{id}/attendees` · `/events/discover`                               | `events:attendee:read:host` / —                     |
+
+### 2.10a `/api/v1/creators`
+
+| Method | Path                                | Perm                                  |
+| ------ | ----------------------------------- | ------------------------------------- |
+| GET    | `/creators/me/dashboard?days=`      | `analytics:creator-insights:read:own` |
+| GET    | `/creators/me/pages/{pageId}?days=` | `analytics:creator-insights:read:own` |
+
+Every page the caller holds a role on, with engagement over a window. `days` is clamped to `1..90` rather than
+refused above the ceiling, matching `/pages/{id}/insights` so the two screens agree about "recently". Drafts are
+included: a draft page is exactly the one its owner needs to find in order to publish it.
+
+**There is no `/creators/{userId}`.** The permission is `:own`-scoped and both routes read the caller from the
+session, so there is no id in a path to substitute. Staff who need to look at a page use the admin surfaces,
+which are separately permissioned and audited. The per-page route does take an id and answers `404` for a page
+the caller holds no role on, whether or not it exists.
+
+`canPublish` on each row is the server's own conjunction of role **and** page state — a client must not infer it
+from `role` and `state` separately, and it is what the composer's identity selector filters on.
+
+`engagementRate` is **absent, not zero**, when there were no impressions. Zero reads as "nobody engaged" when
+the truth is "nobody saw it", and the two call for opposite responses from whoever is reading the dashboard.
+`totalFollowers` is a sum across pages rather than a reach figure — somebody following three of these pages is
+counted three times.
+
+There are deliberately **no audience demographics**: no age bands, no locations, no gender split. Inferring them
+means processing personal data for profiling, which needs a lawful basis this product has not established, and
+the platform stores no such attributes to aggregate. A panel of plausible demographic charts would be the most
+convincing piece of fiction in the product.
 
 ### 2.11 `/api/v1/stories`, `/api/v1/shortvideo`
 
