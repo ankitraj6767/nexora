@@ -3040,3 +3040,46 @@ non-local backend:
 Web screens the public app does not yet cover — onboarding, stories, the short-video surface, a pages
 UI, and saved/bookmarks — remain as noted elsewhere in this file. The backend for them exists; the
 web client does not render them yet.
+
+---
+
+## Session update — web screens for the modules that had none
+
+Five backend modules had endpoints and no web client: bookmarks, pages, short video, stories, and the
+onboarding path. `apps/web` went from 34 routes to 47, each new screen wired to a real endpoint. The
+app typechecks, lints and builds clean.
+
+- **`pnpm --filter @nexora/web typecheck`** — clean.
+- **`pnpm --filter @nexora/web lint`** — clean (also fixed one pre-existing stray `await` in
+  `e2e/discover.spec.ts` that had nothing to do with this work — `clearRateLimits` is `void` and every
+  other call site already omits the `await`).
+- **`pnpm --filter @nexora/web build`** — succeeds, 47 routes.
+
+What landed, and the honest edges:
+
+- **Saved** (`/saved`): the caller's private bookmarks with a collection filter, re-gated on read, plus
+  a Save/Unsave control on the post detail page. A bookmark is private, so it appears nowhere else.
+- **Pages** (`/pages`, `/pages/[pageId]`, `/pages/new`): discover and search published pages, a public
+  page profile with optimistic follow, and creation. A page's own posts are not a surface yet — the
+  backend does not write `author_page_id` — so the detail page says so rather than rendering an empty
+  timeline. Management stays in Creator Studio.
+- **Reels** (`/reels`): the short-video feed, newest first (honestly not personalised, as the API names
+  it). No `<video>` element, because there is no media rendition endpoint in the web client yet — a
+  card shows real metadata and true counts and links to the post for comments and reactions. The
+  `IMPRESSION` telemetry is real, fired from an IntersectionObserver when a card actually enters view.
+- **Stories** (`/stories`, `/stories/[userId]`, `/stories/new`): the tray grouped by author with an
+  unwatched ring, a frame-stepping viewer that records each view, and text-story creation with a live
+  preview. Image and video stories are not creatable from the web client — those need the signed-URL
+  upload flow — and that is stated rather than stubbed.
+- **Onboarding** (`/onboarding` → profile → people → done): a skippable multi-step flow. The profile
+  step reuses the exact `updateProfile` action the settings screen uses (one write path, not a copy),
+  and the people step reuses Discover's recommender and suggestion row. Every step is skippable,
+  because forcing them is how a funnel loses people.
+
+Navigation now lists Stories, Reels, Pages and Saved alongside the rest — the entries were held back
+until their screens existed, which is now true. Fourteen destinations is past the point where a grouped
+information-architecture pass would be better; the mobile row still contains the overflow by scrolling,
+so the page is never wider than the viewport. That IA pass is the largest outstanding navigation work.
+
+Not done this session: Playwright was not run (it needs a live backend and browsers), and the
+community-posting composer is still absent even though the backend supports it.

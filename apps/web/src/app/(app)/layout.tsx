@@ -53,22 +53,31 @@ export default async function AppLayout({ children }: { children: React.ReactNod
    * something exists, so an entry goes in when its screens do and not before.
    *
    * Events and Discover are here for the same reason: `/events`, `/events/new`, `/e/[eventId]` and
-   * `/discover` all exist. That makes ten destinations, which pushes the mobile row further past the
-   * viewport width; the overflow is contained rather than avoided, for the reasons set out at length on
-   * the bottom nav below. Ten is past the point where a curated subset plus a "More" surface would be the
-   * better answer, and that is now the largest outstanding piece of navigation work — recorded in TODO.md.
+   * `/discover` all exist.
    *
-   * Stories, reels and pages are deliberately still absent: those three backend modules have endpoints and
-   * no screens, so a nav entry would be a promise nothing keeps.
+   * Stories, Reels, Pages and Saved joined the list once their screens landed — `/stories`(+`/new`,
+   * `/[userId]`), `/reels`, `/pages`(+`/new`, `/[pageId]`) and `/saved` all exist now, each wired to a
+   * real endpoint. A nav entry is the most confident promise that something exists, so an entry goes in
+   * when its screens do and not before; these were held back until this change for exactly that reason.
+   *
+   * The list is now fourteen destinations, well past the point where a curated subset plus a "More"
+   * surface would be the better answer. The mobile row contains the overflow by scrolling (see the
+   * bottom nav below), so the page is never wider than the viewport — but a proper information-
+   * architecture pass to group these is the largest outstanding piece of navigation work, recorded in
+   * TODO.md.
    */
   const navigation = [
     { href: '/feed', label: 'Home' },
     { href: '/search', label: 'Search' },
+    { href: '/stories', label: 'Stories' },
+    { href: '/reels', label: 'Reels' },
     { href: '/messages', label: 'Messages' },
     { href: '/discover', label: 'Discover' },
     { href: '/communities', label: 'Communities' },
+    { href: '/pages', label: 'Pages' },
     { href: '/events', label: 'Events' },
     { href: '/notifications', label: 'Notifications' },
+    { href: '/saved', label: 'Saved' },
     { href: '/requests', label: 'Requests' },
     // `handle` is optional in the generated type because springdoc cannot infer non-nullability from
     // a Java record. It is always present in practice, but the Profile link is omitted rather than
