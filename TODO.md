@@ -2978,3 +2978,65 @@ None. A quarantined test needs a ticket, an owner and a 7-day deadline listed he
 - [x] Phase 0: analytics event schema, test strategy, roadmap
 - [x] Phase 0: 12 architecture decision records
 - [x] Monorepo skeleton, `.gitignore`, workspace config, `.env.example` contract
+
+---
+
+## Session update — Creator Studio and the Flutter mobile app
+
+Two of the four apps were empty directories (`apps/creator-studio`, `apps/mobile`). Both now exist,
+are wired to the real API, and pass their toolchains. This section records exactly what runs.
+
+### `apps/creator-studio` — built and verified
+
+A third Next.js 15.1.6 client on port 3300, sharing `@nexora/design-tokens` and the BFF/httpOnly
+session model of the other two apps. Session cookies are `nxcr_at` / `nxcr_rt`; the platform header is
+`X-Nexora-Platform: creator`.
+
+- **`pnpm --filter @nexora/creator-studio typecheck`** — clean.
+- **`pnpm --filter @nexora/creator-studio build`** — succeeds, 10 routes.
+- **`pnpm --filter @nexora/creator-studio lint`** — exit 0, no warnings.
+
+Screens, each backed by a real endpoint (no placeholders): two-step sign-in; Overview (profile +
+engagement computed from `/posts/mine` + pages summary); Content (compose `POST /posts`, `/posts/mine`
+and `/posts/mine/pending`, delete, per-post reaction mix from `/reactions/POST/{id}`); Pages (`/pages/mine`,
+create, edit, publish/unpublish, role roster, verification, follower-growth insights); Audience.
+
+What it deliberately does **not** claim: audience demographics and post reach (the API does not compute
+them), media in the composer, and page role assignment (needs handle search, which is in the main app).
+
+### `apps/mobile` — built and verified
+
+A real Flutter app (`flutter create` scaffolding for android/ios/web plus a hand-written `lib/`). Two
+runtime dependencies only: `http` and `flutter_secure_storage` (tokens live in the Keychain/Keystore,
+the mobile equivalent of the web app's httpOnly cookie).
+
+- **`flutter pub get`** — resolves.
+- **`flutter analyze`** — **No issues found.**
+- **`flutter test`** — 4 tests pass (formatting units + an `EmptyStateView` widget test).
+
+Flows, all against the real API: register → verify-email (auto sign-in) → login with an inline MFA
+step; a three-feed home (For you / Following / Friends) with cursor pagination, pull-to-refresh and
+optimistic reactions that roll back on failure; Discover (public posts); Activity (notifications);
+Messages (inbox); Profile (own profile + posts + sign-out); and a full-screen composer.
+
+Routing is a pure function of `SessionController.status`, so a signed-out user cannot land behind the
+shell and a lost session (a failed refresh anywhere) drops out of it exactly once. The theme mirrors
+`packages/design-tokens` for light and dark.
+
+Honestly-marked gaps in the UI: opening a message thread, media in the composer, stories / short-video
+capture, and avatar images (no avatar rendition endpoint exists yet, so avatars render initials).
+
+### Configuration the deployment must supply
+
+Neither app needs a secret to build or run locally against the default `http://localhost:8080`. For a
+non-local backend:
+
+- Creator Studio: `NEXORA_API_URL` (and `NEXORA_CREATOR_COOKIE_SECURE=false` only for local plain HTTP).
+- Mobile: `--dart-define=NEXORA_API_URL=…`. On the Android emulator use `http://10.0.2.2:8080` to reach
+  a backend on the host; `localhost` there is the emulator itself.
+
+### Still open (unchanged by this session)
+
+Web screens the public app does not yet cover — onboarding, stories, the short-video surface, a pages
+UI, and saved/bookmarks — remain as noted elsewhere in this file. The backend for them exists; the
+web client does not render them yet.

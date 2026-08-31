@@ -1,0 +1,38 @@
+name: nexora_mobile
+description: "Nexora — the mobile client for the Nexora social platform."
+publish_to: 'none'
+
+# Kept in step with the other clients' 0.1.0 rather than Flutter's default 1.0.0: the version is sent
+# to the API as X-Nexora-App-Version and the server enforces a minimum-version floor against it, so it
+# has to mean the same thing everywhere.
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+
+  # The only two runtime dependencies, both deliberate.
+  #
+  #   http               — a small, well-maintained client. Everything talks to the API through one
+  #                        NexoraApiClient wrapping this, for the same reason the web app funnels every
+  #                        call through one module: refresh-on-401 has to happen in exactly one place.
+  #   flutter_secure_storage — tokens live in the Keychain / Keystore, never in shared_preferences.
+  #                        A refresh token in plain preferences is readable on a rooted device; the
+  #                        platform secure store is the mobile equivalent of the web app's httpOnly
+  #                        cookie, and holding the credential to that standard is the whole point.
+  http: ^1.2.2
+  flutter_secure_storage: ^9.2.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
