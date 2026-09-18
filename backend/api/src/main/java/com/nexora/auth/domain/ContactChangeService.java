@@ -86,6 +86,7 @@ public class ContactChangeService {
     private final AuthMailer mailer;
     private final SessionService sessions;
     private final RateLimiter rateLimiter;
+    private final com.nexora.platform.event.DomainEventPublisher events;
     private final Clock clock;
 
     public ContactChangeService(OtpService otp,
@@ -93,12 +94,14 @@ public class ContactChangeService {
                                 AuthMailer mailer,
                                 SessionService sessions,
                                 RateLimiter rateLimiter,
+                                com.nexora.platform.event.DomainEventPublisher events,
                                 Clock clock) {
         this.otp = otp;
         this.accounts = accounts;
         this.mailer = mailer;
         this.sessions = sessions;
         this.rateLimiter = rateLimiter;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -205,9 +208,22 @@ public class ContactChangeService {
         // Same reasoning as a password change: if this was an attacker, the owner keeps a session; if it was
         // the owner, the attacker loses one. `revokeAllOthers` keeps the caller's own session, which is what
         // makes this survivable for a legitimate user — they are not signed out of the device they just used.
-        int endedSessions = sessions.revokeAllOthers(actor);
+        // Quiet, because the PRIMARY_EMAIL_CHANGED alert below is the better description of the same action and
+        // carries the session count with it. Two security-tab entries for one change would read as two
+        // incidents.
+        int endedSessions = sessions.revokeAllOthers(actor, false);
 
         mailer.sendContactChangeAlert(previousAddress, true, actor.locale());
+
+        // The mail above reaches the address being left behind; this reaches the session. Both matter, and for
+        // different readers: somebody who has lost the mailbox to an attacker can still see the in-app alert,
+        // and somebody who has lost the session can still see the mail. Neither channel is a duplicate.
+        //
+        // No address in the payload, in either direction. The old one is what the mail is for and the new one is
+        // on the account; a notification row holding either would put a mailbox into the data export of an
+        // account that may not own it any more.
+        events.publish(com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.of(
+                userId, com.nexora.auth.api.SecurityEvents.Kind.PRIMARY_EMAIL_CHANGED, endedSessions, now));
 
         log.info("Contact change {} completed for account {}; {} other session(s) ended",
                 changeId, userId, endedSessions);

@@ -49,6 +49,17 @@ public enum ErrorCode {
     MESSAGE_NOT_PERMITTED(HttpStatus.FORBIDDEN, "This person doesn't accept messages from you."),
     MESSAGE_BLOCKED_LINK_POLICY(HttpStatus.FORBIDDEN, "We couldn't send that — it contains a blocked link."),
     COMMENT_NOT_PERMITTED(HttpStatus.FORBIDDEN, "Comments are limited on this post."),
+    /**
+     * The edit window on a comment has passed.
+     *
+     * <p>A {@code 403} rather than a {@code 409}, because nothing about the comment conflicts — the caller is
+     * simply no longer allowed. The window exists so that a comment somebody replied to cannot be rewritten into
+     * something else underneath the reply, which is the manoeuvre an unlimited edit affords.
+     *
+     * <p>{@code GET /meta/config} publishes {@code commentEditWindowSeconds}, so a client can hide the control
+     * before it is used rather than offering an edit that will be refused.
+     */
+    COMMENT_EDIT_WINDOW_PASSED(HttpStatus.FORBIDDEN, "It's too late to edit this comment."),
     FOLLOW_NOT_PERMITTED(HttpStatus.FORBIDDEN, "You can't follow this account."),
     FRIEND_REQUEST_NOT_PERMITTED(HttpStatus.FORBIDDEN, "You can't send a friend request to this account."),
     TAG_NOT_PERMITTED(HttpStatus.FORBIDDEN, "This person doesn't allow tags from you."),

@@ -499,8 +499,22 @@ public class AccountDirectoryService implements AccountDirectory {
                 user.getHandle(),
                 user.getDisplayName(),
                 user.getState(),
+                // Unknown age reads as a minor, which is the protective interpretation and the one
+                // PrivacyDecisionServiceImpl and ConsentPurpose.availableTo already take. This branch previously
+                // returned ADULT_18_PLUS — the permissive one — so the platform disagreed with itself about what
+                // a null age band means, and the disagreement resolved in favour of collecting more data about
+                // somebody whose age we do not know.
+                //
+                // Currently unreachable: identity_user.age_band is NOT NULL with a CHECK, so this branch is dead
+                // code. That is exactly why it was worth fixing rather than leaving — a dead branch survives
+                // until something makes the column nullable, and then it is load-bearing, wrong, and nobody
+                // remembers it is there.
+                //
+                // MINOR_UNDER_13 rather than MINOR_13_17, because it is the stricter of the two: under-13
+                // accounts are refused analytics entirely rather than given a restricted subset. If the age is
+                // unknown, the narrower assumption is the correct one.
                 user.getAgeBand() == null
-                        ? NexoraPrincipal.AgeBand.ADULT_18_PLUS
+                        ? NexoraPrincipal.AgeBand.MINOR_UNDER_13
                         : user.getAgeBand(),
                 user.getLocale(),
                 user.getTimezone(),

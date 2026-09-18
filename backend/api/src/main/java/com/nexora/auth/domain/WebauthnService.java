@@ -124,6 +124,7 @@ public class WebauthnService {
     private final AttemptLedger attemptLedger;
     private final RateLimiter rateLimiter;
     private final LoginEventRecorder loginEvents;
+    private final com.nexora.platform.event.DomainEventPublisher events;
     private final Clock clock;
     private final NexoraProperties.Webauthn config;
 
@@ -139,6 +140,7 @@ public class WebauthnService {
                            AttemptLedger attemptLedger,
                            RateLimiter rateLimiter,
                            LoginEventRecorder loginEvents,
+                           com.nexora.platform.event.DomainEventPublisher events,
                            Clock clock,
                            NexoraProperties properties) {
         this.credentials = credentials;
@@ -150,6 +152,7 @@ public class WebauthnService {
         this.attemptLedger = attemptLedger;
         this.rateLimiter = rateLimiter;
         this.loginEvents = loginEvents;
+        this.events = events;
         this.clock = clock;
         this.config = properties.webauthn();
 
@@ -326,6 +329,12 @@ public class WebauthnService {
         // action is asked to prove themselves again with the factor they just proved.
         recordStrongFactor(actor, now);
 
+        // Same alert as a TOTP enrolment, and the same kind rather than a passkey-specific one: what the owner
+        // needs to recognise is "a way into my account was added", and which mechanism it was does not change
+        // whether it was them.
+        events.publish(com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.of(
+                actor.userId(), com.nexora.auth.api.SecurityEvents.Kind.SECOND_FACTOR_ADDED, now));
+
         log.info("Registered WebAuthn credential {} for {} (aaguid={}, uv={}, backedUp={})",
                 entity.getId(), actor.userId(), entity.getAaguid(),
                 entity.isUvCapable(), entity.isBackedUp());
@@ -497,6 +506,13 @@ public class WebauthnService {
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
         credentials.delete(credential);
+
+        // The lookup above already threw for a credential that is absent or belongs to somebody else, so
+        // reaching here means a real credential was destroyed and the alert is never spurious.
+        events.publish(com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.of(
+                actor.userId(), com.nexora.auth.api.SecurityEvents.Kind.SECOND_FACTOR_REMOVED,
+                clock.instant()));
+
         log.info("Removed WebAuthn credential {} for {}", credentialId, actor.userId());
     }
 

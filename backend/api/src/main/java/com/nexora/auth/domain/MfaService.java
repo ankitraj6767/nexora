@@ -65,6 +65,7 @@ public class MfaService {
     private final SecretBox secretBox;
     private final RateLimiter rateLimiter;
     private final LoginEventRecorder loginEvents;
+    private final com.nexora.platform.event.DomainEventPublisher events;
     private final Clock clock;
     private final String issuerName;
 
@@ -78,6 +79,7 @@ public class MfaService {
                       SecretBox secretBox,
                       RateLimiter rateLimiter,
                       LoginEventRecorder loginEvents,
+                      com.nexora.platform.event.DomainEventPublisher events,
                       Clock clock,
                       NexoraProperties properties) {
         this.totpStore = totpStore;
@@ -90,6 +92,7 @@ public class MfaService {
         this.secretBox = secretBox;
         this.rateLimiter = rateLimiter;
         this.loginEvents = loginEvents;
+        this.events = events;
         this.clock = clock;
         this.issuerName = properties.branding().productName();
     }
@@ -225,6 +228,13 @@ public class MfaService {
         recordStepUp(actor, now);
 
         List<String> codes = regenerateRecoveryCodesInternal(actor.userId(), now);
+
+        // No RECOVERY_CODES_REGENERATED alert here even though codes were just issued, because there were no
+        // previous codes to invalidate — the alert exists to say "the codes you wrote down no longer work", and
+        // on first enrolment that sentence is false. `regenerateRecoveryCodes` raises it; this path does not.
+        events.publish(com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.of(
+                actor.userId(), com.nexora.auth.api.SecurityEvents.Kind.SECOND_FACTOR_ADDED, now));
+
         log.info("Confirmed TOTP enrolment for {} and issued {} recovery codes",
                 actor.userId(), codes.size());
         return codes;
@@ -238,8 +248,22 @@ public class MfaService {
      */
     @Transactional
     public void removeTotp(NexoraPrincipal actor) {
+        boolean hadFactor = totpStore.findById(actor.userId()).isPresent();
         totpStore.findById(actor.userId()).ifPresent(totpStore::delete);
         recoveryCodes.deleteByUserId(actor.userId());
+
+        // Only when something was actually removed. Publishing on a no-op would let a caller manufacture
+        // alarming alerts in somebody else's tray — not a takeover, but a way to train them to ignore the
+        // category, which costs the real alert its effect.
+        //
+        // This is the most important alert in the file. Removing the owner's factor is how an attacker holding
+        // the password locks them out, and it is the last point at which the owner can still act.
+        if (hadFactor) {
+            events.publish(com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.of(
+                    actor.userId(), com.nexora.auth.api.SecurityEvents.Kind.SECOND_FACTOR_REMOVED,
+                    clock.instant()));
+        }
+
         log.info("Removed the TOTP factor and recovery codes for {}", actor.userId());
     }
 
@@ -251,7 +275,14 @@ public class MfaService {
             // credential, which is strictly worse than no MFA at all.
             throw NexoraException.conflict(ErrorCode.CONFLICT);
         }
-        return regenerateRecoveryCodesInternal(actor.userId(), clock.instant());
+        Instant now = clock.instant();
+        List<String> codes = regenerateRecoveryCodesInternal(actor.userId(), now);
+
+        // Worth an alert because it is destructive to something the owner holds offline: every code they printed
+        // or saved stops working, and unlike a password change there is no prompt that reveals it later.
+        events.publish(com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.of(
+                actor.userId(), com.nexora.auth.api.SecurityEvents.Kind.RECOVERY_CODES_REGENERATED, now));
+        return codes;
     }
 
     /** How many unused recovery codes remain, so the UI can nudge before they run out. */

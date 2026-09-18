@@ -29,11 +29,14 @@ import java.util.List;
 public class WebMvcConfiguration implements WebMvcConfigurer {
 
     private final AuthorizationInterceptor authorizationInterceptor;
+    private final PostAuthorizationSignalInterceptor signalInterceptor;
     private final IdempotencyInterceptor idempotencyInterceptor;
 
     public WebMvcConfiguration(AuthorizationInterceptor authorizationInterceptor,
+                               PostAuthorizationSignalInterceptor signalInterceptor,
                                IdempotencyInterceptor idempotencyInterceptor) {
         this.authorizationInterceptor = authorizationInterceptor;
+        this.signalInterceptor = signalInterceptor;
         this.idempotencyInterceptor = idempotencyInterceptor;
     }
 
@@ -44,10 +47,18 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
      * account state never claims an idempotency key — and so the actor id that scopes an idempotency entry
      * is known by the time it is needed. Reversing these two would mean an unauthenticated caller could
      * occupy a key, and that a refused request would leave a claim behind for its whole TTL.
+     *
+     * <p>{@link PostAuthorizationSignalInterceptor} sits between them, and its position is equally deliberate.
+     * After authorization, because a signal about the caller needs the caller resolved — a module registering its
+     * own interceptor would land on whichever side of authorization two configuration classes' precedence
+     * happened to put it, and the wrong side is silent rather than broken. Before idempotency, because a signal
+     * is a side effect of the request arriving rather than of the handler running, and a replayed request whose
+     * response is served from the idempotency store should still have its headers observed.
      */
     @Override
     public void addInterceptors(@NonNull InterceptorRegistry registry) {
         registry.addInterceptor(authorizationInterceptor).addPathPatterns("/**");
+        registry.addInterceptor(signalInterceptor).addPathPatterns("/**");
         registry.addInterceptor(idempotencyInterceptor).addPathPatterns("/**");
     }
 

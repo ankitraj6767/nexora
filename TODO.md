@@ -7,7 +7,166 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 Last updated: 2026-09-18 · Current phase: **4/5 — clients catching up with the backend**
 
-## This pass: `main` was red, and three controls were decorative
+## This pass: two notification categories that nothing produced, and a retention promise with no job
+
+Five gaps closed, all of the same shape this file keeps recording — a mechanism that exists, is documented, is
+reachable, and does nothing. Plus two genuine defects found while closing them.
+
+### `SECURITY_ALERT` and `ENFORCEMENT_NOTICE` had no producer
+
+Both categories were catalogued, both were exempted from every notification preference and every per-pair budget
+so they could not be muted, both had a dedicated tab in the client, and **neither was ever written by anything.**
+The security tab was real and permanently empty.
+
+That is the worst shape for a control of this kind, because the absence is indistinguishable from "nothing has
+happened to your account" — which is precisely the reassurance it must not give for free. Every step an attacker
+with a stolen password takes is silent to the owner unless something tells them.
+
+- **`auth.api.SecurityEvents.AccountSecurityChanged`**, published from six places: password change, password
+  reset, new-device sign-in, second factor added (TOTP **and** passkey), second factor removed, recovery codes
+  regenerated, primary email changed, other sessions signed out.
+- **`moderation.api.ModerationEvents`**, published from `EnforcementService.apply` and `reverse`. Enforcement was
+  silent: content vanished, strikes accumulated, features stopped working, and nobody was told. This also wasted
+  the appeal mechanism outright — `moderation_enforcement.appealable` has always been written, and nothing
+  carried that fact to the person entitled to use it.
+
+Both go through the outbox rather than calling `notifications` directly, so a notification failure cannot fail a
+password change or a moderation decision, while the alert is durable the instant the change is.
+
+Payloads carry a `Kind` or an id and **no free text, no addresses, no device details, no reviewer identity**. A
+notification row outlives the session it describes and lands in the subject's data export.
+
+### `Notify.system` had no idempotency guard at all, and the guard looked deliberate
+
+Found while wiring the above. `NotificationService.notify` ran its duplicate check under
+`if (actorId != null && ...)`, and `NotificationRepository.exists` compares `n.actorId = :actorId` — which in SQL
+is never true for a null actor. So the check was skipped for exactly the notifications whose version of it would
+not have worked anyway.
+
+Delivery is at-least-once. **Every system notification was therefore duplicated on redelivery** — event reminders
+and page-verification decisions, both shipped. Fixed with `existsSystemNotification` (`IS NULL` in the query, not
+a parameter, so the distinction cannot be re-collapsed by passing null to the wrong one).
+
+The security alerts key their duplicate guard on the **outbox row id**, not the account. With the account as the
+target, the _second_ alert an account ever received would be suppressed as a duplicate of the first — so a
+password change followed by a factor removal would show only the password change, losing the half that indicates
+a takeover in progress.
+
+### Partitions were created and never dropped, while two documents published retention figures
+
+`PartitionProvisioningWorker` creates months ahead. Nothing had ever removed one. So
+`PRIVACY_MODEL.md` §7's "13 months, partition-dropped monthly" named an `AnalyticsPartitionWorker` that did not
+exist, and `AnalyticsEventStore.dropPartitionsBefore` was written, indexed for, and called by nobody.
+
+`PartitionRetentionWorker` closes it, with the policy transcribed from §7 rather than invented here.
+`security_audit_event` is listed as `NEVER` rather than omitted — its retention is 3–7 years and the document
+gates deletion on archive confirmation against a sealed bucket that does not exist, so a number there would be a
+timer that erases the only copy of the audit trail. `PartitionRetentionWorkerTest` fails the build if a
+partitioned table has no explicit policy, and has a test whose only job is to be deliberately deleted before the
+audit log can be put on a timer.
+
+The outbox drop is **guarded on unpublished rows** — a partition holding unpublished events is skipped, because
+dropping it destroys queued fan-out with no error anywhere and the symptom weeks later is a post missing from
+some followers' timelines.
+
+### The audit chain verifier was a button, not a control
+
+`POST /admin/audit/verify` walks the chain correctly and `smoke-admin.sh` proves it by tampering with a real row.
+Nothing invoked it. Tamper-evidence that only reports when somebody thinks to ask produces no evidence in the
+case it exists for, because the person who altered the row is not going to press it.
+
+`AuditChainVerificationWorker` runs it daily, unwindowed (a window has to trust its first row, which is the wrong
+shape for the run that must not be fooled). Two gauges, and the second is the one that matters: a verdict gauge
+alone sits at "intact" for ever if the worker stops running, so there is a **last-success age** gauge that climbs
+when nothing runs. One alert then covers both "the chain is broken" and "nothing is checking the chain".
+
+### `Sec-GPC` was published as honoured and was not read
+
+`privacy_consent_record.mechanism` has enumerated `GPC_SIGNAL` since `V1001`. `PRIVACY_MODEL.md` §8.2 published
+the commitment. No code inspected the header and no row ever carried the mechanism. A legally recognised opt-out
+signal claimed and not implemented is worse than one not claimed.
+
+Three decisions worth keeping, all recorded in the document:
+
+- It appends a **ledger withdrawal**, not a settings write. A settings write would persist after the header
+  stopped arriving, silently opting somebody out on a new browser with no record of why. `ConsentRule` treats a
+  ledger refusal as decisive, so collection stops either way.
+- The gate is the consent **basis being `OPT_OUT`**, not the region being `US_STATE`. `ROW` carries the identical
+  basis, so keying on the region name would discard an explicit opt-out for no reason but where the person lives.
+  Deriving from the basis also covers a new opt-out region the day it is added.
+- **Idempotent**, and that is the whole engineering problem: this runs on every authenticated request, so the
+  naive version writes thousands of identical rows a day into an append-only table. It checks the mechanism as
+  well as the outcome, so a later `SETTINGS` grant is withdrawn again rather than left standing.
+
+There is **no re-grant**: the absence of the header is not a statement, and reading "no header" as consent would
+let a missing client feature grant permission.
+
+### Two P1 controls that were catalogued, granted, and unreachable
+
+`COMMENTS_COMMENT_UPDATE_OWN` and `COMMENTS_COMMENT_PIN_ON_OWN_CONTENT` have been granted to `USER` since the
+module was built, with no route behind either. `comments_comment.edited_at` was never set by anything, and
+`pinned_at` was read by the thread ordering (`ORDER BY c.pinnedAt DESC NULLS LAST`) against a permanently-null
+column.
+
+So a typo in a comment was permanent, and what people do instead is delete and repost, which discards every reply
+underneath. `PATCH /comments/{id}` and `PUT /comments/{id}/pin` close both. The edit is **re-screened** through
+the post author's hold policy — otherwise the editor is the one hole in the keyword rules: pass the gate, then
+edit in what the gate exists to catch. A re-held edit goes to `HELD`, not `HIDDEN`, because `HELD` is the state
+the approval queue reads and `HIDDEN` is the post author's own act.
+
+### Unknown age read as adult in one place and minor everywhere else
+
+`AccountDirectoryService.toAccount` mapped a null `age_band` to `ADULT_18_PLUS`; `PrivacyDecisionServiceImpl` and
+`ConsentPurpose.availableTo` both treat unknown as a minor. The platform disagreed with itself, and the
+disagreement resolved in favour of collecting more data about somebody whose age we do not know.
+
+Currently dead code — the column is `NOT NULL` with a `CHECK` — which is exactly why it was worth fixing: a dead
+branch survives until something makes the column nullable, and then it is load-bearing, wrong, and forgotten.
+
+### A layering rule caught a real mistake, and the fix is the interesting part
+
+The first version of the GPC reader was one class in `privacy.domain` that read the header and `RequestContext`
+itself. `LayerArchTest.domainIsTransportAgnostic` refused it, correctly: a domain class that reaches for ambient
+request state cannot be called from a worker, the outbox drain, or a test — and a consent recorder is exactly the
+kind of thing a backfill will want to call.
+
+Split into `privacy.web.GlobalPrivacyControlSignal` (knows HTTP, decides nothing) and
+`privacy.domain.GpcWithdrawalRecorder` (decides everything, knows no HTTP).
+
+Registering a module-owned interceptor would have made the ordering relative to `AuthorizationInterceptor` depend
+on two unrelated configuration classes' precedence — and the wrong side is **silent**, not broken: it sees the
+anonymous principal and does nothing. So ordering is owned by `platform`:
+`AuthenticatedRequestSignal` + `PostAuthorizationSignalInterceptor`, registered between authorization and
+idempotency, with the reasons for both positions written at the registration site.
+
+### Measured this pass
+
+- `scripts/mvnq.sh clean install` → **BUILD SUCCESS**, **1248 tests, 0 failures** (`platform` 402, `api` 846),
+  **0 `[WARNING]` lines**. Baseline before this pass, measured the same way: 1224.
+- `scripts/verify.sh` → **12 checks passed**.
+- `scripts/verify-routes.sh` → regenerated for the two new comment routes, then re-checked clean.
+- `scripts/verify-format.sh` → **formatting is idempotent**.
+
+**A clean build matters here and it is worth recording why.** An incremental `install` passed while a `clean
+install` failed two arch tests, because `target/classes` still held the class file of a source file that had been
+deleted in the domain/web split. ArchUnit reads bytecode, so it was still asserting against the old class. The
+lesson for this file's history of false green claims: `mvn install` alone cannot detect a file that stopped
+existing.
+
+### Not verified here, and therefore not claimed
+
+Docker is unavailable in this environment, so nothing needing live PostgreSQL, Redis or MinIO was run: no smoke
+suite, no `verify-schema.sh`, and no boot — so `EndpointAuthorizationCoverage` has **not** observed the two new
+comment routes, only the compiler has. Specifically unexercised:
+
+- the `existsSystemNotification` JPQL, and every new event's round trip through the outbox drain into a tray row;
+- `PartitionRetentionWorker`'s catalogue query and `DROP TABLE` against a real partitioned table;
+- `AuditChainVerificationWorker` against a real chain;
+- `ConsentLedgerStore.latestMechanismFor`.
+
+No migration was added this pass, so the schema is unchanged.
+
+## Previous pass: `main` was red, and three controls were decorative
 
 Read the first item first. It changes how the rest of this file should be read.
 
@@ -190,6 +349,7 @@ therefore not run this pass:
   duplicate verified address. `completePrimaryEmailChange` catches `DataIntegrityViolationException` from an
   explicit `flush()` and turns it into `CONTACT_NOT_ACCEPTED`; that the index fires there, and that the
   exception is the one Spring translates it to, has been reasoned about and **not observed**.
+
 - `scripts/verify-all.sh` and all 23 smoke suites, including `smoke-moderation.sh`, which is the suite that
   would exercise the changed decision/confirmation path end to end.
 - Boot, and therefore `EndpointAuthorizationCoverage`. The two new admin routes carry
@@ -567,7 +727,7 @@ rendition URL for it on this path.
 
 ### The seven failing tests on `main`, and what each one turned out to be
 
-Recorded individually because the split matters: three were the *tests* being wrong and four were the *code*
+Recorded individually because the split matters: three were the _tests_ being wrong and four were the _code_
 being wrong, and a reflex to suppress all seven — or to "fix" all seven in the code — would have been wrong
 either way.
 
@@ -658,7 +818,7 @@ Stated so the absence is a decision rather than an oversight:
   break-glass approver against `security_approval` — a **different** mechanism from the moderation confirmation
   fixed above, which uses `moderation:decision:create:severe`. Conflating the two would be worse than leaving
   both.
-- **Change phone.** Change *email* was built this pass and is described under "Auth and identity". Change
+- **Change phone.** Change _email_ was built this pass and is described under "Auth and identity". Change
   phone was not, and the reason is not time: `identity_phone` is schema-only, with no entity, no repository and
   no verification path anywhere. Adding a phone number has to exist before changing one can, and that is blocked
   on an SMS provider. There is deliberately no phone route rather than one that returns `501`.
@@ -1981,7 +2141,7 @@ is a test that calls the function directly.
 - [x] Partition-provisioning job (a missing partition breaks the audit write — see RB-08). **This box was
       stale, not open.** `PartitionProvisioningWorker` runs every six hours over all four monthly-partitioned
       tables (`platform_outbox_event`, `notifications_notification`, `security_audit_event`,
-      `analytics_event`), keeps three months ahead, and ensures the *current* month too so a restored database
+      `analytics_event`), keeps three months ahead, and ensures the _current_ month too so a restored database
       becomes writable without waiting for a month boundary. The table list is hand-maintained on purpose —
       discovery from `pg_partitioned_table` would silently give a non-monthly table monthly partitions — and
       `PartitionProvisioningWorkerTest` reads the migrations and fails the build in **both** directions: a
@@ -2188,6 +2348,7 @@ is a test that calls the function directly.
 
       Covered by 26 unit tests. Not covered: any of it running against a real database — see "what could not be
       verified here"
+
 - [x] Report intake (32 reasons), deterministic triage, queue routing with SLAs
 - [x] Case claim via `FOR UPDATE SKIP LOCKED` (two reviewers can never hold one case), with a lock
       **token** that must be presented with the decision — a boolean flag would let a reviewer whose
@@ -2243,6 +2404,7 @@ is a test that calls the function directly.
       removed comment through the quotes in the answers to it. And it adds **no try/catch** — `ContentSafety`'s
       contract is to fail closed, and an adapter that caught the failure and answered "no label" would
       un-remove every removed comment on the platform simultaneously, with nothing in the logs to say so
+
 - [x] Report intake for messages, with the evidence window. A `MESSAGE` report resolves through the
       reporter's own conversation membership, so a message in a conversation they are not in is
       indistinguishable from one that does not exist. `ReportService` then asks `messaging` to open a fixed
@@ -2361,7 +2523,7 @@ is a test that calls the function directly.
       complete account copy is exactly the event that most needs to be in it.
 - [x] Account deletion 9-step saga, idempotent and resumable, with deletion-replay registration. **This box was
       stale, not open.** `AccountDeletionWorker` runs due deletions every five minutes and stalled ones on a
-      *separate* schedule, deliberately: in one pass, a single deletion whose media bucket is unreachable would
+      _separate_ schedule, deliberately: in one pass, a single deletion whose media bucket is unreachable would
       be retried at the front of every batch forever and nobody else's would run.
 
       A participant failure stops the saga, records the reason and leaves the request `IN_PROGRESS` — not

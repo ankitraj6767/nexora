@@ -33,13 +33,19 @@ public class SessionService {
     private final SessionRepository sessions;
     private final TokenIssuer tokenIssuer;
     private final LoginEventRecorder loginEvents;
+    private final com.nexora.platform.event.DomainEventPublisher events;
+    private final java.time.Clock clock;
 
     public SessionService(SessionRepository sessions,
                           TokenIssuer tokenIssuer,
-                          LoginEventRecorder loginEvents) {
+                          LoginEventRecorder loginEvents,
+                          com.nexora.platform.event.DomainEventPublisher events,
+                          java.time.Clock clock) {
         this.sessions = sessions;
         this.tokenIssuer = tokenIssuer;
         this.loginEvents = loginEvents;
+        this.events = events;
+        this.clock = clock;
     }
 
     @Transactional(readOnly = true)
@@ -88,7 +94,39 @@ public class SessionService {
      */
     @Transactional
     public int revokeAllOthers(NexoraPrincipal actor) {
-        return tokenIssuer.revokeAllSessions(actor.userId(), actor.sessionId(), "USER_REVOKED_ALL");
+        return revokeAllOthers(actor, true);
+    }
+
+    /**
+     * Ends every other session, optionally without raising a security alert.
+     *
+     * <p>The overload exists for one caller: {@code ContactChangeService}, which ends the other sessions as a
+     * <em>consequence</em> of changing the primary email address and raises its own, more informative alert for
+     * the cause. Without this, one action produces two entries in the security tab — "your email address
+     * changed" followed by "other devices were signed out" — where the second adds nothing and the pair reads
+     * like two separate incidents to somebody scanning for a takeover.
+     *
+     * <p>Package-private, so the choice cannot be made from a controller. A route that wants the quiet version
+     * is a route that wants to end somebody's sessions without telling them, which is never right.
+     *
+     * @param alert false only when the caller raises a better alert for the same action
+     */
+    @Transactional
+    int revokeAllOthers(NexoraPrincipal actor, boolean alert) {
+        int ended = tokenIssuer.revokeAllSessions(actor.userId(), actor.sessionId(), "USER_REVOKED_ALL");
+
+        // Only when something was ended. "You signed out 0 other devices" is noise, and a category that
+        // produces noise is a category people learn to ignore — which is expensive for a tab whose other
+        // entries are takeover signals.
+        //
+        // Deliberately not raised by revokeOwn: ending one named session is a deliberate, narrow act performed
+        // from the screen that lists it, and the person doing it is looking at the result.
+        if (alert && ended > 0) {
+            events.publish(com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.of(
+                    actor.userId(), com.nexora.auth.api.SecurityEvents.Kind.OTHER_SESSIONS_SIGNED_OUT,
+                    ended, clock.instant()));
+        }
+        return ended;
     }
 
     /** Signs the current session out. */

@@ -782,9 +782,26 @@ absent rather than approximated:
 The implemented behaviour is therefore strictly narrower than the design and never broader, which is why
 it is safe to ship incomplete. Tracked in `TODO.md`.
 
-**The Global Privacy Control signal is not yet read.** `privacy_consent_record.mechanism` enumerates
-`GPC_SIGNAL` and nothing writes it; no code inspects `Sec-GPC`. The `US_STATE` row below describes the
-intended behaviour, not current behaviour.
+**The Global Privacy Control signal is read.** `GlobalPrivacyControlSignal` inspects `Sec-GPC` on every
+authenticated request and appends a `WITHDRAWN` record for `ANALYTICS` and `PERSONALISATION` with mechanism
+`GPC_SIGNAL`. Three details of the implementation are wider or narrower than the `US_STATE` row below, and each is
+deliberate:
+
+- **Wider on region.** The gate is the consent `Basis` being `OPT_OUT` for the purpose, not the region being
+  `US_STATE`. `ROW` carries the identical basis and its own profile promises "a prominent opt-out in settings", so
+  keying on the region name would discard an explicit opt-out for no reason but where the person lives. `OPT_IN`
+  regions are skipped because a withdrawal there is already the standing state. Deriving from the basis also means
+  a new opt-out region is covered the day it is added rather than excluded by a list nobody extends.
+- **Narrower on storage.** It appends to the consent ledger and does **not** write the person's stored privacy
+  settings. `ConsentRule` treats a ledger refusal as decisive, so collection stops either way — and a settings
+  write would persist after the header stopped arriving, silently opting somebody out on a new browser with no
+  record of why. The row below says "persists it", which is true of the effect and not of the settings row.
+- **No re-grant.** The absence of the header is not a statement: a browser that never sent it, a client that does
+  not implement it, and a person who switched it off are indistinguishable. Undoing a GPC withdrawal is done from
+  the settings screen and is recorded with mechanism `SETTINGS`.
+
+Still absent: anonymous callers are not covered. The signal is recorded per account, and a `device_id_hash`-scoped
+record would need the device-scoped consent path that nothing writes yet.
 
 | Region profile                                                  | Telemetry default                                                                                                                                                                                      | Personalisation default                                                             | Notable engineering differences                                                                                                                                                                                                                                                                                                                                                                                                                |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -851,8 +868,8 @@ What that means concretely:
 
 | Property                                   | Status today                                                                                                                                                                                                         |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Client ↔ edge                             | TLS 1.2 minimum, TLS 1.3 preferred, HSTS with preload                                                                                                                                                                |
-| Edge ↔ origin                             | TLS, origin restricted to the CloudFront prefix list plus a rotating shared secret header                                                                                                                            |
+| Client ↔ edge                              | TLS 1.2 minimum, TLS 1.3 preferred, HSTS with preload                                                                                                                                                                |
+| Edge ↔ origin                              | TLS, origin restricted to the CloudFront prefix list plus a rotating shared secret header                                                                                                                            |
 | Message content at rest                    | AES-256 via a KMS CMK at the storage layer (RDS encryption). **Not** encrypted with a per-conversation or per-user key                                                                                               |
 | Who can technically read a message         | Anyone with database access: the application, a DBA with break-glass, an attacker who achieves database access, or a party with lawful compulsion over us                                                            |
 | Who can read a message through the product | Only conversation participants (`IsConversationMember`) and, under the narrow conditions in `MODERATION_SYSTEM.md#moderator-access`, a case-assigned reviewer after a participant reports that specific conversation |
