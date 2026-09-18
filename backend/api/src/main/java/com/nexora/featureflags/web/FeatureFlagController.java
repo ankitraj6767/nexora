@@ -3,7 +3,6 @@ package com.nexora.featureflags.web;
 import com.nexora.featureflags.api.FeatureFlags;
 import com.nexora.featureflags.api.FlagDefinition;
 import com.nexora.featureflags.domain.FeatureFlagService;
-import com.nexora.featureflags.infrastructure.FlagStore;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.NexoraPrincipal;
@@ -66,14 +65,11 @@ public class FeatureFlagController {
 
     private final FeatureFlags featureFlags;
     private final FeatureFlagService service;
-    private final FlagStore store;
 
     public FeatureFlagController(FeatureFlags featureFlags,
-                                 FeatureFlagService service,
-                                 FlagStore store) {
+                                 FeatureFlagService service) {
         this.featureFlags = featureFlags;
         this.service = service;
-        this.store = store;
     }
 
     // ------------------------------------------------------------------ client read
@@ -111,7 +107,7 @@ public class FeatureFlagController {
     @GetMapping("/admin/flags")
     @RequiresPermission(Permission.FLAGS_READ)
     public ResponseEntity<List<FlagView>> list() {
-        List<FlagView> views = store.loadAll().values().stream()
+        List<FlagView> views = service.allDefinitions().values().stream()
                 .map(FlagView::of)
                 .toList();
         return ResponseEntity.ok(views);
@@ -125,8 +121,8 @@ public class FeatureFlagController {
      */
     @GetMapping("/admin/flags/stale")
     @RequiresPermission(Permission.FLAGS_READ)
-    public ResponseEntity<List<FlagStore.StaleFlag>> stale() {
-        return ResponseEntity.ok(store.findStale(STALE_AFTER));
+    public ResponseEntity<List<com.nexora.featureflags.api.StaleFlag>> stale() {
+        return ResponseEntity.ok(service.findStale(STALE_AFTER));
     }
 
     /**
@@ -142,7 +138,7 @@ public class FeatureFlagController {
     public ResponseEntity<FlagView> setRollout(@PathVariable String flagKey,
                                                @Valid @RequestBody RolloutRequest request,
                                                NexoraPrincipal principal) {
-        FlagDefinition existing = store.loadAll().get(flagKey);
+        FlagDefinition existing = service.definition(flagKey).orElse(null);
         if (existing == null) {
             throw new NexoraException(ErrorCode.NOT_FOUND, "No such flag: " + flagKey);
         }
@@ -155,7 +151,7 @@ public class FeatureFlagController {
                     "Changing a kill switch requires " + Permission.FLAGS_KILLSWITCH_WRITE);
         }
 
-        boolean updated = store.updateRollout(
+        boolean updated = service.updateRollout(
                 flagKey,
                 request.enabled(),
                 request.rolloutPercent(),
@@ -179,7 +175,7 @@ public class FeatureFlagController {
                     flagKey, request.enabled(), request.rolloutPercent(), principal.userId());
         }
 
-        FlagDefinition after = store.loadAll().get(flagKey);
+        FlagDefinition after = service.definition(flagKey).orElse(null);
         return ResponseEntity.ok(FlagView.of(after == null ? existing : after));
     }
 

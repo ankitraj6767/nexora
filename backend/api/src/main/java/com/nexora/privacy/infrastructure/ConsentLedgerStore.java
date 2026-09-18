@@ -3,7 +3,6 @@ package com.nexora.privacy.infrastructure;
 import com.nexora.privacy.api.ConsentDecision;
 import com.nexora.privacy.api.ConsentPurpose;
 import com.nexora.platform.id.Uuid7;
-import com.nexora.platform.web.RequestContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -141,6 +140,15 @@ public class ConsentLedgerStore {
      *
      * @param mechanism one of {@code BANNER}, {@code SETTINGS}, {@code SIGNUP_FLOW}, {@code GPC_SIGNAL},
      *                  {@code REGIONAL_DEFAULT}; enforced by a check constraint
+     * @param requestId the correlation id of the request that produced the decision, or null when there is no
+     *                  request — a regional default applied by a worker has no {@code X-Request-Id} and must
+     *                  record that honestly rather than borrowing an unrelated one.
+     *                  <p>Passed in rather than read from {@code RequestContext} here. This class is
+     *                  infrastructure, and a store that reaches for ambient request state is a store that
+     *                  cannot be exercised without a servlet container
+     *                  ({@code LayerArchTest.infrastructureDoesNotDependOnWeb}). It also silently recorded
+     *                  {@code null} whenever it was called from anywhere other than a request thread, which is
+     *                  a gap in a consent ledger that nothing would have surfaced
      */
     @Transactional
     public void append(UUID userId,
@@ -150,6 +158,7 @@ public class ConsentLedgerStore {
                        int consentVersion,
                        String mechanism,
                        String region,
+                       String requestId,
                        Instant decidedAt,
                        Instant expiresAt) {
         if (userId == null && (deviceIdHash == null || deviceIdHash.length == 0)) {
@@ -172,7 +181,7 @@ public class ConsentLedgerStore {
                 consentVersion,
                 mechanism,
                 region,
-                RequestContext.requestId(),
+                requestId,
                 Timestamp.from(decidedAt),
                 expiresAt == null ? null : Timestamp.from(expiresAt));
     }

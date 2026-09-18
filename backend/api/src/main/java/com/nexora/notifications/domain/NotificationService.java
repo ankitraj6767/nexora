@@ -1,6 +1,7 @@
 package com.nexora.notifications.domain;
 
 import com.nexora.notifications.api.NotificationCategory;
+import com.nexora.notifications.api.NotificationGroup;
 import com.nexora.notifications.infrastructure.NotificationGroupStore;
 import com.nexora.notifications.infrastructure.NotificationRepository;
 import com.nexora.notifications.infrastructure.PairBudgetStore;
@@ -283,7 +284,7 @@ public class NotificationService {
 
     /** Group detail, for rendering "Ankit and 14 others". */
     @Transactional(readOnly = true)
-    public Optional<NotificationGroupStore.Group> group(NexoraPrincipal viewer, UUID groupId) {
+    public Optional<NotificationGroup> group(NexoraPrincipal viewer, UUID groupId) {
         return groups.find(groupId)
                 // Scoped to the caller. A group id is guessable in principle, and a group names the people who
                 // interacted with somebody's content.

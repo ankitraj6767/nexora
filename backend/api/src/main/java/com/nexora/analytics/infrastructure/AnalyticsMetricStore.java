@@ -2,7 +2,9 @@ package com.nexora.analytics.infrastructure;
 
 import com.nexora.analytics.api.AnalyticsEventName;
 import com.nexora.analytics.api.ConsentBucket;
+import com.nexora.analytics.api.CohortRow;
 import com.nexora.analytics.api.MetricKey;
+import com.nexora.analytics.api.MetricPoint;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -287,24 +289,6 @@ public class AnalyticsMetricStore {
     public record DimensionCount(String dimension, long total, int actors) {
     }
 
-    public record CohortRow(LocalDate cohortDate, int dayOffset, int cohortSize, int retained) {
-
-        /**
-         * Retained as a fraction of the cohort.
-         *
-         * <p>Computed here rather than stored, so it cannot disagree with its own numerator and
-         * denominator — which is exactly what happens when a rate is persisted alongside the counts it
-         * came from and one of the three is later recomputed.
-         */
-        public BigDecimal retentionRate() {
-            if (cohortSize == 0) {
-                return BigDecimal.ZERO.setScale(4, java.math.RoundingMode.HALF_UP);
-            }
-            return BigDecimal.valueOf(retained)
-                    .divide(BigDecimal.valueOf(cohortSize), 4, java.math.RoundingMode.HALF_UP);
-        }
-    }
-
     public record StoredMetric(BigDecimal value, Integer sampleSize) {
 
         public boolean clearsMinimumBucket() {
@@ -315,6 +299,4 @@ public class AnalyticsMetricStore {
         }
     }
 
-    public record MetricPoint(LocalDate date, String dimension, BigDecimal value, Integer sampleSize) {
-    }
 }

@@ -37,9 +37,26 @@ import java.util.UUID;
  * </ol>
  *
  * <h2>Decision and enforcement commit together</h2>
- * {@link EnforcementService#apply} runs in this transaction. Enforcing afterwards would mean a crash in between
- * leaves a decision on the record with no effect — which everybody involved experiences as the moderator having
- * done nothing, and which no metric would show.
+ * {@link EnforcementService#apply} runs in the same transaction as the decision that caused it. Enforcing
+ * afterwards would mean a crash in between leaves a decision on the record with no effect — which everybody
+ * involved experiences as the moderator having done nothing, and which no metric would show.
+ *
+ * <h2>…except for the two actions that need a second person, where it commits with the approval instead</h2>
+ * {@code PERMANENT_BAN} and {@code LAW_ENFORCEMENT_REFERRAL} are irreversible from the user's side whatever the
+ * appeal process nominally allows, so {@link DecisionEntity.Action#requiresSeniorApproval()} defers their
+ * enforcement to {@link #confirm}. The decision row is written at decide time; the consequence happens when a
+ * second senior reviewer approves it, in that transaction.
+ *
+ * <p>This was the gap. Enforcement used to run unconditionally and the response merely reported that approval
+ * was required, so a single reviewer's permanent ban took effect immediately and the second approver was
+ * agreeing with something already done. The control existed as a record and not as a condition.
+ *
+ * <p>Two consequences worth stating plainly. There is <b>no safety gap</b> while a ban waits: containment
+ * already withholds the content of an immediate-escalation case before any review, and every lesser action —
+ * removal, reach restriction, feature restriction, temporary suspension — still applies at decide time.
+ * And a decision can now sit unenforced indefinitely if nobody approves it; {@link #awaitingConfirmation} is the
+ * queue that makes that visible, and there is deliberately no auto-approval timeout, because a two-person
+ * control with a timeout is a one-person control with a delay.
  */
 @Service
 public class DecisionService {
@@ -135,8 +152,21 @@ public class DecisionService {
                 now);
         decisions.save(decision);
 
-        EnforcementService.Applied applied =
-                enforcement.apply(decision, moderationCase.getReason(), moderationCase);
+        // The two-person control, enforced rather than recorded.
+        //
+        // This used to apply enforcement unconditionally and then report requiresSeniorApproval() in the
+        // response, which made the control decorative: one senior moderator permanently banned an account, the
+        // ban took effect immediately, and the "second approver" was somebody agreeing afterwards with something
+        // already done. Nothing in the flow could refuse.
+        //
+        // So for the two actions that are irreversible from the user's side, the decision is recorded and the
+        // consequence waits for confirm(). There is no safety gap in the interval: containment already withholds
+        // the content of an immediate-escalation case before review, and every lesser action — removal, reach
+        // restriction, suspension — still applies at once. What waits is only the permanent, unappealable part.
+        boolean deferred = action.requiresSeniorApproval();
+        EnforcementService.Applied applied = deferred
+                ? null
+                : enforcement.apply(decision, moderationCase.getReason(), moderationCase);
 
         moderationCase.markDecided(now);
         cases.save(moderationCase);
@@ -144,6 +174,21 @@ public class DecisionService {
         // Audited in the same transaction. An enforcement action whose audit write failed must not commit —
         // that is the difference between an audit trail and a best-effort log.
         audit.recordDecision(reviewer, decision, moderationCase);
+
+        if (deferred) {
+            log.info("Case {} decided by {} as {} citing {}; enforcement DEFERRED pending a second approver",
+                    caseId, reviewer.userId(), action, policyRule);
+            return new Outcome(
+                    decision.getId(),
+                    action.name(),
+                    policyRule,
+                    // Empty, and the flag below is what says why. Reporting the labels this action *would*
+                    // apply would be describing something that has not happened.
+                    List.of(),
+                    List.of(),
+                    false,
+                    true);
+        }
 
         log.info("Case {} decided by {} as {} citing {} (strike={}, labels={}, restrictions={})",
                 caseId, reviewer.userId(), action, policyRule, strikeDelta,
@@ -156,15 +201,28 @@ public class DecisionService {
                 applied.labels(),
                 applied.restrictions(),
                 applied.strikeId() != null,
-                action.requiresSeniorApproval());
+                false);
     }
 
     /**
-     * Records a second approver on a severe decision.
+     * Records the second approver on a severe decision <b>and applies it</b>.
      *
-     * <p>The confirmer must not be the decider. A two-person control satisfied by one person is not a control,
-     * and a permanent ban is one of the two actions that is effectively irreversible from the user's side
-     * whatever the appeal process nominally allows.
+     * <h2>This is where a permanent ban actually takes effect</h2>
+     * It did not used to be. {@link #decide} applied enforcement immediately and this method only wrote an
+     * approval row, so the two-person control was a record of agreement rather than a condition of action — one
+     * person could permanently ban an account and the second signature changed nothing. Moving
+     * {@code enforcement.apply} here is what makes the control real: without a second person, the ban does not
+     * happen.
+     *
+     * <p>The confirmer must not be the decider, and must hold a senior role. Both were already here and both
+     * matter more now that they gate the consequence rather than a row.
+     *
+     * <h2>Enforcement runs exactly once</h2>
+     * The {@code isConfirmed()} early return is what guarantees it. It was there to make a double-clicked
+     * confirmation idempotent, and it now carries more weight: a second call must not apply the enforcement a
+     * second time, which for a strike would mean two strikes for one decision. It is checked <em>before</em>
+     * anything is applied, and the confirm-and-apply pair commits in one transaction, so a crash mid-way leaves
+     * the decision unconfirmed and the whole step repeatable.
      */
     @Transactional
     public void confirm(NexoraPrincipal confirmer, UUID decisionId) {
@@ -177,16 +235,36 @@ public class DecisionService {
         if (!confirmer.hasRole(Role.SENIOR_MODERATOR) && !confirmer.hasRole(Role.TRUST_SAFETY_ADMIN)) {
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }
+        // A confirmer must not be the subject either. The decider check does not cover it: nothing stops the
+        // account being banned from holding a senior role, and a self-approved ban lift is the same collapse of
+        // the control from the other direction.
+        if (confirmer.userId().equals(decision.getSubjectUserId())) {
+            log.warn("Confirmer {} attempted to approve a decision about their own account (decision {})",
+                    confirmer.userId(), decisionId);
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
         if (decision.isConfirmed()) {
-            // Idempotent. A second confirmation is a double-click, not an error.
+            // Idempotent, and now load-bearing: see the class comment. A second call must not apply a second
+            // strike for one decision.
             return;
         }
 
         decision.confirm(confirmer.userId(), clock.instant());
         decisions.save(decision);
+
+        // The case is needed for the reason and the severity, which enforcement reads. Loaded here rather than
+        // carried on the decision because moderation_case is the authority for both and a copy could drift.
+        CaseEntity moderationCase = cases.findById(decision.getCaseId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
+
+        EnforcementService.Applied applied =
+                enforcement.apply(decision, moderationCase.getReason(), moderationCase);
+
         audit.recordConfirmation(confirmer, decision);
 
-        log.info("Decision {} confirmed by {}", decisionId, confirmer.userId());
+        log.info("Decision {} confirmed by {} and applied (strike={}, labels={}, restrictions={})",
+                decisionId, confirmer.userId(), applied.strikeId() != null,
+                applied.labels(), applied.restrictions());
     }
 
     /** Severe decisions still waiting for a second approver. */

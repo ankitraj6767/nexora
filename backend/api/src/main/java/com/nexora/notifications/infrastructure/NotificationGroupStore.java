@@ -1,6 +1,7 @@
 package com.nexora.notifications.infrastructure;
 
 import com.nexora.notifications.api.NotificationCategory;
+import com.nexora.notifications.api.NotificationGroup;
 import com.nexora.platform.id.Uuid7;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -25,7 +26,7 @@ import java.util.UUID;
  * exactly the load that makes grouping worth having. There is no JPA equivalent of {@code ON CONFLICT}, so the
  * options were native SQL or a lock, and a lock on a hot post is worse.
  *
- * <p>The same reasoning produced {@code ReactionCounterRepository}; this is the second instance of the pattern,
+ * <p>The same reasoning produced {@code ReactionCounterStore}; this is the second instance of the pattern,
  * not a new one.
  */
 @Component
@@ -96,7 +97,7 @@ public class NotificationGroupStore {
     }
 
     /** Loads a group for rendering. */
-    public Optional<Group> find(UUID groupId) {
+    public Optional<NotificationGroup> find(UUID groupId) {
         return jdbc.query("""
                         SELECT id, recipient_id, category, target_type, target_id,
                                actor_count, recent_actor_ids, read_at, first_at, last_at
@@ -106,7 +107,7 @@ public class NotificationGroupStore {
                 (rs, rowNum) -> {
                     java.sql.Array array = rs.getArray("recent_actor_ids");
                     UUID[] actors = array == null ? new UUID[0] : (UUID[]) array.getArray();
-                    return new Group(
+                    return new NotificationGroup(
                             rs.getObject("id", UUID.class),
                             rs.getObject("recipient_id", UUID.class),
                             NotificationCategory.valueOf(rs.getString("category")),
@@ -153,19 +154,4 @@ public class NotificationGroupStore {
         return instant.atOffset(java.time.ZoneOffset.UTC);
     }
 
-    /**
-     * @param actorCount      total distinct actors, which can exceed {@code recentActorIds.size()}
-     * @param recentActorIds  up to three, newest first, for "Ankit, Priya and 13 others"
-     */
-    public record Group(
-            UUID id,
-            UUID recipientId,
-            NotificationCategory category,
-            String targetType,
-            UUID targetId,
-            int actorCount,
-            List<UUID> recentActorIds,
-            Instant lastAt
-    ) {
-    }
 }

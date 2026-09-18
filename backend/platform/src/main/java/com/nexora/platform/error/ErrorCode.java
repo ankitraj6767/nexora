@@ -141,6 +141,15 @@ public enum ErrorCode {
     ROW_CAP_EXCEEDED(HttpStatus.UNPROCESSABLE_ENTITY, "That would return too many rows."),
     AGE_REQUIREMENT_NOT_MET(HttpStatus.UNPROCESSABLE_ENTITY, "You need to be 13 or older to use Nexora."),
     CONTACT_NOT_ACCEPTED(HttpStatus.UNPROCESSABLE_ENTITY, "We can't use that address or number."),
+    /**
+     * A contact change was attempted inside the cooling period after the previous one.
+     *
+     * <p>Not {@code RATE_LIMITED}. A 429 says "you are going too fast, try again shortly" and invites a
+     * retry loop; this is a product rule measured in days, and the client should show the date rather than
+     * a spinner. The response carries {@code retryAfterSeconds} in {@code meta} so it can.
+     */
+    CONTACT_CHANGE_TOO_SOON(HttpStatus.UNPROCESSABLE_ENTITY,
+            "You changed this recently. For your security, you'll need to wait a little longer."),
     PASSWORD_BREACHED(HttpStatus.UNPROCESSABLE_ENTITY,
             "This password has appeared in a known data breach. Please choose another."),
     PASSWORD_REUSED(HttpStatus.UNPROCESSABLE_ENTITY, "That's the same as your current password."),

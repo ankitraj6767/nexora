@@ -340,7 +340,11 @@ public final class RolePermissions {
                 Permission.ANALYTICS_COHORT_READ_AGGREGATE,
                 Permission.SECURITY_ALERT_READ, Permission.SECURITY_ALERT_TRIAGE,
                 Permission.SECURITY_BLOCKLIST_WRITE, Permission.SECURITY_TRUST_LEVEL_OVERRIDE,
-                Permission.SECURITY_INCIDENT_DECLARE, Permission.AUDIT_INTEGRITY_VERIFY
+                Permission.SECURITY_INCIDENT_DECLARE, Permission.AUDIT_INTEGRITY_VERIFY,
+                // The dead-letter queue is transport health, which is what this role is on call for. It
+                // discloses event types, handler names and opaque aggregate ids — and this role holds no
+                // admin:user:read, so it cannot turn one into a person. See Permission.ADMIN_DEAD_LETTER_READ.
+                Permission.ADMIN_DEAD_LETTER_READ, Permission.ADMIN_DEAD_LETTER_RESOLVE
         ));
 
         // ------------------------------------------------------------------ ADMIN
@@ -361,6 +365,7 @@ public final class RolePermissions {
                 Permission.ADMIN_ROLE_GRANT, Permission.ADMIN_ROLE_REVOKE,
                 Permission.ADMIN_PERMISSION_READ, Permission.ADMIN_ANNOUNCEMENT_WRITE,
                 Permission.ADMIN_APPROVAL_GRANT, Permission.ADMIN_DATA_REQUEST_EXECUTE,
+                Permission.ADMIN_DEAD_LETTER_READ, Permission.ADMIN_DEAD_LETTER_RESOLVE,
                 Permission.FLAGS_READ, Permission.FLAGS_WRITE,
                 Permission.FLAGS_TARGETING_WRITE, Permission.FLAGS_KILLSWITCH_WRITE,
                 Permission.CONFIG_READ, Permission.CONFIG_WRITE, Permission.CONFIG_RATELIMIT_WRITE,

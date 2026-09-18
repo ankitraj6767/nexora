@@ -10,7 +10,7 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.reactions.api.ReactableTarget;
 import com.nexora.reactions.api.ReactionTarget;
 import com.nexora.reactions.api.ReactionCreated;
-import com.nexora.reactions.infrastructure.ReactionCounterRepository;
+import com.nexora.reactions.infrastructure.ReactionCounterStore;
 import com.nexora.reactions.infrastructure.ReactionRepository;
 import com.nexora.reactions.infrastructure.ReactionTypeRepository;
 import org.slf4j.Logger;
@@ -51,7 +51,7 @@ public class ReactionService {
     private static final int ACTORS_PAGE = 50;
 
     private final ReactionRepository reactions;
-    private final ReactionCounterRepository counters;
+    private final ReactionCounterStore counters;
     private final ReactionTypeRepository types;
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
@@ -61,7 +61,7 @@ public class ReactionService {
     private final Map<ReactionTarget, ReactableTarget> resolvers;
 
     public ReactionService(ReactionRepository reactions,
-                           ReactionCounterRepository counters,
+                           ReactionCounterStore counters,
                            ReactionTypeRepository types,
                            RateLimiter rateLimiter,
                            DomainEventPublisher events,
@@ -119,7 +119,7 @@ public class ReactionService {
         Optional<ReactionEntity> existing =
                 reactions.findOwn(targetType.name(), targetId, actor.userId());
 
-        short shard = ReactionCounterRepository.shardFor(actor.userId());
+        short shard = ReactionCounterStore.shardFor(actor.userId());
 
         if (existing.isPresent()) {
             ReactionEntity current = existing.get();
@@ -182,7 +182,7 @@ public class ReactionService {
 
         ReactionEntity current = existing.get();
         counters.applyDelta(targetType.name(), targetId, current.getReactionType(),
-                ReactionCounterRepository.shardFor(actor.userId()), -1);
+                ReactionCounterStore.shardFor(actor.userId()), -1);
         reactions.deleteOwn(targetType.name(), targetId, actor.userId());
         resolver.adjustCounter(targetId, -1);
 

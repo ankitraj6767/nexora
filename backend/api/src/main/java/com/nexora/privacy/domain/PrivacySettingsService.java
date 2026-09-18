@@ -200,6 +200,10 @@ public class PrivacySettingsService {
                     CONSENT_NOTICE_VERSION,
                     "SETTINGS",
                     region,
+                    // Read here rather than inside the store. This path always runs on a request thread, so the
+                    // value is present; the store cannot assume that, and used to record null silently whenever
+                    // it was called from anywhere else.
+                    com.nexora.platform.web.RequestContext.requestId(),
                     clock.instant(),
                     null);
         }

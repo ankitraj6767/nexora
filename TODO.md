@@ -5,9 +5,85 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-08-31 · Current phase: **4/5 — clients catching up with the backend**
+Last updated: 2026-09-18 · Current phase: **4/5 — clients catching up with the backend**
 
-## This pass: the mobile client, and `Idempotency-Key` becoming real
+## This pass: `main` was red, and three controls were decorative
+
+Read the first item first. It changes how the rest of this file should be read.
+
+### `main` was failing seven tests, and this file said it was green
+
+The previous edition claimed "**1101 tests, 0 failures**" under "What is running right now". Running the suite
+produced **778 tests and 7 failures**, none of them related to any work in this pass. Two arch-test files had
+been red for some time: `ApiSurfaceArchTest$Inbound` (2), `LayerArchTest` (4) and `EventPayloadPiiTest` (1).
+
+This is the fourth time this file has recorded the same category of defect — "HEAD did not compile", "the API
+did not boot", "`scripts/verify.sh` was failing on `main`", and now "the JUnit suite was failing on `main`". The
+pattern is consistent enough to name: **every claim in this file that was not produced by running something has
+eventually turned out to be false.** The counts below were produced by running the thing they describe, in this
+session, and the section headed "what could not be verified here" is new and exists because of this.
+
+All seven are fixed, at the root rather than by suppression. Two were genuine false positives in the tests
+themselves and are now narrower rather than disabled; four were real layering debt and the code moved; one was a
+substring coincidence. Details under "Found during implementation".
+
+### Three mechanisms existed, were documented, and did nothing
+
+A category this file has also recorded before — `Idempotency-Key` last pass, the audit hash chain before that.
+Three more, and the third is the worst of them:
+
+- **`platform_dead_letter_event` had no writer.** Created in `V1001`, commented "any row here means an event
+  exhausted its retries and needs a human", indexed for the unresolved query, and never written to by anything.
+  `OutboxEventRepository.countUnpublished()`, `oldestUnpublishedCreatedAt()` and `findExhausted()` — whose
+  javadoc names the gauges and the §7.1 alert they feed — had **no callers either**. So an event that failed five
+  times went silent: the drain's claim predicate is `attempts < MAX_ATTEMPTS`, so it stopped being reclaimed and
+  therefore stopped being logged about, and the depth gauge it would have shown up on did not exist.
+
+  Worth being precise about why that is the worst shape a failure can take: every signal said healthy. The
+  user-visible symptom is a notification that never arrives, and it gets attributed to the feature.
+
+- **A permanent ban did not wait for its second approver.** `DecisionService.decide` called
+  `enforcement.apply` unconditionally and then reported `awaitingConfirmation: true` in the response.
+  `confirm()`, `awaitingConfirmation()` and both their routes already existed. So one senior moderator banned an
+  account, it took effect in that request, and the "second approver" was somebody agreeing afterwards with
+  something already done. There was no path by which the second person could refuse, because there was nothing
+  left to refuse. Enforcement now happens **in `confirm()`**.
+
+- **Removing a comment did not remove it.** `ContentSafety.ContentType` has listed `COMMENT` since moderation
+  was built, the enforcement ladder wrote `moderation_safety_label` rows against comment ids, and
+  `CommentService.thread` never asked. It filtered on the post's gate and on the comment's own `state` — and
+  `state` is `PUBLISHED`/`HELD`/`HIDDEN`, which is the **post author's** control, not moderation's.
+
+  So a reviewer removed a comment for harassment, watched the case close and the strike apply, and the comment
+  stayed exactly where it was for every reader. The console reported an outcome it had not achieved. This is the
+  one to fix first of the three, because a moderation system that lies to its operators is worse than one that
+  is missing the feature.
+
+### Comments and stories could not be reported at all
+
+`ReportableTargetResolver` resolved `POST`, `PROFILE` and `MESSAGE`. `COMMENT` and `STORY` fell into a branch
+that logged at debug and returned empty, so every such report answered `404` — the same response as an unknown
+id. A reporter pressed the button and got an error that read like the content had already gone.
+
+Those are two of the surfaces where harassment most often actually happens. The story half needed no new code in
+`stories` at all: `StoryAccess` already existed and its own javadoc already named `moderation` as an intended
+caller. The comment half needed a new `CommentAccess` port, and building it is what surfaced the removal defect
+above.
+
+### Two checkboxes were stale in the other direction
+
+Both were marked open and are fully built, tested and scheduled. Corrected in place rather than quietly ticked:
+
+- **Partition provisioning.** `PartitionProvisioningWorker` exists, runs every six hours, covers all four
+  monthly-partitioned tables, and `PartitionProvisioningWorkerTest` fails the build if a new
+  `PARTITION BY RANGE` table is added without being listed. This was the P0 whose failure mode is a scheduled
+  outage with a fuse measured in months.
+- **The account-deletion saga.** `AccountDeletionWorker` is complete: grace period, idempotent, resumable, a
+  separate stalled-resume schedule so one permanently-failing deletion cannot starve the queue, the tombstone
+  seal as the point of no return, deletion-replay registration, and `PARTIALLY_FULFILLED` when anything was
+  retained rather than claiming a full erasure.
+
+## Previous pass: the mobile client, and `Idempotency-Key` becoming real
 
 Two things, and the second is the one worth reading first because it is a category of defect this file has
 recorded three times already.
@@ -76,6 +152,53 @@ Two corrections to earlier editions of this file, because it was wrong in ways t
 
 A checked box below means the code exists and compiles. This section records what has additionally
 been **executed and observed to work**, because those are different claims.
+
+### Measured this pass (2026-09-18)
+
+Everything in this sub-section was run in the session that wrote it. Nothing else in this file has been
+re-verified, so where the two disagree, believe this.
+
+- `scripts/mvnq.sh install` → **BUILD SUCCESS**, **1224 tests, 0 failures** (`backend/platform` 394,
+  `backend/api` 830), and **0 `[WARNING]` lines** across all five modules.
+
+  The starting point for comparison, measured the same way: 778 api tests with **7 failures**. The previous
+  edition of this file claimed 1101 tests and 0 failures, which was not true of the tree as it stood.
+
+- `scripts/verify.sh` → **12 checks passed**, including "24 migrations, all versions distinct" and "migration
+  versions are contiguous", which is what confirms `V1023` and `V1024` landed cleanly.
+- `scripts/verify-routes.sh` → **route inventory in API_SPEC.md matches the source**. It did not before: the two
+  new admin routes had to be added, so the block was regenerated with `--fix` and then re-checked. Re-checked a
+  second time afterwards, because that file is co-owned by Prettier and a disagreement between the two gates
+  makes CI unfixable without touching one of them.
+- `scripts/verify-format.sh` → **formatting is idempotent**; 9 files settle after one pass.
+
+### What could not be verified here, and therefore is not claimed
+
+This section is new, and it exists because of the red-`main` finding above: the honest thing to do with an
+unrunnable gate is to name it, not to inherit the previous edition's claim about it.
+
+**Docker is not available in this environment.** Everything that needs live PostgreSQL, Redis or MinIO was
+therefore not run this pass:
+
+- `scripts/verify-schema.sh` — so neither `V1023` nor `V1024` has been applied to a real database. Both are
+  unexercised SQL. In `V1023`, three things deserve a careful eye on first run: `NULLS NOT DISTINCT`
+  (PostgreSQL 15+), the pre-index `DELETE` that collapses hypothetical duplicates, and the new `CHECK`
+  constraint. In `V1024`: the `identity_contact_change_completed_has_previous` `CHECK`, and the three partial
+  indexes.
+
+  The same applies to the contact-change flow's dependence on `identity_email_verified_unique` firing on a
+  duplicate verified address. `completePrimaryEmailChange` catches `DataIntegrityViolationException` from an
+  explicit `flush()` and turns it into `CONTACT_NOT_ACCEPTED`; that the index fires there, and that the
+  exception is the one Spring translates it to, has been reasoned about and **not observed**.
+- `scripts/verify-all.sh` and all 23 smoke suites, including `smoke-moderation.sh`, which is the suite that
+  would exercise the changed decision/confirmation path end to end.
+- Boot, and therefore `EndpointAuthorizationCoverage`. The two new admin routes carry
+  `@RequiresPermission` declarations and the application refuses to start without them, but that refusal has
+  **not been observed** this pass — only the compile has.
+- `pnpm` is not on this shell either, so `pnpm format` was not run. The idempotency gate above passes, and it
+  reports 9 files that `pnpm format` would settle.
+
+No claim in the numbered sections below about a smoke-suite assertion count was re-measured this pass.
 
 - `backend/platform` and `backend/api` compile with zero warnings. Verified this session: `mvn install`
   and `mvn test` across all five modules report **zero `[WARNING]` lines**.
@@ -441,6 +564,106 @@ rendition URL for it on this path.
 `stories`, `shortvideo`, `pages`, `events`, `creators`, `analytics`, `recommendations`.
 
 ## Found during implementation
+
+### The seven failing tests on `main`, and what each one turned out to be
+
+Recorded individually because the split matters: three were the *tests* being wrong and four were the *code*
+being wrong, and a reflex to suppress all seven — or to "fix" all seven in the code — would have been wrong
+either way.
+
+**Two were rules that contradicted themselves.**
+
+`ApiSurfaceArchTest.requestPayloadsCannotGrantPrivilege` forbids a `role` field on any `*Request` payload,
+justifying it with "a role is granted through a separate permissioned, audited endpoint". Those endpoints are
+`AdminStaffController.GrantRequest`, `PageController.AssignRoleRequest` and
+`CommunityModerationController.RoleRequest` — so taken literally the rule forbade the very field the sanctioned
+path has to carry, and could only be satisfied by having no way to grant a role or by renaming the field to hide
+what it does. The test's own advice covers the opposite case ("name it for what it filters"), and renaming an
+assignment to `roleFilter` would be a lie told to a linter.
+
+So there is now an `ALLOWED_PRIVILEGE_FIELDS` map of `Type.field` → reason, plus a second test that keeps the
+exemption narrow rather than turning it into a hole: every exempted field must be a **typed enum**, so the binder
+can only produce a declared constant and the value cannot be carried into another entity's text column by a
+permissive mapper. A `String role` is the actual T-05 shape, and downgrading any of the three to one — a
+one-word change that looks like a simplification — now fails. The same test also fails when an entry names a
+field that no longer exists, so the list cannot rot into a suppression nobody is checking.
+
+`ApiSurfaceArchTest.requestPayloadsAreRecords` was matching `IdempotencyBuffering$BufferedBodyRequest`, which is
+an `HttpServletRequestWrapper` and not a payload at all — it exists because an idempotency fingerprint needs the
+body before argument resolution, so it must re-serve a consumed `InputStream`. It is required by its supertype
+to be a class. Excluded by **what it is** (a walk up the supertype chain looking for `jakarta.servlet.`) rather
+than by name, so a genuinely mutable payload cannot hide behind the exemption by being called something similar.
+The walk is by name rather than `isAssignableTo` because the servlet API is only transitively on the test
+classpath and an unresolved type would answer `false` — which would make the exclusion inert without failing
+anything.
+
+**One was a substring coincidence.** `EventPayloadPiiTest` flagged `FriendRequestCreated.addresseeId` because
+`addressee` contains `address`. It is the UUID of the person a friend request was sent to — the identifier the
+rule asks for. Added to `ALLOWED` with the reason, which is the mechanism the test's own failure message
+prescribes.
+
+**Four were real layering debt, and the code moved.**
+
+- `auth.domain.ClientContext` imported `HttpServletRequest` for one static factory. `ClientContext` is a pure
+  record that the whole `auth` domain takes as a parameter, and a domain class that can read a request is one
+  that cannot be called from the outbox drain, a scheduled worker or a plain unit test — all three of which call
+  into this domain. The factory moved to `auth.web.ClientContexts`; the two callers are both controllers, where
+  a servlet request is legitimately in scope. Nothing about what is collected changed.
+- `privacy.infrastructure.ConsentLedgerStore` read `RequestContext.requestId()` ambiently. Now a parameter,
+  supplied by the one caller in `privacy.domain`. This fixed a real defect on the way past: the store recorded
+  `null` silently whenever it was called from anywhere other than a request thread, which is a hole in a consent
+  ledger that nothing would have surfaced.
+- `reactions.infrastructure.ReactionCounterRepository` was a concrete class, and `*Repository` must be an
+  interface implemented by Spring Data — because a hand-written one is where a second copy of a query appears
+  without the visibility predicates the real one carries. The rule is right and the class is right; the **name**
+  was wrong. It is a `JdbcTemplate` counter store with no visibility predicate to lose, so it is now
+  `ReactionCounterStore`, joining the convention `NotificationGroupStore`, `AnalyticsMetricStore`, `FlagStore`
+  and `ConsentLedgerStore` already follow.
+- Three controllers named their own response types out of an `infrastructure` package. Four nested records moved
+  into their module's `api` — `featureflags.api.StaleFlag`, `analytics.api.MetricPoint`,
+  `analytics.api.CohortRow`, `notifications.api.NotificationGroup` — and the calls now go through `domain`.
+
+  Two of those are worth more than tidiness. `FeatureFlagController` held a `FlagStore` for two reads, which
+  meant the `web` layer could reach every query on it **including the writes**, with no layer in between deciding
+  what a client may see. And `AnalyticsController` held an `AnalyticsMetricStore` with eleven public methods
+  including `writeMetric` and `distinctActors`; the new `analytics.domain.MetricQueryService` exposes the two
+  reads a dashboard needs and is where the `MINIMUM_BUCKET_SIZE` refusal now lives — which in analytics is a
+  **privacy** decision, not a formatting one, and is exactly the "layer that decides what it may return" the
+  rule is about.
+
+  `NotificationController` is the subtle one: it imported nothing from `infrastructure` and depended on it
+  anyway, through the return type of a domain method it did not choose.
+
+### The cycle-check gotcha, recorded so the next person does not lose a build to it
+
+`ModuleBoundaryArchTest.ACKNOWLEDGED_MUTUAL_PAIRS` is matched via `pairKey`, which **sorts the two halves
+alphabetically**. An entry written in the other order matches nothing and the cycle is reported as
+unacknowledged, with no hint that the entry exists. `"moderation|comments"` was silently inert;
+`"comments|moderation"` is correct. The two existing entries happened to already be in alphabetical order, so
+nothing had ever exercised this.
+
+Both new cycles — `comments ↔ moderation` and `stories ↔ moderation` — are the `posts ↔ moderation` shape
+exactly, and are documented in `MODULE_BOUNDARIES.md` §4. The `comments → moderation` direction is **not**
+optional: without it, comment removal does not work.
+
+### Still open, and not attempted this pass
+
+Stated so the absence is a decision rather than an oversight:
+
+- **`admin` has no announcement, staff-create, staff-disable or approval-grant routes.**
+  `ADMIN_ANNOUNCEMENT_WRITE`, `ADMIN_STAFF_CREATE`, `ADMIN_STAFF_DISABLE` and `ADMIN_APPROVAL_GRANT` remain
+  catalogued in `Permission` and granted in `RolePermissions` while being reachable by **zero** routes — the same
+  "catalogued and unreachable" shape this file keeps recording. Left open deliberately: creating a staff account
+  is today "register normally, then grant a role", which works, and `ADMIN_APPROVAL_GRANT` is the `SUPER_ADMIN`
+  break-glass approver against `security_approval` — a **different** mechanism from the moderation confirmation
+  fixed above, which uses `moderation:decision:create:severe`. Conflating the two would be worse than leaving
+  both.
+- **Change phone.** Change *email* was built this pass and is described under "Auth and identity". Change
+  phone was not, and the reason is not time: `identity_phone` is schema-only, with no entity, no repository and
+  no verification path anywhere. Adding a phone number has to exist before changing one can, and that is blocked
+  on an SMS provider. There is deliberately no phone route rather than one that returns `501`.
+
+### Earlier findings
 
 Work that did not exist in the original plan, discovered by building and running the system. Each of
 these is a correctness or honesty problem, not a nice-to-have.
@@ -1755,7 +1978,14 @@ is a test that calls the function directly.
 - [x] `analytics_event` partitioned monthly
 - [x] `platform_outbox_event` (partitioned), `platform_consumed_event`, `platform_dead_letter_event`
 - [x] `featureflags_*`, `search_*`, `recommendations_*`, `communities_*`, `pages_*`, `events_*`
-- [ ] Partition-provisioning job (a missing partition breaks the audit write — see RB-08)
+- [x] Partition-provisioning job (a missing partition breaks the audit write — see RB-08). **This box was
+      stale, not open.** `PartitionProvisioningWorker` runs every six hours over all four monthly-partitioned
+      tables (`platform_outbox_event`, `notifications_notification`, `security_audit_event`,
+      `analytics_event`), keeps three months ahead, and ensures the *current* month too so a restored database
+      becomes writable without waiting for a month boundary. The table list is hand-maintained on purpose —
+      discovery from `pg_partitioned_table` would silently give a non-monthly table monthly partitions — and
+      `PartitionProvisioningWorkerTest` reads the migrations and fails the build in **both** directions: a
+      `PARTITION BY RANGE` table missing from the list, and a listed table that is not partitioned
 - [x] Reference data: reaction types (`V1005`), interest topics, runtime config defaults, feature flags and
       moderation policy version 1 including the report-reason taxonomy (`V1011`). Roles and permissions are
       deliberately **not** rows: `RolePermissions` is the single definition in code and
@@ -1788,7 +2018,63 @@ is a test that calls the function directly.
 - [x] Password reset (single-use, 30 min, revokes all sessions)
 - [x] Change password (re-verifies the current password, ends every other session, invalidates
       outstanding reset tokens)
-- [ ] Change email / phone with step-up and cooling periods
+- [x] Change **email** with step-up and a cooling period. `POST /api/v1/auth/contact/email` and
+      `POST /api/v1/auth/contact/email/{changeId}/confirm`, both behind
+      `users:contact:change:own` with `stepUpMinutes = 15` and both audited.
+
+      Every primitive already existed and was wired to nothing: `auth_otp_challenge` has permitted the
+      `CONTACT_CHANGE` purpose since `V1002`, `OtpChallengeEntity.Purpose.CONTACT_CHANGE` is declared, and
+      `USERS_CONTACT_CHANGE_OWN` has been granted to every `USER` since the RBAC table was written. No route,
+      no service, no table — the same "catalogued and unreachable" shape recorded elsewhere in this file.
+
+      **Why this was more than a settings screen.** The email address is the only recovery factor most accounts
+      have, so an account whose address became inaccessible — a closed provider, an old employer's domain, a
+      typo verified once — was unrecoverable by its owner and could only be abandoned. Change-email is the other
+      half of account recovery.
+
+      Two calls, not one. A single call would mean a stolen session plus one factor prompt converts a temporary
+      hold on an account into permanent control; splitting it requires proving control of the **new** mailbox as
+      well, and creates a window in which the alert below is still actionable.
+
+      The controls, in the order they run: step-up; a **7-day cooling period** (`V1024`'s
+      `identity_contact_change` is what makes it answerable — the old `identity_email` row is deleted, so the
+      surviving row's `created_at` cannot tell you how many times the address has moved); rate limits on both
+      send and confirm, keyed by account and IP; **an alert to the old address on the request as well as on the
+      completion**; and a **uniform response** whether or not the target address is available.
+
+      The last two are the ones worth not regressing. The alert is the control — an attacker who moves the
+      address takes every recovery path with it, so the one message that must always be sent is the one to the
+      address being moved away from, and sending it only on completion tells the owner after the door has shut.
+      And refusing a taken address with a clear error — the natural way to write this — turns any signed-in
+      account into an oracle for "does this person have an account", answerable for any address, for free. So a
+      taken address gets no mail, the owner still gets their alert, and the response is byte-identical.
+
+      On success every other session is ended, like a password change: if it was an attacker the owner keeps a
+      session, if it was the owner an attacker loses one.
+
+      Addresses in `identity_contact_change` are stored as peppered hashes, not plaintext. Support can still
+      answer "was it *this* address" by hashing a candidate; nobody can enumerate, and the table does not become
+      a permanent index of every address every account has ever used that the deletion saga would have to reach.
+
+      The write lives on `AccountDirectory` (`completePrimaryEmailChange`) because `identity` owns
+      `identity_email`. The ordering inside it is load-bearing and documented on the index: insert the new
+      verified row, flush so the partial unique index can refuse it, **then** remove the old one. Reversed, a
+      crash between the two steps leaves an account with no verified address — no sign-in, no reset, no recovery,
+      and no way to tell us. The flush is not decoration either: without it the constraint violation surfaces at
+      commit and an ordinary race (two accounts confirming a change to the same free address) becomes a 500.
+
+      17 unit tests. `ModuleBoundaryArchTest` caught a real design error on the way: the first draft called
+      `EmailEntity.normalise` from `auth`, which is both a boundary violation and a second copy of the folding
+      rule that would drift — and when it drifted, `Priya+news@gmail.com` would read as a different mailbox from
+      `priya@gmail.com`, so a cosmetic change would be accepted and would burn the cooling period. The rule now
+      stays behind `AccountDirectory.isCurrentPrimaryEmail`.
+
+- [ ] Change **phone** — still blocked, and not on a credential. There is no `PhoneEntity`, no
+      `PhoneRepository` and no phone verification anywhere: `identity_phone` is schema-only. **Adding** a phone
+      number does not exist, so changing one cannot. `V1024`'s channel constraint permits `PHONE` and nothing in
+      application code can produce it, and `ContactChangeController` deliberately has **no** phone route rather
+      than one returning `501` — a present-but-refusing endpoint would put a control on a settings screen that
+      can never work. Blocked behind phone registration, which is itself blocked on an SMS provider
 - [x] **`admin` module.** The whole `admin:*` namespace was catalogued in `Permission`, granted to roles in
       `RolePermissions`, and referenced by **zero** routes — an RBAC matrix describing capabilities no
       request could exercise. Now 14 routes across three controllers: administrative account search and
@@ -1875,10 +2161,33 @@ is a test that calls the function directly.
       removes entries whose source was `FRIEND` or `COMMUNITY` rather than the follow. Acceptable today
       because a friend's posts are re-fanned-out on their next post; the fix is a source-aware delete, which
       needs the ranking pipeline's source taxonomy
-- [ ] `platform_dead_letter_event` has no writer and nothing alerts on the exhausted set
-      (`attempts >= 5`), so a permanently-failing handler is silent. The table has existed since `V1001`.
-      This is a real gap, unlike `platform_consumed_event` — see `EVENT_CATALOG.md` §4.1 for why structural
-      idempotency covers every handler built so far
+- [x] `platform_dead_letter_event` has a writer, and the outbox has the health surface its own repository
+      javadoc described. `DeadLetterRecorder` writes an entry when an event crosses `MAX_ATTEMPTS` — once per
+      `(event, consumer)`, enforced by a `NULLS NOT DISTINCT` unique index in `V1023` because the
+      null-consumer case (an unparseable payload, which never reaches a handler) is the one path guaranteed to
+      repeat.
+
+      `OutboxHealthMetrics` publishes the five gauges: `nexora.outbox.depth`, `.oldest.age`, `.exhausted`,
+      `.dead_letter.unresolved` and `.dead_letter.oldest.age`. Registered in the **constructor** rather than on
+      first refresh, because a gauge that appears only after the first successful scheduled run is absent for
+      exactly the window in which the process is most likely to be broken — and an alert on an absent series is
+      not an error in Prometheus, it is a rule that is permanently green.
+
+      Two design points worth keeping if this code is touched. **`DeadLetterRecorder` swallows every failure**:
+      it runs inside the drain's batch transaction next to the `attempts` increment, and propagating would roll
+      that increment back, so the event would be reclaimed next tick, fail, and arrive back — a full-rate retry
+      loop created by the mechanism that exists to end retry loops. **`nexora.outbox.exhausted` and
+      `.dead_letter.unresolved` are deliberately separate gauges**: they agree when recording works and diverge
+      when it does not, which is the only way a swallowed failure becomes visible.
+
+      Operator surface: `GET /api/v1/admin/dead-letters` and `POST /api/v1/admin/dead-letters/{id}/resolve`,
+      under two new permissions held by `OPERATIONS_ADMIN` and `ADMIN`. **There is deliberately no replay
+      route** — a replay button belongs on that screen only if the handler has been fixed, nothing there can
+      know whether it has, and offering one guarantees it is pressed first. The response says so in a field
+      rather than leaving a client author to infer it.
+
+      Covered by 26 unit tests. Not covered: any of it running against a real database — see "what could not be
+      verified here"
 - [x] Report intake (32 reasons), deterministic triage, queue routing with SLAs
 - [x] Case claim via `FOR UPDATE SKIP LOCKED` (two reviewers can never hold one case), with a lock
       **token** that must be presented with the decision — a boolean flag would let a reviewer whose
@@ -1896,9 +2205,44 @@ is a test that calls the function directly.
       sees the case at all
 - [x] Enforcement actions audited in the same transaction, with a failed audit write rolling the action
       back. **Chain verifier and off-account archive still missing** — see "Found during implementation"
-- [ ] Report intake for comments and stories. `ReportableTargetResolver` resolves `POST`, `PROFILE` and
-      `MESSAGE`; the remaining types return the same 404 as an unknown id rather than a receipt for a case
-      nobody will see. Each needs its owning module to exist first
+- [x] Report intake for comments and stories. `ReportableTargetResolver` now resolves `COMMENT` through a new
+      `comments.api.CommentAccess` port and `STORY` through the `stories.api.StoryAccess` port that already
+      existed and already named `moderation` as an intended caller.
+
+      Both go through the reporter's own gate, so the endpoint does not become an existence oracle: a comment on
+      a post the reporter cannot see, and a close-friends story they were never in the audience for, are both
+      indistinguishable from content that never existed. `CommentAccess` applies the **composite** gate — the
+      post's audience, the comment's own state, and any existing moderation label — which is the reason it is a
+      port rather than a query rebuilt inside `moderation`: a copy would have to know that a comment carries no
+      audience of its own and inherits the post's, and the way a copy gets that wrong is by being permissive.
+
+      An **expired** story is unreportable, and that is the assertion worth having. `StoryAccess.summary` folds
+      expiry into "not found", so there is nothing left for a reviewer to remove and no case is opened in the
+      queue that child-safety reports share.
+
+      `reporterIsSubject` is derived rather than assumed — a reply aimed at the reporter, or a comment on their
+      own post, is first-person and `TriageScorer` raises priority sharply on it. A bystander is not the subject,
+      and that negative is asserted, because hard-coding the flag true would flood the severe queue.
+
+      `SHORT_VIDEO`, `COMMUNITY` and `PAGE` still answer empty. 13 unit tests
+
+- [x] **Removing a comment now removes it.** Found while building the port above, and a worse defect than the
+      missing intake. `ContentSafety.ContentType` has listed `COMMENT` since moderation was built and the
+      enforcement ladder wrote `moderation_safety_label` rows against comment ids; `CommentService.thread` never
+      read them. It filtered on the post's gate and on the comment's own `state`, and `state` is
+      `PUBLISHED`/`HELD`/`HIDDEN` — the **post author's** control, not moderation's.
+
+      `comments.domain.CommentSafety` is the label stage, batched into one query for the whole page, because a
+      per-comment query makes the stage expensive enough that somebody eventually skips it on the thread view —
+      and a label that applies on a permalink but not in the thread is not a label.
+
+      Three decisions in it that should not be "simplified" later. It returns **only** `hidesContent` ids:
+      collapsing an interstitial or an adult gate into "hidden" would silently upgrade "label this, let people
+      click through" into "remove this" for everybody, which is a more severe outcome than the reviewer chose. A
+      removed root **takes its replies with it**, or the thread renders orphaned replies that re-expose the
+      removed comment through the quotes in the answers to it. And it adds **no try/catch** — `ContentSafety`'s
+      contract is to fail closed, and an adapter that caught the failure and answered "no label" would
+      un-remove every removed comment on the platform simultaneously, with nothing in the logs to say so
 - [x] Report intake for messages, with the evidence window. A `MESSAGE` report resolves through the
       reporter's own conversation membership, so a message in a conversation they are not in is
       indistinguishable from one that does not exist. `ReportService` then asks `messaging` to open a fixed
@@ -1909,7 +2253,35 @@ is a test that calls the function directly.
       remember. One window per reporter per conversation, so repeated reports do not repeatedly widen access.
       No role reads a conversation by virtue of holding a role, and `SUPER_ADMIN` remains explicitly denied
       `moderation:message:read:case`
-- [ ] Two-person approval enforced on a permanent ban at decision time. Today the ban applies and
+- [x] Two-person approval enforced on a permanent ban. **The ban no longer applies at decision time.**
+      `DecisionEntity.Action.requiresSeniorApproval()` is true for `PERMANENT_BAN` and
+      `LAW_ENFORCEMENT_REFERRAL`, and `DecisionService.decide` now skips `enforcement.apply` for those two:
+      the decision row, the audit row and `markDecided` still happen, and the consequence happens in
+      `confirm()`, in that transaction.
+
+      Before this, `decide` applied enforcement unconditionally and then reported `awaitingConfirmation: true`
+      in the response — so the two-person control was a record of agreement rather than a condition of action,
+      and the second person had nothing left to refuse. `confirm()` and its route already existed; only the
+      enforcement was in the wrong place.
+
+      Four properties worth keeping. The response reports **empty** labels and no strike while deferred, rather
+      than the consequences the action *would* have — describing them is what would make a reviewer believe the
+      ban had landed. `confirm()` now also refuses the **subject** as approver, which the existing decider check
+      did not cover, because nothing stops the account being banned from holding a senior role. The
+      `isConfirmed()` early return was idempotency for a double-click and is now load-bearing: a second
+      application would mean two strikes for one decision. And there is **no auto-approval timeout**, because a
+      two-person control with a timeout is a one-person control with a delay — `awaitingConfirmation` is the
+      queue that makes a waiting ban visible instead.
+
+      No safety gap in the interval: containment already withholds the content of an immediate-escalation case
+      before any review, and every lesser action — removal, reach limit, feature restriction, temporary
+      suspension — still applies at decide time. Only the permanent, unappealable part waits. 9 unit tests,
+      including that the four lesser actions are *not* deferred, which is what makes the deferral safe.
+
+      Not verified here: the path end to end through `smoke-moderation.sh`, which needs a database
+
+- [ ] ~~Two-person approval enforced on a permanent ban at decision time.~~ Superseded by the item above. The
+      original text read: today the ban applies and
       `moderation_decision.confirmed_at` stays null until somebody confirms, which
       `findAwaitingConfirmation` surfaces — the control is visible but not blocking
 - [x] **Data export (NDJSON + HTML index + manifest + README of omissions).** Built. `AccountExport` is a
@@ -1987,7 +2359,19 @@ is a test that calls the function directly.
       `@RequiresPermission(audited = true)` is declared on both export routes and nothing yet writes
       `security_audit_event`, which is the pre-existing gap recorded further up this file — a download of a
       complete account copy is exactly the event that most needs to be in it.
-- [ ] Account deletion 9-step saga, idempotent and resumable, with deletion-replay registration
+- [x] Account deletion 9-step saga, idempotent and resumable, with deletion-replay registration. **This box was
+      stale, not open.** `AccountDeletionWorker` runs due deletions every five minutes and stalled ones on a
+      *separate* schedule, deliberately: in one pass, a single deletion whose media bucket is unreachable would
+      be retried at the front of every batch forever and nobody else's would run.
+
+      A participant failure stops the saga, records the reason and leaves the request `IN_PROGRESS` — not
+      `REJECTED`, which is terminal, because a participant failure is a retry rather than a refusal. The
+      tombstone seal is last and is the point of no return; everything before it is repeatable. Outcome is
+      `PARTIALLY_FULFILLED` when anything was retained, rather than `COMPLETED`, so the record never claims an
+      erasure that did not happen. Status writes are each `REQUIRES_NEW`, so a deletion that failed can still
+      record that it failed.
+
+      Verified by reading, not by running — `scripts/smoke-export.sh` and the deletion path both need a database
 
 ## Clients
 

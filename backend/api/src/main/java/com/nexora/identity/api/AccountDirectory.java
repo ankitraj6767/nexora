@@ -119,6 +119,68 @@ public interface AccountDirectory {
     /** The account's primary email address. Case-bound and audited at every call site that shows it. */
     Optional<String> primaryEmailAddress(UUID userId);
 
+    // ------------------------------------------------------------------ contact change
+
+    /**
+     * When this account last completed a change of its primary address on this channel.
+     *
+     * <p>The cooling period's only input. Read from {@code identity_contact_change} rather than from
+     * {@code identity_email.created_at}, which cannot answer it: the change flow deletes the old row, so the
+     * surviving row's {@code created_at} is the date of the <em>current</em> address and says nothing about
+     * how many times it has moved.
+     *
+     * @return empty when the account has never changed this contact, which is the common case
+     */
+    Optional<java.time.Instant> lastCompletedContactChange(UUID userId, String channel);
+
+    /**
+     * Whether this address folds onto the account's current primary one.
+     *
+     * <p>On the port rather than left to the caller, because the folding rule is {@code identity}'s: lower-case
+     * everything, and strip dots and {@code +tag} suffixes on Gmail-family domains only. A caller comparing
+     * addresses itself needs a copy of that rule, and a copy will drift — at which point
+     * {@code Priya+news@gmail.com} reads as a different mailbox from {@code priya@gmail.com} and a cosmetic
+     * "change" is accepted, consuming the cooling period without changing anything.
+     *
+     * @return false when the account has no primary address at all, which the caller should already have
+     *         refused for a better reason
+     */
+    boolean isCurrentPrimaryEmail(UUID userId, String rawEmailAddress);
+
+    /**
+     * Records that a change was requested, before any code is sent.
+     *
+     * <p>Written first, deliberately. An attempt that is never confirmed is a security signal about the
+     * account — somebody tried to move its address — and recording it only on success would discard exactly
+     * the attempts worth investigating.
+     *
+     * @param newRawAddress the destination. Stored as a peppered hash, never as plaintext
+     * @return the id of the record, which {@link #completePrimaryEmailChange} closes
+     */
+    UUID recordContactChangeRequest(UUID userId, String channel, String newRawAddress,
+                                    java.time.Instant now);
+
+    /**
+     * Replaces the account's primary email with one whose ownership has just been proven.
+     *
+     * <p>In one transaction: insert the new row already verified and primary, demote and remove the old one,
+     * and close the change record. The ordering is load-bearing and is documented on
+     * {@code identity_email_verified_unique} in {@code V1024} — the new verified row goes in <b>before</b> the
+     * old one comes out, so a crash in between leaves the account with two verified addresses (harmless,
+     * reconcilable) rather than none (unreachable, unrecoverable).
+     *
+     * <p>Lives on this port rather than in {@code auth} because {@code identity} owns {@code identity_email}
+     * and {@code identity_contact_change}. {@code auth} owns proving the code; it does not own the address.
+     *
+     * @param changeId the record returned by {@link #recordContactChangeRequest}
+     * @throws com.nexora.platform.error.NexoraException {@code CONTACT_NOT_ACCEPTED} when the address became
+     *         unavailable between the code being sent and being confirmed, which is a real race: two accounts
+     *         can both request a change to the same free address
+     * @return the address that was replaced, so the caller can tell its owner it happened
+     */
+    String completePrimaryEmailChange(UUID userId, UUID changeId, String newRawAddress,
+                                      java.time.Instant now);
+
     // ------------------------------------------------------------------ types
 
     /**

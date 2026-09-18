@@ -59,6 +59,54 @@ public class FeatureFlagService implements FeatureFlags {
     private final CachePort cache;
     private final MeterRegistry meterRegistry;
 
+    /**
+     * Flags that reached 100% long enough ago to be dead code.
+     *
+     * <p>Delegates straight to the store and exists so the controller does not have to inject the store to
+     * answer one question. That is not indirection for its own sake: {@code FeatureFlagController} previously
+     * held a {@code FlagStore} solely for this and {@link #definitions()}, which meant the {@code web} layer
+     * could reach every query on it — including the writes — with no layer in between deciding what a client
+     * may see.
+     *
+     * <p>Deliberately not cached. It is a staff-only operations read taken occasionally, and a stale answer
+     * here would have somebody deleting a flag that was rolled back five minutes ago.
+     */
+    public java.util.List<com.nexora.featureflags.api.StaleFlag> findStale(java.time.Duration olderThan) {
+        return store.findStale(olderThan);
+    }
+
+    /**
+     * Every flag definition, uncached.
+     *
+     * <p>The operator surface, and deliberately <b>not</b> the cached copy the private {@code definitions()}
+     * serves to the evaluation path: somebody who has just changed a rollout percentage needs to see what the
+     * database says, not what the cache is still serving for the rest of its TTL. Reading through the cache
+     * here would make the configuration screen disagree with the change the operator just made, which reads
+     * as the write having failed.
+     */
+    public Map<String, FlagDefinition> allDefinitions() {
+        return store.loadAll();
+    }
+
+    /** One flag's current definition, uncached. See {@link #allDefinitions()} for why uncached. */
+    public Optional<FlagDefinition> definition(String flagKey) {
+        return Optional.ofNullable(store.loadAll().get(flagKey));
+    }
+
+    /**
+     * Applies a master switch and rollout percentage.
+     *
+     * <p>Does <b>not</b> invalidate the cache. The caller does that explicitly via {@link #invalidate()},
+     * because {@code CachePort.evict} throws on failure and the controller needs to fail the request when a
+     * change could not be published — an operator told a kill switch was pulled must not have to wonder
+     * whether it reached the other instances.
+     *
+     * @return false when the flag no longer exists, which means a concurrent delete won the race
+     */
+    public boolean updateRollout(String flagKey, boolean enabled, int rolloutPercent, UUID actorId) {
+        return store.updateRollout(flagKey, enabled, rolloutPercent, actorId);
+    }
+
     public FeatureFlagService(FlagStore store, CachePort cache, MeterRegistry meterRegistry) {
         this.store = store;
         this.cache = cache;

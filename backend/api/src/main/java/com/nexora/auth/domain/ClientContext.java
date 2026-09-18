@@ -1,11 +1,6 @@
 package com.nexora.auth.domain;
 
 import com.nexora.platform.crypto.Hashing;
-import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.http.HttpHeaders;
-
-import java.util.Locale;
-import java.util.Set;
 
 /**
  * What we know about the client making an authentication request.
@@ -16,6 +11,11 @@ import java.util.Set;
  *
  * <p>The raw device id never reaches the database. It is hashed on the way in, so the sessions table
  * holds a correlatable-but-not-reversible value rather than a stable client-supplied identifier.
+ *
+ * <p>Built from an HTTP request by {@code auth.web.ClientContexts}. That factory deliberately lives in the
+ * {@code web} layer rather than here: a domain type that can read a servlet request cannot be constructed by
+ * the outbox drain, a scheduled worker or a unit test, and all three reach this domain. {@code MfaChallengeEntity}
+ * also reconstructs one from stored columns, which is only possible because this is a plain record.
  *
  * @param platform        {@code android} | {@code ios} | {@code web} | {@code admin}, or null
  * @param appVersion      client version string, or null
@@ -33,35 +33,6 @@ public record ClientContext(
         String approximateCity
 ) {
 
-    private static final Set<String> KNOWN_PLATFORMS = Set.of("android", "ios", "web", "admin");
-    private static final int USER_AGENT_MAX = 500;
-
-    /**
-     * Builds the context from request headers.
-     *
-     * <p>An unrecognised platform becomes null rather than being stored verbatim, because the column has
-     * a check constraint and a forged header must not be able to cause a 500.
-     */
-    public static ClientContext from(HttpServletRequest request) {
-        String platform = normalisePlatform(
-                request.getHeader(com.nexora.platform.web.RequestContext.HEADER_PLATFORM));
-        String appVersion = truncate(
-                request.getHeader(com.nexora.platform.web.RequestContext.HEADER_APP_VERSION), 20);
-        String deviceId = truncate(
-                request.getHeader(com.nexora.platform.web.RequestContext.HEADER_DEVICE_ID), 200);
-        String userAgent = truncate(request.getHeader(HttpHeaders.USER_AGENT), USER_AGENT_MAX);
-
-        return new ClientContext(
-                platform,
-                appVersion,
-                deviceId,
-                request.getRemoteAddr(),
-                userAgent,
-                // Resolved from a GeoIP database when one is configured. None is, so this stays null
-                // rather than being guessed - a wrong city on a security screen is worse than none.
-                null);
-    }
-
     /** {@code sha256(deviceId)}, or null when the client sent no device id. */
     public byte[] deviceIdHash() {
         return deviceId == null || deviceId.isBlank() ? null : Hashing.sha256(deviceId);
@@ -76,25 +47,6 @@ public record ClientContext(
         }
         byte[] presented = deviceIdHash();
         return presented != null && Hashing.constantTimeEquals(storedHash, presented);
-    }
-
-    private static String normalisePlatform(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String lower = raw.strip().toLowerCase(Locale.ROOT);
-        return KNOWN_PLATFORMS.contains(lower) ? lower : null;
-    }
-
-    private static String truncate(String value, int max) {
-        if (value == null) {
-            return null;
-        }
-        String stripped = value.strip();
-        if (stripped.isEmpty()) {
-            return null;
-        }
-        return stripped.length() <= max ? stripped : stripped.substring(0, max);
     }
 
     /** Never prints the IP, the user agent or the device id. */

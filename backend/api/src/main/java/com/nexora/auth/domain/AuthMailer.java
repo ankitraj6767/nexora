@@ -61,6 +61,63 @@ public class AuthMailer {
     }
 
     /**
+     * Sends the confirmation code to the address somebody wants to move <em>to</em>.
+     *
+     * <p>Distinct from {@link #sendEmailVerificationCode} despite carrying the same code, because the two
+     * mails have to say different things. A verification code arrives in a mailbox its owner just handed us; a
+     * contact-change code may arrive in a mailbox whose owner has no idea why, and that mail needs to say what
+     * is being attempted and that ignoring it is sufficient to refuse.
+     */
+    public void sendContactChangeCode(String address, String code, Duration validFor, String locale) {
+        Map<String, String> variables = new LinkedHashMap<>();
+        variables.put("code", code);
+        variables.put("validForMinutes", String.valueOf(validFor.toMinutes()));
+        variables.put("productName", branding.productName());
+        variables.put("supportEmail", branding.supportEmail());
+
+        mail.send(new MailSender.MailMessage(
+                address,
+                "auth.contact-change-code",
+                "Confirm your new %s email address".formatted(branding.productName()),
+                variables,
+                locale));
+    }
+
+    /**
+     * Tells the <b>old</b> address that a change was requested or completed.
+     *
+     * <p>This is the security control, not a courtesy. An attacker who has a session moves the address and the
+     * real owner loses every recovery path at once — so the one mail that must always be sent is the one to the
+     * address being moved away from, and it must go out on the <em>request</em> as well as on the completion.
+     * Notifying only on completion would tell them after the door had already closed.
+     *
+     * <p>Carries no part of the new address. The old mailbox may now be a stranger's, and echoing the target
+     * address into it would turn this alert into a way to learn where an account was moved. The recovery link
+     * is the actionable part, and it works from the old address because the change record retains what was
+     * replaced.
+     *
+     * @param completed false for "this was requested", true for "this has happened"
+     */
+    public void sendContactChangeAlert(String address, boolean completed, String locale) {
+        Map<String, String> variables = new LinkedHashMap<>();
+        variables.put("productName", branding.productName());
+        variables.put("supportEmail", branding.supportEmail());
+        variables.put("recoverUrl", branding.webBaseUrl() + "/recover");
+        variables.put("securityUrl", branding.webBaseUrl() + "/settings/security");
+
+        mail.send(new MailSender.MailMessage(
+                address,
+                completed ? "auth.contact-change-completed" : "auth.contact-change-requested",
+                completed
+                        ? "The email address on your %s account was changed"
+                                .formatted(branding.productName())
+                        : "Someone is changing the email address on your %s account"
+                                .formatted(branding.productName()),
+                variables,
+                locale));
+    }
+
+    /**
      * Tells the owner of an address that somebody tried to register with it.
      *
      * <p>Deliberately does not include the attempted handle or any client detail. The useful information

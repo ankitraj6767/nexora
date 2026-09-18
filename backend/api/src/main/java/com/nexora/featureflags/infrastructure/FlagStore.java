@@ -188,7 +188,7 @@ public class FlagStore {
 
     /** Flags that reached 100% and are eligible for deletion. Kill switches are excluded by type. */
     @Transactional(readOnly = true)
-    public List<StaleFlag> findStale(java.time.Duration olderThan) {
+    public List<com.nexora.featureflags.api.StaleFlag> findStale(java.time.Duration olderThan) {
         java.sql.Timestamp cutoff = java.sql.Timestamp.from(clock.instant().minus(olderThan));
         return jdbc.query("""
                 SELECT key, description, fully_rolled_out_at
@@ -198,14 +198,10 @@ public class FlagStore {
                    AND fully_rolled_out_at < ?
                  ORDER BY fully_rolled_out_at
                 """,
-                (rs, rowNum) -> new StaleFlag(
+                (rs, rowNum) -> new com.nexora.featureflags.api.StaleFlag(
                         rs.getString("key"),
                         rs.getString("description"),
                         rs.getTimestamp("fully_rolled_out_at").toInstant().toString()),
                 cutoff);
-    }
-
-    /** A flag that has outlived its purpose. Brief §54: flags must not become permanent debt. */
-    public record StaleFlag(String key, String description, String fullyRolledOutAt) {
     }
 }
