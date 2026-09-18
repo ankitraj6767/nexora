@@ -80,17 +80,27 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
     private final RestrictionRepository restrictions;
     private final StrikeRepository strikes;
     private final EnforcementRepository enforcements;
+    /**
+     * Carries the notice to the subject.
+     *
+     * <p>{@code moderation_enforcement} has always been written and nothing ever read it to anybody, so
+     * enforcement was silent: content vanished, strikes accumulated, features stopped working, and the account
+     * it happened to was told nothing. The appeal window opened without anybody being told it had.
+     */
+    private final com.nexora.platform.event.DomainEventPublisher events;
     private final Clock clock;
 
     public EnforcementService(SafetyLabelRepository labels,
                               RestrictionRepository restrictions,
                               StrikeRepository strikes,
                               EnforcementRepository enforcements,
+                              com.nexora.platform.event.DomainEventPublisher events,
                               Clock clock) {
         this.labels = labels;
         this.restrictions = restrictions;
         this.strikes = strikes;
         this.enforcements = enforcements;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -194,6 +204,27 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
                     isAppealable(action, moderationCase),
                     now);
             enforcements.save(enforcement);
+
+            // Published under exactly the condition that produced the row above, and inside the same
+            // transaction. Those two properties are what stop the two halves disagreeing: a notice with no
+            // record, or — the one that wasted the whole appeal mechanism — a record nobody was told about.
+            //
+            // Not published for NO_ACTION. That is a deliberate asymmetry with the row, which is also absent:
+            // telling somebody "you were reported and we found nothing" hands them the information that
+            // somebody reported them, which on a harassment report is a thing the reporter needs kept from
+            // them. The reporter sees the outcome on their own report; the subject sees nothing, which is the
+            // correct end state for a report that found nothing.
+            events.publish(new com.nexora.moderation.api.ModerationEvents.EnforcementApplied(
+                    null,
+                    subjectId,
+                    enforcement.getId(),
+                    decision.getId(),
+                    action.name(),
+                    decision.getPolicyRule(),
+                    enforcement.getExpiresAt(),
+                    enforcement.isAppealable(),
+                    strikeId != null,
+                    now));
         }
 
         log.info("Enforcement applied for decision {} (action={}, labels={}, restrictions={}, strike={})",
@@ -218,9 +249,11 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
     public void reverse(DecisionEntity decision, UUID actorId, String note) {
         Instant now = clock.instant();
 
+        boolean strikeExpunged = false;
         for (StrikeEntity strike : strikes.findByDecision(decision.getId())) {
             strike.expunge(actorId, note, now);
             strikes.save(strike);
+            strikeExpunged = true;
         }
 
         for (RestrictionEntity restriction : restrictions.findByDecision(decision.getId())) {
@@ -239,6 +272,22 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
                     label.lift(actorId, now);
                     labels.save(label);
                 });
+
+        // The notice people most want, and the one whose absence wastes the whole appeal mechanism: an account
+        // restored without anybody being told has, from the owner's side, not been restored.
+        //
+        // Guarded on there being a subject at all. A content-only decision against a post whose author could not
+        // be resolved has nobody to tell, and publishing with a null aggregate id would fail the insert and roll
+        // back the reversal — which would make a successful appeal fail because of the notification about it.
+        if (decision.getSubjectUserId() != null) {
+            events.publish(new com.nexora.moderation.api.ModerationEvents.EnforcementReversed(
+                    null,
+                    decision.getSubjectUserId(),
+                    decision.getId(),
+                    decision.getAction().name(),
+                    strikeExpunged,
+                    now));
+        }
 
         log.info("Enforcement reversed for decision {} by {}", decision.getId(), actorId);
     }

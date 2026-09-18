@@ -1,9 +1,11 @@
 package com.nexora.auth.domain;
 
+import com.nexora.auth.api.SecurityEvents;
 import com.nexora.auth.infrastructure.CredentialRepository;
 import com.nexora.auth.infrastructure.PasswordResetRepository;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.crypto.Hashing;
+import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
@@ -54,6 +56,14 @@ public class PasswordService {
     private final TokenIssuer tokenIssuer;
     private final RateLimiter rateLimiter;
     private final AuthMailer mailer;
+    /**
+     * Raises the {@code SECURITY_ALERT} that tells the owner their password moved.
+     *
+     * <p>An event rather than a call into {@code notifications}, so that a notification failure cannot fail a
+     * password change. The ordering constraint is the other way round and is satisfied by the outbox: the alert
+     * is durable the instant the new hash is, because both are rows in the same transaction.
+     */
+    private final DomainEventPublisher events;
     private final Clock clock;
 
     public PasswordService(CredentialRepository credentials,
@@ -64,6 +74,7 @@ public class PasswordService {
                            TokenIssuer tokenIssuer,
                            RateLimiter rateLimiter,
                            AuthMailer mailer,
+                           DomainEventPublisher events,
                            Clock clock) {
         this.credentials = credentials;
         this.resets = resets;
@@ -73,6 +84,7 @@ public class PasswordService {
         this.tokenIssuer = tokenIssuer;
         this.rateLimiter = rateLimiter;
         this.mailer = mailer;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -112,6 +124,13 @@ public class PasswordService {
         resets.invalidateOutstanding(actor.userId(), now);
         int endedSessions = tokenIssuer.revokeAllSessions(
                 actor.userId(), actor.sessionId(), "PASSWORD_CHANGED");
+
+        // The alert goes out even though this path required the current password, which means the caller was
+        // almost certainly the owner. "Almost certainly" is the reason: the case it exists for is the unlocked
+        // unattended device, where the attacker has the old password because the owner typed it into a browser
+        // that remembered it.
+        events.publish(SecurityEvents.AccountSecurityChanged.of(
+                actor.userId(), SecurityEvents.Kind.PASSWORD_CHANGED, endedSessions, now));
 
         log.info("Password changed for {}; {} other session(s) ended", actor.userId(), endedSessions);
         return endedSessions;
@@ -208,6 +227,13 @@ public class PasswordService {
         resets.invalidateOutstanding(reset.getUserId(), now);
 
         int ended = tokenIssuer.revokeAllSessions(reset.getUserId(), null, "PASSWORD_RESET");
+
+        // A distinct kind from PASSWORD_CHANGED, because this path did not require the old password. It is the
+        // step somebody who has taken the mailbox uses, so it is the more alarming of the two and must not be
+        // rendered with the same sentence.
+        events.publish(SecurityEvents.AccountSecurityChanged.of(
+                reset.getUserId(), SecurityEvents.Kind.PASSWORD_RESET, ended, now));
+
         log.info("Password reset completed for {}; {} session(s) ended", reset.getUserId(), ended);
     }
 }

@@ -96,6 +96,26 @@ public interface CommentRepository extends JpaRepository<CommentEntity, UUID> {
             """)
     List<CommentEntity> findHeld(@Param("postId") UUID postId, Limit limit);
 
+    /**
+     * Whatever is currently pinned on a post.
+     *
+     * <p>Returns a list although the product allows one pin, because the product rule is enforced in the service
+     * and this query's job is to report what the table actually holds. A method returning {@code Optional} would
+     * quietly discard a second pinned row if one ever existed — through a lost race, or a restore, or a future
+     * change of rule — and the visible result would be two comments at the top of the thread that the unpin path
+     * could only fix one at a time.
+     *
+     * <p>Not filtered on state. A pinned comment that has since been hidden still needs unpinning when a new pin
+     * replaces it, and filtering it out here would leave the row pinned for ever.
+     */
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId
+               AND c.pinnedAt IS NOT NULL
+               AND c.deletedAt IS NULL
+            """)
+    List<CommentEntity> findPinned(@Param("postId") UUID postId);
+
     @Query("""
             SELECT COUNT(c) FROM CommentEntity c
              WHERE c.postId = :postId AND c.state = 'PUBLISHED' AND c.deletedAt IS NULL

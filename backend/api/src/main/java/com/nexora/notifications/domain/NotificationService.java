@@ -139,11 +139,21 @@ public class NotificationService {
 
         // Idempotency. The drain worker delivers at least once, so the same event can arrive twice; without
         // this the recipient is told about one comment twice.
-        if (actorId != null && command.targetId() != null
-                && notifications.exists(recipientId, command.category(), actorId, command.targetId())) {
-            log.debug("Suppressed duplicate {} to {} for target {}",
-                    command.category(), recipientId, command.targetId());
-            return Optional.empty();
+        //
+        // Two branches, because `actorId = :actorId` is never true for a null actor in SQL. The previous version
+        // guarded the whole check on `actorId != null`, which meant every system notification — event reminders,
+        // verification decisions, and now security alerts and enforcement notices — had no duplicate protection
+        // at all. The guard read as deliberate, which is how it survived.
+        if (command.targetId() != null) {
+            boolean duplicate = actorId != null
+                    ? notifications.exists(recipientId, command.category(), actorId, command.targetId())
+                    : notifications.existsSystemNotification(
+                            recipientId, command.category(), command.targetId());
+            if (duplicate) {
+                log.debug("Suppressed duplicate {} to {} for target {}",
+                        command.category(), recipientId, command.targetId());
+                return Optional.empty();
+            }
         }
 
         // 3. The recipient's own preference.

@@ -55,6 +55,17 @@ public class NotificationEventHandler implements DomainEventHandler {
     private static final String TARGET_STORY = "STORY";
     private static final String TARGET_EVENT = "EVENT";
     private static final String TARGET_PAGE = "PAGE";
+    /**
+     * A security alert's target is the outbox event that caused it.
+     *
+     * <p>Not a product object, which every other target type here is. The reason is the duplicate guard: it keys on
+     * (recipient, category, target), so a stable per-account target would make the second alert an account ever
+     * receives look like a duplicate of the first and suppress it. The event id is unique per occurrence and
+     * identical across a redelivery, which is exactly the property the guard needs.
+     */
+    private static final String TARGET_SECURITY_EVENT = "SECURITY_EVENT";
+    private static final String TARGET_ENFORCEMENT = "ENFORCEMENT";
+    private static final String TARGET_APPEAL = "APPEAL";
 
     /**
      * Recipients notified for one message.
@@ -122,7 +133,10 @@ public class NotificationEventHandler implements DomainEventHandler {
                 com.nexora.events.api.EventEvents.EventRescheduled.TYPE,
                 com.nexora.events.api.EventEvents.EventReminderDue.TYPE,
                 com.nexora.pages.api.PageEvents.PageFollowed.TYPE,
-                com.nexora.pages.api.PageEvents.VerificationDecided.TYPE);
+                com.nexora.pages.api.PageEvents.VerificationDecided.TYPE,
+                com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.TYPE,
+                com.nexora.moderation.api.ModerationEvents.EnforcementApplied.TYPE,
+                com.nexora.moderation.api.ModerationEvents.EnforcementReversed.TYPE);
     }
 
     @Override
@@ -148,6 +162,12 @@ public class NotificationEventHandler implements DomainEventHandler {
             case GraphEvents.FriendshipCreated.TYPE -> onFriendshipCreated(payload);
             case MessagingEvents.MessageSent.TYPE -> onMessageSent(payload);
             case MessagingEvents.MessageRequestAccepted.TYPE -> onMessageRequestAccepted(payload);
+            case com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.TYPE ->
+                    onAccountSecurityChanged(event, payload);
+            case com.nexora.moderation.api.ModerationEvents.EnforcementApplied.TYPE ->
+                    onEnforcementApplied(payload);
+            case com.nexora.moderation.api.ModerationEvents.EnforcementReversed.TYPE ->
+                    onEnforcementReversed(payload);
             default -> log.warn("NotificationEventHandler received an unregistered type {}",
                     event.getEventType());
         }
@@ -470,6 +490,99 @@ public class NotificationEventHandler implements DomainEventHandler {
         }
         safely(() -> notifications.notify(NotificationService.Notify.system(
                 requestedBy, NotificationCategory.PAGE_ACTIVITY, TARGET_PAGE, pageId)));
+    }
+
+    // ------------------------------------------------------------------ security
+
+    /**
+     * The account holder's own credentials or sessions changed.
+     *
+     * <p>{@code SECURITY_ALERT}, which bypasses every preference and every per-pair budget — so this is the one
+     * category here that cannot be suppressed by anything the recipient or an attacker configures. That is the
+     * point of it: the case where it matters is the case where the person did not do the thing.
+     *
+     * <h2>The target is the outbox row id, and that is load-bearing</h2>
+     * Not the account, which would be the obvious choice and is wrong twice over. The duplicate guard in
+     * {@code NotificationService} keys on (recipient, category, actor, target): with the account as the target,
+     * the <em>second</em> security alert an account ever receives would be suppressed as a duplicate of the
+     * first — so a password change followed by a factor removal would show only the password change, losing the
+     * half that indicates a takeover in progress. With the event id as the target, every distinct event gets a
+     * row and a redelivery of the same event does not.
+     *
+     * <p>Read from {@link OutboxEvent#getId()} and <b>not</b> from the payload's {@code eventId} field, which is
+     * null here. {@code DomainEventPublisher} serialises the record before filling in a generated id, so a
+     * publisher that passes null — which every factory in {@code SecurityEvents} does, deliberately, so a call
+     * site cannot invent one — leaves {@code "eventId": null} in the JSON while the row itself has a real id.
+     * The row id is the one that is stable across a redelivery, which is the property the guard needs.
+     *
+     * <p>The actor is null, through {@code Notify.system}. Naming one would be a claim we cannot support: if
+     * somebody else did this we do not know who they are, and if the owner did it the actor adds nothing. A null
+     * actor also bypasses the self-check, which would otherwise drop every alert here for being addressed to its
+     * own subject.
+     *
+     * <p>The {@code kind} is deliberately not branched on. The alert is written for an unrecognised kind too, so
+     * a kind added later arrives with generic copy rather than silently not arriving.
+     */
+    private void onAccountSecurityChanged(OutboxEvent event, JsonNode payload) {
+        UUID subjectId = uuid(payload, "subjectUserId");
+        UUID eventId = event.getId();
+        if (subjectId == null || eventId == null) {
+            // Without the event id there is no stable target, so a redelivery would duplicate. Dropping is the
+            // safer failure here than writing an unguarded row: the email alert covers the same ground for the
+            // password and new-device cases.
+            log.warn("AccountSecurityChanged with no subject or event id; no alert written");
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.system(
+                subjectId, NotificationCategory.SECURITY_ALERT, TARGET_SECURITY_EVENT, eventId)));
+    }
+
+    // ------------------------------------------------------------------ enforcement
+
+    /**
+     * A moderation decision took effect against an account.
+     *
+     * <p>{@code ENFORCEMENT_NOTICE}, which like a security alert cannot be muted. Somebody whose account has been
+     * restricted has to be able to find out, not least because {@code moderation_enforcement.appealable} means
+     * there is a window they are entitled to use and it is already running.
+     *
+     * <p>The target is the <b>enforcement row</b>, not the removed content and not the decision. The content may
+     * be gone — that is frequently the action — so a notification pointing at it would be a dead link at the
+     * moment it is opened. The enforcement row is the readable notice: what was done, under which published rule,
+     * when it lapses, and whether an appeal is open.
+     *
+     * <p>No actor, for the reason the event's own javadoc gives: the reviewing staff account is absent from the
+     * payload and cannot be named. Enforcement is the platform's action, and putting an individual's identity in
+     * front of somebody who has just been penalised is how a moderator acquires a personal grievance.
+     */
+    private void onEnforcementApplied(JsonNode payload) {
+        UUID subjectId = uuid(payload, "subjectUserId");
+        UUID enforcementId = uuid(payload, "enforcementId");
+        if (subjectId == null || enforcementId == null) {
+            log.warn("EnforcementApplied with no subject or enforcement id; no notice written");
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.system(
+                subjectId, NotificationCategory.ENFORCEMENT_NOTICE, TARGET_ENFORCEMENT, enforcementId)));
+    }
+
+    /**
+     * A decision was reversed on appeal.
+     *
+     * <p>Targeted at the <b>decision</b> rather than the enforcement row, which is what keeps it distinct from the
+     * notice that announced the decision in the first place. Both are {@code ENFORCEMENT_NOTICE} and both concern
+     * the same account, so sharing a target would make the reversal look like a duplicate of the penalty and it
+     * would be suppressed — the person would be told they were penalised and never told it was undone.
+     */
+    private void onEnforcementReversed(JsonNode payload) {
+        UUID subjectId = uuid(payload, "subjectUserId");
+        UUID decisionId = uuid(payload, "decisionId");
+        if (subjectId == null || decisionId == null) {
+            log.warn("EnforcementReversed with no subject or decision id; no notice written");
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.system(
+                subjectId, NotificationCategory.ENFORCEMENT_NOTICE, TARGET_APPEAL, decisionId)));
     }
 
     // ------------------------------------------------------------------ graph

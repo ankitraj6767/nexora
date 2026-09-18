@@ -83,6 +83,7 @@ public class LoginService {
     private final RateLimiter rateLimiter;
     private final LoginEventRecorder loginEvents;
     private final AuthMailer mailer;
+    private final com.nexora.platform.event.DomainEventPublisher events;
     private final Clock clock;
 
     public LoginService(AccountDirectory accounts,
@@ -96,6 +97,7 @@ public class LoginService {
                         RateLimiter rateLimiter,
                         LoginEventRecorder loginEvents,
                         AuthMailer mailer,
+                        com.nexora.platform.event.DomainEventPublisher events,
                         Clock clock) {
         this.accounts = accounts;
         this.credentials = credentials;
@@ -108,6 +110,7 @@ public class LoginService {
         this.rateLimiter = rateLimiter;
         this.loginEvents = loginEvents;
         this.mailer = mailer;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -226,6 +229,21 @@ public class LoginService {
         if (recorded.newDevice()) {
             accounts.primaryEmailAddress(account.userId()).ifPresent(address ->
                     mailer.sendNewDeviceAlert(address, client, account.locale()));
+
+            // The in-app alert as well as the email, not instead of it. They fail differently and reach
+            // different people: the email reaches somebody who has lost the session, and the in-app alert
+            // reaches somebody who never reads that mailbox — which is most people. Neither is a duplicate of
+            // the other, and an attacker who has the mailbox suppresses only one of them.
+            //
+            // The event carries no device details. `client` holds an IP, a platform string and a device hash,
+            // and a notification row outlives the session, is readable by anything holding the recipient's
+            // token and lands in their data export. The email is the right place for "a Pixel in Bengaluru";
+            // the notification says a new device and routes to the sessions screen, which is the control that
+            // actually does something about it.
+            events.publish(com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.of(
+                    account.userId(),
+                    com.nexora.auth.api.SecurityEvents.Kind.NEW_DEVICE_SIGN_IN,
+                    clock.instant()));
         }
 
         log.info("Signed in {} (amr={}, newDevice={}, reactivated={})",

@@ -57,9 +57,20 @@ class ContactChangeServiceTest {
     private final AuthMailer mailer = Mockito.mock(AuthMailer.class);
     private final SessionService sessions = Mockito.mock(SessionService.class);
     private final RateLimiter rateLimiter = Mockito.mock(RateLimiter.class);
+    /**
+     * Mocked rather than exercised.
+     *
+     * <p>The alert this publishes is worth asserting, and it is asserted where it can be observed end to end —
+     * a unit test can only check that {@code publish} was called with a record, which is a restatement of the
+     * line above it. What matters about a security alert is that it survives the drain and lands in the
+     * recipient's tray past the preference and budget gates, and that is a suite-level property.
+     */
+    private final com.nexora.platform.event.DomainEventPublisher events =
+            Mockito.mock(com.nexora.platform.event.DomainEventPublisher.class);
 
     private final ContactChangeService service = new ContactChangeService(
-            otp, accounts, mailer, sessions, rateLimiter, Clock.fixed(NOW, ZoneOffset.UTC));
+            otp, accounts, mailer, sessions, rateLimiter, events,
+            Clock.fixed(NOW, ZoneOffset.UTC));
 
     private static ClientContext client() {
         return new ClientContext("web", "1.0.0", "device-1", "203.0.113.4", "ua", null);
@@ -264,7 +275,7 @@ class ContactChangeServiceTest {
             when(otp.verify(eq(OtpChallengeEntity.Purpose.CONTACT_CHANGE), eq(NEW), eq("123456")))
                     .thenReturn(challenge);
             when(accounts.completePrimaryEmailChange(USER, changeId, NEW, NOW)).thenReturn(CURRENT);
-            when(sessions.revokeAllOthers(any())).thenReturn(3);
+            when(sessions.revokeAllOthers(any(), eq(false))).thenReturn(3);
         }
 
         @Test
@@ -281,7 +292,45 @@ class ContactChangeServiceTest {
         void endsEveryOtherSession() {
             service.confirmEmailChange(principal(), changeId, NEW, "123456", client());
 
-            verify(sessions).revokeAllOthers(any());
+            verify(sessions).revokeAllOthers(any(), eq(false));
+        }
+
+        /**
+         * The quiet overload, so one action does not produce two security-tab entries.
+         *
+         * <p>Pinned with {@code eq(false)} rather than {@code anyBoolean()}, because the value of that argument is
+         * the entire reason the overload exists. A verification that accepted either would also pass against the
+         * version where this path raised {@code OTHER_SESSIONS_SIGNED_OUT} next to {@code PRIMARY_EMAIL_CHANGED},
+         * which made one email change read as two separate incidents in the security tab.
+         */
+        @Test
+        void endsThoseSessionsWithoutRaisingASecondAlert() {
+            service.confirmEmailChange(principal(), changeId, NEW, "123456", client());
+
+            verify(sessions, Mockito.never()).revokeAllOthers(any());
+            verify(sessions).revokeAllOthers(any(), eq(false));
+        }
+
+        /**
+         * The change itself raises the alert.
+         *
+         * <p>The mail to the previous address is asserted below and is not a substitute: it reaches somebody who
+         * still has the old mailbox, and taking that mailbox away is the whole reason an attacker changes the
+         * address. The in-app alert is the copy that reaches the session.
+         */
+        @Test
+        void raisesASecurityAlertForTheChange() {
+            service.confirmEmailChange(principal(), changeId, NEW, "123456", client());
+
+            verify(events).publish(Mockito.argThat(published ->
+                    published instanceof com.nexora.auth.api.SecurityEvents.AccountSecurityChanged changed
+                            && changed.subjectUserId().equals(USER)
+                            && changed.kind()
+                                    == com.nexora.auth.api.SecurityEvents.Kind.PRIMARY_EMAIL_CHANGED
+                            // Carries the session count so the notice can say how many devices were signed out,
+                            // and carries neither address: a notification row outlives the change and lands in
+                            // a data export.
+                            && changed.affectedCount() == 3));
         }
 
         @Test

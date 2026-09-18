@@ -139,6 +139,21 @@ public class CommentEntity {
     }
 
     /**
+     * Puts a published comment back into review.
+     *
+     * <p>For an edit that trips the post author's hold policy. {@code HELD} rather than {@code HIDDEN}, and the
+     * distinction is not cosmetic: {@code HIDDEN} is the post author's deliberate act and has no way back except
+     * {@code unhide}, while {@code HELD} is the state the approval queue reads and the author can approve out of.
+     * Sending a re-screened edit to {@code HIDDEN} would silently make it unrecoverable through the surface built
+     * for exactly this.
+     *
+     * <p>Leaves {@code hiddenAt} alone, because nobody hid this.
+     */
+    public void hold() {
+        this.state = State.HELD.name();
+    }
+
+    /**
      * Hides a comment.
      *
      * <p>The commenter is not told, and still sees their own comment. That silence is the point: a person who

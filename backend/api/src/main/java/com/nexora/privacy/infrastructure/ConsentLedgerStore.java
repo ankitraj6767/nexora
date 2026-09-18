@@ -150,6 +150,36 @@ public class ConsentLedgerStore {
      *                  {@code null} whenever it was called from anywhere other than a request thread, which is
      *                  a gap in a consent ledger that nothing would have surfaced
      */
+    /**
+     * The mechanism on the newest record for a subject and purpose.
+     *
+     * <h2>Why this is separate from {@link #latestFor(UUID, ConsentPurpose)}</h2>
+     * {@link com.nexora.privacy.api.ConsentDecision} deliberately does not carry the mechanism. Its consumer is
+     * {@code ConsentRule}, whose job is to decide whether processing is permitted, and that decision must be
+     * indifferent to how the person expressed it — a grant through the settings screen and a grant through the
+     * signup flow permit exactly the same thing, and a rule that could tell them apart is a rule that will
+     * eventually treat them differently.
+     *
+     * <p>One caller needs the mechanism and it is not a rule: {@code GlobalPrivacyControlSignal} runs on every
+     * authenticated request and has to know whether the newest record is already its own, because appending one
+     * per request would write thousands of identical rows a day into an append-only table. So this returns the
+     * mechanism alone rather than widening the record every rule consumes.
+     *
+     * @return the mechanism string as stored, or empty when there is no record for this subject and purpose
+     */
+    @Transactional(readOnly = true)
+    public Optional<String> latestMechanismFor(UUID userId, ConsentPurpose purpose) {
+        List<String> rows = jdbc.queryForList("""
+                        SELECT mechanism
+                          FROM privacy_consent_record
+                         WHERE user_id = ? AND purpose = ?
+                         ORDER BY decided_at DESC
+                         LIMIT 1
+                        """,
+                String.class, userId, purpose.storedValue());
+        return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.get(0));
+    }
+
     @Transactional
     public void append(UUID userId,
                        byte[] deviceIdHash,

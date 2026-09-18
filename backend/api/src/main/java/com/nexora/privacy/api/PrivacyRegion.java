@@ -37,8 +37,12 @@ public enum PrivacyRegion {
      * <p>Opt-out for product analytics. A {@code Sec-GPC: 1} signal is a withdrawal, and is recorded
      * in {@code privacy_consent_record} with mechanism {@code GPC_SIGNAL} rather than being applied
      * only to the live session — see the note on {@code GPC} handling in {@code PRIVACY_MODEL.md}
-     * §8.2. <b>No GPC reader is implemented yet</b>; the mechanism value exists in the schema and the
-     * header is not consulted anywhere. Recorded in {@code TODO.md}.
+     * §8.2.
+     *
+     * <p>Implemented by {@code GlobalPrivacyControlSignal}. Note that it keys on the {@link Basis} being
+     * {@link Basis#OPT_OUT} rather than on this constant, so {@link #ROW} is honoured too — the reasoning is on
+     * that class. An earlier version of this comment said no GPC reader existed, which was true for as long as
+     * the mechanism value sat in the schema with nothing writing it.
      */
     US_STATE(Basis.OPT_OUT, Basis.OPT_OUT),
 

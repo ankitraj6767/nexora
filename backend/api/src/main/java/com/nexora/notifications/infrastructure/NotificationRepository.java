@@ -144,6 +144,36 @@ public interface NotificationRepository
                    @Param("targetId") UUID targetId);
 
     /**
+     * The same guard for a notification with no acting account.
+     *
+     * <h2>Why a second method rather than a null argument</h2>
+     * {@link #exists} compares {@code n.actorId = :actorId}, and in SQL that is never true when the parameter is
+     * null — {@code NULL = NULL} is unknown, not true. So passing a null actor into it does not find the
+     * duplicate it is looking at; it reliably answers "no such notification exists" and the caller writes a
+     * second row.
+     *
+     * <p>That was not hypothetical. Every {@code Notify.system} notification — event reminders and page
+     * verification decisions — had <b>no idempotency protection at all</b>, because {@code NotificationService}
+     * guarded the call on {@code actorId != null} and so skipped the check entirely for exactly the notifications
+     * whose guard would not have worked anyway. Delivery is at-least-once, so a redelivered
+     * {@code EventReminderDue} produced a second reminder. The two-branch shape looked deliberate, which is why
+     * it survived.
+     *
+     * <p>{@code IS NULL} rather than a parameter, so the distinction cannot be re-collapsed by a caller passing
+     * null to the wrong one.
+     */
+    @Query("""
+            SELECT COUNT(n) > 0 FROM NotificationEntity n
+             WHERE n.recipientId = :recipientId
+               AND n.category = :category
+               AND n.actorId IS NULL
+               AND n.targetId = :targetId
+            """)
+    boolean existsSystemNotification(@Param("recipientId") UUID recipientId,
+                                     @Param("category") NotificationCategory category,
+                                     @Param("targetId") UUID targetId);
+
+    /**
      * Deletes every notification between a pair, in <b>both</b> directions.
      *
      * <h2>Why this method did not exist, and why its absence mattered</h2>

@@ -414,6 +414,148 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     }
 
     /**
+     * Edits a comment's body, within the edit window. Only the comment's own author.
+     *
+     * <h2>Why there is a window at all</h2>
+     * {@code comments_comment.edited_at} has existed since the module was built and nothing ever set it, so there
+     * was no edit endpoint and a typo was permanent — which pushes people towards delete-and-repost, and that
+     * loses every reply underneath. The window is what makes editing safe to offer: without a bound, somebody can
+     * write something agreeable, collect replies agreeing with it, and then rewrite it into something the repliers
+     * never endorsed. The replies stay attached and now look like support for the new text.
+     *
+     * <p>{@code nexora.limits.comment-edit-window} is the bound, and {@code GET /meta/config} already publishes it
+     * as {@code commentEditWindowSeconds} so a client can hide the control rather than offer a refusal.
+     *
+     * <h2>The comment is re-screened, not waved through</h2>
+     * An edit runs through {@link #shouldHold} again with the post author's current controls. Skipping that would
+     * make the editor the one hole in the keyword and hold-for-review policy: write something innocuous, pass the
+     * gate, then edit in what the gate exists to catch. So an edit can move a published comment back to
+     * {@code HELD}, and when it does the post's comment count comes back down — the same bookkeeping
+     * {@link #hide} does, for the same reason.
+     *
+     * <p>Deliberately <b>not</b> available to the post author. They can hide or delete a comment on their own
+     * post, and neither puts words in somebody else's mouth.
+     *
+     * @throws NexoraException {@code COMMENT_NOT_FOUND} when it is absent, deleted, or authored by somebody else
+     *         — the three indistinguishable, so a comment id cannot be probed for its author;
+     *         {@code COMMENT_EDIT_WINDOW_PASSED} when the window has closed
+     */
+    @Transactional
+    public CommentView edit(NexoraPrincipal actor, UUID commentId, String body) {
+        CommentEntity comment = comments.findLive(commentId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+
+        if (!comment.getAuthorId().equals(actor.userId())) {
+            throw NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND);
+        }
+
+        Instant now = clock.instant();
+        if (!comment.withinEditWindow(now, limits.commentEditWindow())) {
+            throw new NexoraException(ErrorCode.COMMENT_EDIT_WINDOW_PASSED);
+        }
+
+        // Same limiter bucket as creating one. An edit is a write of comment text and costs the same to screen,
+        // so a separate allowance would make the edit route the cheap way to flood.
+        rateLimiter.consumeOrThrow(RateLimitPolicy.COMMENT_CREATE, RateLimiter.userKey(actor.userId()));
+
+        // The same two checks create() applies, in the same order and with the same messages. Duplicated
+        // deliberately rather than extracted: they are three lines, and a shared helper taking a body and
+        // returning a normalised body reads as a formatting utility, which is how a length check gets dropped
+        // from one of two call sites.
+        String text = normalise(body);
+        if (text == null || text.isBlank()) {
+            throw NexoraException.validation("body", "REQUIRED", "Write something first.");
+        }
+        if (LinearScanner.codePointLength(text) > limits.commentBodyMaxChars()) {
+            throw NexoraException.validation("body", "TOO_LONG",
+                    "Comments can be up to %d characters.".formatted(limits.commentBodyMaxChars()));
+        }
+
+        // Resolved through the ordinary gate, so an edit is refused once the post becomes invisible to its own
+        // commenter — a post whose audience narrowed, or whose author blocked them since. Without this, a comment
+        // on a post its writer can no longer reach would still be editable by them.
+        PostAccess.PostFacts post = postAccess.resolveForActor(actor, comment.getPostId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+
+        boolean isPostAuthor = post.authorId().equals(actor.userId());
+        CommentControlEntity control = controlsFor(post.authorId());
+        Relationship relationship = privacy.relationshipFor(actor, post.authorId());
+
+        boolean wasPublished = comment.isPublished();
+        comment.edit(text, now);
+
+        // Re-screened, and skipped for an author editing a comment on their own post — the same exemption
+        // create() makes, for the same reason: nobody is held by their own settings in their own thread.
+        if (wasPublished && !isPostAuthor && shouldHold(control, relationship, text)) {
+            comment.hold();
+            postAccess.adjustCommentCount(comment.getPostId(), -1);
+            log.info("Comment {} edited by {} and re-held for review", commentId, actor.userId());
+        } else {
+            log.info("Comment {} edited by {}", commentId, actor.userId());
+        }
+
+        comments.save(comment);
+
+        // No event. A CommentCreated for an edit would re-notify the post author and every mentioned account,
+        // which turns editing into a way to ping somebody repeatedly. Mentions added by an edit are therefore
+        // not notified either, and that is the deliberate trade: the alternative is a harassment vector.
+        return viewOf(actor, comment, post.authorId(), null, List.of());
+    }
+
+    /**
+     * Pins a comment to the top of the thread, or unpins it. Only the post author.
+     *
+     * <p>{@code comments_comment.pinned_at} has ordered the thread since the module was built — the repository's
+     * {@code ORDER BY c.pinnedAt DESC NULLS LAST} has always read it — and nothing ever set it. So the ordering
+     * clause was live and the column was permanently null.
+     *
+     * <h2>One pin per post</h2>
+     * Pinning a second comment unpins the first, rather than refusing. A cap enforced by refusal makes the author
+     * find and unpin the old one first, and "pinned" is a position rather than a badge: two comments at the top is
+     * not a stronger version of one comment at the top. Enforced here rather than by a unique index, because the
+     * partial index it would need is on a mutable column and the failure mode of losing the race is a confusing
+     * conflict rather than a wrong pin.
+     *
+     * <p>A {@code HELD} or {@code HIDDEN} comment cannot be pinned. Both are invisible to readers, so pinning one
+     * would put an empty slot at the top of the thread for everyone except its author.
+     */
+    @Transactional
+    public CommentView pin(NexoraPrincipal actor, UUID commentId, boolean pinned) {
+        CommentEntity comment = comments.findLive(commentId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+        PostAccess.PostFacts post = postAccess.resolveForActor(actor, comment.getPostId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+        requirePostAuthor(actor, post);
+
+        Instant now = clock.instant();
+
+        if (!pinned) {
+            comment.unpin();
+            comments.save(comment);
+            log.info("Comment {} unpinned by post author {}", commentId, actor.userId());
+            return viewOf(actor, comment, post.authorId(), null, List.of());
+        }
+
+        if (!comment.isPublished()) {
+            // Not a 404: the author can see this comment, so pretending it is absent would be confusing rather
+            // than protective. CONFLICT says what it is — the comment is in a state that cannot be pinned.
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
+
+        for (CommentEntity previouslyPinned : comments.findPinned(comment.getPostId())) {
+            if (!previouslyPinned.getId().equals(commentId)) {
+                previouslyPinned.unpin();
+                comments.save(previouslyPinned);
+            }
+        }
+
+        comment.pin(now);
+        comments.save(comment);
+        log.info("Comment {} pinned by post author {}", commentId, actor.userId());
+        return viewOf(actor, comment, post.authorId(), null, List.of());
+    }
+
+    /**
      * Hides a comment. Only the post author.
      *
      * <p>The commenter is not notified and still sees their own comment. Telling them would turn a
