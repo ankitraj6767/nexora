@@ -47,6 +47,7 @@ public class AccountDirectoryService implements AccountDirectory {
     private final UserRoleRepository roles;
     private final ReservedHandleRepository reservedHandles;
     private final SignupAttemptRepository signupAttempts;
+    private final com.nexora.identity.infrastructure.ContactChangeRepository contactChanges;
     private final PrincipalLoader principalLoader;
     private final Clock clock;
     private final String contactPepper;
@@ -56,6 +57,7 @@ public class AccountDirectoryService implements AccountDirectory {
                                    UserRoleRepository roles,
                                    ReservedHandleRepository reservedHandles,
                                    SignupAttemptRepository signupAttempts,
+                                   com.nexora.identity.infrastructure.ContactChangeRepository contactChanges,
                                    PrincipalLoader principalLoader,
                                    Clock clock,
                                    NexoraProperties properties) {
@@ -64,6 +66,7 @@ public class AccountDirectoryService implements AccountDirectory {
         this.roles = roles;
         this.reservedHandles = reservedHandles;
         this.signupAttempts = signupAttempts;
+        this.contactChanges = contactChanges;
         this.principalLoader = principalLoader;
         this.clock = clock;
         this.contactPepper = properties.secrets().contactLookupPepper().reveal();
@@ -193,6 +196,129 @@ public class AccountDirectoryService implements AccountDirectory {
         principalLoader.invalidate(userId);
 
         log.info("Account {} verified and activated", userId);
+    }
+
+    // ------------------------------------------------------------------ contact change
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Optional<Instant> lastCompletedContactChange(UUID userId, String channel) {
+        return java.util.Optional.ofNullable(contactChanges.lastCompletedAt(userId, channel));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isCurrentPrimaryEmail(UUID userId, String rawEmailAddress) {
+        String candidate = EmailEntity.normalise(rawEmailAddress);
+        if (candidate == null) {
+            return false;
+        }
+        return emails.findPrimaryByUserId(userId)
+                .map(primary -> primary.getNormalized().equals(candidate))
+                .orElse(false);
+    }
+
+    @Override
+    @Transactional
+    public UUID recordContactChangeRequest(UUID userId, String channel, String newRawAddress,
+                                           Instant now) {
+        ContactChangeEntity record = new ContactChangeEntity(
+                Uuid7.generate(),
+                userId,
+                ContactChangeEntity.Channel.valueOf(channel),
+                lookupHashFor(newRawAddress),
+                now);
+        contactChanges.save(record);
+
+        // No address in the log line, here or anywhere below. This path is about somebody's mailbox.
+        log.info("Contact change {} requested for account {} on channel {}",
+                record.getId(), userId, channel);
+        return record.getId();
+    }
+
+    /**
+     * Swaps the primary address for one whose ownership has just been proven.
+     *
+     * <p>The ordering is the whole method. Insert the new verified primary row <b>first</b>, flush so the
+     * partial unique index gets a chance to refuse it, and only then remove the old row. Reversed, a crash
+     * between the two steps would leave an account with no verified address — no sign-in, no password reset, no
+     * recovery path, and no way for the user to tell us.
+     *
+     * <p>The flush is not decoration. Without it the constraint violation would surface at commit, outside this
+     * method's try block, and the caller would get a 500 for what is an ordinary race: two accounts may both
+     * request a change to the same unused address, and the second one to confirm has to be told the address is
+     * no longer available.
+     */
+    @Override
+    @Transactional
+    public String completePrimaryEmailChange(UUID userId, UUID changeId, String newRawAddress,
+                                             Instant now) {
+        ContactChangeEntity record = contactChanges.findById(changeId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        if (!record.getUserId().equals(userId)) {
+            // Somebody else's change record. 404 rather than 403: confirming that a change id exists on
+            // another account is itself a disclosure.
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
+        if (record.isCompleted()) {
+            throw NexoraException.conflict(ErrorCode.CONTACT_ALREADY_VERIFIED);
+        }
+
+        EmailEntity previous = emails.findPrimaryByUserId(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+
+        String normalised = EmailEntity.normalise(newRawAddress);
+        if (normalised != null && normalised.equals(previous.getNormalized())) {
+            // The same mailbox in different clothing — `Priya+news@gmail.com` folds onto `priya@gmail.com`.
+            // Refused rather than performed, because performing it would burn the cooling period on a change
+            // that changed nothing.
+            throw new NexoraException(ErrorCode.CONTACT_NOT_ACCEPTED,
+                    "That's the address you're already using.");
+        }
+
+        EmailEntity replacement = new EmailEntity(
+                Uuid7.generate(),
+                userId,
+                newRawAddress.trim(),
+                normalised,
+                lookupHashFor(newRawAddress),
+                true,
+                now);
+        replacement.markVerified(now);
+        emails.save(replacement);
+
+        try {
+            emails.flush();
+        } catch (DataIntegrityViolationException e) {
+            // The partial unique index on verified addresses fired. Between the code being issued and being
+            // confirmed, somebody else verified this mailbox — they own it.
+            log.info("Contact change {} refused: the address became unavailable before confirmation",
+                    changeId);
+            throw new NexoraException(ErrorCode.CONTACT_NOT_ACCEPTED,
+                    "That address isn't available any more.");
+        }
+
+        String previousAddress = previous.getAddress();
+        previous.demoteFromPrimary();
+        // Removed rather than kept as a secondary. Keeping it would leave the old mailbox able to receive
+        // account mail and, more importantly, would keep it occupying the verified-uniqueness slot so the
+        // person could never move back to it.
+        emails.delete(previous);
+
+        record.complete(previous.getLookupHash(),
+                com.nexora.platform.web.RequestContext.requestId(), now);
+        contactChanges.save(record);
+
+        // The principal cache keys nothing on the address, but the account row is touched by the delete
+        // cascade path and a stale entry here has bitten this codebase before.
+        principalLoader.invalidate(userId);
+
+        log.info("Contact change {} completed for account {}", changeId, userId);
+        return previousAddress;
+    }
+
+    private byte[] lookupHashFor(String rawAddress) {
+        return Hashing.hmacSha256(contactPepper, EmailEntity.normalise(rawAddress));
     }
 
     /**

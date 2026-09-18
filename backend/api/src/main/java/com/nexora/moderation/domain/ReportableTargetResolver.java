@@ -1,10 +1,12 @@
 package com.nexora.moderation.domain;
 
+import com.nexora.comments.api.CommentAccess;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.messaging.api.MessageAccess;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.posts.api.PostAccess;
 import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.stories.api.StoryAccess;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -31,14 +33,22 @@ import java.util.UUID;
  * drift. Here the intake logic is single and the only per-type knowledge is this switch.
  *
  * <h2>Unimplemented types return empty rather than throwing</h2>
- * A report on a comment or a story resolves to nothing today because those types have no resolver here yet. The
- * caller turns that into the same {@code 404} as a missing post, which is honest: from the reporter's side,
- * reporting something we cannot resolve did not work, and pretending otherwise would give them a receipt for a case
- * nobody will ever see.
+ * {@code POST}, {@code PROFILE}, {@code MESSAGE}, {@code COMMENT} and {@code STORY} resolve.
+ * {@code SHORT_VIDEO}, {@code COMMUNITY} and {@code PAGE} do not yet, and answer empty — which the caller turns
+ * into the same {@code 404} as a missing post. That is honest rather than convenient: from the reporter's side,
+ * reporting something we cannot resolve did not work, and returning a receipt would promise them a case nobody
+ * will ever see.
  *
- * <p>{@code POST}, {@code PROFILE} and {@code MESSAGE} resolve. A message report additionally causes
- * {@code ReportService} to open a fixed evidence window, which is the only path by which message content reaches
- * staff.
+ * <p>A message report additionally causes {@code ReportService} to open a fixed evidence window, which is the
+ * only path by which message content reaches staff.
+ *
+ * <h2>{@code COMMENT} and {@code STORY} were the two that mattered most</h2>
+ * Both were unreachable while being among the most-reported surfaces on any social platform — a comment is where
+ * harassment actually happens, and a story is where it happens without a trace. The story half needed no new
+ * code in {@code stories} at all: {@code StoryAccess} already existed and already named {@code moderation} as an
+ * intended caller. The comment half needed a new {@code CommentAccess} port, and building it surfaced a worse
+ * defect than the missing intake — see {@code comments.domain.CommentSafety}: comment reads never consulted
+ * {@code ContentSafety}, so a reviewer's removal of a comment had no effect on anybody's view of it.
  */
 @Component
 public class ReportableTargetResolver {
@@ -46,15 +56,21 @@ public class ReportableTargetResolver {
     private static final Logger log = LoggerFactory.getLogger(ReportableTargetResolver.class);
 
     private final PostAccess posts;
+    private final CommentAccess comments;
+    private final StoryAccess stories;
     private final MessageAccess messages;
     private final AccountDirectory accounts;
     private final PrivacyDecisionService privacy;
 
     public ReportableTargetResolver(PostAccess posts,
+                                    CommentAccess comments,
+                                    StoryAccess stories,
                                     MessageAccess messages,
                                     AccountDirectory accounts,
                                     PrivacyDecisionService privacy) {
         this.posts = posts;
+        this.comments = comments;
+        this.stories = stories;
         this.messages = messages;
         this.accounts = accounts;
         this.privacy = privacy;
@@ -76,7 +92,9 @@ public class ReportableTargetResolver {
             case "POST" -> resolvePost(reporter, targetId);
             case "PROFILE", "USER" -> resolveProfile(reporter, targetId);
             case "MESSAGE" -> resolveMessage(reporter, targetId);
-            case "COMMENT", "STORY", "SHORT_VIDEO", "COMMUNITY", "PAGE" -> {
+            case "COMMENT" -> resolveComment(reporter, targetId);
+            case "STORY" -> resolveStory(reporter, targetId);
+            case "SHORT_VIDEO", "COMMUNITY", "PAGE" -> {
                 // Reachable: a client can send any of these. Empty rather than an exception, so the caller's
                 // 404 is the same one an unknown post id produces and nothing distinguishes "not supported"
                 // from "not there".
@@ -101,6 +119,84 @@ public class ReportableTargetResolver {
                             // not expose it; adding it to the port for a triage term worth 8% would widen a
                             // boundary for very little. The score is honest without it — see TriageScorer.
                             0L,
+                            false);
+                });
+    }
+
+    /**
+     * Resolves a reported comment, through the reporter's own view of it.
+     *
+     * <p>{@code CommentAccess} applies the composite gate — the post's audience, the comment's own state under
+     * the post author's controls, and any existing moderation label — so a comment on a post the reporter cannot
+     * see is indistinguishable from one that never existed. That composite is exactly why this goes through a
+     * port rather than being rebuilt here: a copy would have to know that a comment carries no audience of its
+     * own and inherits the post's, and the way a copy gets that wrong is by being permissive.
+     *
+     * <p>{@code reporterIsSubject} is true when the reporter is the person the comment is aimed at, which this
+     * port can answer in two ways that both matter. A reply addressed at them is the ordinary shape of
+     * harassment in a thread; and a comment on <em>their own post</em> is something they are living with every
+     * time they open it, unlike a bystander scrolling past. {@code TriageScorer} treats a first-person report
+     * as materially more urgent, and correctly.
+     */
+    private Optional<Target> resolveComment(NexoraPrincipal reporter, UUID commentId) {
+        return comments.resolveForReader(reporter, commentId)
+                .map(facts -> {
+                    AccountDirectory.Account author =
+                            accounts.findById(facts.authorId()).orElse(null);
+                    UUID reporterId = reporter == null || reporter.isAnonymous()
+                            ? null
+                            : reporter.userId();
+                    boolean aimedAtReporter = reporterId != null
+                            && (reporterId.equals(facts.replyToAuthorId())
+                                || reporterId.equals(facts.postAuthorId()));
+                    return new Target(
+                            "COMMENT",
+                            commentId,
+                            facts.authorId(),
+                            author != null && isMinor(author),
+                            // Zero, like every other non-post type. A comment's reach is the post's, which
+                            // PostAccess does not expose and which would misrepresent the comment anyway —
+                            // a widely-seen post does not mean a widely-seen reply three levels down.
+                            // TriageScorer reads zero as no signal rather than as low reach.
+                            0L,
+                            aimedAtReporter);
+                });
+    }
+
+    /**
+     * Resolves a reported story.
+     *
+     * <p>{@code StoryAccess} has named {@code moderation} as one of its two intended callers since it was
+     * written — "moderation needs to know who authored a reported story and to withhold it" — and no such caller
+     * existed. This is it.
+     *
+     * <p>Two gates, and the second is the one worth stating. {@link StoryAccess#summary} folds expiry into "not
+     * found", so an expired story cannot be reported: there is nothing left for a reviewer to remove, and
+     * opening a case whose content evaporates before anybody claims it wastes the queue that child-safety
+     * reports share. {@link StoryAccess#canView} then applies the audience gate with the reporter as viewer, so
+     * a close-friends story is unreportable by somebody who was never in that audience — which is the same
+     * existence-oracle concern as everywhere else in this class.
+     *
+     * <p>A consequence worth being explicit about: stories are ephemeral, so a story reported minutes before it
+     * expires will frequently be gone by the time it is reviewed. That is a real limitation of moderating
+     * ephemeral content and not something this resolver can fix; {@code moderation_case_evidence} snapshots the
+     * story at intake, which is what makes the case decidable afterwards.
+     */
+    private Optional<Target> resolveStory(NexoraPrincipal reporter, UUID storyId) {
+        return stories.summary(storyId)
+                .filter(summary -> stories.canView(storyId, reporter))
+                .map(summary -> {
+                    AccountDirectory.Account author =
+                            accounts.findById(summary.authorId()).orElse(null);
+                    return new Target(
+                            "STORY",
+                            storyId,
+                            summary.authorId(),
+                            author != null && isMinor(author),
+                            0L,
+                            // A story is broadcast rather than addressed, so there is no sense in which the
+                            // reporter is its subject. A story that names somebody is a mention, and a mention
+                            // report is a report on the story by whoever saw it — still a bystander here.
                             false);
                 });
     }

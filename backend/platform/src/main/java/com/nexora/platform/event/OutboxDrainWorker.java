@@ -83,6 +83,15 @@ public class OutboxDrainWorker {
     private final TransactionTemplate handlerTransaction;
     private final Clock clock;
     private final ObjectProvider<MeterRegistry> meters;
+    /**
+     * Turns an exhausted event into an operator-visible artefact.
+     *
+     * <p>Before this existed, crossing {@link #MAX_ATTEMPTS} made an event <b>silent</b>: the claim predicate
+     * is {@code attempts < maxAttempts}, so the worker stopped reclaiming the row and therefore stopped
+     * logging about it. The last trace of a permanently-broken handler was a {@code WARN} that had scrolled
+     * away, and the row sat unpublished forever.
+     */
+    private final DeadLetterRecorder deadLetters;
 
     /** Handlers indexed by the event types they declared, resolved once at construction. */
     private final Map<String, List<DomainEventHandler>> byEventType;
@@ -92,11 +101,13 @@ public class OutboxDrainWorker {
                              org.springframework.transaction.PlatformTransactionManager transactions,
                              Clock clock,
                              ObjectProvider<MeterRegistry> meters,
+                             DeadLetterRecorder deadLetters,
                              List<DomainEventHandler> handlers) {
         this.outbox = outbox;
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.meters = meters;
+        this.deadLetters = deadLetters;
 
         this.batchTransaction = new TransactionTemplate(transactions);
         this.batchTransaction.setPropagationBehavior(
@@ -183,9 +194,13 @@ public class OutboxDrainWorker {
         } catch (Exception e) {
             // A payload that will not parse will never parse. Burning it straight to the exhausted set is
             // more honest than five retries that cannot possibly differ.
-            event.markFailed("unparseable payload: " + e.getMessage());
+            String error = "unparseable payload: " + summarise(e);
+            event.markFailed(error);
             failUntilExhausted(event);
             log.error("Outbox event {} has an unparseable payload; will not be retried", event.getId(), e);
+            // consumerName is null: this event never reached a handler, so there is no consumer to blame and
+            // the fix is at the producer. Recording it is the only reason anybody will ever find out.
+            deadLetters.record(event, null, error);
             return;
         }
 
@@ -194,11 +209,18 @@ public class OutboxDrainWorker {
                 handlerTransaction.executeWithoutResult(status -> handler.handle(event, payload));
                 count("nexora.outbox.handled", handler.handlerName(), event.getEventType());
             } catch (RuntimeException e) {
-                event.markFailed(("%s: %s").formatted(handler.handlerName(), summarise(e)));
+                String error = ("%s: %s").formatted(handler.handlerName(), summarise(e));
+                event.markFailed(error);
                 count("nexora.outbox.failed", handler.handlerName(), event.getEventType());
                 log.warn("Handler {} failed for {} (eventId={}, attempt {}): {}",
                         handler.handlerName(), event.getEventType(), event.getId(),
                         event.getAttempts(), summarise(e));
+                if (event.isExhausted(MAX_ATTEMPTS)) {
+                    // The attempt that crossed the cap is the last one anybody will hear about, because the
+                    // claim predicate will not return this row again. Recorded here rather than by a sweeper
+                    // so that the handler name — which a sweeper reading the table could not know — is kept.
+                    deadLetters.record(event, handler.handlerName(), error);
+                }
                 // Leave the row unpublished. One failing handler must not let the others' work be
                 // re-run against a published row, so the whole event retries and every handler for it
                 // has to be idempotent — which is the documented contract.

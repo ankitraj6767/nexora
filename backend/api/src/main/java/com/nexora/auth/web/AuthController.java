@@ -111,7 +111,7 @@ public class AuthController {
             @Valid @RequestBody AuthRequests.RegisterRequest request,
             HttpServletRequest httpRequest) {
 
-        ClientContext client = ClientContext.from(httpRequest);
+        ClientContext client = ClientContexts.from(httpRequest);
         RegistrationService.RegistrationResult result = registration.register(
                 new RegistrationService.RegisterCommand(
                         request.handle(),
@@ -139,7 +139,7 @@ public class AuthController {
             HttpServletRequest httpRequest) {
 
         IssuedSession session = verification.verifyEmail(
-                request.email(), request.code(), ClientContext.from(httpRequest));
+                request.email(), request.code(), ClientContexts.from(httpRequest));
         return AuthResponses.TokenResponse.of(session);
     }
 
@@ -155,7 +155,7 @@ public class AuthController {
                 registration.resendEmailVerification(
                         request.email(),
                         defaultIfBlank(request.locale(), resolveLocale(httpRequest)),
-                        ClientContext.from(httpRequest)));
+                        ClientContexts.from(httpRequest)));
     }
 
     @GetMapping("/handle-available")
@@ -182,7 +182,7 @@ public class AuthController {
             HttpServletRequest httpRequest) {
 
         LoginOutcome outcome = login.login(
-                request.identifier(), request.password(), ClientContext.from(httpRequest));
+                request.identifier(), request.password(), ClientContexts.from(httpRequest));
 
         return switch (outcome) {
             case LoginOutcome.Authenticated authenticated ->
@@ -203,7 +203,7 @@ public class AuthController {
             HttpServletRequest httpRequest) {
 
         LoginOutcome.Authenticated authenticated = mfa.completeLogin(
-                request.mfaTicket(), request.code(), ClientContext.from(httpRequest));
+                request.mfaTicket(), request.code(), ClientContexts.from(httpRequest));
         return AuthResponses.LoginResponse.authenticated(
                 authenticated.session(), authenticated.newDevice(), authenticated.reactivated());
     }
@@ -217,7 +217,7 @@ public class AuthController {
             HttpServletRequest httpRequest) {
 
         IssuedSession session = tokenIssuer.rotate(
-                request.refreshToken(), ClientContext.from(httpRequest));
+                request.refreshToken(), ClientContexts.from(httpRequest));
         return AuthResponses.TokenResponse.of(session);
     }
 
@@ -299,7 +299,7 @@ public class AuthController {
         passwords.requestReset(
                 request.email(),
                 defaultIfBlank(request.locale(), resolveLocale(httpRequest)),
-                ClientContext.from(httpRequest));
+                ClientContexts.from(httpRequest));
     }
 
     @PostMapping("/password/reset")

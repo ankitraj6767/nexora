@@ -106,7 +106,12 @@ class EventPayloadPiiTest {
             "contentlabel", "labeltype",
             // `bodyLength` is a number, and it is the one thing about a body that is safe to carry: it lets a
             // consumer decide whether to bother without ever seeing the text.
-            "bodylength");
+            "bodylength",
+            // `addresseeId` contains "address". It is the UUID of the person a friend request was sent to —
+            // the identifier the rule asks for, and the only way a consumer can address a notification to
+            // them. The fragment rule cannot tell "addressee" from "address" because it matches substrings,
+            // and the two words mean opposite things here: one is the person, the other is where they live.
+            "addresseeid");
 
     @Test
     @DisplayName("no DomainEvent record has a PII-shaped component")

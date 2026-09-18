@@ -121,7 +121,11 @@ class ModuleBoundaryArchTest {
             Map.entry("posts", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
                     "communities", "reactions", "pages")),
             Map.entry("media", Set.of()),
-            Map.entry("comments", Set.of("posts", "privacy", "socialgraph", "identity", "reactions")),
+            // `moderation` is the label stage. `CommentSafety` asks ContentSafety whether a comment has been
+            // withheld, which the read path had never done — so a reviewer's removal of a comment had no
+            // effect on anybody's view of it. Adding the edge is what makes comment removal real.
+            Map.entry("comments", Set.of("posts", "privacy", "socialgraph", "identity", "reactions",
+                    "moderation")),
             Map.entry("reactions", Set.of()),
             // `pages` for the same reason `communities` is here: fan-out has to know whose followers receive a
             // post, and for a page post that is the page's followers rather than the publishing account's.
@@ -131,7 +135,11 @@ class ModuleBoundaryArchTest {
             Map.entry("search", Set.of("privacy", "socialgraph", "identity", "moderation", "posts",
                     "profiles")),
             Map.entry("communities", Set.of("identity", "privacy")),
-            Map.entry("moderation", Set.of("identity", "privacy", "posts", "messaging")),
+            // `comments` and `stories` are report-intake targets, resolved through CommentAccess and
+            // StoryAccess. Both were previously unreportable — every COMMENT and STORY report got the same 404
+            // as an unknown id, which is a report button that silently does nothing.
+            Map.entry("moderation", Set.of("identity", "privacy", "posts", "messaging",
+                    "comments", "stories")),
             Map.entry("security", Set.of("moderation", "admin")),
             Map.entry("analytics", Set.of("privacy")),
             Map.entry("featureflags", Set.of()),
@@ -444,7 +452,24 @@ class ModuleBoundaryArchTest {
                 // ReportableTargetResolver, which calls PostAccess.resolveForActor directly. Acknowledged
                 // here so the graph check runs, and recorded in TODO.md as a real open item rather than a
                 // settled design.
-                "moderation|posts");
+                "moderation|posts",
+                // Exactly the same shape as moderation|posts, and it appeared the moment comments became
+                // reportable. `comments` reads safety labels from moderation (CommentSafety -> ContentSafety);
+                // `moderation` resolves a reported comment through CommentAccess. Both directions are narrow
+                // api ports and neither implementation references the other, but at the level of imports they
+                // are edges.
+                //
+                // Worth noting which direction is load-bearing: the comments -> moderation edge is not
+                // optional. Without it a reviewer can remove a comment and the comment stays visible, which is
+                // the defect CommentSafety was written to fix. So this pair is the cost of comment removal
+                // working at all, not a convenience.
+                // Alphabetical, because pairKey sorts the two halves; "moderation|comments" would silently
+                // match nothing and the cycle would be reported as unacknowledged.
+                "comments|moderation",
+                // And again for stories, which needed no new code in `stories` at all — StoryAccess already
+                // existed and already named `moderation` as an intended caller. `stories -> moderation` has
+                // been in §3's table since stories were built; only the return edge is new.
+                "moderation|stories");
         // `moderation → messaging` is deliberately NOT here. It looked like the third member of this family —
         // ReportableTargetResolver resolves a reported message through MessageAccess — but it is one-way:
         // `messaging` imports nothing from `moderation`. So it is an ordinary dependency that §3 simply had not

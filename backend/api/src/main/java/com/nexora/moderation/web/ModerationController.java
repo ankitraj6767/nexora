@@ -148,7 +148,15 @@ public class ModerationController {
                 request.supersedesDecisionId()));
     }
 
-    /** Severe decisions still waiting for a second approver. */
+    /**
+     * Severe decisions still waiting for a second approver.
+     *
+     * <p>A work queue rather than an audit view. Every entry is a permanent ban or a law-enforcement referral
+     * that has been decided and is <b>not yet in effect</b> — enforcement is deferred until
+     * {@link #confirm} — so an entry sitting here is somebody waiting on a decision the platform has made and
+     * not carried out. There is deliberately no auto-approval timeout, because a two-person control with a
+     * timeout is a one-person control with a delay.
+     */
     @GetMapping("/decisions/awaiting-confirmation")
     @RequiresPermission(Permission.MODERATION_CASE_READ)
     public List<DecisionService.Pending> awaitingConfirmation(
@@ -157,9 +165,18 @@ public class ModerationController {
     }
 
     /**
-     * Confirms a severe decision as the second approver.
+     * Confirms a severe decision as the second approver, <b>and this is what applies it</b>.
      *
-     * <p>The confirmer must not be the decider — a two-person control satisfied by one person is not a control.
+     * <p>Not a signature on something already done. A {@code PERMANENT_BAN} recorded by {@code POST /decisions}
+     * has no effect until this call: the strike, the account state change and the labels all happen here. Until
+     * it was moved, enforcement ran at decide time and this endpoint only wrote an approval row, which made the
+     * two-person control a record of agreement rather than a condition of action.
+     *
+     * <p>The confirmer must not be the decider, and must not be the subject — a two-person control satisfied by
+     * one person is not a control, from either direction.
+     *
+     * <p>{@code 204} on a repeat call. Confirming twice is a double-click, and the idempotency is load-bearing
+     * now that enforcement hangs off it: a second application would mean two strikes for one decision.
      */
     @PostMapping("/decisions/{decisionId}/confirm")
     @RequiresPermission(value = Permission.MODERATION_DECISION_CREATE_SEVERE, audited = true)

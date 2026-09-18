@@ -128,6 +128,18 @@ public class EmailEntity {
         this.verifiedAt = now;
     }
 
+    /**
+     * Steps this address down from primary.
+     *
+     * <p>Added for the contact-change flow, which needs the old address to stop being primary in the same
+     * transaction as the new one becoming it. There is deliberately no {@code promote()}: a new primary is
+     * created as primary by the constructor, and a method that could promote an <em>unverified</em> row would
+     * make an account's primary address one whose owner has not been proven.
+     */
+    public void demoteFromPrimary() {
+        this.primary = false;
+    }
+
     public boolean isVerified() {
         return verifiedAt != null;
     }

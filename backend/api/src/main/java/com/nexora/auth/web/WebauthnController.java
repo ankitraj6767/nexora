@@ -119,7 +119,7 @@ public class WebauthnController {
     public WebauthnService.AssertionOptions assertionOptions(
             @Valid @RequestBody TicketRequest request,
             HttpServletRequest httpRequest) {
-        return webauthn.beginLoginAssertion(request.mfaTicket(), ClientContext.from(httpRequest));
+        return webauthn.beginLoginAssertion(request.mfaTicket(), ClientContexts.from(httpRequest));
     }
 
     /**
@@ -138,7 +138,7 @@ public class WebauthnController {
             HttpServletRequest httpRequest) {
 
         LoginOutcome.Authenticated authenticated = webauthn.completeLoginAssertion(
-                request.mfaTicket(), request.response(), ClientContext.from(httpRequest));
+                request.mfaTicket(), request.response(), ClientContexts.from(httpRequest));
 
         return AuthResponses.LoginResponse.authenticated(
                 authenticated.session(), authenticated.newDevice(), authenticated.reactivated());

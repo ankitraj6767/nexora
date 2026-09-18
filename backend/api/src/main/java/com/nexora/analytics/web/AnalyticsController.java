@@ -4,7 +4,8 @@ import com.nexora.analytics.api.EventEnvelope;
 import com.nexora.analytics.api.IngestResult;
 import com.nexora.analytics.api.MetricKey;
 import com.nexora.analytics.domain.EventIngestService;
-import com.nexora.analytics.infrastructure.AnalyticsMetricStore;
+import com.nexora.analytics.api.MetricPoint;
+import com.nexora.analytics.domain.MetricQueryService;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.NexoraPrincipal;
@@ -71,11 +72,11 @@ public class AnalyticsController {
     private static final int MAX_RANGE_DAYS = 92;
 
     private final EventIngestService ingest;
-    private final AnalyticsMetricStore metrics;
+    private final MetricQueryService metricQueries;
 
-    public AnalyticsController(EventIngestService ingest, AnalyticsMetricStore metrics) {
+    public AnalyticsController(EventIngestService ingest, MetricQueryService metricQueries) {
         this.ingest = ingest;
-        this.metrics = metrics;
+        this.metricQueries = metricQueries;
     }
 
     // ------------------------------------------------------------------ ingestion
@@ -120,12 +121,12 @@ public class AnalyticsController {
                         "That isn't a metric we compute."));
         validateRange(from, to);
 
-        List<AnalyticsMetricStore.MetricPoint> series = readOrRefuse(metric, from, to);
+        List<MetricPoint> series = metricQueries.series(metric, from, to);
 
-        Map<String, List<AnalyticsMetricStore.MetricPoint>> counters = new LinkedHashMap<>();
+        Map<String, List<MetricPoint>> counters = new LinkedHashMap<>();
         if (!metric.isCounterMetric()) {
             for (MetricKey counter : MetricKey.counterMetrics()) {
-                counters.put(counter.key(), readOrRefuse(counter, from, to));
+                counters.put(counter.key(), metricQueries.series(counter, from, to));
             }
         }
 
@@ -147,7 +148,7 @@ public class AnalyticsController {
             @RequestParam("from") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam("to") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         validateRange(from, to);
-        return ResponseEntity.ok(metrics.readCohorts(from, to).stream()
+        return ResponseEntity.ok(metricQueries.cohorts(from, to).stream()
                 .filter(row -> {
                     if (row.cohortSize() < MetricKey.MINIMUM_BUCKET_SIZE) {
                         // Filtered rather than refused, unlike a metric. A cohort series legitimately
@@ -161,20 +162,6 @@ public class AnalyticsController {
                 .map(row -> new CohortView(row.cohortDate(), row.dayOffset(), row.cohortSize(),
                         row.retained(), row.retentionRate()))
                 .toList());
-    }
-
-    private List<AnalyticsMetricStore.MetricPoint> readOrRefuse(MetricKey metric, LocalDate from,
-                                                                LocalDate to) {
-        List<AnalyticsMetricStore.MetricPoint> series = metrics.readSeries(metric, from, to);
-        boolean anyTooSmall = series.stream().anyMatch(point ->
-                point.sampleSize() != null && point.sampleSize() < MetricKey.MINIMUM_BUCKET_SIZE);
-        if (anyTooSmall) {
-            throw new NexoraException(ErrorCode.AGGREGATE_MINIMUM_NOT_MET,
-                    "This window contains a day with fewer than " + MetricKey.MINIMUM_BUCKET_SIZE
-                            + " distinct actors, so it cannot be served as an aggregate. "
-                            + "Widen the range.");
-        }
-        return series;
     }
 
     private static void validateRange(LocalDate from, LocalDate to) {
@@ -204,8 +191,8 @@ public class AnalyticsController {
      */
     public record MetricResponse(String metric,
                                  String kind,
-                                 List<AnalyticsMetricStore.MetricPoint> series,
-                                 Map<String, List<AnalyticsMetricStore.MetricPoint>> counterMetrics) {
+                                 List<MetricPoint> series,
+                                 Map<String, List<MetricPoint>> counterMetrics) {
     }
 
     public record CohortView(LocalDate cohortDate,

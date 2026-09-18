@@ -296,6 +296,20 @@ public final class Permission {
     public static final String ADMIN_APPROVAL_GRANT = "admin:approval:grant";
     public static final String ADMIN_DATA_REQUEST_EXECUTE = "admin:data-request:execute";
 
+    /**
+     * Reading and resolving the dead-letter work queue.
+     *
+     * <p>Held by {@code OPERATIONS_ADMIN} despite that role being documented as having "no access to an
+     * individual's data", and the distinction is worth stating because it looks like an exception. A
+     * dead-letter entry carries an event type, a handler name, an error string and an opaque
+     * {@code aggregate_id}. It contains no profile, no content and no contact detail — event payloads are
+     * held to identifiers and immutable facts by {@code EventPayloadPiiTest} — and an operations admin holds
+     * no {@code admin:user:read}, so a UUID in this queue cannot be turned into a person by the role that can
+     * see it. What they are being shown is the transport, which is the thing they are on call for.
+     */
+    public static final String ADMIN_DEAD_LETTER_READ = "admin:dead-letter:read";
+    public static final String ADMIN_DEAD_LETTER_RESOLVE = "admin:dead-letter:resolve";
+
     // ------------------------------------------------------------------ flags / config
     public static final String FLAGS_READ = "flags:read";
     public static final String FLAGS_WRITE = "flags:write";
