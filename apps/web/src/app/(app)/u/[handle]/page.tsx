@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { FriendRequestView, PostView, ProfileView, RelationshipResponse } from '@/lib/types';
+import type { PostView, ProfileView, RelationshipResponse } from '@/lib/types';
 import { absoluteTime, compactCount, relativeTime } from '@/lib/format';
 import { Avatar } from '../../Avatar';
 import { PostCard } from '../../PostCard';
@@ -94,36 +94,10 @@ export default async function ProfilePage({
    *   The friend-request lists are only readable for one's own account.
    *   The timeline is gated per post and can legitimately come back empty.
    */
-  const [relationship, outgoing, incoming, timeline, reasons] = await Promise.all([
+  const [relationship, timeline, reasons] = await Promise.all([
     isSelf
       ? Promise.resolve(null)
       : api<RelationshipResponse>(`/api/v1/graph/relationship/${userId}`).catch(() => null),
-    /*
-     * Why the friend-request lists are read here at all.
-     *
-     * `ProfileView.relationshipLabel` declares a `REQUESTED` value that `ProfileService.label()` never
-     * returns — there is no branch for a pending request — so a profile the viewer has already
-     * friend-requested reports `NONE` and would render "Add friend", which then fails as a duplicate.
-     *
-     * More importantly, even a fixed label would not be enough: cancelling a request needs its
-     * `requestId`, and accepting an incoming one needs that row's id too. Neither is on `ProfileView`.
-     * So these lists are the only way to render the friend button correctly, and they double as the
-     * fix for the missing label. The backend gap is tracked in TODO.md.
-     *
-     * One page of each, which is the honest limitation: somebody holding more than 100 simultaneous
-     * pending requests could have this one fall off the end and see "Add friend" again. The request
-     * would then be refused with a clear duplicate error rather than silently doing something wrong.
-     */
-    isSelf
-      ? Promise.resolve([])
-      : api<FriendRequestView[]>('/api/v1/graph/friend-requests/outgoing?limit=100').catch(
-          () => [],
-        ),
-    isSelf
-      ? Promise.resolve([])
-      : api<FriendRequestView[]>('/api/v1/graph/friend-requests/incoming?limit=100').catch(
-          () => [],
-        ),
     api<PostView[]>(
       `/api/v1/posts/by/${userId}?limit=${PAGE_SIZE}${
         before ? `&before=${encodeURIComponent(before)}` : ''
@@ -132,8 +106,22 @@ export default async function ProfilePage({
     isSelf ? Promise.resolve([]) : reportReasons(),
   ]);
 
-  const outgoingRequestId = outgoing.find((request) => request.userId === userId)?.requestId;
-  const incomingRequestId = incoming.find((request) => request.userId === userId)?.requestId;
+  /*
+   * Both ids come off the profile itself now, and this page used to fetch two more lists to get them.
+   *
+   * The reason it had to is worth keeping, because it explains the shape of the fix. `relationshipLabel`
+   * declared a `REQUESTED` value that the server never returned — there was no branch for a pending
+   * request — so a profile the viewer had already friend-requested reported `NONE`, rendered "Add friend",
+   * and the press failed as a duplicate. A fixed label alone would still not have been enough: cancelling
+   * needs the request's own id and accepting an incoming one needs that row's id, and neither was on
+   * `ProfileView`. So the server fix was both halves at once, and this page dropped from three calls to one.
+   *
+   * It also removed a real ceiling. The workaround read one page of each list (`limit=100`), so somebody
+   * holding more than a hundred simultaneous pending requests could have this one fall off the end and see
+   * "Add friend" again. A field on the profile has no such horizon.
+   */
+  const outgoingRequestId = profile.outgoingFriendRequestId ?? undefined;
+  const incomingRequestId = profile.incomingFriendRequestId ?? undefined;
 
   /*
    * The author timeline returns a bare array with no `nextCursor`, unlike the feed. So "there may be

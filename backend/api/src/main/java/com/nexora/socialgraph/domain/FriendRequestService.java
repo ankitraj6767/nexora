@@ -267,6 +267,16 @@ public class FriendRequestService {
      *
      * <p>A missing friendship is a no-op rather than a 404. Unfriending someone you are not friends with has
      * already achieved what the caller asked for.
+     *
+     * <h2>{@code cascaded = false}</h2>
+     * The block cascade in {@code RelationshipWriteService} publishes the same event with {@code cascaded = true}.
+     * The flag is the only thing separating "I chose to end this" from "a safety action ended it", and consumers
+     * are entitled to treat those differently — the same distinction {@code FollowRemoved} draws so that a
+     * cascaded removal does not get recorded as a follow-churn cycle the user never performed.
+     *
+     * <p>This publish was missing, and its absence was invisible in the way this module's defects usually are:
+     * the friendship row went, every read-time privacy check gave the right answer immediately, and the only
+     * symptom was {@code FRIEND}-sourced timeline rows that outlived the friendship that put them there.
      */
     @Transactional
     public void unfriend(NexoraPrincipal actor, UUID targetId) {
@@ -277,6 +287,12 @@ public class FriendRequestService {
                 FriendshipEntity.canonicalHigh(actor.userId(), targetId));
         if (removed > 0) {
             int grants = closeFriends.deleteBothDirections(actor.userId(), targetId);
+
+            // Published only when a row was actually removed, so unfriending a non-friend stays a true no-op
+            // rather than fanning out a purge for a relationship that did not exist. Same guard as `unblock`.
+            events.publish(new GraphEvents.FriendshipRemoved(
+                    Uuid7.generate(), actor.userId(), targetId, false, clock.instant()));
+
             log.info("{} unfriended {}; removed {} close-friend grant(s)",
                     actor.userId(), targetId, grants);
         }

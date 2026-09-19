@@ -28,16 +28,19 @@ import java.util.UUID;
  * failure mode was a feed that goes short or blank for no visible reason immediately after a block, which is
  * the worst possible moment for the product to look broken.
  *
- * <h2>Both directions on a block, one on an unfollow</h2>
+ * <h2>Both directions on a block and an unfriend, one on an unfollow</h2>
  * A block is symmetric ({@code PRIVACY_MODEL.md} §4.1: A sees nothing of B, B sees nothing of A) so both
- * timelines are purged. An unfollow is one-directional: A no longer wants B's posts, but B's timeline is
+ * timelines are purged. An unfriend is symmetric too, for a simpler reason: a friendship is one edge that
+ * fanned out in both directions, so both timelines hold {@code FRIEND}-sourced rows by the other party.
+ *
+ * <p>An unfollow is the odd one out and is one-directional: A no longer wants B's posts, but B's timeline is
  * unaffected because B never had A's posts by virtue of A following them.
  *
- * <p>Note what is deliberately <em>not</em> purged on unfollow: entries whose {@code source} is
- * {@code FRIEND} or {@code COMMUNITY}. The delete is by author, so it removes those too — and that is a real
- * over-reach worth naming rather than hiding. It is the correct trade today because a friend's posts are
- * re-fanned-out on their next post and the alternative is a source-aware delete that has to know the ranking
- * pipeline's source taxonomy. Recorded in {@code TODO.md}.
+ * <h2>Scoped by source, except for a block</h2>
+ * An unfollow removes only {@code Source.FOLLOW} rows and an unfriend only {@code Source.FRIEND} rows, because
+ * ending one relationship must not strip posts that arrived through a different one — a shared community, a
+ * page the viewer still follows, or (exactly the pair below) the follow edge that survives an unfriend. A block
+ * stays unscoped, because a block severs every path at once.
  *
  * <h2>Idempotent by construction</h2>
  * Deletes. A redelivery matches no rows and returns zero — the same free idempotency
@@ -57,17 +60,20 @@ public class FeedRelationshipPurgeHandler implements DomainEventHandler {
 
     @Override
     public Set<String> handles() {
-        return Set.of(GraphEvents.UserBlocked.TYPE, GraphEvents.FollowRemoved.TYPE);
+        return Set.of(
+                GraphEvents.UserBlocked.TYPE,
+                GraphEvents.FollowRemoved.TYPE,
+                GraphEvents.FriendshipRemoved.TYPE);
     }
 
     @Override
     @Transactional
     public void handle(OutboxEvent event, JsonNode payload) {
-        if (GraphEvents.UserBlocked.TYPE.equals(event.getEventType())) {
-            purgeBlock(event, payload);
-            return;
+        switch (event.getEventType()) {
+            case GraphEvents.UserBlocked.TYPE -> purgeBlock(event, payload);
+            case GraphEvents.FriendshipRemoved.TYPE -> purgeUnfriend(event, payload);
+            default -> purgeUnfollow(event, payload);
         }
-        purgeUnfollow(event, payload);
     }
 
     private void purgeBlock(OutboxEvent event, JsonNode payload) {
@@ -91,6 +97,50 @@ public class FeedRelationshipPurgeHandler implements DomainEventHandler {
             // itself, so this adds no new disclosure.
             log.info("Purged {} + {} timeline entries for the block between {} and {}",
                     fromBlocker, fromBlocked, blockerId, blockedId);
+        }
+    }
+
+    /**
+     * Removes the {@code FRIEND}-sourced rows a dissolved friendship put on both timelines.
+     *
+     * <h2>Why this runs even when a block already purged everything</h2>
+     * The block cascade publishes {@code FriendshipRemoved} with {@code cascaded = true} alongside
+     * {@code UserBlocked}, and {@link #purgeBlock} removes every row by that author unscoped — a superset of the
+     * work here. Skipping the cascaded case would save two statements on an action that is rare by nature.
+     *
+     * <p>It is not skipped, and the reason is not thoroughness. Skipping would make this handler's correctness
+     * depend on a <em>different</em> event having been delivered successfully. The two are separate outbox rows
+     * with separate attempt counters: {@code UserBlocked} can exhaust its retries and land in
+     * {@code platform_dead_letter_event} while {@code FriendshipRemoved} drains cleanly. In that case a
+     * conditional skip leaves the timeline rows of somebody who has just blocked a harasser entirely in place,
+     * and the decision to leave them was taken by a branch that looked like an optimisation. Two redundant
+     * deletes against an indexed key are the cheaper side of that trade.
+     *
+     * <p>Both directions, unlike an unfollow. One friendship row fanned out both ways, so both parties hold
+     * {@code FRIEND}-sourced entries authored by the other.
+     *
+     * <p>Scoped to {@code FRIEND}, and the pair that makes this load-bearing rather than tidy: two accounts can
+     * be friends <em>and</em> follow each other. Unfriending ends one edge and leaves the other, so an unscoped
+     * delete here would strip posts the surviving follow edge is still entitled to deliver — and the next
+     * fan-out would not bring back the ones already published.
+     */
+    private void purgeUnfriend(OutboxEvent event, JsonNode payload) {
+        UUID removedBy = uuid(payload, "removedBy");
+        UUID formerFriendId = uuid(payload, "formerFriendId");
+        if (removedBy == null || formerFriendId == null) {
+            log.warn("Skipping unfriend timeline purge for event {}: incomplete pair in the payload",
+                    event.getId());
+            return;
+        }
+
+        int fromRemover = timeline.deleteByViewerAndAuthorAndSource(
+                removedBy, formerFriendId, Source.FRIEND);
+        int fromFormerFriend = timeline.deleteByViewerAndAuthorAndSource(
+                formerFriendId, removedBy, Source.FRIEND);
+
+        if (fromRemover + fromFormerFriend > 0) {
+            log.info("Purged {} + {} friend-sourced timeline entries after the friendship between {} and {} ended",
+                    fromRemover, fromFormerFriend, removedBy, formerFriendId);
         }
     }
 

@@ -1,11 +1,16 @@
 package com.nexora.notifications.web;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.notifications.api.NotificationCategory;
 import com.nexora.notifications.domain.NotificationEntity;
 import com.nexora.notifications.domain.NotificationService;
 import com.nexora.platform.security.CurrentPrincipal;
 import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.RequiresPermission;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -16,7 +21,9 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -36,6 +43,17 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/notifications")
 public class NotificationController {
+
+    private static final Logger log = LoggerFactory.getLogger(NotificationController.class);
+
+    /**
+     * Reads the {@code payload} column only.
+     *
+     * <p>A private, default-configured instance rather than the injected application mapper: this parses a value
+     * this application wrote, and it must not inherit serialisation settings tuned for the request/response
+     * surface. It is also used from a static method on a nested record, which cannot reach an injected field.
+     */
+    private static final ObjectMapper PAYLOAD_READER = new ObjectMapper();
 
     private final NotificationService notifications;
 
@@ -127,6 +145,7 @@ public class NotificationController {
     /**
      * @param actorId    null for a system notification, which is a real distinction rather than missing data
      * @param groupId    set when several actors are collapsed; fetch the group for the count
+     * @param payload    related ids, or null. See {@link #payloadOf}
      * @param createdAt  also the {@code before} cursor for the next page
      */
     public record NotificationView(
@@ -136,12 +155,58 @@ public class NotificationController {
             UUID groupId,
             String targetType,
             UUID targetId,
+            Map<String, String> payload,
             boolean read,
             Instant createdAt
     ) {
         static NotificationView of(NotificationEntity n) {
             return new NotificationView(n.getId(), n.getCategory().name(), n.getActorId(),
-                    n.getGroupId(), n.getTargetType(), n.getTargetId(), n.isRead(), n.getCreatedAt());
+                    n.getGroupId(), n.getTargetType(), n.getTargetId(), payloadOf(n), n.isRead(),
+                    n.getCreatedAt());
+        }
+
+        /**
+         * The row's related ids, flattened to a string map.
+         *
+         * <h2>Why this is exposed at all</h2>
+         * A {@code FRIEND_REQUEST} row is the one tray entry that carries an action, and accept/decline take a
+         * request id that deliberately is <b>not</b> the {@code targetId} — the target is the requester, so that
+         * duplicate suppression counts per person rather than per request. Without the payload on the wire a
+         * client can only link the row to a profile, and has to fetch the whole incoming-request list to render
+         * a button that works.
+         *
+         * <h2>Why a flat string map rather than a passthrough of the JSON</h2>
+         * Returning the parsed tree would let anything that ever writes this column reach a client verbatim,
+         * and the column's contract — ids and counts, never text — is enforced by convention at the write site.
+         * Flattening to one level of scalars means a nested object or an array cannot appear here even if
+         * something writes one, so a future writer that ignores the contract produces a missing field rather
+         * than a leak of post text into a tray row that outlives the post.
+         *
+         * <p>Null, not an empty map, when the column is null: "this row has no payload" and "this row has an
+         * empty payload" would otherwise be the same thing on the wire, and only the first is ever true.
+         *
+         * <p>A malformed value yields null rather than a 500. This is a read of the whole tray — one bad row
+         * must not cost the recipient every other notification on the page.
+         */
+        private static Map<String, String> payloadOf(NotificationEntity n) {
+            String raw = n.getPayload();
+            if (raw == null || raw.isBlank()) {
+                return null;
+            }
+            try {
+                JsonNode tree = PAYLOAD_READER.readTree(raw);
+                if (!tree.isObject()) {
+                    return null;
+                }
+                Map<String, String> flat = new LinkedHashMap<>();
+                tree.properties().stream()
+                        .filter(e -> e.getValue().isValueNode() && !e.getValue().isNull())
+                        .forEach(e -> flat.put(e.getKey(), e.getValue().asText()));
+                return flat.isEmpty() ? null : flat;
+            } catch (JsonProcessingException e) {
+                log.warn("Notification {} has an unreadable payload; omitting it from the view", n.getId());
+                return null;
+            }
         }
     }
 

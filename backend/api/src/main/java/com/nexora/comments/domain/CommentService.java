@@ -19,7 +19,7 @@ import com.nexora.posts.domain.PostEntity;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacyLevel;
 import com.nexora.reactions.api.ReactionTarget;
-import com.nexora.reactions.domain.ReactionService;
+import com.nexora.reactions.api.ViewerReactions;
 import com.nexora.socialgraph.api.Relationship;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -85,7 +85,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      */
     private final CommentSafety safety;
     private final AccountDirectory accounts;
-    private final ReactionService reactions;
+    private final ViewerReactions reactions;
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
     private final Clock clock;
@@ -97,7 +97,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                           PrivacyDecisionService privacy,
                           CommentSafety safety,
                           AccountDirectory accounts,
-                          ReactionService reactions,
+                          ViewerReactions reactions,
                           RateLimiter rateLimiter,
                           DomainEventPublisher events,
                           Clock clock,

@@ -10,6 +10,7 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.reactions.api.ReactableTarget;
 import com.nexora.reactions.api.ReactionTarget;
 import com.nexora.reactions.api.ReactionCreated;
+import com.nexora.reactions.api.ViewerReactions;
 import com.nexora.reactions.infrastructure.ReactionCounterStore;
 import com.nexora.reactions.infrastructure.ReactionRepository;
 import com.nexora.reactions.infrastructure.ReactionTypeRepository;
@@ -44,7 +45,7 @@ import java.util.UUID;
  * recorded rather than papered over.
  */
 @Service
-public class ReactionService {
+public class ReactionService implements ViewerReactions {
 
     private static final Logger log = LoggerFactory.getLogger(ReactionService.class);
 
@@ -230,7 +231,13 @@ public class ReactionService {
      *
      * <p>One query for the whole page. This is what lets a feed render "you reacted" without a query per
      * post, and it is called by the content modules rather than by a client.
+     *
+     * <p>Content modules reach this through {@link ViewerReactions} rather than through this class. The port is
+     * the whole of what they need; this class additionally carries the write path, and handing a content module
+     * {@code react} and {@code unreact} when it asked to render a page is how one module ends up mutating
+     * another's aggregate.
      */
+    @Override
     @Transactional(readOnly = true)
     public Map<UUID, String> ownReactionsAmong(UUID actorId, ReactionTarget targetType,
                                                Set<UUID> targetIds) {

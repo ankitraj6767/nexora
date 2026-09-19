@@ -59,7 +59,7 @@ profiles_interest                                                         ├ fr
      │                reactions_reaction   reactions_counter_shard   reactions_type
      │
      ├── feed_timeline_entry   feed_pull_author   feed_seen_marker
-     ├── stories_story ── stories_media / stories_view / stories_reaction
+     ├── stories_story ── stories_media / stories_view / stories_sticker
      ├── shortvideo_item ── shortvideo_view / shortvideo_watch_event
      │
      ├── messaging_conversation ── messaging_participant
@@ -316,6 +316,27 @@ Writes hash `actor_id % 16` to pick a shard, so contention drops by 16×. Reads 
 shards and cache the total for 30 s. `reactions_type` makes the reaction set configurable
 (`Like`, `Love`, `Laugh`, `Wow`, `Sad`, `Support` at launch) with `is_active`, `sort_order`, and an
 `icon_key` resolved from design tokens — adding a reaction is a row, not a deploy.
+
+**One table, and a counter column on each content table.** Every target type stores its reactions
+here rather than in a per-type table, so the one-per-actor rule, the PUT-is-idempotent behaviour and
+the change-of-type-replaces behaviour are defined once. Alongside it, each reactable content row
+carries its own denormalised `reaction_count`, written by that type's `ReactableTarget.adjustCounter`,
+so rendering a page does not sum shards per item. Those columns are `posts_post.reaction_count`,
+`comments_comment.reaction_count`, `messaging_message.reaction_count` (V1015) and
+`stories_story.reaction_count` (V1025).
+
+Two notes on the `target_type` values, because neither is obvious from the constraint:
+
+- Earlier revisions of this document showed a `stories_reaction` table. **No such table has ever
+  existed.** A story's reactions are rows here, and V1025 added the counter column that made `STORY`
+  reachable — `ReactableTarget.adjustCounter` is not optional, so the missing column was the whole
+  reason the route answered `501`.
+- `SHORT_VIDEO` is permitted by the constraint and is **deliberately never used**. A short video is a
+  surface over a companion post, and the client reacts to that post — `ShortVideoView.postId` exists
+  for exactly this. Storing a reaction under `SHORT_VIDEO` would put it under a key that
+  `ShortVideoProjector` does not read, so the player would show the reaction succeed and then render
+  the count as zero. The value is kept rather than dropped because removing it means a constraint
+  change to delete something provably unused; `ReactionTarget.isImplemented()` returns false for it.
 
 ### `comments_comment`
 

@@ -78,7 +78,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     private final VisibilityEvaluator evaluator;
     private final PostVisibility visibility;
     private final AccountDirectory accounts;
-    private final com.nexora.reactions.domain.ReactionService reactions;
+    private final com.nexora.reactions.api.ViewerReactions reactions;
     private final com.nexora.media.api.MediaAccess mediaAccess;
     private final com.nexora.moderation.api.RestrictionCheck restrictions;
     /**
@@ -135,7 +135,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                        VisibilityEvaluator evaluator,
                        PostVisibility visibility,
                        AccountDirectory accounts,
-                       com.nexora.reactions.domain.ReactionService reactions,
+                       com.nexora.reactions.api.ViewerReactions reactions,
                        com.nexora.media.api.MediaAccess mediaAccess,
                        com.nexora.moderation.api.RestrictionCheck restrictions,
                        com.nexora.posts.infrastructure.BookmarkRepository bookmarks,

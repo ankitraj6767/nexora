@@ -5,6 +5,7 @@ import com.nexora.socialgraph.api.SocialGraph;
 import com.nexora.socialgraph.infrastructure.BlockRepository;
 import com.nexora.socialgraph.infrastructure.CloseFriendRepository;
 import com.nexora.socialgraph.infrastructure.FollowRepository;
+import com.nexora.socialgraph.infrastructure.FriendRequestRepository;
 import com.nexora.socialgraph.infrastructure.FriendshipRepository;
 import com.nexora.socialgraph.infrastructure.MuteRepository;
 import com.nexora.socialgraph.infrastructure.RestrictRepository;
@@ -61,6 +62,7 @@ public class SocialGraphService implements SocialGraph {
     private final CloseFriendRepository closeFriends;
     private final RestrictRepository restricts;
     private final MuteRepository mutes;
+    private final FriendRequestRepository requests;
     private final Clock clock;
 
     public SocialGraphService(BlockRepository blocks,
@@ -69,6 +71,7 @@ public class SocialGraphService implements SocialGraph {
                               CloseFriendRepository closeFriends,
                               RestrictRepository restricts,
                               MuteRepository mutes,
+                              FriendRequestRepository requests,
                               Clock clock) {
         this.blocks = blocks;
         this.follows = follows;
@@ -76,6 +79,7 @@ public class SocialGraphService implements SocialGraph {
         this.closeFriends = closeFriends;
         this.restricts = restricts;
         this.mutes = mutes;
+        this.requests = requests;
         this.clock = clock;
     }
 
@@ -241,6 +245,35 @@ public class SocialGraphService implements SocialGraph {
         }
         long count = friendships.countMutualFriends(viewerId, targetId);
         return (int) Math.min(count, MUTUAL_FRIEND_CAP);
+    }
+
+    /**
+     * One query, both directions.
+     *
+     * <p>Short-circuits before touching the database for an anonymous viewer and for a self-read, which between
+     * them are a large share of profile reads — and neither can have a pending request by definition. The
+     * {@code NONE} constant rather than a null keeps the caller free of a null check on a value it is about to
+     * branch on twice.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public PendingFriendRequests pendingFriendRequests(UUID viewerId, UUID targetId) {
+        if (viewerId == null || targetId == null || viewerId.equals(targetId)) {
+            return PendingFriendRequests.NONE;
+        }
+
+        UUID outgoing = null;
+        UUID incoming = null;
+        for (FriendRequestEntity request : requests.findPendingBetween(viewerId, targetId)) {
+            if (viewerId.equals(request.getRequesterId())) {
+                outgoing = request.getId();
+            } else {
+                incoming = request.getId();
+            }
+        }
+        return outgoing == null && incoming == null
+                ? PendingFriendRequests.NONE
+                : new PendingFriendRequests(outgoing, incoming);
     }
 
     /**

@@ -26,8 +26,10 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Creates and reads in-app notifications.
@@ -352,6 +354,39 @@ public class NotificationService {
         public static Notify of(UUID recipientId, NotificationCategory category, UUID actorId,
                                 String targetType, UUID targetId) {
             return new Notify(recipientId, category, actorId, targetType, targetId, null);
+        }
+
+        /**
+         * As {@link #of}, plus a payload of related ids.
+         *
+         * <p>For the notifications that carry an <em>action</em> rather than only a destination. A friend request
+         * is the example: the tray row has accept and decline buttons, both of which take a request id that is
+         * not the {@code targetId} — the target has to stay the requester so that stage 2's duplicate guard keeps
+         * counting per person rather than per request.
+         *
+         * <h2>Values are {@link UUID}, and that is the point</h2>
+         * The column's contract is "ids and counts only, never text" ({@link NotificationEntity}), and a
+         * {@code Map<String, String>} signature would leave that contract to be remembered by every caller. A
+         * {@code UUID} cannot carry a post body, a display name, or a quotation mark, which is also what makes
+         * building the JSON by concatenation safe here rather than merely convenient: both halves of every pair
+         * are constrained, the keys by being compile-time literals in this file's callers and the values by
+         * {@link UUID#toString()}. A {@code String} value would make that reasoning false and the concatenation
+         * an injection.
+         *
+         * @throws IllegalArgumentException if {@code ids} is empty — a caller asking for an empty payload wants
+         *                                  {@link #of}, and writing {@code "{}"} into the column would make
+         *                                  "no payload" and "an empty payload" two different things on the wire
+         */
+        public static Notify withIds(UUID recipientId, NotificationCategory category, UUID actorId,
+                                     String targetType, UUID targetId, Map<String, UUID> ids) {
+            if (ids.isEmpty()) {
+                throw new IllegalArgumentException("withIds requires at least one id; use of() instead");
+            }
+            String json = ids.entrySet().stream()
+                    .filter(e -> e.getValue() != null)
+                    .map(e -> "\"" + e.getKey() + "\":\"" + e.getValue() + "\"")
+                    .collect(Collectors.joining(",", "{", "}"));
+            return new Notify(recipientId, category, actorId, targetType, targetId, json);
         }
 
         /**

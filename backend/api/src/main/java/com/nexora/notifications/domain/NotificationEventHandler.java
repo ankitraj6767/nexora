@@ -604,15 +604,44 @@ public class NotificationEventHandler implements DomainEventHandler {
                 followeeId, category, followerId, TARGET_USER, followerId)));
     }
 
+    /**
+     * Tells the addressee, and names the request they have to act on.
+     *
+     * <h2>The request id goes in the payload, not in {@code targetId}</h2>
+     * A friend-request notification is the one tray row that carries an action — accept or decline — and the
+     * request id is what those routes take. Without it the row can only link to a profile, so a client has to
+     * fetch the whole incoming-request list to turn "somebody asked" into a button that works.
+     *
+     * <p>The obvious fix is {@code targetType = FRIEND_REQUEST, targetId = requestId}, and it is wrong. Stage 2
+     * of {@code notify} suppresses duplicates on
+     * {@code (recipient, category, actor, targetId)}, so keying the target on the <em>request</em> rather than
+     * the <em>requester</em> makes every request from the same account a distinct row. Cancelling and re-sending
+     * deliberately starts no cooldown ({@code FriendRequestService.cancel}: nobody refused the requester, so a
+     * month's bar for their own mis-tap would be a punishment with no author) — which means a cancel/resend loop
+     * would append tray rows indefinitely, and the account doing it would be the account the recipient is least
+     * willing to hear from repeatedly.
+     *
+     * <p>So the target stays the requester, the duplicate guard keeps working per person, and the id rides in
+     * the payload. Ids only, no message text: {@code FriendRequestEntity} carries a 300-character note from the
+     * requester, and a notification row outlives the request it describes and lands in the recipient's data
+     * export.
+     */
     private void onFriendRequestCreated(JsonNode payload) {
         UUID requesterId = uuid(payload, "requesterId");
         UUID addresseeId = uuid(payload, "addresseeId");
         if (requesterId == null || addresseeId == null) {
             return;
         }
-        safely(() -> notifications.notify(NotificationService.Notify.of(
-                addresseeId, NotificationCategory.FRIEND_REQUEST, requesterId, TARGET_USER,
-                requesterId)));
+        UUID requestId = uuid(payload, "requestId");
+        safely(() -> notifications.notify(requestId == null
+                // A pre-change event still in the outbox has no requestId. Degrade to a row without the
+                // payload rather than dropping the notification, which is what a rolling deploy needs.
+                ? NotificationService.Notify.of(
+                        addresseeId, NotificationCategory.FRIEND_REQUEST, requesterId, TARGET_USER,
+                        requesterId)
+                : NotificationService.Notify.withIds(
+                        addresseeId, NotificationCategory.FRIEND_REQUEST, requesterId, TARGET_USER,
+                        requesterId, java.util.Map.of("requestId", requestId))));
     }
 
     /** Notifies the requester that their request was accepted. The accepter needs no telling. */

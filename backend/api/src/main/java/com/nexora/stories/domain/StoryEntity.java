@@ -76,6 +76,20 @@ public class StoryEntity {
     @Column(name = "view_count", nullable = false)
     private int viewCount;
 
+    /**
+     * Denormalised reaction total, maintained by {@code StoryReactableTarget.adjustCounter}.
+     *
+     * <p>{@code reactions_counter_shard} stays authoritative; this is the cheap read that lets the projector
+     * render a set of frames without summing shards per frame.
+     *
+     * <p>No setter, and no {@code adjust} method on this class. It is written only by
+     * {@code StoryRepository.adjustReactionCount}, as a targeted {@code SET reaction_count = reaction_count + ?}
+     * — because two people reacting at once must not both read the same value and both write it plus one.
+     * Load-mutate-save would lose one of them, and would do so more often the more popular the story.
+     */
+    @Column(name = "reaction_count", nullable = false)
+    private int reactionCount;
+
     @Column(name = "archived_at")
     private Instant archivedAt;
 
@@ -239,6 +253,10 @@ public class StoryEntity {
 
     public int getViewCount() {
         return viewCount;
+    }
+
+    public int getReactionCount() {
+        return reactionCount;
     }
 
     public Instant getArchivedAt() {

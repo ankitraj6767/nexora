@@ -41,13 +41,17 @@ class FeedRelationshipPurgeHandlerTest {
     private final FeedRelationshipPurgeHandler handler = new FeedRelationshipPurgeHandler(timeline);
 
     @Test
-    @DisplayName("declares the two event types it consumes")
-    void handlesBlockAndFollowRemoved() {
+    @DisplayName("declares the three event types it consumes")
+    void handlesBlockFollowRemovedAndFriendshipRemoved() {
         // The drain worker indexes handlers by this set. A type missing here is a handler that never runs,
-        // and the worker reports the event as having no consumer rather than as an error.
+        // and the worker reports the event as having no consumer rather than as an error. That is exactly how
+        // FriendshipRemoved came to be published by the block cascade and consumed by nothing at all, while
+        // this class's own javadoc claimed it "is handled on its own".
         assertThat(handler.handles())
                 .containsExactlyInAnyOrder(
-                        GraphEvents.UserBlocked.TYPE, GraphEvents.FollowRemoved.TYPE);
+                        GraphEvents.UserBlocked.TYPE,
+                        GraphEvents.FollowRemoved.TYPE,
+                        GraphEvents.FriendshipRemoved.TYPE);
     }
 
     @Test
@@ -116,6 +120,69 @@ class FeedRelationshipPurgeHandlerTest {
         handler.handle(outboxFor(event), payloadOf(event));
 
         verify(timeline, never()).deleteByViewerAndAuthorAndSource(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an unfriend purges both timelines, because one friendship fanned out both ways")
+    void unfriendPurgesSymmetrically() {
+        GraphEvents.FriendshipRemoved event = new GraphEvents.FriendshipRemoved(
+                UUID.randomUUID(), BLOCKER, BLOCKED, false, NOW);
+
+        handler.handle(outboxFor(event), payloadOf(event));
+
+        verify(timeline).deleteByViewerAndAuthorAndSource(
+                BLOCKER, BLOCKED, TimelineEntryEntity.Source.FRIEND);
+        verify(timeline).deleteByViewerAndAuthorAndSource(
+                BLOCKED, BLOCKER, TimelineEntryEntity.Source.FRIEND);
+        Mockito.verifyNoMoreInteractions(timeline);
+    }
+
+    @Test
+    @DisplayName("an unfriend leaves the rows a surviving follow edge put there")
+    void unfriendIsScopedToFriendSourcedRows() {
+        // The pair that makes the scoping load-bearing rather than tidy: two accounts can be friends *and*
+        // follow each other. Unfriending ends one edge and leaves the other, so an unscoped delete would strip
+        // posts the surviving follow is still entitled to deliver — and the ones already published would not
+        // come back on the next fan-out.
+        GraphEvents.FriendshipRemoved event = new GraphEvents.FriendshipRemoved(
+                UUID.randomUUID(), BLOCKER, BLOCKED, false, NOW);
+
+        handler.handle(outboxFor(event), payloadOf(event));
+
+        verify(timeline, never()).deleteByViewerAndAuthor(any(), any());
+    }
+
+    @Test
+    @DisplayName("a cascaded unfriend still purges, rather than trusting the block event to have arrived")
+    void cascadedUnfriendStillPurges() {
+        // Deliberately not an optimisation. The block cascade publishes UserBlocked *and*
+        // FriendshipRemoved(cascaded=true), and purgeBlock's unscoped delete is a superset of this work — so
+        // skipping here would usually be free. It is not skipped because the two are separate outbox rows with
+        // separate attempt counters: UserBlocked can exhaust its retries into platform_dead_letter_event while
+        // this one drains cleanly. A conditional skip would then leave the timeline of somebody who has just
+        // blocked a harasser untouched, by way of a branch that read like a saving.
+        GraphEvents.FriendshipRemoved event = new GraphEvents.FriendshipRemoved(
+                UUID.randomUUID(), BLOCKER, BLOCKED, true, NOW);
+
+        handler.handle(outboxFor(event), payloadOf(event));
+
+        verify(timeline).deleteByViewerAndAuthorAndSource(
+                BLOCKER, BLOCKED, TimelineEntryEntity.Source.FRIEND);
+        verify(timeline).deleteByViewerAndAuthorAndSource(
+                BLOCKED, BLOCKER, TimelineEntryEntity.Source.FRIEND);
+    }
+
+    @Test
+    @DisplayName("a malformed unfriend payload is skipped rather than retried forever")
+    void malformedUnfriendPayloadIsSkipped() {
+        JsonNode payload = objectMapper.createObjectNode().put("removedBy", BLOCKER.toString());
+        OutboxEvent event = new OutboxEvent(
+                UUID.randomUUID(), "friendship", BLOCKER, GraphEvents.FriendshipRemoved.TYPE, 1,
+                payload.toString(), BLOCKER, "test", NOW);
+
+        handler.handle(event, payload);
+
+        verifyNoInteractions(timeline);
     }
 
     @Test

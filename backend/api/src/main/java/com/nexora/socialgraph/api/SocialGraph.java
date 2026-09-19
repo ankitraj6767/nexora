@@ -85,6 +85,50 @@ public interface SocialGraph {
     int mutualFriendCount(UUID viewerId, UUID targetId);
 
     /**
+     * The pending friend requests between two accounts, in both directions.
+     *
+     * <h2>Why this is not on {@link Relationship}</h2>
+     * {@code Relationship} models <b>settled</b> edges, and every one of its fields is consumed by the
+     * visibility algorithm — where a pending request must grant nothing, exactly as a pending follow grants
+     * nothing. Putting a request id there would add a field that the gate must remember to ignore, and would
+     * make the six-query batch loader pay for it on every feed page, for a value only a profile render wants.
+     *
+     * <p>So it is a separate, single-pair read, in the same spirit as {@link #mutualFriendCount}: asked for
+     * one profile, never as part of a list.
+     *
+     * <h2>Both directions, because they drive different buttons</h2>
+     * An outgoing request means "cancel", and cancelling needs the row's id. An incoming one means "accept or
+     * decline", and both need that row's id. Returning only the outgoing half would leave a client rendering
+     * "Add friend" for somebody who has already asked — which then fails as a duplicate.
+     */
+    PendingFriendRequests pendingFriendRequests(UUID viewerId, UUID targetId);
+
+    /**
+     * Pending friend requests between a viewer and a target.
+     *
+     * <p>At most one row can exist per direction: {@code socialgraph_friend_request} has a partial unique
+     * index on the pending state. Both being non-null is therefore possible but transient — the reciprocal
+     * branch of {@code FriendRequestService.send} completes the friendship rather than leaving two pending
+     * rows describing one mutual intention.
+     *
+     * @param outgoingId a request the viewer sent to the target, or null
+     * @param incomingId a request the target sent to the viewer, or null
+     */
+    record PendingFriendRequests(UUID outgoingId, UUID incomingId) {
+
+        public static final PendingFriendRequests NONE = new PendingFriendRequests(null, null);
+
+        /** True when the viewer has asked and is waiting — the {@code REQUESTED} label. */
+        public boolean hasOutgoing() {
+            return outgoingId != null;
+        }
+
+        public boolean hasIncoming() {
+            return incomingId != null;
+        }
+    }
+
+    /**
      * @param followers accounts following this one
      * @param following accounts this one follows
      * @param friends   accepted mutual friendships
