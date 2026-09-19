@@ -54,17 +54,29 @@ public @interface RequiresPermission {
     boolean requiresJustification() default false;
 
     /**
-     * Marks the action as auditable.
+     * Marks the action as auditable, and guarantees a row.
      *
-     * <p><b>Not yet enforced.</b> The intended contract is that an audit event is written in the same
-     * transaction, and that a failure to write one rolls the transaction back with
-     * {@code AUDIT_WRITE_FAILED} — there is deliberately no best-effort audit path. Today this flag is
-     * <em>declaration only</em>: the {@code security_audit_event} table exists and refuses mutation, but
-     * nothing writes to it, and {@link AuthorizationInterceptor} does not check that anything did.
+     * <p>Enforced by {@link com.nexora.platform.security.audit.AuditEnforcementInterceptor}: a request to a route
+     * carrying this flag cannot succeed without leaving a {@code security_audit_event} row. If the handler writes
+     * one itself, nothing else happens. If it does not, a fallback access row is written and the omission is
+     * counted under {@code nexora_audit_enforcement_total{outcome="written-by-fallback"}} and logged with the
+     * handler's name.
      *
-     * <p>It is set on the handlers that will need it, so that turning enforcement on becomes a change in
-     * one place rather than an audit of every controller. Until then, do not read a {@code true} here as
-     * evidence that an action is audited. Tracked in {@code TODO.md}.
+     * <p>Be precise about the two strengths this offers, because they are not the same:
+     *
+     * <ul>
+     *   <li>A handler that writes through {@code AdminAuditTrail} gets the <b>same-transaction</b> guarantee. Those
+     *       methods run {@code Propagation.MANDATORY} and throw {@code AUDIT_WRITE_FAILED}, so an action whose
+     *       audit row cannot be written does not take effect. That is the strong contract, and it is the one to
+     *       aim for on anything that changes state.</li>
+     *   <li>A handler that writes nothing gets the <b>backstop</b>: a row recorded after the response, describing
+     *       the access but not what changed. Complete for a read; a placeholder for a write. An interceptor runs
+     *       outside the handler's transaction, so it cannot offer more than this.</li>
+     * </ul>
+     *
+     * <p>This flag previously carried a note saying it was declaration only and that a {@code true} here was not
+     * evidence an action was audited. That is no longer the case, but the weaker of the two guarantees above is
+     * still weaker — so on a state-changing route, prefer a purpose-built write.
      */
     boolean audited() default false;
 

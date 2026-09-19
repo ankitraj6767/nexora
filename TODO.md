@@ -5,9 +5,129 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-09-18 · Current phase: **4/5 — clients catching up with the backend**
+Last updated: 2026-09-19 · Current phase: **4/5 — clients catching up with the backend**
 
-## This pass: two notification categories that nothing produced, and a retention promise with no job
+## This pass: an audit flag that audited nothing, and one unwritten column that disabled two controls
+
+Four gaps closed. Three were declared-and-inert in the way this file keeps recording; the fourth was a delete
+that removed more than it should.
+
+### `@RequiresPermission(audited = true)` was decorative on roughly forty routes
+
+The annotation's own javadoc admitted it — "do not read a `true` here as evidence that an action is audited" —
+which is an unusual thing for a security annotation to have to say about itself. Nine routes wrote a row through
+`AdminAuditTrail`. The rest — every contact read, audit search, flag rollout, block, account deactivation, media
+delete — wrote nothing. `security_audit_event` was append-only, hash-chained, partitioned, verified daily, and
+largely empty.
+
+`AuditEnforcementInterceptor` closes it, and the two guarantees it offers are **not** the same strength. That
+distinction is now written on the annotation rather than glossed:
+
+- a handler writing through `AdminAuditTrail` gets the **same-transaction** guarantee — those methods run
+  `Propagation.MANDATORY` and throw `AUDIT_WRITE_FAILED`, so an unauditable action does not take effect;
+- a handler writing nothing gets a **backstop**: an access row recorded after the response. An interceptor runs
+  outside the handler's transaction, so by `afterCompletion` the commit has already happened and there is nothing
+  left to roll back. It cannot offer more than this, and claiming otherwise would be the same category of
+  overstatement the flag was already making.
+
+What it does buy is that an audited route can no longer succeed leaving nothing behind, and the gap between
+"recorded properly" and "recorded by the backstop" is a metric
+(`nexora_audit_enforcement_total{outcome}`) rather than a guess. Refused and failed requests are deliberately
+**not** recorded: a row per `403` would let an unauthenticated scan of an admin path grow the one table nobody,
+including `SUPER_ADMIN`, may delete from.
+
+### One unwritten column had disabled two separate controls
+
+`identity_user.country_code` has existed since `V1002` and **nothing ever wrote it**. Both features that depend on
+it were therefore inert, and neither looked it:
+
+- `moderation_safety_label.blocked_regions` was populated by `GEO_RESTRICTION`, carried on `ContentSafety.Label`,
+  documented as "ISO country codes the item is withheld in" — and every translation into
+  `privacy.api.ContentLabel` dropped it. A reviewer could act on a legal demand, watch the case close, and the
+  content stayed visible in the restricted jurisdiction.
+- `EvaluationContext.countryCode` targets feature flags by country and its javadoc correctly says the value comes
+  "from the account, never from a header". It came from a column that was always null, so a country-targeted
+  rollout matched nobody.
+
+Registration now accepts an optional ISO-3166 alpha-2 country. Additive, so every existing client keeps working.
+When supplied it **decides the privacy region** rather than accompanying it, and that is the part worth arguing
+for: a self-declared region with no cross-check is an opt-out from the strictest defaults, so an account in
+Germany could declare `ROW` and receive legitimate-interest analytics defaults instead of GDPR opt-in ones.
+`CountryRegions` closes that, in the direction that collects less.
+
+The geo rule lives on `ContentSafety.Label` as `withheldIn` / `withholdsFrom` — one definition, not four, because
+a geo rule implemented in `posts`, `stories`, `comments` and `search` separately is one that will eventually
+differ in one of them. The viewer's country rides on `NexoraPrincipal`, which is already loaded and cached once
+per request; `CachedPrincipal`'s own comment had documented adding a field as rolling-deploy safe, and this is
+the field it was anticipating.
+
+**An unknown viewer country withholds.** Stated plainly because it is the design decision: serving content under a
+legal restriction to a reader we cannot place is worse than over-restricting one we can't. The codebase already
+resolves the same tension the same way — `RegionalPolicyResolver` falls back to the strictest profile, and
+`EnforcementService.labelsFor` treats an unreadable label table as "hidden". The cost is real: until a country is
+populated, a geo restriction behaves like a removal. The fix for that is to populate the country, not to loosen
+the gate. An empty `blockedRegions` short-circuits first, so non-geo labels are unaffected — without it,
+fail-closed would have hidden every sensitive or age-restricted item from every anonymous reader.
+
+### Unfollowing someone removed posts they had not shared with you
+
+`FeedRelationshipPurgeHandler` called the unscoped `deleteByViewerAndAuthor`, which removes **every** row by that
+author regardless of how it reached the timeline. So unfollowing somebody also stripped their posts that had
+arrived through a shared community, or through a page the viewer still follows — memberships the viewer never
+touched. The symptom is a community timeline quietly missing one member's posts, with no action that explains it,
+until they post again.
+
+`TimelineEntryEntity.Source`'s own javadoc had already specified the correct behaviour — "the purge path removes
+rows by source when a relationship ends" — while the purge path did not do it. Now scoped to `Source.FOLLOW`. A
+block stays unscoped deliberately, because a block severs every path, and three tests pin the difference so the
+two cannot be collapsed.
+
+### Reaction counter reconciliation, which had been refused for a good reason
+
+`ReactionCounterStore` ended with "Reconciliation is deliberately absent", explaining that a draft had been
+written in SQL as `abs(hashtext(actor_id::text)) % 16` — a different function from `shardFor`. It would have
+produced correct totals while placing counts on shards the write path never touches, so a later decrement from
+Java would hit a shard that had never been incremented, clamp at zero under `GREATEST(0, …)`, and the count would
+drift **down** for ever. Nothing would have looked wrong until then.
+
+So the worker reads reaction rows and buckets them with the **Java** function in application code, and compares
+**per shard as well as per total** — a per-total check alone passes on exactly the wrongly bucketed data that
+draft would have produced. It **reports and does not repair**, which is what `TODO.md` asked for: these counters
+are written in the same transaction as the reaction row, so disagreement means something broke rather than
+something lagged, and hourly silent correction would destroy the only evidence of the cause.
+
+### Also fixed: the age-band default, in the second place it lived
+
+The previous pass corrected `AccountDirectoryService.toAccount`, which mapped a null `age_band` to
+`ADULT_18_PLUS` while `PrivacyDecisionServiceImpl` and `ConsentPurpose.availableTo` treat unknown as a minor.
+`PrincipalLoaderImpl` had the same permissive default and was missed. That is the argument for the two agreeing:
+the disagreement resolved in favour of collecting more data about somebody whose age we do not know. Dead code
+today — the column is `NOT NULL` with a `CHECK` — which is exactly why it survived one round of fixing.
+
+### Measured this pass
+
+- `scripts/mvnq.sh install` → **BUILD SUCCESS**, **1285 tests, 0 failures** (`platform` 414, `api` 871), **0
+  `[WARNING]` lines**. Baseline before this pass: 1248.
+- `scripts/verify.sh` → **12 checks passed**.
+- `scripts/verify-routes.sh` → inventory matches; no route changed (the country is a body field).
+- `scripts/verify-format.sh` → formatting is idempotent.
+
+### Not verified here, and therefore not claimed
+
+Docker is unavailable in this environment, so no smoke suite, no `verify-schema.sh`, and **no boot**. Specifically
+unexercised:
+
+- every new SQL statement: `deleteByViewerAndAuthorAndSource`, the reconciliation worker's three queries, and the
+  fallback audit insert through `recordAuditedAccess`;
+- the audit backstop end to end — that an audited route with no purpose-built write leaves a row, and that the
+  hash chain still verifies with those rows in it;
+- the `CachedPrincipal` format change against a live Redis holding entries written by the previous release. The
+  short-entry-reads-as-a-miss behaviour is the documented design and is **reasoned about, not observed**;
+- geo-blocking against a real `blocked_regions` value.
+
+No migration was added, so the schema is unchanged.
+
+## Previous pass: two notification categories that nothing produced, and a retention promise with no job
 
 Five gaps closed, all of the same shape this file keeps recording — a mechanism that exists, is documented, is
 reachable, and does nothing. Plus two genuine defects found while closing them.

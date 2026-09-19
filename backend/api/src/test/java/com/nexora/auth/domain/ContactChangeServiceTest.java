@@ -83,7 +83,7 @@ class ContactChangeServiceTest {
                 NexoraPrincipal.TrustLevel.T2,
                 NexoraPrincipal.AgeBand.ADULT_18_PLUS,
                 Set.of("password", "totp"),
-                null, null, "en");
+                null, null, "en", null);
     }
 
     @BeforeEach

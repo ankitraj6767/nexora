@@ -104,7 +104,8 @@ public class UserEntity {
 
     private UserEntity(UUID id, String handle, String handleNormalized, String displayName,
                        LocalDate birthDate, NexoraPrincipal.AgeBand ageBand,
-                       String region, String locale, String timezone, Instant now) {
+                       String region, String countryCode, String locale, String timezone,
+                       Instant now) {
         this.id = id;
         this.handle = handle;
         this.handleNormalized = handleNormalized;
@@ -112,6 +113,10 @@ public class UserEntity {
         this.birthDate = birthDate;
         this.ageBand = ageBand;
         this.region = region;
+        // Nullable, and stays null when the account supplied nothing. The column has been here since V1002
+        // with no writer, which made both geo-restriction enforcement and country-targeted feature flags
+        // inert; see CountryRegions.
+        this.countryCode = countryCode;
         this.locale = locale;
         this.timezone = timezone;
         this.state = NexoraPrincipal.AccountState.PENDING_VERIFICATION;
@@ -131,6 +136,7 @@ public class UserEntity {
                                       String displayName,
                                       LocalDate birthDate,
                                       String region,
+                                      String countryCode,
                                       String locale,
                                       String timezone,
                                       Instant now) {
@@ -142,6 +148,7 @@ public class UserEntity {
                 birthDate,
                 ageBandFor(birthDate, now),
                 region,
+                countryCode,
                 locale,
                 timezone,
                 now);

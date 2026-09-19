@@ -108,7 +108,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 claims.authMethods(),
                 principal.lastStepUpAt(),
                 principal.breakGlassSessionId(),
-                principal.locale());
+                principal.locale(),
+                // From the loader, never from a token claim. A client-supplied country would let a reader edit
+                // their way out of a geo restriction, which is the same reasoning that keeps roles and trust
+                // level off the token.
+                principal.countryCode());
     }
 
     private static Optional<String> extractBearerToken(HttpServletRequest request) {

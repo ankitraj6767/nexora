@@ -57,8 +57,18 @@ public class CommentSafety {
     /** The label on one comment, or {@link ContentLabel#NONE}. */
     @Transactional(readOnly = true)
     public ContentLabel labelFor(UUID commentId) {
+        return labelFor(commentId, null);
+    }
+
+    /**
+     * As {@link #labelFor(UUID)}, resolving a geo restriction against this viewer's country.
+     *
+     * <p>A null country withholds any geo-restricted comment — see {@code ContentSafety.Label.withheldIn}.
+     */
+    @Transactional(readOnly = true)
+    public ContentLabel labelFor(UUID commentId, String viewerCountry) {
         return contentSafety.labelFor(ContentSafety.ContentType.COMMENT, commentId)
-                .map(CommentSafety::translate)
+                .map(label -> translate(label, viewerCountry))
                 .orElse(ContentLabel.NONE);
     }
 
@@ -73,12 +83,19 @@ public class CommentSafety {
      */
     @Transactional(readOnly = true)
     public Map<UUID, ContentLabel> labelsFor(Collection<UUID> commentIds) {
+        return labelsFor(commentIds, null);
+    }
+
+    /** As {@link #labelsFor(Collection)}, resolving geo restrictions against this viewer's country. */
+    @Transactional(readOnly = true)
+    public Map<UUID, ContentLabel> labelsFor(Collection<UUID> commentIds, String viewerCountry) {
         if (commentIds == null || commentIds.isEmpty()) {
             return Map.of();
         }
         Map<UUID, ContentLabel> translated = new LinkedHashMap<>();
         contentSafety.labelsFor(ContentSafety.ContentType.COMMENT, commentIds)
-                .forEach((commentId, label) -> translated.put(commentId, translate(label)));
+                .forEach((commentId, label) ->
+                        translated.put(commentId, translate(label, viewerCountry)));
         return Map.copyOf(translated);
     }
 
@@ -93,7 +110,13 @@ public class CommentSafety {
      */
     @Transactional(readOnly = true)
     public Set<UUID> withheldAmong(Collection<UUID> commentIds) {
-        Map<UUID, ContentLabel> labels = labelsFor(commentIds);
+        return withheldAmong(commentIds, null);
+    }
+
+    /** As {@link #withheldAmong(Collection)}, resolving geo restrictions against this viewer's country. */
+    @Transactional(readOnly = true)
+    public Set<UUID> withheldAmong(Collection<UUID> commentIds, String viewerCountry) {
+        Map<UUID, ContentLabel> labels = labelsFor(commentIds, viewerCountry);
         if (labels.isEmpty()) {
             return Set.of();
         }
@@ -103,7 +126,14 @@ public class CommentSafety {
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
-    private static ContentLabel translate(ContentSafety.Label label) {
-        return new ContentLabel(label.hidesContent(), label.requiresAdult(), label.interstitial());
+    /**
+     * Folds the geo restriction into {@code hidesContent}.
+     *
+     * <p>Not a fourth boolean on {@code ContentLabel}: a removal and a geo restriction are the same experience
+     * for a reader, and a distinct flag would let a caller disclose which one applied.
+     */
+    private static ContentLabel translate(ContentSafety.Label label, String viewerCountry) {
+        return new ContentLabel(
+                label.withholdsFrom(viewerCountry), label.requiresAdult(), label.interstitial());
     }
 }

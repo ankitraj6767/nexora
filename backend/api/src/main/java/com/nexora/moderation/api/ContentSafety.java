@@ -65,5 +65,68 @@ public interface ContentSafety {
             java.util.List<String> blockedRegions,
             String reason
     ) {
+
+        /**
+         * Whether this label withholds the item from a viewer in the given country.
+         *
+         * <h2>What this closes</h2>
+         * {@code blockedRegions} was carried on this record, populated by {@code GEO_RESTRICTION}, documented as
+         * "ISO country codes the item is withheld in" — and <b>read by nothing</b>. Every translation into
+         * {@code privacy.api.ContentLabel} dropped it. So a reviewer could act on a legal demand to restrict
+         * content in a jurisdiction, watch the case close, and the content stayed visible everywhere. The console
+         * reported an outcome it had not achieved.
+         *
+         * <p>The rule lives on the record rather than in each translating module because there are four of them —
+         * {@code posts}, {@code stories}, {@code comments}, {@code search} — and a geo rule implemented four times
+         * is a geo rule that will eventually differ in one of them.
+         *
+         * <h2>An unknown viewer country withholds, and that is deliberate</h2>
+         * The asymmetry is the whole design decision here, so it is worth stating plainly rather than leaving in
+         * the code.
+         *
+         * <p>A geo restriction is issued in response to a legal demand about a specific jurisdiction. Serving the
+         * item to somebody who might be inside that jurisdiction is a legal exposure; withholding it from somebody
+         * who is outside it is an over-restriction of their reading. Those are not symmetric, and this codebase
+         * already resolves the same tension the same way — {@code RegionalPolicyResolver} falls back to the
+         * strictest profile when it cannot resolve a region, and {@code EnforcementService.labelsFor} treats an
+         * unreadable label table as "labelled and hidden" so an outage cannot un-remove removed content.
+         *
+         * <p>The cost is real and should be understood: {@code identity_user.country_code} is populated only for
+         * accounts that supplied a country at registration, so today a geo restriction behaves like a removal for
+         * everybody else. That is why {@code CountryRegions} exists — the fix for the over-restriction is to
+         * populate the country, not to loosen this.
+         *
+         * @param viewerCountry ISO-3166 alpha-2, or null when the viewer's country is unknown — including for an
+         *                      anonymous reader, who has no account to carry one
+         */
+        public boolean withheldIn(String viewerCountry) {
+            if (blockedRegions == null || blockedRegions.isEmpty()) {
+                // Not geo-blocked at all. The overwhelmingly common case, and it must not be affected by an
+                // unknown viewer country — otherwise "fail closed" would hide every labelled item from every
+                // anonymous reader.
+                return false;
+            }
+            if (viewerCountry == null || viewerCountry.isBlank()) {
+                return true;
+            }
+            String normalised = viewerCountry.strip().toUpperCase(java.util.Locale.ROOT);
+            return blockedRegions.stream()
+                    .filter(java.util.Objects::nonNull)
+                    .anyMatch(blocked ->
+                            blocked.strip().toUpperCase(java.util.Locale.ROOT).equals(normalised));
+        }
+
+        /**
+         * Whether the item is withheld from this viewer for any reason this label expresses.
+         *
+         * <p>Folds {@link #hidesContent()} and {@link #withheldIn(String)} into the single boolean the privacy
+         * evaluator's label stage consumes. Collapsing them is correct rather than lossy: from a reader's side a
+         * removal and a geo restriction are the same experience — the item is not there — and keeping them
+         * distinct in the viewer-facing path would invite a caller to leak which one applied, which tells a reader
+         * in a restricted jurisdiction that the content exists and is being withheld from them specifically.
+         */
+        public boolean withholdsFrom(String viewerCountry) {
+            return hidesContent || withheldIn(viewerCountry);
+        }
     }
 }

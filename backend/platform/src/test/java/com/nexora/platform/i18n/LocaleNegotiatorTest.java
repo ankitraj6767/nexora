@@ -57,7 +57,7 @@ class LocaleNegotiatorTest {
                 Set.of("pwd"),
                 null,
                 null,
-                locale));
+                locale, null));
     }
 
     @Nested

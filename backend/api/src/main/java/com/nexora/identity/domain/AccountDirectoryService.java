@@ -83,7 +83,15 @@ public class AccountDirectoryService implements AccountDirectory {
 
         validateHandleOrThrow(handle);
         validateAgeOrThrow(command.birthDate(), now);
-        validateRegionOrThrow(command.region());
+
+        // The country decides the region when it is supplied, because it is the more specific fact and a
+        // self-declared region with no cross-check is an opt-out from the strictest defaults: an account in
+        // Germany declaring ROW would get legitimate-interest analytics defaults instead of GDPR opt-in ones.
+        // Validated after resolution rather than before, so a derived region is checked by the same rule a
+        // declared one is and the two cannot diverge.
+        String countryCode = CountryRegions.normalise(command.countryCode()).orElse(null);
+        String region = CountryRegions.resolveRegion(countryCode, command.region());
+        validateRegionOrThrow(region);
 
         String normalisedEmail = EmailEntity.normalise(command.emailAddress());
         if (normalisedEmail == null || normalisedEmail.indexOf('@') <= 0) {
@@ -110,7 +118,8 @@ public class AccountDirectoryService implements AccountDirectory {
                 handle,
                 command.displayName().strip(),
                 command.birthDate(),
-                command.region(),
+                region,
+                countryCode,
                 command.locale(),
                 command.timezone(),
                 now);
@@ -519,6 +528,7 @@ public class AccountDirectoryService implements AccountDirectory {
                 user.getLocale(),
                 user.getTimezone(),
                 user.getRegion(),
+                user.getCountryCode(),
                 user.isRestrictedProcessing(),
                 user.isStaff());
     }

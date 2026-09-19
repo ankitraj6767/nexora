@@ -80,7 +80,7 @@ public class StoryVisibility {
                 // A story has no CUSTOM audience — see StoryEntity#audienceIsPermitted — so there is no per-item
                 // member list to consult and false is the only honest value.
                 false,
-                labelFor(story.getId()),
+                labelFor(story.getId(), countryOf(viewer)),
                 ErrorCode.STORY_NOT_FOUND);
     }
 
@@ -114,7 +114,8 @@ public class StoryVisibility {
         UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
         Instant now = clock.instant();
 
-        Map<UUID, ContentLabel> labels = labelsFor(stories.stream().map(StoryEntity::getId).toList());
+        Map<UUID, ContentLabel> labels =
+                labelsFor(stories.stream().map(StoryEntity::getId).toList(), countryOf(viewer));
 
         List<StoryEntity> allowed = new ArrayList<>(stories.size());
         for (StoryEntity story : stories) {
@@ -144,24 +145,54 @@ public class StoryVisibility {
      * the import being avoided.
      */
     public ContentLabel labelFor(UUID storyId) {
+        return labelFor(storyId, null);
+    }
+
+    /**
+     * As {@link #labelFor(UUID)}, resolving a geo restriction against this viewer's country.
+     *
+     * <p>A null country withholds any geo-restricted story — see {@code ContentSafety.Label.withheldIn} for why
+     * the unknown case errs that way. The no-country overload above exists for callers with no reader in scope
+     * and is deliberately the narrower, safer one.
+     */
+    public ContentLabel labelFor(UUID storyId, String viewerCountry) {
         return contentSafety.labelFor(ContentSafety.ContentType.STORY, storyId)
-                .map(StoryVisibility::translate)
+                .map(label -> translate(label, viewerCountry))
                 .orElse(null);
     }
 
     /** Labels for a set of stories, in one query. Without this the label stage gets skipped on the tray. */
     @Transactional(readOnly = true)
     public Map<UUID, ContentLabel> labelsFor(Collection<UUID> storyIds) {
+        return labelsFor(storyIds, null);
+    }
+
+    /** As {@link #labelsFor(Collection)}, resolving geo restrictions against this viewer's country. */
+    @Transactional(readOnly = true)
+    public Map<UUID, ContentLabel> labelsFor(Collection<UUID> storyIds, String viewerCountry) {
         if (storyIds == null || storyIds.isEmpty()) {
             return Map.of();
         }
         Map<UUID, ContentLabel> translated = new LinkedHashMap<>();
         contentSafety.labelsFor(ContentSafety.ContentType.STORY, storyIds)
-                .forEach((storyId, label) -> translated.put(storyId, translate(label)));
+                .forEach((storyId, label) -> translated.put(storyId, translate(label, viewerCountry)));
         return Map.copyOf(translated);
     }
 
-    private static ContentLabel translate(ContentSafety.Label label) {
-        return new ContentLabel(label.hidesContent(), label.requiresAdult(), label.interstitial());
+    /** The viewer's declared country, off the principal. Null for an anonymous reader. */
+    private static String countryOf(NexoraPrincipal viewer) {
+        return viewer == null || viewer.isAnonymous() ? null : viewer.countryCode();
+    }
+
+    /**
+     * Folds the geo restriction into {@code hidesContent}.
+     *
+     * <p>Not a fourth boolean on {@code ContentLabel}: from a reader's side a removal and a geo restriction are
+     * the same experience, and a distinct flag would let a caller tell a reader in a restricted jurisdiction that
+     * the story exists and is being withheld from them specifically.
+     */
+    private static ContentLabel translate(ContentSafety.Label label, String viewerCountry) {
+        return new ContentLabel(
+                label.withholdsFrom(viewerCountry), label.requiresAdult(), label.interstitial());
     }
 }

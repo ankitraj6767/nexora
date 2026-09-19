@@ -451,7 +451,7 @@ class CommunityPostTest {
                 java.util.Set.of(),
                 null,
                 null,
-                "en");
+                "en", null);
     }
 
     private static AccountDirectory.Account account(UUID userId) {
@@ -466,6 +466,7 @@ class CommunityPostTest {
                 "en",
                 "Asia/Kolkata",
                 "IN",
+                null,
                 false,
                 false);
     }

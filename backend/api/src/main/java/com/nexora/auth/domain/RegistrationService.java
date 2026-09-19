@@ -92,6 +92,7 @@ public class RegistrationService {
                         command.email(),
                         command.birthDate(),
                         command.region(),
+                        command.countryCode(),
                         command.locale(),
                         command.timezone(),
                         client.ipAddress(),
@@ -208,6 +209,8 @@ public class RegistrationService {
             String password,
             LocalDate birthDate,
             String region,
+            /** ISO-3166 alpha-2, optional. Overrides {@code region} when present — see {@code CountryRegions}. */
+            String countryCode,
             String locale,
             String timezone,
             String clientFingerprint

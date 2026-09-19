@@ -120,6 +120,10 @@ public class AuthController {
                         request.password(),
                         request.birthDate(),
                         defaultIfBlank(request.region(), "ROW"),
+                        // Passed through as supplied, including null. Deliberately not defaulted: an invented
+                        // country would decide the account's privacy region, and "ROW because the client sent
+                        // nothing" is a different fact from "ROW because the account is in Brazil".
+                        request.countryCode(),
                         defaultIfBlank(request.locale(), resolveLocale(httpRequest)),
                         defaultIfBlank(request.timezone(), "Asia/Kolkata"),
                         request.clientFingerprint()),
