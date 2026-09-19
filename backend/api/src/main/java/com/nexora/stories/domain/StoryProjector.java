@@ -7,6 +7,8 @@ import com.nexora.media.api.MediaAccess;
 import com.nexora.media.api.MediaView;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.profiles.api.ProfileSummaries;
+import com.nexora.reactions.api.ReactionTarget;
+import com.nexora.reactions.api.ViewerReactions;
 import com.nexora.stories.api.StoryStickerView;
 import com.nexora.stories.api.StoryTrayEntry;
 import com.nexora.stories.api.StoryView;
@@ -54,6 +56,7 @@ public class StoryProjector {
     private final MediaAccess media;
     private final AccountDirectory accounts;
     private final ProfileSummaries profiles;
+    private final ViewerReactions reactions;
     private final ObjectMapper json;
 
     public StoryProjector(StoryStickerRepository stickers,
@@ -61,12 +64,14 @@ public class StoryProjector {
                           MediaAccess media,
                           AccountDirectory accounts,
                           ProfileSummaries profiles,
+                          ViewerReactions reactions,
                           ObjectMapper json) {
         this.stickers = stickers;
         this.views = views;
         this.media = media;
         this.accounts = accounts;
         this.profiles = profiles;
+        this.reactions = reactions;
         this.json = json;
     }
 
@@ -105,6 +110,13 @@ public class StoryProjector {
                 ? Set.of()
                 : new HashSet<>(views.findWatchedAmong(viewerId, storyIds));
 
+        // One query for the whole set, for the same reason the three above are batched. Skipped entirely for an
+        // anonymous reader, who has no reactions by definition — and `ownReactionsAmong` would return an empty
+        // map for a null actor anyway, so this is a saved round trip rather than a correctness guard.
+        Map<UUID, String> ownReactions = viewerId == null
+                ? Map.of()
+                : reactions.ownReactionsAmong(viewerId, ReactionTarget.STORY, new LinkedHashSet<>(storyIds));
+
         Set<UUID> assetIds = new LinkedHashSet<>();
         stories.forEach(story -> {
             if (story.getMediaAssetId() != null) {
@@ -137,6 +149,10 @@ public class StoryProjector {
                     // unwatched ring on the viewer's own tray row forever.
                     isAuthor || watched.contains(story.getId()),
                     isAuthor ? story.getViewCount() : null,
+                    // Not author-gated, unlike viewCount directly above. Reacting is a deliberate public act;
+                    // watching is not.
+                    story.getReactionCount(),
+                    ownReactions.get(story.getId()),
                     story.getCreatedAt(),
                     story.getExpiresAt(),
                     story.getArchivedAt()));

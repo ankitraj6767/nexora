@@ -5,6 +5,7 @@ import com.nexora.feed.infrastructure.NegativeSignalRepository;
 import com.nexora.feed.infrastructure.PullAuthorRepository;
 import com.nexora.feed.infrastructure.SeenMarkerRepository;
 import com.nexora.feed.infrastructure.TimelineEntryRepository;
+import com.nexora.moderation.api.ContentSafety;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
@@ -98,6 +99,7 @@ public class FeedService {
     private final PostFeedHydration hydration;
     private final SocialGraph socialGraph;
     private final PrivacyDecisionService privacy;
+    private final ContentSafety contentSafety;
     private final FeedRanker ranker;
     private final RateLimiter rateLimiter;
     private final NexoraProperties.Feed config;
@@ -112,6 +114,7 @@ public class FeedService {
                        PostFeedHydration hydration,
                        SocialGraph socialGraph,
                        PrivacyDecisionService privacy,
+                       ContentSafety contentSafety,
                        FeedRanker ranker,
                        RateLimiter rateLimiter,
                        NexoraProperties properties,
@@ -124,6 +127,7 @@ public class FeedService {
         this.hydration = hydration;
         this.socialGraph = socialGraph;
         this.privacy = privacy;
+        this.contentSafety = contentSafety;
         this.ranker = ranker;
         this.rateLimiter = rateLimiter;
         this.config = properties.feed();
@@ -238,6 +242,22 @@ public class FeedService {
                 ? Set.of()
                 : new HashSet<>(seenMarkers.seenAmong(viewerId, postIds));
 
+        /*
+         * Moderation labels for the candidate set. One query, batched like the three above, and the reason it is
+         * here rather than reused from hydration is ordering: hydration runs after ranking, so by the time
+         * PostService.project loads labels the page order is already decided. A label that only affects rendering
+         * is not a reach penalty, which is what CONTENT_LABEL_SENSITIVE is supposed to be.
+         *
+         * Not viewer-scoped, deliberately. PostVisibility.labelsFor has an overload that folds the geo rule
+         * against the viewer's country; this uses the plain form because the ranker is only permitted to see the
+         * two labels that leave content visible (FeedRanker.Safety). Geo-withholding and removal are the privacy
+         * gate's decisions and it makes them during hydration — a ranker that also acted on them would be a
+         * second, weaker place deciding what a viewer may see.
+         */
+        Map<UUID, ContentSafety.Label> labels = postIds.isEmpty()
+                ? Map.of()
+                : contentSafety.labelsFor(ContentSafety.ContentType.POST, postIds);
+
         Instant now = clock.instant();
         Map<UUID, Integer> perAuthorInPage = new HashMap<>();
 
@@ -267,7 +287,8 @@ public class FeedService {
                     candidate.commentCount(),
                     notInterested.getOrDefault(candidate.authorId(), 0),
                     seen.contains(candidate.postId()),
-                    alreadyFromAuthor);
+                    alreadyFromAuthor,
+                    safetyOf(labels.get(candidate.postId())));
 
             scored.add(new Scored(candidate.postId(), ranker.score(input, now), candidate.createdAt()));
             perAuthorInPage.merge(candidate.authorId(), 1, Integer::sum);
@@ -281,6 +302,24 @@ public class FeedService {
         });
 
         return scored.stream().map(Scored::postId).toList();
+    }
+
+    /**
+     * Narrows a moderation label to the two flags ranking may act on.
+     *
+     * <p>An absent label is the common case — {@code labelsFor} omits unlabelled items rather than mapping them
+     * to an empty record — and becomes {@link FeedRanker.Safety#NONE}.
+     *
+     * <p>{@code hidesContent} and {@code blockedRegions} are dropped here rather than in the ranker, so the
+     * ranker never receives them at all. Both are the privacy gate's business and it applies them during
+     * hydration; a demotion is not a substitute for withholding, and treating it as one would be a weaker control
+     * in the place a reader actually sees the content.
+     */
+    private static FeedRanker.Safety safetyOf(ContentSafety.Label label) {
+        if (label == null) {
+            return FeedRanker.Safety.NONE;
+        }
+        return new FeedRanker.Safety(label.interstitial(), label.requiresAdult());
     }
 
     // ------------------------------------------------------------------ FOLLOWING / FRIENDS

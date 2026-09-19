@@ -15,7 +15,7 @@ import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacySetting;
 import com.nexora.privacy.api.PrivacySettings;
 import com.nexora.reactions.api.ReactionTarget;
-import com.nexora.reactions.domain.ReactionService;
+import com.nexora.reactions.api.ViewerReactions;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -63,7 +63,7 @@ public class ConversationProjector {
     private final ReceiptStore receipts;
     private final AccountDirectory accounts;
     private final MediaAccess media;
-    private final ReactionService reactions;
+    private final ViewerReactions reactions;
     private final PrivacyDecisionService privacy;
 
     public ConversationProjector(ConversationRepository conversations,
@@ -73,7 +73,7 @@ public class ConversationProjector {
                                  ReceiptStore receipts,
                                  AccountDirectory accounts,
                                  MediaAccess media,
-                                 ReactionService reactions,
+                                 ViewerReactions reactions,
                                  PrivacyDecisionService privacy) {
         this.conversations = conversations;
         this.participants = participants;

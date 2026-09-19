@@ -40,6 +40,32 @@ public interface FriendRequestRepository extends JpaRepository<FriendRequestEnti
     }
 
     /**
+     * Every pending request between a pair, whichever way round it was sent.
+     *
+     * <p>One statement rather than two calls to {@link #findPending}, because the caller is a profile read and
+     * the budget there is measured: {@code ProfileService.view} loads the gate, the relationship, the settings,
+     * the profile row and the counts exactly once each, and its own javadoc warns that adding a per-field
+     * lookup turns one profile read into a dozen queries. Two directions asked separately would have made this
+     * the second-largest contributor to that budget for a value most profile reads do not even have.
+     *
+     * <p>Returns at most two rows — the pending state has a partial unique index per direction — so the caller
+     * can sort them by direction in memory without a limit.
+     */
+    @Query("""
+            SELECT r FROM FriendRequestEntity r
+             WHERE r.state = :state
+               AND ((r.requesterId = :viewerId AND r.addresseeId = :targetId)
+                 OR (r.requesterId = :targetId AND r.addresseeId = :viewerId))
+            """)
+    List<FriendRequestEntity> findPendingBetween(@Param("viewerId") UUID viewerId,
+                                                 @Param("targetId") UUID targetId,
+                                                 @Param("state") State state);
+
+    default List<FriendRequestEntity> findPendingBetween(UUID viewerId, UUID targetId) {
+        return findPendingBetween(viewerId, targetId, State.PENDING);
+    }
+
+    /**
      * Whether {@code addresseeId} declined {@code requesterId} on or after {@code since}.
      *
      * <p>Backed by {@code socialgraph_friend_request_recent_declines_idx}. The answer is never surfaced to

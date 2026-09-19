@@ -19,6 +19,32 @@ public enum ReactionTarget {
     COMMENT(ErrorCode.COMMENT_NOT_FOUND),
     STORY(ErrorCode.STORY_NOT_FOUND),
     MESSAGE(ErrorCode.MESSAGE_NOT_FOUND),
+
+    /**
+     * Permitted by the schema and deliberately <b>never</b> implemented.
+     *
+     * <h2>Not a gap — reacting to a short video already works</h2>
+     * A short video is a surface over a companion post, and {@code ShortVideoView} carries {@code postId} for
+     * exactly this reason (its own javadoc: "The client uses {@code postId} for comments, reactions, bookmarks,
+     * reposts and reporting"). So the working route for a short video is
+     * {@code PUT /api/v1/reactions/POST/{postId}}, and the immersive player adds a scroll and a watch tracker
+     * rather than a parallel social model.
+     *
+     * <h2>Why implementing it would be a defect rather than a feature</h2>
+     * This entry used to be described alongside {@code STORY} as something that "becomes a new
+     * {@code ReactableTarget} implementation when its module lands". The {@code shortvideo} module has landed,
+     * and following that instruction would introduce a bug:
+     * {@code ShortVideoProjector} reads both {@code reactionCount} and {@code viewerReaction} off the companion
+     * post. A reaction stored under {@code SHORT_VIDEO} would be counted in
+     * {@code reactions_counter_shard} under a different key and would be invisible to the projector — so the
+     * player would show a reaction succeed and then render the count as zero, and the reactor's own state as
+     * unset. Two places for one video's reactions, disagreeing.
+     *
+     * <p>The value is kept rather than removed from the enum and the check constraint. Dropping it would mean a
+     * constraint change on {@code reactions_reaction} to delete a value that is provably unused — no route has
+     * ever accepted it — which is migration risk bought for tidiness. It stays, documented, with
+     * {@link #isImplemented()} returning false so the route answers {@code 501}.
+     */
     SHORT_VIDEO(ErrorCode.POST_NOT_FOUND);
 
     private final ErrorCode notFoundCode;
@@ -34,16 +60,19 @@ public enum ReactionTarget {
     /**
      * Whether this target type is reachable through the API today.
      *
-     * <p>{@code STORY} and {@code SHORT_VIDEO} are valid in the schema and have no owning module yet. Returning
-     * {@code 501} for them is more honest than accepting a reaction to a thing that cannot exist.
+     * <p>{@code SHORT_VIDEO} is the only value that returns false, and unlike the others it is not waiting for a
+     * module — see its own documentation above. Returning {@code 501} for it is more honest than accepting a
+     * reaction that would then be invisible to the surface that displays it.
      *
      * <p>This list must agree with the set of registered {@code ReactableTarget} beans, and the agreement is not
      * automatic — {@code ReactionService.resolverFor} throws {@code NOT_IMPLEMENTED} on a missing bean regardless
      * of what this says. A value marked implemented here with no bean produces a {@code 501} that claims to be
      * supported, so the two are changed together: {@code MESSAGE} moved into this list in the same change that
-     * added {@code MessageReactableTarget}.
+     * added {@code MessageReactableTarget}, and {@code STORY} in the one that added
+     * {@code StoryReactableTarget}. {@code ReactionTargetCoverageTest} now checks the agreement in both
+     * directions so it cannot drift again by hand.
      */
     public boolean isImplemented() {
-        return this == POST || this == COMMENT || this == MESSAGE;
+        return this != SHORT_VIDEO;
     }
 }

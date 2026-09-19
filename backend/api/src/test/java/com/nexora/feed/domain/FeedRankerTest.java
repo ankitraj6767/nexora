@@ -49,7 +49,7 @@ class FeedRankerTest {
                 weight(term, "contentQuality"),
                 0.0,
                 weight(term, "repetition"),
-                0.0,
+                weight(term, "safety"),
                 Duration.ofHours(8));
         return new FeedRanker(PropertiesFixture.withFeedWeights(base));
     }
@@ -61,12 +61,25 @@ class FeedRankerTest {
     private static FeedRanker.Candidate candidate(Instant createdAt, Relationship relationship,
                                                   int reactions, int comments, int notInterested,
                                                   boolean seen, int authorPostsInPage) {
+        return candidate(createdAt, relationship, reactions, comments, notInterested, seen,
+                authorPostsInPage, FeedRanker.Safety.NONE);
+    }
+
+    private static FeedRanker.Candidate candidate(Instant createdAt, Relationship relationship,
+                                                  int reactions, int comments, int notInterested,
+                                                  boolean seen, int authorPostsInPage,
+                                                  FeedRanker.Safety safety) {
         return new FeedRanker.Candidate(UUID.randomUUID(), UUID.randomUUID(), createdAt, relationship,
-                reactions, comments, notInterested, seen, authorPostsInPage);
+                reactions, comments, notInterested, seen, authorPostsInPage, safety);
     }
 
     private static FeedRanker.Candidate plain() {
         return candidate(NOW, null, 0, 0, 0, false, 0);
+    }
+
+    /** An unlabelled candidate carrying only the given safety label. */
+    private static FeedRanker.Candidate labelled(FeedRanker.Safety safety) {
+        return candidate(NOW, null, 0, 0, 0, false, 0, safety);
     }
 
     // ------------------------------------------------------------------ freshness
@@ -458,6 +471,88 @@ class FeedRankerTest {
             assertThat(withRealCounts)
                     .as("passing real counts changes two terms, not one")
                     .isGreaterThan(withZeros);
+        }
+    }
+
+    // ------------------------------------------------------------------ safety
+
+    @Nested
+    @DisplayName("safety penalty")
+    class SafetyPenalty {
+
+        private final FeedRanker ranker = rankerWithOnly("safety");
+
+        @Test
+        @DisplayName("an unlabelled post is not penalised")
+        void unlabelledIsZero() {
+            assertThat(ranker.score(labelled(FeedRanker.Safety.NONE), NOW)).isEqualTo(0.0);
+        }
+
+        @Test
+        @DisplayName("a null label is treated as no label, not as an error")
+        void nullSafetyIsNormalised() {
+            // Normalised in the Candidate constructor. If a null read as "labelled" the whole feed would be
+            // demoted uniformly, and if it threw, one unlabelled post would fail the page. It is neither.
+            assertThat(ranker.score(labelled(null), NOW)).isEqualTo(0.0);
+        }
+
+        @Test
+        @DisplayName("a sensitive label demotes")
+        void sensitiveDemotes() {
+            // The defect this closes: the term was a literal zero, so labelling a post sensitive changed how it
+            // was rendered and not how far it travelled.
+            assertThat(ranker.score(labelled(new FeedRanker.Safety(true, false)), NOW))
+                    .isLessThan(0.0);
+        }
+
+        @Test
+        @DisplayName("an age-restricted label demotes harder than a sensitive one")
+        void ageRestrictedDemotesHarder() {
+            double sensitive = ranker.score(labelled(new FeedRanker.Safety(true, false)), NOW);
+            double ageRestricted = ranker.score(labelled(new FeedRanker.Safety(false, true)), NOW);
+
+            assertThat(ageRestricted).isLessThan(sensitive);
+        }
+
+        @Test
+        @DisplayName("neither label is an automatic last place")
+        void neitherLabelIsRemoval() {
+            // The magnitude decision, pinned. safetyPenalty ships at weight 3.0 — larger than the maximum of any
+            // positive term — so returning 1.0 for a single label would put the post below every unlabelled one
+            // under all circumstances, which is removal by another name. A label is not a removal: REMOVED and
+            // PENDING_REVIEW set hidesContent and are dropped by the privacy gate during hydration, which is why
+            // Safety cannot express them at all.
+            assertThat(ranker.score(labelled(new FeedRanker.Safety(true, false)), NOW))
+                    .isGreaterThan(-1.0);
+            assertThat(ranker.score(labelled(new FeedRanker.Safety(false, true)), NOW))
+                    .isGreaterThan(-1.0);
+        }
+
+        @Test
+        @DisplayName("both labels together still obey the one-unit budget")
+        void bothLabelsAreCapped() {
+            // The invariant noTermCanContributeMoreThanItsWeight protects, applied to the newest term. Without
+            // the cap the sum would be 1.3 and this one term could exceed its configured share — exactly what
+            // the engagement term was once found to be doing.
+            double both = ranker.score(labelled(new FeedRanker.Safety(true, true)), NOW);
+
+            assertThat(both).isEqualTo(-1.0);
+        }
+
+        @Test
+        @DisplayName("a labelled post still ranks, and a moderator's label outweighs popularity")
+        void aLabelOutweighsEngagementUnderTheShippedWeights() {
+            // The property that makes the term worth having, asserted against the real weight set: safety-penalty
+            // is 3.0 and engagement-quality is 0.8, so a labelled popular post places below an unlabelled quiet
+            // one. It is still in the page, which is the difference between a demotion and a removal.
+            FeedRanker shipped = new FeedRanker(PropertiesFixture.defaults());
+
+            double labelledPopular = shipped.score(
+                    candidate(NOW, null, 5_000, 900, 0, false, 0,
+                            new FeedRanker.Safety(false, true)), NOW);
+            double unlabelledQuiet = shipped.score(candidate(NOW, null, 0, 0, 0, false, 0), NOW);
+
+            assertThat(labelledPopular).isLessThan(unlabelledQuiet);
         }
     }
 

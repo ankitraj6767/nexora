@@ -23,6 +23,13 @@ import java.util.UUID;
  * @param viewerHasViewed whether the caller has already watched this. Drives the unwatched ring in the tray,
  *                        and is the caller's own fact, so it is disclosed to them and to nobody else
  * @param viewCount       how many accounts watched it, or {@code null} when the caller is not the author
+ * @param reactionCount   how many accounts reacted. Shown to <em>everybody</em>, unlike {@code viewCount},
+ *                        and the difference is the point: a view is passive and reveals the watcher's
+ *                        attention, whereas reacting is a deliberate, public act. Read from the story's
+ *                        denormalised column rather than by summing counter shards per frame
+ * @param viewerReaction  the caller's own reaction key, or {@code null} when they have not reacted. Their own
+ *                        fact, like {@code viewerHasViewed}; the <em>list</em> of who reacted is a separate
+ *                        endpoint, as the viewer list is
  * @param expiresAt       absolute, so a client's countdown does not depend on knowing the configured TTL
  * @param archivedAt      set once the author-only window has closed and the media has been archived
  */
@@ -40,6 +47,8 @@ public record StoryView(
         List<StoryStickerView> stickers,
         boolean viewerHasViewed,
         Integer viewCount,
+        int reactionCount,
+        String viewerReaction,
         Instant createdAt,
         Instant expiresAt,
         Instant archivedAt

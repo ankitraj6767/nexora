@@ -206,6 +206,14 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
         PrivacySettings settings = privacy.settingsOf(account.userId());
         Optional<ProfileEntity> profile = profiles.findById(account.userId());
 
+        // One query, both directions, and skipped entirely for an anonymous viewer or a self-read — see
+        // SocialGraphService.pendingFriendRequests. Pending requests are deliberately not part of
+        // `Relationship`: that record models settled edges and every field on it is consumed by the visibility
+        // algorithm, where a pending request must grant nothing.
+        SocialGraph.PendingFriendRequests pending = isSelf || viewer == null || viewer.isAnonymous()
+                ? SocialGraph.PendingFriendRequests.NONE
+                : socialGraph.pendingFriendRequests(viewer.userId(), account.userId());
+
         // Counts are shown only when the corresponding list is visible. Showing a follower count while
         // hiding the list would leak the size of a graph its owner chose to keep private, which is often
         // the sensitive part.
@@ -239,7 +247,9 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                 followersVisible ? counts.followers() : null,
                 followingVisible ? counts.following() : null,
                 friendsVisible ? counts.friends() : null,
-                label(relationship, isSelf).name(),
+                label(relationship, isSelf, pending).name(),
+                pending.outgoingId(),
+                pending.incomingId(),
                 canMessage(settings, relationship, isSelf),
                 isSelf);
     }
@@ -315,7 +325,35 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
         return settings.level(PrivacySetting.WHO_CAN_MESSAGE).satisfiedBy(relationship);
     }
 
-    private static ProfileView.RelationshipLabel label(Relationship relationship, boolean isSelf) {
+    /**
+     * The single label the primary action button is rendered from.
+     *
+     * <h2>Where {@code REQUESTED} sits in the order, and why</h2>
+     * Below every settled edge and above {@code NONE}. That position is the whole decision:
+     *
+     * <ul>
+     *   <li><b>Below {@code FRIENDS}</b> because a pending request between two accounts who are already friends
+     *       is a stale row, not a state — {@code accept} settles exactly that case by reporting success — and
+     *       "Requested" on a friend's profile would hide the friendship behind a button that does nothing.</li>
+     *   <li><b>Below {@code FOLLOWING} and {@code MUTUAL}</b> because following and friending are separate
+     *       audiences in this product. Somebody the viewer follows <em>and</em> has friend-requested is still
+     *       usefully labelled by the edge that already grants visibility; the outstanding request is reported
+     *       through {@code outgoingFriendRequestId} instead, so a client can show both without the label having
+     *       to encode a pair.</li>
+     *   <li><b>Above {@code NONE}</b> because that fall-through is what the bug was. {@code NONE} renders
+     *       "Add friend", and pressing it against an outstanding request fails as a duplicate.</li>
+     * </ul>
+     *
+     * <p>Outgoing only. An <em>incoming</em> request leaves the label alone: the viewer has taken no action, and
+     * the button that profile needs is "Accept", which is driven by {@code incomingFriendRequestId} rather than
+     * by a label value. Adding {@code RECEIVED} here would mean every client had to handle a seventh case to
+     * render a button it can already derive from a non-null id.
+     */
+    // Package-private rather than private: the priority order below is the whole design decision here, and it
+    // is worth pinning directly rather than through a service that needs five collaborators to stand up.
+    static ProfileView.RelationshipLabel label(Relationship relationship,
+                                               boolean isSelf,
+                                               SocialGraph.PendingFriendRequests pending) {
         if (isSelf) {
             return ProfileView.RelationshipLabel.SELF;
         }
@@ -333,6 +371,9 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
         }
         if (relationship.targetFollowsViewer()) {
             return ProfileView.RelationshipLabel.FOLLOWS_YOU;
+        }
+        if (pending.hasOutgoing()) {
+            return ProfileView.RelationshipLabel.REQUESTED;
         }
         return ProfileView.RelationshipLabel.NONE;
     }

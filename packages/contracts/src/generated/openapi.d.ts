@@ -5427,10 +5427,14 @@ export interface components {
             /** Format: int64 */
             readonly friendCount?: number;
             readonly handle?: string;
+            /** Format: uuid */
+            readonly incomingFriendRequestId?: string;
             readonly isSelf?: boolean;
             /** Format: date-time */
             readonly joinedAt?: string;
             readonly locationText?: string;
+            /** Format: uuid */
+            readonly outgoingFriendRequestId?: string;
             readonly pronouns?: string;
             readonly relationshipLabel?: string;
             /** Format: uuid */

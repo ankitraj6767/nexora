@@ -141,6 +141,36 @@ public interface StoryRepository extends JpaRepository<StoryEntity, UUID> {
             """, nativeQuery = true)
     void recountViews(@Param("storyId") UUID storyId);
 
+    /**
+     * Applies a delta to the denormalised reaction count.
+     *
+     * <h2>An increment, and not a recount</h2>
+     * The opposite choice from {@link #recountViews} directly above, which is worth explaining because the two
+     * sit next to each other and look like they should match.
+     *
+     * <p>{@code recountViews} can read its own source: {@code stories_view} is a table this module owns. The
+     * reaction source is {@code reactions_reaction}, which belongs to another module — so a recount here would
+     * mean {@code stories} issuing a subquery against a table across a module boundary, which is exactly the
+     * coupling {@code ReactableTarget} exists to avoid. {@code reactions} calls this with a delta because a
+     * delta is all it can honestly hand over through the port.
+     *
+     * <p>{@code GREATEST(0, ...)} guards the floor. {@code stories_story_reaction_count_non_negative} would
+     * otherwise turn an accounting mistake into a failed un-react — the user taps to remove their reaction, the
+     * statement violates the constraint, and the whole transaction rolls back, so they cannot un-react at all
+     * until somebody repairs the row. Clamping keeps the control usable and leaves the discrepancy visible to
+     * {@code ReactionCounterReconciliationWorker}, which reports drift rather than hiding it.
+     *
+     * <p>Native, and no {@code clearAutomatically}: this runs inside {@code ReactionService.react}'s
+     * transaction, and the entity is not re-read afterwards in that path.
+     */
+    @Modifying
+    @Query(value = """
+            UPDATE stories_story
+               SET reaction_count = GREATEST(0, reaction_count + :delta)
+             WHERE id = :storyId
+            """, nativeQuery = true)
+    int adjustReactionCount(@Param("storyId") UUID storyId, @Param("delta") int delta);
+
     /** Author ids with at least one live story, restricted to a candidate set. One query for the tray. */
     @Query("""
             SELECT DISTINCT s.authorId FROM StoryEntity s

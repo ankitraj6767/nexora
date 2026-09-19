@@ -517,6 +517,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`       |
 
 **301 routes.** Regenerate with `scripts/list-routes.sh`.
+
 <!-- END GENERATED ROUTES -->
 
 ### 2.1 `/api/v1/auth`
@@ -884,10 +885,10 @@ convincing piece of fiction in the product.
 | ←         | `MSG`           | `{ "t":"MSG", "ch":"...", "d":{ message } }`                                  |
 | →         | `READ`          | `{ "t":"READ", "ch":"conversation:...", "messageId":"..." }`                  |
 | ←         | `RECEIPT`       | `{ "t":"RECEIPT", "ch":"...", "d":{ messageId, userId, state } }`             |
-| ↔         | `TYPING`        | `{ "t":"TYPING", "ch":"...", "d":{ userId } }`                                |
+| ↔        | `TYPING`        | `{ "t":"TYPING", "ch":"...", "d":{ userId } }`                                |
 | ←         | `PRESENCE`      | `{ "t":"PRESENCE", "ch":"presence:...", "d":{ online, lastSeenAt? } }`        |
 | ←         | `NOTIFICATION`  | `{ "t":"NOTIFICATION", "d":{ id, category, unreadCount } }`                   |
-| ↔         | `PING` / `PONG` | Keepalive, 30 s                                                               |
+| ↔        | `PING` / `PONG` | Keepalive, 30 s                                                               |
 | ←         | `ERROR`         | `{ "t":"ERROR", "code":"...", "message":"..." }`                              |
 
 Close codes: `4401` unauthenticated or token revoked · `4403` subscription not permitted ·

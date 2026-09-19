@@ -7,7 +7,195 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 Last updated: 2026-09-19 · Current phase: **4/5 — clients catching up with the backend**
 
-## This pass: an audit flag that audited nothing, and one unwritten column that disabled two controls
+## This pass: a 501 that was correct, a 501 that was not, and a module that published no port
+
+Six gaps closed and one instruction in this file found to be **wrong** — following it would have introduced a
+bug rather than a feature, which is a new category for this document and the item worth reading first.
+
+### `main`'s lint was red, and so was its format check
+
+Two CI gates were failing on `main` before this pass, neither previously recorded.
+
+`pnpm -r lint` failed on `apps/web/src/lib/byline.ts:59`
+(`@typescript-eslint/prefer-nullish-coalescing`), untouched by this pass and failing since the commit that added
+it. And `pnpm format:check` — which CI runs, and which fails on _any_ unformatted file — was failing on three
+documents: `docs/api/API_SPEC.md`, `docs/security/PRIVACY_MODEL.md` and
+`docs/architecture/MODULE_BOUNDARIES.md`. All three were small (3–6 lines each) and all three are now formatted.
+
+That makes **six** instances of the pattern this file keeps recording — "HEAD did not compile", "the API did not
+boot", "`verify.sh` was failing", "the JUnit suite was failing", and now lint and formatting. Every one was found
+by running the thing, never by reading.
+
+Worth recording one methodological trap, because it produced a wrong answer mid-pass and nearly got committed:
+checking whether a file was already unformatted by copying it to `/tmp` and running Prettier there is **invalid**.
+Prettier resolves its configuration from the file's path, so a copy outside the repository is checked against
+default options rather than this repo's (`printWidth: 100`, single quotes), and three files came back "clean at
+HEAD" that were nothing of the sort. The correct form is
+`git show HEAD:path | prettier --stdin-filepath path`, which keeps config resolution honest.
+
+The fix is not the one the rule suggests. `||` was deliberate there: the left side is
+`post.authorDisplayName?.trim()`, and an **empty** display name must fall back to the handle, which `??` does not
+do. Swapping the operator to satisfy the linter would have silently started rendering blank bylines. So the
+values are normalised first — `usable()` collapses absent and blank to `undefined` — after which `??` is the
+correct operator rather than merely the permitted one.
+
+Also corrected there: the file claimed the helper "is covered by a test". It is not, and there is nowhere for
+such a test to live — `apps/web` has no unit-test runner at all, only Playwright. Claim removed rather than
+quietly deleted, and the gap is listed under P1 below.
+
+### `ReactionTarget.SHORT_VIDEO` — this file told the next engineer to write a bug
+
+The previous edition said of `STORY` and `SHORT_VIDEO`: "Each becomes a new `ReactableTarget` implementation when
+its module lands." For `STORY` that was right. For `SHORT_VIDEO` it is **wrong**, and the `shortvideo` module has
+landed, so the instruction was live.
+
+A short video is a surface over a companion post. `ShortVideoView` carries `postId` and its own javadoc says why
+— "the client uses `postId` for comments, reactions, bookmarks, reposts and reporting" — and
+`ShortVideoProjector` reads both `reactionCount` and `viewerReaction` off that post. A reaction stored under
+`SHORT_VIDEO` would land in `reactions_counter_shard` under a key the projector never reads, so the player would
+show the reaction succeed and then render the count as **zero**, and the reactor's own state as unset. Two places
+for one video's reactions, disagreeing.
+
+So reacting to a short video already works, through the post. The `501` on
+`PUT /reactions/SHORT_VIDEO/{id}` is correct and now documented as permanent rather than pending, and
+`ReactionTargetCoverageTest` has a test whose only job is to fail if somebody adds the resolver.
+
+The enum value stays in the schema. Dropping it means a `CHECK` change on `reactions_reaction` to delete a value
+no route has ever accepted — migration risk bought for tidiness.
+
+### `STORY` reactions, where the missing piece was a column rather than a module
+
+The same entry was right about stories, and the blocker was narrower than "no owning module": `stories` has
+existed for several passes. `ReactableTarget.adjustCounter` is not optional — every resolver must keep a cheap
+count on the content row so that projecting a set of frames does not sum shards per frame — and
+`stories_story` had no column to put it in.
+
+`V1025` adds `reaction_count` with a non-negative `CHECK`, and the repository's delta uses
+`GREATEST(0, …)`: without the clamp an accounting mistake would make the constraint reject the **un-react**, so
+the reader could not remove their own reaction until somebody repaired the row. Clamping keeps the control usable
+and leaves the drift visible to `ReactionCounterReconciliationWorker`, which reports rather than repairs.
+
+`StoryReactableTarget` reuses `StoryVisibility.decide` rather than re-deriving anything, so a story reaction is
+gated by the same algorithm as a story read. The inherited consequence worth stating: **an expired story cannot
+be reacted to**, and the refusal is `STORY_EXPIRED` rather than `STORY_NOT_FOUND` — a story is watched briefly
+and then gone, so a late tap is the normal way the race arrives, and a client that receives `STORY_EXPIRED` can
+say so where one receiving a `404` would retry.
+
+`StoryView` gains `reactionCount` and `viewerReaction`. `reactionCount` is **not** author-gated, unlike
+`viewCount` directly beside it, and the asymmetry is the point: a view is passive and reveals the watcher's
+attention, whereas reacting is a deliberate act.
+
+Also corrected: `MODULE_BOUNDARIES.md` and `ERD.md` both listed a `stories_reaction` table. **No such table has
+ever existed** in any migration — it was aspirational in the documents, which is exactly the ambiguity `V1015`
+was written to remove for messages.
+
+### `reactions` published no `api` port, and the arch test caught the fourth offence
+
+Wiring the story projector failed `ModuleBoundaryArchTest$ApiOnly`, correctly. Its message says not to append to
+`KNOWN_NON_API_IMPORTS`, which "is a record of debt being paid down and not a list to append to" — and the three
+entries already there carried the note "a domain service as a collaborator; `reactions` publishes no api port at
+all."
+
+So the port got written instead. `reactions.api.ViewerReactions` publishes the one batched read that `posts`,
+`comments`, `messaging` and now `stories` all wanted, and **three debt entries were deleted** rather than a
+fourth added. The distinction that made it worth doing: a `domain` import handed each caller the whole write
+path, so a content module that asked to render a page received `react` and `unreact` with it, and nothing but
+habit stopped one module mutating another's aggregate.
+
+### `safetyPenalty` was a literal zero, so labelling a post did not reduce its reach
+
+Of the four dead ranking terms, this is the one with real data behind it. `CONTENT_LABEL_SENSITIVE` and
+`CONTENT_LABEL_AGE_RESTRICTED` changed how a post was **rendered** — a click-through warning — and had no effect
+on where it placed. A reviewer could label a post sensitive, watch the case close, and it carried on leading the
+feed, which is most of what labelling something sensitive is supposed to mean.
+
+`FeedService.rank` now loads labels for the candidate set in one batched call, and the reason it does not reuse
+hydration's load is ordering: hydration runs **after** ranking, so by the time `PostService.project` reads labels
+the page order is already decided.
+
+Two deliberate restrictions. The ranker sees only the two labels that leave content **visible**, through a
+narrow `FeedRanker.Safety` record — `hidesContent` and `blockedRegions` are dropped before they reach it, because
+withholding is the privacy gate's decision and a ranker that also acted on them would be a second, weaker place
+deciding what a viewer may see. And the magnitudes are 0.5 and 0.8, not 1.0: `safetyPenalty` ships at weight
+**3.0**, larger than the maximum of any positive term, so returning 1.0 for a single label would place the post
+below every unlabelled one under all circumstances — removal by another name, which is not what a label means.
+
+**What is still missing is the driver this term was designed for.**
+`DecisionEntity.Action.CONTENT_REACH_LIMIT` exists _only_ to be a ranking penalty — `EnforcementService`
+deliberately writes no safety label for it and points at this term by name — and it remains unreachable, because
+a reach-limit decision leaves no row keyed by content id, only a `moderation_decision` row hanging off a case. It
+needs a port on `moderation`, not a change to the ranker. Listed under P1.
+
+### The other three ranking terms stay zero, and now say what is actually missing
+
+They previously said "needs a model", which is too vague to act on and in two cases simply untrue. Each now names
+the empty table:
+
+- **`userInterest`** — two independent gaps, both empty tables rather than absent models. `profiles_interest` has
+  a seeded topic vocabulary and **no writer** (there is no onboarding service in the backend at all), posts carry
+  no topic assignment, and the nearest real signal, `posts_hashtag_follow`, has no writer either. A tag-overlap
+  term would compute the overlap of two permanently empty sets — which would have looked like personalisation
+  while being identically zero, and no metric would have revealed it.
+- **`conversationProbability`** — nothing records reply _outcomes_, so there is neither training data nor a
+  heuristic: `feed_seen_marker` holds impressions with deliberately no dwell time, `feed_negative_signal` is
+  negative-only, and `analytics_event` has no user id by design.
+- **`spamPenalty`** — no scorer exists to read. `TriageScorer.Signals.subjectRiskScore` is fed a literal zero by
+  its own only caller for the same reason, `security_signal` has no Java at all, and `TrustLevel` is carried in
+  the viewer's token so an author's is not readable.
+
+Leaving three terms at zero after being asked to implement four is the honest outcome, and the ranker's own rule
+is the argument: a plausible-looking number from a made-up model is the worst option available.
+
+### Four smaller gaps, all of the declared-and-inert shape
+
+- **A deliberate unfriend published nothing.** `FriendshipRemoved` was emitted only by the block cascade and had
+  **no consumer at all**, while `FeedRelationshipPurgeHandler`'s own javadoc claimed "`FriendshipRemoved` is what
+  purges those, and it is handled on its own." Now published with `cascaded = false` and consumed, purging
+  `Source.FRIEND` rows in both directions. Scoped to `FRIEND`, and the pair that makes that load-bearing: two
+  accounts can be friends **and** follow each other, so an unscoped delete would strip posts the surviving follow
+  edge is still entitled to deliver.
+
+  It deliberately does **not** skip `cascaded = true`, even though `UserBlocked`'s unscoped purge is a superset.
+  Skipping would make this handler's correctness depend on a _different_ outbox row having drained — and
+  `UserBlocked` can exhaust its retries into `platform_dead_letter_event` while this one succeeds, leaving the
+  timeline of somebody who has just blocked a harasser untouched by way of a branch that read like a saving.
+
+- **The friend-request notification could not be acted on.** The event carries `requestId` and the handler
+  dropped it, so the one tray row with accept/decline buttons could only link to a profile. Now carried in the
+  payload — and **not** in `targetId`, which is the tempting fix: stage 2 suppresses duplicates on
+  `(recipient, category, actor, targetId)`, so keying on the request would make a cancel/resend loop append tray
+  rows indefinitely, and cancelling deliberately starts no cooldown.
+- **`RelationshipLabel.REQUESTED` was unreachable.** Declared, with no branch producing it, so a profile the
+  viewer had already friend-requested reported `NONE` and rendered "Add friend" — which then failed as a
+  duplicate. Fixed as both halves at once, because the label alone is not enough: cancelling needs the request's
+  id and accepting an incoming one needs that row's id, so `ProfileView` carries both. `apps/web` dropped from
+  three calls to one and lost a real `limit=100` ceiling.
+- **`REQUESTED` sits below every settled edge**, which is the only interesting decision in it: a pending row
+  between two accounts who are already friends is stale rather than a state, and "Requested" on a friend's
+  profile would hide the friendship behind a button that does nothing.
+
+### Measured this pass
+
+- `scripts/mvnq.sh clean install` → **BUILD SUCCESS**, **0 `[WARNING]` lines**. Test counts below.
+- `pnpm -r --parallel typecheck` → all 9 projects, **exit 0**.
+- `pnpm -r --parallel lint` → **exit 0** (was failing on `main`).
+- `pnpm build:packages` → contracts regenerated by the real generator; `openapi.d.ts` moved by exactly the
+  4 lines the two new `ProfileView` fields imply.
+
+### Not verified here, and therefore not claimed
+
+Docker is unavailable, so no smoke suite, no `verify-schema.sh`, and **no boot**. Specifically unexercised:
+
+- **`V1025` has never run.** `ALTER TABLE stories_story ADD COLUMN`, its `CHECK`, and the
+  `GREATEST(0, reaction_count + ?)` update are reviewed and not executed.
+- `PUT /api/v1/reactions/STORY/{id}` end to end, and `findPendingBetween`'s JPQL.
+- **`openapi.json` was hand-extended rather than synced**, because `sync-openapi.mjs` needs a booted API. The two
+  properties were inserted in the exact shape springdoc emits for a `UUID` record component, with the sync
+  script's own canonical formatting reproduced — but `pnpm --filter @nexora/contracts check` against a live API
+  is what would prove it, and that has not run.
+- The new `feed → moderation` read against a real `moderation_safety_label` row.
+
+## Previous pass: an audit flag that audited nothing, and one unwritten column that disabled two controls
 
 Four gaps closed. Three were declared-and-inert in the way this file keeps recording; the fourth was a delete
 that removed more than it should.

@@ -129,7 +129,14 @@ class ModuleBoundaryArchTest {
             Map.entry("reactions", Set.of()),
             // `pages` for the same reason `communities` is here: fan-out has to know whose followers receive a
             // post, and for a page post that is the page's followers rather than the publishing account's.
-            Map.entry("feed", Set.of("posts", "socialgraph", "privacy", "communities", "pages")),
+            //
+            // `moderation` is the newest edge and it is a read of ContentSafety.labelsFor at ranking time, not a
+            // second gate. It exists because the safety term was a literal zero: a reviewer could label a post
+            // sensitive and it carried on leading the feed, since the label only changed how the post was
+            // rendered. Ranking deliberately sees only the two labels that leave content visible — withholding
+            // stays with the privacy gate during hydration.
+            Map.entry("feed", Set.of("posts", "socialgraph", "privacy", "communities", "pages",
+                    "moderation")),
             Map.entry("messaging", Set.of("identity", "privacy", "socialgraph", "media", "reactions")),
             Map.entry("notifications", Set.of("socialgraph")),
             Map.entry("search", Set.of("privacy", "socialgraph", "identity", "moderation", "posts",
@@ -145,9 +152,12 @@ class ModuleBoundaryArchTest {
             Map.entry("featureflags", Set.of()),
             Map.entry("admin", Set.of("identity")),
             // `stories` mirrors `posts`: the same five collaborators for the same reasons, plus `profiles`
-            // because a tray row is a face and a name and `AccountDirectory.Account` carries no avatar.
+            // because a tray row is a face and a name and `AccountDirectory.Account` carries no avatar, and
+            // `reactions` because a story can be reacted to. That last edge is the same pair `posts`, `comments`
+            // and `messaging` already have, and it arrived with StoryReactableTarget — the resolver that turned
+            // PUT /reactions/STORY/{id} from a 501 into a working route.
             Map.entry("stories", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
-                    "profiles")),
+                    "profiles", "reactions")),
             // `shortvideo` depends on `posts` and, notably, on nothing else that decides visibility. Every short
             // video is also a post, so one composer, one moderation path and one reaction model — the immersive feed
             // is a different surface, not a different content type (V1010's own schema comment). That is why there
@@ -246,11 +256,11 @@ class ModuleBoundaryArchTest {
                 "com.nexora.security.domain.AuditWriter "
                         + "-> com.nexora.moderation.domain.DecisionService$ModerationAuditPort",
 
-                // A domain service as a collaborator. `reactions` publishes no api port at all.
-                "com.nexora.posts.domain.PostService -> com.nexora.reactions.domain.ReactionService",
-                "com.nexora.comments.domain.CommentService -> com.nexora.reactions.domain.ReactionService",
-                "com.nexora.messaging.domain.ConversationProjector "
-                        + "-> com.nexora.reactions.domain.ReactionService",
+                // Three entries removed here, and the note they carried was the reason: "a domain service as a
+                // collaborator; `reactions` publishes no api port at all." `posts`, `comments` and `messaging`
+                // each imported ReactionService for one batched read and received the whole write path with it.
+                // `reactions.api.ViewerReactions` now publishes that read, and all four consumers — including
+                // `stories`, which is what forced the issue — depend on the port.
                 "com.nexora.privacy.domain.PrivacyDecisionServiceImpl "
                         + "-> com.nexora.socialgraph.domain.SocialGraphService",
 
