@@ -199,6 +199,18 @@ public interface AccountDirectory {
             String emailAddress,
             LocalDate birthDate,
             String region,
+            /**
+             * ISO-3166 alpha-2, optional.
+             *
+             * <p>When present it <b>overrides</b> {@code region}, because a country is the more specific fact and
+             * a self-declared region with no cross-check is an opt-out from the strictest defaults — an account in
+             * Germany declaring {@code ROW} would receive legitimate-interest analytics defaults instead of GDPR
+             * opt-in ones. See {@code CountryRegions}.
+             *
+             * <p>Optional rather than required so the field is additive: existing mobile and web clients keep
+             * working, and an account that supplies nothing behaves exactly as before.
+             */
+            String countryCode,
             String locale,
             String timezone,
             String ipAddress,
@@ -257,6 +269,19 @@ public interface AccountDirectory {
             String locale,
             String timezone,
             String region,
+            /**
+             * ISO-3166 alpha-2, or null when the account never supplied one.
+             *
+             * <p>Distinct from {@link #region}, which is one of four privacy profiles. A country is the more
+             * specific fact and the region is derived from it when both are known — see
+             * {@code CountryRegions}.
+             *
+             * <p>Frequently null, and callers must handle that rather than defaulting. It gates two things:
+             * a geo restriction on content ({@code ContentSafety.Label.withheldIn}) and country-targeted
+             * feature flags. The first errs towards withholding when this is null; the second simply does
+             * not match. Both were entirely inert until this column started being written.
+             */
+            String countryCode,
             boolean restrictedProcessing,
             boolean staff
     ) {

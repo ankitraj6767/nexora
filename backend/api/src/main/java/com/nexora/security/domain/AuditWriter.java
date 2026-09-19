@@ -47,7 +47,8 @@ import java.util.UUID;
  */
 @Service
 public class AuditWriter implements DecisionService.ModerationAuditPort,
-        com.nexora.admin.api.AdminAuditTrail {
+        com.nexora.admin.api.AdminAuditTrail,
+        com.nexora.platform.security.audit.AuditTrailPort {
 
     private static final Logger log = LoggerFactory.getLogger(AuditWriter.class);
 
@@ -209,6 +210,63 @@ public class AuditWriter implements DecisionService.ModerationAuditPort,
     }
 
     /**
+     * The backstop row, for an audited route whose handler wrote nothing.
+     *
+     * <h2>Why this exists and what it is not</h2>
+     * Roughly forty routes carry {@code @RequiresPermission(audited = true)} and only nine wrote a row. The rest
+     * — every contact read, audit search, flag rollout, block, account deactivation and media delete — recorded
+     * nothing, so the append-only hash-chained daily-verified table was largely empty. This makes the flag
+     * enforceable: an audited route can no longer succeed silently.
+     *
+     * <p>It is deliberately a <b>weaker</b> record than the purpose-built methods above. Those take a before and
+     * an after state and run {@code MANDATORY}, so an unauditable action does not take effect. This one records
+     * that an endpoint was reached and by whom. For a read that is the complete event; for a write it is a
+     * placeholder, and {@code AuditEnforcementInterceptor} logs the handler name so the route can be given a
+     * proper write.
+     *
+     * <h2>{@code REQUIRES_NEW}, and it must not throw</h2>
+     * Called from {@code afterCompletion}, when the handler's transaction has already committed. There is no
+     * caller transaction to join and nothing left to roll back, so the contract of every other method here —
+     * fail loudly and take the action down with you — is unavailable and would be actively harmful: it would
+     * replace a successful response with an error the client cannot act on, for an action that has already
+     * happened.
+     *
+     * <p>So this one swallows. The interceptor counts the attempt regardless, which is what keeps a silently
+     * failing audit path visible as a gap between {@code nexora_audit_enforcement_total} and the row count rather
+     * than as nothing at all.
+     */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public void recordAuditedAccess(com.nexora.platform.security.audit.AuditTrailPort.AccessRecord record) {
+        try {
+            Map<String, Object> after = new LinkedHashMap<>();
+            after.put("route", record.route());
+            after.put("method", record.httpMethod());
+            after.put("status", record.statusCode());
+
+            write(record.actor(),
+                    record.action(),
+                    // No target type: this row's subject is the endpoint, not an object. Guessing an id out of
+                    // the path would produce a target_id whose type nothing could interpret, and a wrong
+                    // target on an audit row is worse than an absent one.
+                    null,
+                    null,
+                    null,
+                    // The justification header when the route required one, so a case-bound read still carries
+                    // the stated reason even when the handler forgot to record it. Null otherwise, rather than
+                    // filler text: `justification` is not covered by the hash chain, and inventing a value for
+                    // it would put unverifiable prose in the column an investigator reads first.
+                    record.justification(),
+                    Map.of(),
+                    after);
+        } catch (RuntimeException e) {
+            // See the javadoc. The response has been sent; there is nothing useful to propagate to.
+            log.error("Could not record the fallback audit row for action {} on {} {}",
+                    record.action(), record.httpMethod(), record.route(), e);
+        }
+    }
+
+    /**
      * The insert.
      *
      * <p>Plain JDBC rather than an entity, for three reasons: the table is partitioned and append-only so an
@@ -321,6 +379,16 @@ public class AuditWriter implements DecisionService.ModerationAuditPort,
                     afterJson,
                     previous,
                     rowHash);
+
+            // Tells AuditEnforcementInterceptor that this request's audit obligation is met, so it does not add
+            // a fallback access row on top of the rich one just written. A no-op on the many routes that write
+            // here without carrying `audited = true` — a moderation decision audits itself regardless of the
+            // annotation, and the expectation simply is not set.
+            //
+            // After the insert, not before: satisfying the expectation and then failing the insert would leave
+            // the interceptor believing a row exists, and the catch below rolls the caller back — so the action
+            // would not happen but the backstop would also decline to record the attempt.
+            com.nexora.platform.security.audit.AuditExpectation.satisfy();
 
         } catch (RuntimeException | com.fasterxml.jackson.core.JsonProcessingException e) {
             // Loud, and fatal to the caller's transaction. An enforcement action that could not be audited must

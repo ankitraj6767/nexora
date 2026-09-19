@@ -2,6 +2,7 @@ package com.nexora.feed.domain;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.nexora.feed.infrastructure.TimelineEntryRepository;
+import com.nexora.feed.domain.TimelineEntryEntity.Source;
 import com.nexora.platform.event.DomainEventHandler;
 import com.nexora.platform.event.OutboxEvent;
 import com.nexora.socialgraph.api.GraphEvents;
@@ -110,9 +111,18 @@ public class FeedRelationshipPurgeHandler implements DomainEventHandler {
             return;
         }
 
-        int removed = timeline.deleteByViewerAndAuthor(followerId, followeeId);
+        // Scoped to FOLLOW-sourced rows. The unscoped delete — which this used to call — removes every entry by
+        // that author regardless of how it reached the timeline, so unfollowing somebody also stripped their
+        // posts that had arrived through a shared community or a page the viewer still follows. Those are
+        // memberships the viewer did not touch, and the result is a community timeline that quietly loses one
+        // member's posts with no action that explains it.
+        //
+        // FOLLOW only, not FRIEND: a friendship is a separate edge and unfollowing does not end it.
+        // FriendshipRemoved is what purges those, and it is handled on its own.
+        int removed = timeline.deleteByViewerAndAuthorAndSource(
+                followerId, followeeId, Source.FOLLOW);
         if (removed > 0) {
-            log.info("Purged {} timeline entr{} after {} stopped following {}",
+            log.info("Purged {} follow-sourced timeline entr{} after {} stopped following {}",
                     removed, removed == 1 ? "y" : "ies", followerId, followeeId);
         }
     }

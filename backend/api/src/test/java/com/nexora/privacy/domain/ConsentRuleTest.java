@@ -298,7 +298,7 @@ class ConsentRuleTest {
                                                    boolean restrictedProcessing) {
         return new AccountDirectory.Account(
                 USER, "someone", "Someone", AccountState.ACTIVE, ageBand,
-                "en-IN", "Asia/Kolkata", region, restrictedProcessing, false);
+                "en-IN", "Asia/Kolkata", region, null, restrictedProcessing, false);
     }
 
     /**

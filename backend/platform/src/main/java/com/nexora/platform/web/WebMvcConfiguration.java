@@ -4,6 +4,7 @@ import com.nexora.platform.i18n.LocaleNegotiator;
 import com.nexora.platform.idempotency.IdempotencyInterceptor;
 import com.nexora.platform.security.AuthorizationInterceptor;
 import com.nexora.platform.security.CurrentPrincipal;
+import com.nexora.platform.security.audit.AuditEnforcementInterceptor;
 import com.nexora.platform.security.NexoraPrincipal;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.MethodParameter;
@@ -29,13 +30,16 @@ import java.util.List;
 public class WebMvcConfiguration implements WebMvcConfigurer {
 
     private final AuthorizationInterceptor authorizationInterceptor;
+    private final AuditEnforcementInterceptor auditEnforcementInterceptor;
     private final PostAuthorizationSignalInterceptor signalInterceptor;
     private final IdempotencyInterceptor idempotencyInterceptor;
 
     public WebMvcConfiguration(AuthorizationInterceptor authorizationInterceptor,
+                               AuditEnforcementInterceptor auditEnforcementInterceptor,
                                PostAuthorizationSignalInterceptor signalInterceptor,
                                IdempotencyInterceptor idempotencyInterceptor) {
         this.authorizationInterceptor = authorizationInterceptor;
+        this.auditEnforcementInterceptor = auditEnforcementInterceptor;
         this.signalInterceptor = signalInterceptor;
         this.idempotencyInterceptor = idempotencyInterceptor;
     }
@@ -48,7 +52,12 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
      * is known by the time it is needed. Reversing these two would mean an unauthenticated caller could
      * occupy a key, and that a refused request would leave a claim behind for its whole TTL.
      *
-     * <p>{@link PostAuthorizationSignalInterceptor} sits between them, and its position is equally deliberate.
+     * <p>{@link com.nexora.platform.security.audit.AuditEnforcementInterceptor} runs second, so that an
+     * expectation is registered only for a request that has already survived every authorization check — an
+     * audited route that is about to answer {@code 403} must not be recorded as an access, and must not be
+     * counted as a route that failed to audit itself.
+     *
+     * <p>{@link PostAuthorizationSignalInterceptor} sits after those, and its position is equally deliberate.
      * After authorization, because a signal about the caller needs the caller resolved — a module registering its
      * own interceptor would land on whichever side of authorization two configuration classes' precedence
      * happened to put it, and the wrong side is silent rather than broken. Before idempotency, because a signal
@@ -58,6 +67,7 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
     @Override
     public void addInterceptors(@NonNull InterceptorRegistry registry) {
         registry.addInterceptor(authorizationInterceptor).addPathPatterns("/**");
+        registry.addInterceptor(auditEnforcementInterceptor).addPathPatterns("/**");
         registry.addInterceptor(signalInterceptor).addPathPatterns("/**");
         registry.addInterceptor(idempotencyInterceptor).addPathPatterns("/**");
     }

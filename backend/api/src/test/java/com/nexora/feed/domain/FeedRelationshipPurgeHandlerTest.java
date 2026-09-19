@@ -15,6 +15,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -76,8 +77,45 @@ class FeedRelationshipPurgeHandlerTest {
 
         handler.handle(outboxFor(event), payloadOf(event));
 
-        verify(timeline).deleteByViewerAndAuthor(BLOCKER, BLOCKED);
-        verify(timeline, never()).deleteByViewerAndAuthor(BLOCKED, BLOCKER);
+        verify(timeline).deleteByViewerAndAuthorAndSource(
+                BLOCKER, BLOCKED, TimelineEntryEntity.Source.FOLLOW);
+        verify(timeline, never()).deleteByViewerAndAuthorAndSource(
+                eq(BLOCKED), eq(BLOCKER), any());
+    }
+
+    @Test
+    @DisplayName("an unfollow removes only the rows the follow edge put there")
+    void unfollowIsScopedToFollowSourcedRows() {
+        // The over-reach this replaced. The handler called the unscoped delete, which removes every row by that
+        // author regardless of how it reached the timeline — so unfollowing somebody also stripped their posts
+        // that had arrived through a shared community, or through a page the viewer still follows. Those are
+        // memberships the viewer did not touch, and the symptom is a community timeline quietly missing one
+        // member's posts with no action that explains it.
+        //
+        // TimelineEntryEntity.Source's own javadoc already specified this behaviour — "the purge path removes
+        // rows by source when a relationship ends" — while the purge path did not do it.
+        GraphEvents.FollowRemoved event = new GraphEvents.FollowRemoved(
+                UUID.randomUUID(), BLOCKER, BLOCKED, false, false, NOW);
+
+        handler.handle(outboxFor(event), payloadOf(event));
+
+        verify(timeline, never()).deleteByViewerAndAuthor(any(), any());
+        verify(timeline).deleteByViewerAndAuthorAndSource(
+                BLOCKER, BLOCKED, TimelineEntryEntity.Source.FOLLOW);
+    }
+
+    @Test
+    @DisplayName("a block still removes every source, because a block severs every path")
+    void blockRemainsUnscoped() {
+        // The counterpart. Scoping a block would leave a blocked account's posts in the blocker's timeline
+        // whenever they had arrived through a community — which is precisely the disclosure PRIVACY_MODEL.md
+        // §4.1 rules out. The two paths differ deliberately and this pins the difference.
+        GraphEvents.UserBlocked event = new GraphEvents.UserBlocked(
+                UUID.randomUUID(), BLOCKER, BLOCKED, NOW);
+
+        handler.handle(outboxFor(event), payloadOf(event));
+
+        verify(timeline, never()).deleteByViewerAndAuthorAndSource(any(), any(), any());
     }
 
     @Test

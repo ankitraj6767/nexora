@@ -306,6 +306,10 @@ class ReportableTargetResolverTest {
                 "en",
                 "Asia/Kolkata",
                 "IN",
+                // No country. Nothing here turns on one, and leaving it null keeps these fixtures matching the
+                // overwhelmingly common shape of a real account: the column has only been written since
+                // registration started accepting a country.
+                null,
                 false,
                 false);
     }
@@ -322,6 +326,6 @@ class ReportableTargetResolverTest {
                 java.util.Set.of(),
                 null,
                 null,
-                "en");
+                "en", null);
     }
 }

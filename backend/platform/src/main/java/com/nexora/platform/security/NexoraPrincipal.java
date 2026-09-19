@@ -28,6 +28,18 @@ import java.util.UUID;
  *                      cached once per request, so this is the one place the value is free. May be
  *                      {@code null} for the anonymous principal and for a row written before the
  *                      column existed; {@code SupportedLocale.parse} treats both as "no preference"
+ * @param countryCode   the account's declared ISO-3166 alpha-2 country, or {@code null}. Carried here for
+ *                      the same reason as {@code locale}: the principal is loaded and cached once per
+ *                      request, so this is the one place the value is free.
+ *                      <p>The alternative was for each gate to query the account. Four content modules
+ *                      consume it — {@code posts}, {@code stories}, {@code comments}, {@code search} —
+ *                      and four independent lookups is both a query per surface and how the four come to
+ *                      disagree about a viewer's country.
+ *                      <p>Frequently {@code null}: the column is written only for accounts that supplied
+ *                      a country at registration, and an anonymous reader has no account at all. Callers
+ *                      must handle that rather than defaulting. A geo restriction treats an unknown
+ *                      country as potentially inside every restricted jurisdiction — see
+ *                      {@code ContentSafety.Label.withheldIn}
  */
 public record NexoraPrincipal(
         UUID userId,
@@ -40,7 +52,8 @@ public record NexoraPrincipal(
         Set<String> authMethods,
         Instant lastStepUpAt,
         UUID breakGlassSessionId,
-        String locale
+        String locale,
+        String countryCode
 ) {
 
     public enum AccountState {
@@ -215,7 +228,11 @@ public record NexoraPrincipal(
                 // Locale is null rather than the default: "this caller has expressed no preference" and
                 // "this caller prefers en-IN" are different facts, and LocaleNegotiator has to be able
                 // to tell them apart to know whether Accept-Language should decide.
-                Set.of(), null, null, null);
+                // Country is null for the same reason, and it is load-bearing rather than incidental: an
+                // anonymous reader cannot be placed outside a geo-restricted jurisdiction, so a geo
+                // restriction withholds from them. Defaulting this to anything would quietly decide that
+                // question the other way.
+                Set.of(), null, null, null, null);
     }
 
     public boolean isAnonymous() {

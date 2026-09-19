@@ -296,6 +296,6 @@ class TwoPersonApprovalTest {
                 Set.of("password", "totp"),
                 null,
                 null,
-                "en");
+                "en", null);
     }
 }

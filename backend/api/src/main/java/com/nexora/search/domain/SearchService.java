@@ -450,6 +450,11 @@ public class SearchService {
                 com.nexora.moderation.api.ContentSafety.ContentType.POST,
                 candidates.stream().map(SearchDocumentEntity::getEntityId).toList());
 
+        // Off the principal, so this gate cannot disagree with the post, story or comment gate about the same
+        // viewer. Null for an anonymous searcher, which withholds any geo-restricted result.
+        String viewerCountry =
+                viewer == null || viewer.isAnonymous() ? null : viewer.countryCode();
+
         List<SearchResults.Hit> hits = new ArrayList<>(Math.min(wanted, candidates.size()));
         for (SearchDocumentEntity document : candidates) {
             if (hits.size() >= wanted) {
@@ -476,8 +481,15 @@ public class SearchService {
                     audience,
                     false,
                     false,
+                    // withholdsFrom rather than hidesContent, so a geo-restricted post is not findable from
+                    // inside the restricted country. Search is the surface where this matters most: it is how
+                    // somebody looks for content they have heard about, so leaving the geo check out here
+                    // would make the restriction trivially bypassable by searching for the post instead of
+                    // opening it.
                     label == null ? null : new com.nexora.privacy.api.ContentLabel(
-                            label.hidesContent(), label.requiresAdult(), label.interstitial()),
+                            label.withholdsFrom(viewerCountry),
+                            label.requiresAdult(),
+                            label.interstitial()),
                     ErrorCode.POST_NOT_FOUND);
             if (gate.isDenied()) {
                 continue;

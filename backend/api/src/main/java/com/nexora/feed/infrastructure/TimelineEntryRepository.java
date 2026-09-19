@@ -121,6 +121,37 @@ public interface TimelineEntryRepository
     @Query("DELETE FROM TimelineEntryEntity e WHERE e.userId = :userId AND e.authorId = :authorId")
     int deleteByViewerAndAuthor(@Param("userId") UUID userId, @Param("authorId") UUID authorId);
 
+    /**
+     * Removes only the entries that reached one viewer's timeline through a particular relationship.
+     *
+     * <h2>Why the unscoped delete above is wrong for an unfollow</h2>
+     * {@code TimelineEntryEntity.Source} already says this in its own javadoc — "the purge path removes rows by
+     * source when a relationship ends" — and the purge path did not. It called
+     * {@link #deleteByViewerAndAuthor}, which deletes <b>every</b> row by that author regardless of how it got
+     * there.
+     *
+     * <p>So unfollowing somebody also stripped their posts that had arrived through a community both people are
+     * in, or through a page the viewer still follows. Those are memberships the viewer did not touch. The visible
+     * result is a community timeline that silently loses one member's posts, with no action that explains it, and
+     * it does not come back until that member posts again.
+     *
+     * <p>A block still uses the unscoped form, and should: a block severs every path between two accounts, so
+     * removing rows from every source is the correct behaviour there rather than an over-reach.
+     *
+     * @param source the relationship that ended. Only rows attributed to it are removed
+     */
+    @Modifying
+    @Query("""
+            DELETE FROM TimelineEntryEntity e
+             WHERE e.userId = :userId
+               AND e.authorId = :authorId
+               AND e.source = :source
+            """)
+    int deleteByViewerAndAuthorAndSource(
+            @Param("userId") UUID userId,
+            @Param("authorId") UUID authorId,
+            @Param("source") com.nexora.feed.domain.TimelineEntryEntity.Source source);
+
     /** Removes a deleted post from every timeline it reached. */
     @Modifying
     @Query("DELETE FROM TimelineEntryEntity e WHERE e.postId = :postId")

@@ -75,7 +75,7 @@ public class PostVisibility {
 
         return evaluator.evaluateContent(viewer, author, relationship, settings,
                 post.getAudience(), customMember, post.isDeleted(),
-                labelFor(post.getId()), communityGateFor(post, viewerId),
+                labelFor(post.getId(), viewer), communityGateFor(post, viewerId),
                 ErrorCode.POST_NOT_FOUND);
     }
 
@@ -192,11 +192,21 @@ public class PostVisibility {
      * <p>The translation exists so {@code privacy} does not import {@code moderation} — which would be a cycle,
      * since report intake gates its target through the privacy service. Three booleans is a small enough
      * contract that the mapping is obviously right.
+     *
+     * <p>Overload without a viewer, for the callers that have no reader in scope. It passes a null country, which
+     * {@code Label.withheldIn} treats as "withhold if geo-blocked at all" — see that method for why the unknown
+     * case errs that way. A caller that does have a viewer should use {@link #labelFor(UUID, NexoraPrincipal)}.
      */
     public com.nexora.privacy.api.ContentLabel labelFor(UUID postId) {
+        return labelFor(postId, null);
+    }
+
+    /** As {@link #labelFor(UUID)}, resolving the geo restriction against this viewer's country. */
+    public com.nexora.privacy.api.ContentLabel labelFor(UUID postId, NexoraPrincipal viewer) {
+        String viewerCountry = countryOf(viewer);
         return contentSafety
                 .labelFor(com.nexora.moderation.api.ContentSafety.ContentType.POST, postId)
-                .map(PostVisibility::translate)
+                .map(label -> translate(label, viewerCountry))
                 .orElse(null);
     }
 
@@ -210,19 +220,53 @@ public class PostVisibility {
     @Transactional(readOnly = true)
     public java.util.Map<UUID, com.nexora.privacy.api.ContentLabel> labelsFor(
             java.util.Collection<UUID> postIds) {
+        return labelsFor(postIds, null);
+    }
+
+    /** As {@link #labelsFor(java.util.Collection)}, resolving geo restrictions against this viewer. */
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, com.nexora.privacy.api.ContentLabel> labelsFor(
+            java.util.Collection<UUID> postIds, NexoraPrincipal viewer) {
         if (postIds == null || postIds.isEmpty()) {
             return java.util.Map.of();
         }
+        String viewerCountry = countryOf(viewer);
         java.util.Map<UUID, com.nexora.privacy.api.ContentLabel> translated =
                 new java.util.LinkedHashMap<>();
         contentSafety.labelsFor(com.nexora.moderation.api.ContentSafety.ContentType.POST, postIds)
-                .forEach((postId, label) -> translated.put(postId, translate(label)));
+                .forEach((postId, label) -> translated.put(postId, translate(label, viewerCountry)));
         return java.util.Map.copyOf(translated);
     }
 
+    /**
+     * The viewer's declared country, or null.
+     *
+     * <p>Read from the account rather than from a header or an IP, which is the same stance
+     * {@code EvaluationContext} takes for flag targeting and for the same reason: a client-supplied country would
+     * let a reader opt out of a geo restriction by editing a request.
+     *
+     * <p>Null for an anonymous reader, who has no account to carry one. That means an anonymous reader is treated
+     * as being potentially inside every restricted jurisdiction, which is the correct reading for content under a
+     * legal restriction.
+     */
+    private static String countryOf(NexoraPrincipal viewer) {
+        // Read off the principal, which already carries it — no extra query on a read path, and no chance of
+        // this gate disagreeing with the story, comment or search gate about the same viewer's country. The
+        // first version of this looked the account up through AccountDirectory, which was both a query per
+        // read and three more copies of the same lookup waiting to be written.
+        return viewer == null || viewer.isAnonymous() ? null : viewer.countryCode();
+    }
+
+    /**
+     * Folds the geo restriction into {@code hidesContent}.
+     *
+     * <p>Deliberately not carried as a fourth boolean on {@code ContentLabel}. From a reader's side a removal and
+     * a geo restriction are the same experience, and a distinct flag would let a caller surface which one applied
+     * — telling a reader in a restricted jurisdiction that the content exists and is being withheld from them.
+     */
     private static com.nexora.privacy.api.ContentLabel translate(
-            com.nexora.moderation.api.ContentSafety.Label label) {
+            com.nexora.moderation.api.ContentSafety.Label label, String viewerCountry) {
         return new com.nexora.privacy.api.ContentLabel(
-                label.hidesContent(), label.requiresAdult(), label.interstitial());
+                label.withholdsFrom(viewerCountry), label.requiresAdult(), label.interstitial());
     }
 }

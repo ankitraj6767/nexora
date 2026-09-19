@@ -127,17 +127,20 @@ public class ReactionCounterStore {
                 targetType, targetId);
     }
 
-    // Reconciliation is deliberately absent.
+    // Reconciliation lives in ReactionCounterReconciliationWorker, and it DETECTS rather than repairs.
     //
-    // A draft of it rebuilt the shards with a SQL expression,
-    // `abs(hashtext(actor_id::text)) % 16`. That is not the same function as `shardFor` above, so it would
-    // have redistributed every count onto different shards than the write path uses. The totals would still
-    // have summed correctly, which is exactly what makes it dangerous: nothing would look wrong until a later
-    // decrement from Java hit a shard that had never been incremented, silently clamped at zero by
-    // GREATEST(0, …), and the count drifted down.
+    // The history is worth keeping, because it is the reason that worker is written the way it is. A draft
+    // rebuilt the shards with a SQL expression, `abs(hashtext(actor_id::text)) % 16`. That is not the same
+    // function as `shardFor` above, so it would have redistributed every count onto different shards than the
+    // write path uses. The totals would still have summed correctly, which is exactly what made it dangerous:
+    // nothing would look wrong until a later decrement from Java hit a shard that had never been incremented,
+    // silently clamped at zero by GREATEST(0, …), and the count drifted down.
     //
-    // Reconciliation must therefore group by the *Java* shard function, which means reading the reaction rows
-    // and bucketing them in application code rather than in SQL. That belongs in the workers deployable
-    // alongside the other counter reconciliation, and it is tracked in TODO.md. An absent repair path is
-    // better than one that quietly corrupts what it repairs.
+    // So the worker reads the reaction rows and buckets them with `shardFor` in application code, and it
+    // compares per shard as well as per total — a per-total check alone would pass on exactly the wrongly
+    // bucketed data that draft would have produced.
+    //
+    // It reports and does not fix. These counters are written in the same transaction as the reaction row, so
+    // disagreement means something broke rather than something lagged, and a worker that quietly corrected the
+    // symptom every hour would destroy the only evidence of the cause.
 }

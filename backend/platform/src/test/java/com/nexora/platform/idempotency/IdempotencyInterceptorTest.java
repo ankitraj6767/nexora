@@ -370,7 +370,7 @@ class IdempotencyInterceptorTest {
                 Set.of("pwd"),
                 null,
                 null,
-                "en"));
+                "en", null));
     }
 
     /** A controller only so there is a real {@link HandlerMethod} to hand the interceptor. */

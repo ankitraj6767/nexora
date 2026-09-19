@@ -127,10 +127,20 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
                 user.getState() == NexoraPrincipal.AccountState.ACTIVE
                         ? NexoraPrincipal.TrustLevel.T1
                         : NexoraPrincipal.TrustLevel.T0,
+                // Unknown age reads as a minor, the protective interpretation, matching
+                // AccountDirectoryService.toAccount, PrivacyDecisionServiceImpl and ConsentPurpose.availableTo.
+                // This was the second copy of the permissive ADULT_18_PLUS default and it was missed when the
+                // first was corrected — which is the argument for the two agreeing: the disagreement resolved in
+                // favour of collecting more data about somebody whose age we do not know.
+                //
+                // Dead code today, because identity_user.age_band is NOT NULL with a CHECK. That is exactly why
+                // it is worth fixing: the branch survives until something makes the column nullable, and then it
+                // is load-bearing, wrong, and forgotten.
                 user.getAgeBand() == null
-                        ? NexoraPrincipal.AgeBand.ADULT_18_PLUS
+                        ? NexoraPrincipal.AgeBand.MINOR_UNDER_13
                         : user.getAgeBand(),
-                user.getLocale());
+                user.getLocale(),
+                user.getCountryCode());
 
         writeCache(toCache);
 
@@ -173,7 +183,7 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
      * The cacheable part of a principal.
      *
      * <p>Serialised as a delimited string rather than JSON: it is written and read on the hottest path
-     * in the system, and a hand-rolled format for six fixed fields avoids a Jackson round trip per
+     * in the system, and a hand-rolled format for a few fixed fields avoids a Jackson round trip per
      * request. The format is versioned by the {@code nexora:v1:} key prefix, so a change to it is a
      * key-prefix bump rather than a migration.
      */
@@ -184,10 +194,17 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
             NexoraPrincipal.AccountState state,
             NexoraPrincipal.TrustLevel trustLevel,
             NexoraPrincipal.AgeBand ageBand,
-            String locale) {
+            String locale,
+            /**
+             * The account's declared country, or null.
+             *
+             * <p>Cached alongside the rest so that the four content gates that consume it — posts, stories,
+             * comments, search — do not each issue their own lookup. See {@code NexoraPrincipal.countryCode}.
+             */
+            String countryCode) {
 
         /** Field count of the current format. Bumped whenever a field is added below. */
-        private static final int FIELD_COUNT = 6;
+        private static final int FIELD_COUNT = 7;
 
         String serialise() {
             return String.join(FIELD_SEPARATOR,
@@ -198,7 +215,11 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
                     ageBand.name(),
                     // Never null here: the column is NOT NULL, and a null would collapse the field
                     // count and make the entry unreadable rather than merely locale-less.
-                    locale == null ? "" : locale);
+                    locale == null ? "" : locale,
+                    // Genuinely nullable, unlike locale, so the empty string is the encoding of absent
+                    // rather than a defensive fallback. Written last so the field count tells an old
+                    // entry from a new one.
+                    countryCode == null ? "" : countryCode);
         }
 
         static CachedPrincipal deserialise(UUID userId, String raw) {
@@ -229,7 +250,8 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
                     NexoraPrincipal.AccountState.valueOf(parts[2]),
                     NexoraPrincipal.TrustLevel.valueOf(parts[3]),
                     NexoraPrincipal.AgeBand.valueOf(parts[4]),
-                    parts[5].isEmpty() ? null : parts[5]);
+                    parts[5].isEmpty() ? null : parts[5],
+                    parts[6].isEmpty() ? null : parts[6]);
         }
 
         NexoraPrincipal toPrincipal(UUID sessionId, Instant lastStepUpAt) {
@@ -246,7 +268,8 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
                     Set.of(),
                     lastStepUpAt,
                     null,
-                    locale);
+                    locale,
+                    countryCode);
         }
     }
 

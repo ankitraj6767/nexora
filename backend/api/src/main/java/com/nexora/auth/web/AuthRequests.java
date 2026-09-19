@@ -50,6 +50,21 @@ public final class AuthRequests {
             @NotNull @Past LocalDate birthDate,
 
             @Pattern(regexp = "^(EU_UK|IN|US_STATE|ROW)$") String region,
+
+            /**
+             * ISO-3166 alpha-2, optional.
+             *
+             * <p>Additive, so existing clients keep working. When supplied it <b>decides</b> the region rather
+             * than merely accompanying it: a self-declared region with no cross-check is an opt-out from the
+             * strictest privacy defaults, and a country is the more specific fact. See {@code CountryRegions}.
+             *
+             * <p>Either case is accepted and the domain folds it. Membership of the ISO list is deliberately not
+             * validated here — a well-formed but unassigned code maps to the {@code ROW} profile, which is the
+             * same outcome a typo should have.
+             */
+            @Pattern(regexp = "^[A-Za-z]{2}$", message = "Use a two-letter country code.")
+            String countryCode,
+
             @Size(max = 10) String locale,
             @Size(max = 64) String timezone,
             @Size(max = 128) String clientFingerprint
@@ -57,7 +72,8 @@ public final class AuthRequests {
         /** Never prints the password or the email. */
         @Override
         public String toString() {
-            return "RegisterRequest[handle=%s, region=%s]".formatted(handle, region);
+            return "RegisterRequest[handle=%s, region=%s, country=%s]"
+                    .formatted(handle, region, countryCode);
         }
     }
 
