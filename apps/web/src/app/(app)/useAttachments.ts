@@ -1,0 +1,188 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { putToStorage, precheck, UploadAborted, type UploadHandle } from '@/lib/upload-client';
+import { completeUpload, discardMedia, requestUploadTicket } from './media-actions';
+
+export type AttachmentState = 'uploading' | 'finishing' | 'done' | 'failed';
+
+export interface Attachment {
+  localId: string;
+  file: File;
+  /** An object URL for the preview. Local only — never sent anywhere. */
+  preview: string;
+  state: AttachmentState;
+  progress: number;
+  assetId?: string;
+  error?: string;
+  alt: string;
+}
+
+/**
+ * Photos attached to something being composed: upload, progress, cancel, retry, reorder, alt text.
+ *
+ * Uploading starts the moment a file is chosen, so by the time somebody has written their caption the photo
+ * is usually already in storage. Nothing is lost on a failed upload — the file stays in the tray with a retry,
+ * and the words in the composer are untouched.
+ */
+export function useAttachments(max: number) {
+  const [items, setItems] = useState<Attachment[]>([]);
+  const handles = useRef(new Map<string, UploadHandle>());
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
+  const patch = useCallback((localId: string, change: Partial<Attachment>) => {
+    setItems((current) =>
+      current.map((item) => (item.localId === localId ? { ...item, ...change } : item)),
+    );
+  }, []);
+
+  const run = useCallback(
+    async (localId: string, file: File) => {
+      patch(localId, { state: 'uploading', progress: 0, error: undefined, assetId: undefined });
+      const issued = await requestUploadTicket(file.type, file.size);
+      if (!issued.ok || !issued.ticket) {
+        patch(localId, {
+          state: 'failed',
+          error: issued.error ?? 'We could not start that upload.',
+        });
+        return;
+      }
+      const { ticket } = issued;
+      patch(localId, { assetId: ticket.assetId });
+
+      const handle = putToStorage(ticket.url, ticket.method, ticket.headers, file, (fraction) =>
+        patch(localId, { progress: fraction }),
+      );
+      handles.current.set(localId, handle);
+      try {
+        await handle.promise;
+      } catch (error) {
+        handles.current.delete(localId);
+        if (error instanceof UploadAborted) {
+          return;
+        }
+        patch(localId, {
+          state: 'failed',
+          error: error instanceof Error ? error.message : 'The upload failed.',
+        });
+        return;
+      }
+      handles.current.delete(localId);
+
+      patch(localId, { state: 'finishing' });
+      const completed = await completeUpload(ticket.assetId);
+      if (!completed.ok) {
+        patch(localId, { state: 'failed', error: completed.error ?? 'The upload failed.' });
+        return;
+      }
+      patch(localId, { state: 'done', progress: 1 });
+    },
+    [patch],
+  );
+
+  /** Adds files, refusing what cannot work before spending any bandwidth on it. */
+  const add = useCallback(
+    (files: FileList | File[]): string[] => {
+      const problems: string[] = [];
+      const room = max - itemsRef.current.length;
+      const chosen = Array.from(files);
+      if (chosen.length > room) {
+        problems.push(
+          room <= 0
+            ? `You can add up to ${max} photos.`
+            : `Only ${room} more ${room === 1 ? 'photo fits' : 'photos fit'}; the rest were left out.`,
+        );
+      }
+      const accepted: Attachment[] = [];
+      for (const file of chosen.slice(0, Math.max(0, room))) {
+        const problem = precheck(file);
+        if (problem) {
+          problems.push(problem);
+          continue;
+        }
+        accepted.push({
+          localId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          file,
+          preview: URL.createObjectURL(file),
+          state: 'uploading',
+          progress: 0,
+          alt: '',
+        });
+      }
+      if (accepted.length > 0) {
+        setItems((current) => [...current, ...accepted]);
+        for (const item of accepted) {
+          void run(item.localId, item.file);
+        }
+      }
+      return problems;
+    },
+    [max, run],
+  );
+
+  const remove = useCallback((localId: string) => {
+    const item = itemsRef.current.find((candidate) => candidate.localId === localId);
+    handles.current.get(localId)?.abort();
+    handles.current.delete(localId);
+    if (item) {
+      URL.revokeObjectURL(item.preview);
+      if (item.assetId) {
+        // Best effort: an orphaned upload expires from the uploads bucket on its own lifecycle anyway.
+        void discardMedia(item.assetId);
+      }
+    }
+    setItems((current) => current.filter((candidate) => candidate.localId !== localId));
+  }, []);
+
+  const retry = useCallback(
+    (localId: string) => {
+      const item = itemsRef.current.find((candidate) => candidate.localId === localId);
+      if (item) {
+        void run(localId, item.file);
+      }
+    },
+    [run],
+  );
+
+  const move = useCallback((localId: string, delta: -1 | 1) => {
+    setItems((current) => {
+      const index = current.findIndex((item) => item.localId === localId);
+      const target = index + delta;
+      if (index < 0 || target < 0 || target >= current.length) {
+        return current;
+      }
+      const next = [...current];
+      const [moved] = next.splice(index, 1);
+      if (moved) {
+        next.splice(target, 0, moved);
+      }
+      return next;
+    });
+  }, []);
+
+  const setAlt = useCallback((localId: string, alt: string) => patch(localId, { alt }), [patch]);
+
+  /** Forgets everything after a successful post, without deleting the now-attached assets. */
+  const clear = useCallback(() => {
+    for (const item of itemsRef.current) {
+      URL.revokeObjectURL(item.preview);
+    }
+    setItems([]);
+  }, []);
+
+  useEffect(
+    () => () => {
+      for (const handle of handles.current.values()) {
+        handle.abort();
+      }
+    },
+    [],
+  );
+
+  const busy = items.some((item) => item.state === 'uploading' || item.state === 'finishing');
+  const failed = items.some((item) => item.state === 'failed');
+  const ready = items.filter((item) => item.state === 'done' && item.assetId);
+
+  return { items, add, remove, retry, move, setAlt, clear, busy, failed, ready };
+}

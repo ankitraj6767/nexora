@@ -28,6 +28,32 @@ const SECTIONS = [
       'Who can see your profile and posts, who can message you, and how you can be found.',
   },
   {
+    href: '/settings/security',
+    label: 'Security',
+    description:
+      'Password, authenticator app, passkeys, email address, and where you’re signed in.',
+  },
+  {
+    href: '/settings/notifications',
+    label: 'Notifications',
+    description: 'What we tell you about, and where.',
+  },
+  {
+    href: '/settings/language',
+    label: 'Language and region',
+    description: 'Language, time zone, and the privacy region that applies to you.',
+  },
+  {
+    href: '/settings/appearance',
+    label: 'Appearance',
+    description: 'Light, dark, or match your device.',
+  },
+  {
+    href: '/settings/standing',
+    label: 'Account standing',
+    description: 'Decisions about your account or posts, and how to appeal them.',
+  },
+  {
     href: '/settings/blocked',
     label: 'Blocked accounts',
     description: 'Everyone you have blocked, and how to unblock them.',
@@ -47,26 +73,6 @@ const SECTIONS = [
  * when the API is sitting there working is a note to ourselves.
  */
 const NOT_BUILT = [
-  {
-    label: 'Notifications',
-    reason:
-      'The preferences API exists and works, but there is no screen yet — and no push or email delivery, so only in-app notifications are affected today.',
-  },
-  {
-    label: 'Security and sessions',
-    reason:
-      'Sessions, passkeys, two-factor and password changes all work on the API. Passkey enrolment has no screen in this app yet, though the sign-in flow supports it.',
-  },
-  {
-    label: 'Appearance',
-    reason:
-      'Light and dark tokens are defined and the theme follows your system setting. A manual override is not wired up.',
-  },
-  {
-    label: 'Language and region',
-    reason:
-      'Set from your locale at sign-up and not editable yet. Only English copy is written, though the formatting is locale-aware.',
-  },
   {
     label: 'Accessibility',
     reason:

@@ -119,7 +119,11 @@ public record NotificationPreferences(
 
     /** Applies a partial change, leaving everything unmentioned alone. */
     public NotificationPreferences with(NotificationCategory category, Set<Channel> enabled) {
-        Map<NotificationCategory, Set<Channel>> updated = new EnumMap<>(channels);
+        // Not `new EnumMap<>(channels)`: that constructor throws "Specified map is empty" for an empty map that
+        // is not itself an EnumMap — which is exactly the map of an account that has never customised
+        // anything, so the first preference change every user ever made answered 500.
+        Map<NotificationCategory, Set<Channel>> updated = new EnumMap<>(NotificationCategory.class);
+        updated.putAll(channels);
         updated.put(category, Set.copyOf(enabled));
         return new NotificationPreferences(Map.copyOf(updated), previewMode, quietHoursStart,
                 quietHoursEnd);

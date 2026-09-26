@@ -111,7 +111,9 @@ class ModuleBoundaryArchTest {
             // javadoc states the direction. Same shape as `admin` below.
             Map.entry("auth", Set.of("identity", "security", "admin", "users")),
             Map.entry("users", Set.of("identity", "notifications")),
-            Map.entry("profiles", Set.of("identity", "privacy", "socialgraph")),
+            // `media` for avatar and cover images, through `media.api.MediaAccess` only: attach enforces that the
+            // asset is the caller's own, and renderAll signs the rendition URLs.
+            Map.entry("profiles", Set.of("identity", "privacy", "socialgraph", "media")),
             Map.entry("privacy", Set.of("identity", "socialgraph")),
             Map.entry("socialgraph", Set.of("identity", "privacy")),
             // `pages` is the newest edge and the second one added to `posts` for the same shape of reason as

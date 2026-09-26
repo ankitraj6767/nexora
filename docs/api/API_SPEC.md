@@ -515,8 +515,10 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/users/me/export/{requestId}/download`                          | `users:account:export:own`                 |
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                   |
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`       |
+| GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                   |
+| PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                  |
 
-**301 routes.** Regenerate with `scripts/list-routes.sh`.
+**303 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 

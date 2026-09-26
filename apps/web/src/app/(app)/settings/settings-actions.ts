@@ -103,3 +103,29 @@ export async function requestDataExport(): Promise<ActionResult> {
   revalidatePath('/settings/account');
   return { ok: true };
 }
+
+/**
+ * Sets or removes the avatar or cover. `mediaAssetId` is an upload the caller just completed; the API
+ * refuses another account's asset, so an id alone cannot put somebody else's photo on this profile.
+ */
+export async function updateProfileImage(
+  slot: 'avatar' | 'cover',
+  mediaAssetId: string | null,
+): Promise<ActionResult> {
+  const body =
+    slot === 'avatar'
+      ? mediaAssetId
+        ? { avatarMediaId: mediaAssetId }
+        : { clearAvatar: true }
+      : mediaAssetId
+        ? { coverMediaId: mediaAssetId }
+        : { clearCover: true };
+  try {
+    await api<ProfileView>('/api/v1/users/me/profile', { method: 'PATCH', body });
+    revalidatePath('/settings/profile');
+    revalidatePath('/', 'layout');
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not update that photo.');
+  }
+}

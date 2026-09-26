@@ -202,6 +202,22 @@ public class UserEntity {
         this.updatedAt = now;
     }
 
+    /**
+     * Changes the language and/or timezone. Null leaves a value alone.
+     *
+     * <p>Deliberately not the country or the region: those decide the account's privacy profile, and letting a
+     * setting move somebody out of the strictest defaults is the opt-out {@code CountryRegions} exists to close.
+     */
+    public void changeLocalePreferences(String newLocale, String newTimezone, Instant now) {
+        if (newLocale != null) {
+            this.locale = newLocale;
+        }
+        if (newTimezone != null) {
+            this.timezone = newTimezone;
+        }
+        this.updatedAt = now;
+    }
+
     public void promoteAccountType(String newType, Instant now) {
         this.accountType = newType;
         this.updatedAt = now;

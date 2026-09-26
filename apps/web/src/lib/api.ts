@@ -6,6 +6,23 @@ import {
   toSessionTokens,
 } from './session';
 import type { TokenResponse } from './types';
+import { cookies, headers as requestHeaders } from 'next/headers';
+import { DEVICE_COOKIE, edgeHeadersFrom } from './edge-core';
+
+/**
+ * The end user's address, user agent and device id, for the API. See `edge-core.ts`.
+ *
+ * Outside a request scope (a build-time render) there is no user to describe, and `headers()` throws;
+ * the call then goes out without them, which is what it would have done before this existed.
+ */
+async function edgeHeaders(): Promise<Record<string, string>> {
+  try {
+    const [incoming, jar] = await Promise.all([requestHeaders(), cookies()]);
+    return edgeHeadersFrom(incoming, jar.get(DEVICE_COOKIE)?.value);
+  } catch {
+    return {};
+  }
+}
 
 /**
  * The only place this app talks to the Nexora API.
@@ -107,7 +124,11 @@ async function refreshSession(): Promise<boolean> {
     try {
       const response = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...CLIENT_HEADERS },
+        headers: {
+          'Content-Type': 'application/json',
+          ...CLIENT_HEADERS,
+          ...(await edgeHeaders()),
+        },
         body: JSON.stringify({ refreshToken }),
         cache: 'no-store',
       });
@@ -154,7 +175,7 @@ async function refreshSession(): Promise<boolean> {
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', body, anonymous = false, cache = 'no-store', noRetry = false } = options;
 
-  const headers: Record<string, string> = { ...CLIENT_HEADERS };
+  const headers: Record<string, string> = { ...CLIENT_HEADERS, ...(await edgeHeaders()) };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -196,5 +217,12 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     return undefined as T;
   }
 
-  return (await response.json()) as T;
+  // Any other 2xx may also be bodiless — `202 Accepted` from forgot-password and resend-verification is —
+  // and `.json()` on an empty body throws, which a caller would report as "could not reach Nexora" for a
+  // request that succeeded. Read the text once and parse only what is there.
+  const text = await response.text();
+  if (text === '') {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }

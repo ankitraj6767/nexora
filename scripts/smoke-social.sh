@@ -173,8 +173,14 @@ code="$(request PUT "/api/v1/reactions/POST/$POST_ID" '{"reactionType":"NONSENSE
 check "an unknown reaction type is 400" 400 "$code" "$(body)"
 code="$(request PUT "/api/v1/reactions/POST/$POST_ID" '{"reactionType":"LIKE"}')"
 check "reacting without a token is 401" 401 "$code" "$(body)"
+# SHORT_VIDEO is permanently unrouted: a short video's reactions live on its companion post, and a
+# resolver here would split one video's count across two keys (see ReactionTarget.SHORT_VIDEO).
+# This used to probe STORY, which stopped being 501 when story reactions landed — a post id is not a
+# story, so that target now answers 404 like any other resolver given the wrong kind of id.
+code="$(request PUT "/api/v1/reactions/SHORT_VIDEO/$POST_ID" '{"reactionType":"LIKE"}' "$TOKEN_B")"
+check "the permanently unrouted SHORT_VIDEO target is 501" 501 "$code" "$(body)"
 code="$(request PUT "/api/v1/reactions/STORY/$POST_ID" '{"reactionType":"LIKE"}' "$TOKEN_B")"
-check "an unimplemented target type is 501" 501 "$code" "$(body)"
+check "a post id under the STORY target is 404, not a reaction" 404 "$code" "$(body)"
 
 echo
 echo "un-reacting"

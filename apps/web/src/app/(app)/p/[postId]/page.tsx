@@ -8,6 +8,7 @@ import { absoluteTime, audienceLabel, compactCount, relativeTime } from '@/lib/f
 import { postByline } from '@/lib/byline';
 import { Avatar } from '../../Avatar';
 import { PostBody } from '../../PostBody';
+import { PostMedia } from '../../PostMedia';
 import { CommentThread } from './CommentThread';
 import { PostOwnerActions } from './PostOwnerActions';
 import { SaveButton } from './SaveButton';
@@ -164,6 +165,7 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
         </header>
 
         <PostBody body={post.body} entities={post.entities} />
+        <PostMedia media={post.media} all={true} />
 
         {post.locationName || post.feeling ? (
           <p className="mt-8 text-xs text-text-muted">

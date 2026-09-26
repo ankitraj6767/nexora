@@ -4,8 +4,7 @@ import Link from 'next/link';
 import { useState, useTransition } from 'react';
 import type { ProfileSummary, RecommendationDomain, RecommendationView } from '@/lib/types';
 import { reasonSentence } from '@/lib/recommendations';
-import { follow } from '../graph-actions';
-import { acceptSuggestion, dismissSuggestion } from './discover-actions';
+import { acceptSuggestion, dismissSuggestion, followFromSuggestion } from './discover-actions';
 import { Avatar } from '../Avatar';
 
 /**
@@ -88,7 +87,7 @@ export function PersonSuggestion({
             onClick={() => {
               setError(null);
               startTransition(async () => {
-                const result = await follow(person.userId, person.handle);
+                const result = await followFromSuggestion(person.userId);
                 if (!result.ok) {
                   setError(result.error ?? 'We could not follow that account.');
                   return;

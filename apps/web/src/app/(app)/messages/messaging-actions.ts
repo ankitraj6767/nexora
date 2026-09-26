@@ -61,12 +61,12 @@ function refresh(conversationId?: string) {
 export async function sendMessage(
   conversationId: string,
   body: string,
-  options: { replyToMessageId?: string; clientId?: string } = {},
+  options: { replyToMessageId?: string; clientId?: string; mediaAssetId?: string } = {},
 ): Promise<ActionResult & { message?: MessageView }> {
   const trimmed = body.trim();
-  if (trimmed === '') {
-    // Refused locally. A blank message is not a server error and should not cost a round trip, and
-    // the server would accept it as a media-only send, which is not what an empty text box means.
+  if (trimmed === '' && !options.mediaAssetId) {
+    // Refused locally. A blank message with nothing attached is not a server error and should not cost a
+    // round trip. A photo with no caption is a real message, and is sent.
     return { ok: false, error: 'Write something first.' };
   }
 
@@ -74,7 +74,8 @@ export async function sendMessage(
     const sent = await api<MessageSent>(`/api/v1/conversations/${conversationId}/messages`, {
       method: 'POST',
       body: {
-        body: trimmed,
+        ...(trimmed !== '' ? { body: trimmed } : {}),
+        ...(options.mediaAssetId ? { mediaAssetId: options.mediaAssetId } : {}),
         ...(options.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {}),
         ...(options.clientId ? { clientId: options.clientId } : {}),
       },
@@ -449,5 +450,39 @@ export async function declineMessageRequest(requestId: string): Promise<ActionRe
     return { ok: true };
   } catch (error) {
     return failure(error, 'We could not decline that request.');
+  }
+}
+
+/**
+ * Reacts to a message, or changes the reaction. `PUT` is idempotent server-side, so a retry cannot double
+ * count. The server applies the conversation's membership gate — a non-member gets 404.
+ */
+export async function reactToMessage(
+  conversationId: string,
+  messageId: string,
+  reactionType: string,
+): Promise<ActionResult> {
+  try {
+    await api<unknown>(`/api/v1/reactions/MESSAGE/${messageId}`, {
+      method: 'PUT',
+      body: { reactionType },
+    });
+    refresh(conversationId);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'That reaction did not register.');
+  }
+}
+
+export async function unreactToMessage(
+  conversationId: string,
+  messageId: string,
+): Promise<ActionResult> {
+  try {
+    await api<unknown>(`/api/v1/reactions/MESSAGE/${messageId}`, { method: 'DELETE' });
+    refresh(conversationId);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'That reaction could not be removed.');
   }
 }

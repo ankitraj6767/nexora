@@ -1,9 +1,12 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { hasSession } from '@/lib/session';
+import { countryOptions, guessCountry } from '@/lib/locale-options';
 import { AuthForm } from '../AuthForm';
 import { register } from '../actions';
+import { BrowserTimezone } from './BrowserTimezone';
 
 export const metadata: Metadata = { title: 'Create an account' };
 
@@ -11,6 +14,8 @@ export default async function RegisterPage() {
   if (await hasSession()) {
     redirect('/feed');
   }
+  const guessed = guessCountry((await headers()).get('accept-language'));
+  const countries = countryOptions();
 
   return (
     <>
@@ -28,7 +33,7 @@ export default async function RegisterPage() {
             type="text"
             className="nx-input"
             autoComplete="name"
-            maxLength={60}
+            maxLength={50}
             autoFocus
             required
           />
@@ -47,13 +52,16 @@ export default async function RegisterPage() {
             // Mirrors the server's handle rule. Client validation is a courtesy that saves a round
             // trip; the server is the authority and re-checks, including the reserved-handle list
             // this cannot know about.
-            pattern="[a-zA-Z0-9_]{3,30}"
-            maxLength={30}
+            pattern="[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]"
+            maxLength={24}
+            autoCapitalize="none"
+            spellCheck={false}
             aria-describedby="handle-help"
             required
           />
           <p id="handle-help" className="mt-4 text-xs text-text-muted">
-            3–30 characters. Letters, numbers and underscores.
+            3–24 lower-case letters, numbers, dots or underscores. Starts and ends with a letter or
+            number.
           </p>
         </div>
 
@@ -91,6 +99,32 @@ export default async function RegisterPage() {
         </div>
 
         <div>
+          <label className="nx-label" htmlFor="countryCode">
+            Country
+          </label>
+          <select
+            id="countryCode"
+            name="countryCode"
+            className="nx-input"
+            defaultValue={guessed ?? ''}
+            aria-describedby="country-help"
+            required
+          >
+            <option value="" disabled>
+              Choose your country
+            </option>
+            {countries.map((country) => (
+              <option key={country.value} value={country.value}>
+                {country.label}
+              </option>
+            ))}
+          </select>
+          <p id="country-help" className="mt-4 text-xs text-text-muted">
+            Where you live. It sets the privacy protections that apply to you and can’t be changed
+            later without contacting support.
+          </p>
+        </div>
+        <div>
           <label className="nx-label" htmlFor="birthDate">
             Date of birth
           </label>
@@ -107,6 +141,7 @@ export default async function RegisterPage() {
             shown on your profile.
           </p>
         </div>
+        <BrowserTimezone />
       </AuthForm>
 
       <p className="mt-24 text-center text-sm text-text-muted">

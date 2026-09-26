@@ -331,19 +331,26 @@ public class MfaService {
         Optional<TotpEntity> maybeTotp = totpStore.findById(userId)
                 .filter(TotpEntity::isConfirmed);
 
+        boolean totpReplay = false;
         if (maybeTotp.isPresent()) {
             TotpEntity enrolment = maybeTotp.get();
             if (enrolment.isReplayOfCurrentStep(now)) {
                 // A code already accepted in this window. Refusing it means an observed code is
                 // useless for the remainder of its validity.
-                return new FactorResult(false, "TOTP_REPLAY");
-            }
-            long step = Totp.verify(secret(enrolment), code, now,
-                    enrolment.getDigits(), enrolment.getPeriodSeconds());
-            if (step >= 0) {
-                enrolment.recordUse(now);
-                totpStore.save(enrolment);
-                return new FactorResult(true, null);
+                //
+                // Recorded rather than returned. Returning here refused *recovery codes* too for the rest
+                // of the window, because they are checked below — so somebody who had just used their
+                // authenticator and then reached for a recovery code was told it was wrong. A replayed TOTP
+                // is still refused: it is six digits and can never match a recovery code, which are 12+.
+                totpReplay = true;
+            } else {
+                long step = Totp.verify(secret(enrolment), code, now,
+                        enrolment.getDigits(), enrolment.getPeriodSeconds());
+                if (step >= 0) {
+                    enrolment.recordUse(now);
+                    totpStore.save(enrolment);
+                    return new FactorResult(true, null);
+                }
             }
         }
 
@@ -360,7 +367,7 @@ public class MfaService {
             }
         }
 
-        return new FactorResult(false, "BAD_CODE");
+        return new FactorResult(false, totpReplay ? "TOTP_REPLAY" : "BAD_CODE");
     }
 
     private byte[] secret(TotpEntity enrolment) {

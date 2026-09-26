@@ -6,6 +6,7 @@ import type { PostView } from '@/lib/types';
 import { relativeTime, absoluteTime, compactCount, audienceLabel } from '@/lib/format';
 import { postByline, bylineInitial } from '@/lib/byline';
 import { PostBody } from './PostBody';
+import { PostMedia } from './PostMedia';
 import { react, unreact, feedSignal } from './actions';
 
 /**
@@ -154,6 +155,7 @@ export function PostCard({ post }: { post: PostView }) {
       </header>
 
       <PostBody body={post.body} entities={post.entities} />
+      <PostMedia media={post.media} />
 
       {post.locationName || post.feeling ? (
         <p className="mt-8 text-xs text-text-muted">

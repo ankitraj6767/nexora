@@ -11,11 +11,23 @@ import type { FormState } from './actions';
  * Disabled while pending, which is the whole reason this exists: a double-submitted registration
  * consumes two signup rate-limit tokens and shows the user an error for a request that succeeded.
  */
-function SubmitButton({ label, pendingLabel }: { label: string; pendingLabel: string }) {
+function SubmitButton({
+  label,
+  pendingLabel,
+  variant,
+}: {
+  label: string;
+  pendingLabel: string;
+  variant: 'primary' | 'secondary';
+}) {
   const { pending } = useFormStatus();
 
   return (
-    <button type="submit" className="nx-btn-primary w-full" disabled={pending}>
+    <button
+      type="submit"
+      className={`${variant === 'primary' ? 'nx-btn-primary' : 'nx-btn-secondary'} w-full`}
+      disabled={pending}
+    >
       {/* aria-live so a screen reader announces the state change rather than silently swapping text. */}
       <span aria-live="polite">{pending ? pendingLabel : label}</span>
     </button>
@@ -27,6 +39,8 @@ interface AuthFormProps {
   submitLabel: string;
   pendingLabel: string;
   children: React.ReactNode;
+  /** Secondary style for a form that is not the screen's main task, e.g. "send a new code". */
+  variant?: 'primary' | 'secondary';
 }
 
 /**
@@ -36,7 +50,13 @@ interface AuthFormProps {
  * changes colour is invisible to a screen-reader user, who is left with a form that appears to have
  * done nothing.
  */
-export function AuthForm({ action, submitLabel, pendingLabel, children }: AuthFormProps) {
+export function AuthForm({
+  action,
+  submitLabel,
+  pendingLabel,
+  children,
+  variant = 'primary',
+}: AuthFormProps) {
   const [state, formAction] = useActionState(action, {});
 
   return (
@@ -50,9 +70,19 @@ export function AuthForm({ action, submitLabel, pendingLabel, children }: AuthFo
         </div>
       ) : null}
 
+      {/* role="status" rather than "alert": a notice is news, not a problem, and should not interrupt. */}
+      {state.notice ? (
+        <div
+          role="status"
+          className="rounded-md border border-border bg-surface-sunken px-12 py-8 text-sm text-text"
+        >
+          {state.notice}
+        </div>
+      ) : null}
+
       {children}
 
-      <SubmitButton label={submitLabel} pendingLabel={pendingLabel} />
+      <SubmitButton label={submitLabel} pendingLabel={pendingLabel} variant={variant} />
     </form>
   );
 }

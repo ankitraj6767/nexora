@@ -175,7 +175,15 @@ export default async function NotificationsPage({
                 </time>
               </div>
 
-              {notification.targetType === 'POST' && notification.targetId ? (
+              {notification.category === 'ENFORCEMENT_NOTICE' ? (
+                <Link href="/settings/standing" className="nx-btn-ghost px-12 text-sm">
+                  Review
+                </Link>
+              ) : notification.category === 'SECURITY_ALERT' ? (
+                <Link href="/settings/security/sessions" className="nx-btn-ghost px-12 text-sm">
+                  Review
+                </Link>
+              ) : notification.targetType === 'POST' && notification.targetId ? (
                 <Link href={`/p/${notification.targetId}`} className="nx-btn-ghost px-12 text-sm">
                   View
                 </Link>

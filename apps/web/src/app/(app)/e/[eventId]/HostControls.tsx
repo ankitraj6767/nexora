@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, useTransition } from 'react';
 import type { EventView } from '@/lib/types';
 import { cancelEvent } from '../../events/event-actions';
@@ -17,12 +18,9 @@ import { cancelEvent } from '../../events/event-actions';
  * The reason field *is* the confirmation. A native `confirm()` cannot collect it, and a one-tap cancel on a
  * control this destructive is a mis-tap that notifies every attendee.
  *
- * <h2>What is deliberately absent</h2>
- * Editing, inviting and co-host management. All three have working endpoints and server actions, and each needs
- * a surface this component is the wrong shape for: editing needs the create form in an update mode with the
- * `relocate` flag wired to the venue fields, and inviting needs a people picker that can search the caller's
- * graph. Shipping a button that opens nothing would be the fake affordance brief §69 rules out, so they are
- * absent and recorded in TODO.md. The actions exist so the surfaces are a UI change rather than a stack change.
+ * <h2>Where the other host tools live</h2>
+ * Editing is its own page (`/e/[id]/edit`), inviting is the panel below this one, and co-hosts are managed from
+ * the guest list — each where the information it needs is already on screen.
  */
 export function HostControls({ event }: { event: EventView }) {
   const [confirming, setConfirming] = useState(false);
@@ -38,9 +36,14 @@ export function HostControls({ event }: { event: EventView }) {
 
   return (
     <section aria-labelledby="host-heading" className="nx-card space-y-12 p-16">
-      <h2 id="host-heading" className="text-base font-semibold text-text">
-        You host this event
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-8">
+        <h2 id="host-heading" className="text-base font-semibold text-text">
+          You host this event
+        </h2>
+        <Link href={`/e/${event.id}/edit`} className="nx-btn-secondary">
+          Edit details
+        </Link>
+      </div>
 
       {!confirming ? (
         <>

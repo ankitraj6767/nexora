@@ -3,6 +3,10 @@
 import { useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { sendMessage, startTyping } from '../messaging-actions';
+import { AttachmentTray } from '../../AttachmentTray';
+import { useAttachments } from '../../useAttachments';
+import { setMediaAltText } from '../../media-actions';
+import { ACCEPTED_IMAGE_TYPES } from '@/lib/upload-client';
 
 /**
  * The message input.
@@ -42,10 +46,15 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const lastTypingSentAt = useRef(0);
   const router = useRouter();
+  const fileRef = useRef<HTMLInputElement>(null);
+  // One photo per message: `messaging_message.media_asset_id` is a single column.
+  const photo = useAttachments(1);
+  const attached = photo.ready[0];
+  const uploading = photo.busy;
 
   function submit() {
     const trimmed = body.trim();
-    if (trimmed === '' || isPending) {
+    if ((trimmed === '' && !attached) || isPending || uploading || photo.failed) {
       return;
     }
 
@@ -57,10 +66,18 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
        * every browser this app supports and needs no dependency.
        */
       const clientId = crypto.randomUUID();
-      const result = await sendMessage(conversationId, trimmed, { clientId });
+      if (attached?.assetId && attached.alt.trim() !== '') {
+        // Before the send, so the recipient's first render already has it. A failure is not fatal.
+        await setMediaAltText(attached.assetId, attached.alt);
+      }
+      const result = await sendMessage(conversationId, trimmed, {
+        clientId,
+        ...(attached?.assetId ? { mediaAssetId: attached.assetId } : {}),
+      });
 
       if (result.ok) {
         setBody('');
+        photo.clear();
         // The action revalidated server-side; this pulls the new render in without a navigation, so the
         // message appears without the page jumping or losing scroll position.
         router.refresh();
@@ -130,7 +147,37 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
         className="nx-input resize-none"
       />
 
+      <AttachmentTray
+        items={photo.items}
+        onRemove={photo.remove}
+        onRetry={photo.retry}
+        onMove={photo.move}
+        onAlt={photo.setAlt}
+      />
+
       <div className="flex items-center gap-8">
+        <input
+          ref={fileRef}
+          type="file"
+          accept={ACCEPTED_IMAGE_TYPES.join(',')}
+          className="sr-only"
+          aria-label="Attach a photo"
+          onChange={(event) => {
+            if (event.target.files) {
+              const problems = photo.add(event.target.files);
+              setError(problems.length > 0 ? problems.join(' ') : null);
+            }
+            event.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          className="nx-btn-ghost px-8 text-xs"
+          onClick={() => fileRef.current?.click()}
+          disabled={photo.items.length > 0}
+        >
+          Photo
+        </button>
         <p id="message-hint" className="text-2xs text-text-subtle">
           Enter to send, Shift+Enter for a new line.
         </p>
@@ -148,10 +195,10 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
 
         <button
           type="submit"
-          disabled={isPending || body.trim() === ''}
+          disabled={isPending || uploading || photo.failed || (body.trim() === '' && !attached)}
           className="nx-btn-primary ml-auto px-16"
         >
-          {isPending ? 'Sending…' : 'Send'}
+          {isPending ? 'Sending…' : uploading ? 'Uploading…' : 'Send'}
         </button>
       </div>
 

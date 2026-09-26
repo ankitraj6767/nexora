@@ -65,7 +65,7 @@ test.describe('accessibility', () => {
     const username = page.getByLabel('Username', { exact: true });
     const describedBy = await username.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
-    await expect(page.locator(`#${describedBy}`)).toContainText(/3.*30 characters/i);
+    await expect(page.locator(`#${describedBy}`)).toContainText(/3.24 lower-case/i);
   });
 
   test('a keyboard user can complete sign-in without a pointer', async ({ page }) => {

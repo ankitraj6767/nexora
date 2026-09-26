@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { ProfileView } from '@/lib/types';
 import { ProfileForm } from './ProfileForm';
+import { ProfileImages } from './ProfileImages';
 
 export const metadata: Metadata = { title: 'Edit profile' };
 
@@ -28,6 +29,12 @@ export default async function EditProfilePage() {
         </Link>
         <h1 className="mt-4 text-xl">Edit profile</h1>
       </div>
+
+      <ProfileImages
+        avatar={me.avatar}
+        cover={me.cover}
+        displayName={me.displayName ?? me.handle ?? ''}
+      />
 
       <ProfileForm
         handle={me.handle ?? ''}

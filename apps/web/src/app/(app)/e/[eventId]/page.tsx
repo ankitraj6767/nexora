@@ -15,6 +15,10 @@ import {
 import { Avatar } from '../../Avatar';
 import { RsvpControls } from './RsvpControls';
 import { HostControls } from './HostControls';
+import { InvitePanel, type InviteCandidate } from './InvitePanel';
+import { CohostButton } from './CohostButton';
+import { hydratePeople } from '@/lib/people';
+import type { FriendView, ProfileView } from '@/lib/types';
 
 /**
  * A single event.
@@ -98,6 +102,30 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
 
   const venue = venueSummary(event);
   const cancelled = event.state === 'CANCELLED';
+
+  // Who the viewer is decides host-only controls (co-hosts) versus manager controls (invites). Only fetched for
+  // somebody who manages the event, so an ordinary read pays nothing for it.
+  const me = event.canManage ? await api<ProfileView>('/api/v1/users/me').catch(() => null) : null;
+  const viewerId = me?.userId;
+  const isHost = viewerId !== undefined && viewerId === event.hostId;
+  const isCohost = viewerId !== undefined && event.cohostIds.includes(viewerId);
+
+  // Invite candidates: the viewer's friends, minus anybody already on the guest list.
+  let candidates: InviteCandidate[] = [];
+  if (event.canManage && viewerId && event.state === 'SCHEDULED') {
+    const friends =
+      (await api<FriendView[]>(`/api/v1/graph/friends/${viewerId}?limit=200`).catch(() => null)) ??
+      [];
+    const answered = new Set((roster?.items ?? []).map((attendee) => attendee.userId));
+    const people = await hydratePeople(
+      friends.map((friend) => friend.userId).filter((id) => !answered.has(id)),
+    );
+    candidates = [...people.values()].map((person) => ({
+      userId: person.userId,
+      handle: person.handle,
+      displayName: person.displayName ?? person.handle,
+    }));
+  }
 
   return (
     <div className="space-y-16">
@@ -264,6 +292,22 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
 
       {event.canManage ? <HostControls event={event} /> : null}
 
+      {event.canManage && event.state === 'SCHEDULED' ? (
+        <section aria-labelledby="invite-heading" className="nx-card space-y-12 p-16">
+          <h2 id="invite-heading" className="text-base font-semibold text-text">
+            Invite people
+          </h2>
+          <InvitePanel eventId={event.id} candidates={candidates} />
+        </section>
+      ) : null}
+
+      {isCohost && !isHost && viewerId ? (
+        <section className="nx-card flex flex-wrap items-center justify-between gap-8 p-16">
+          <p className="text-sm text-text">You’re a co-host of this event.</p>
+          <CohostButton eventId={event.id} userId={viewerId} mode="step-down" name="" />
+        </section>
+      ) : null}
+
       {/* ------------------------------------------------------------- roster */}
 
       {event.canManage ? (
@@ -300,9 +344,27 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
                     {attendee.invited ? (
                       <span className="shrink-0 text-2xs text-text-subtle">Invited</span>
                     ) : null}
+                    {event.cohostIds.includes(attendee.userId) ? (
+                      <span className="shrink-0 text-2xs font-semibold text-accent-text">
+                        Co-host
+                      </span>
+                    ) : null}
                     <span className="shrink-0 text-xs text-text-muted">
                       {rsvpLabel(attendee.status)}
                     </span>
+                    {isHost &&
+                    attendee.userId !== event.hostId &&
+                    event.state === 'SCHEDULED' &&
+                    (attendee.status === 'GOING' ||
+                      attendee.status === 'INTERESTED' ||
+                      event.cohostIds.includes(attendee.userId)) ? (
+                      <CohostButton
+                        eventId={event.id}
+                        userId={attendee.userId}
+                        mode={event.cohostIds.includes(attendee.userId) ? 'remove' : 'add'}
+                        name={attendee.displayName}
+                      />
+                    ) : null}
                   </li>
                 ))}
               </ul>

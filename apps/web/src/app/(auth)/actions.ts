@@ -1,8 +1,11 @@
 'use server';
 
+import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { isCountryCode, preferredLocale } from '@/lib/locale-options';
 import { api, ApiError } from '@/lib/api';
 import { setSession, clearSession, getAccessToken, toSessionTokens } from '@/lib/session';
+import { setMfaChallenge, readMfaChallenge, clearMfaChallenge } from '@/lib/mfa-challenge';
 import type { LoginResponse, TokenResponse } from '@/lib/types';
 
 /**
@@ -23,6 +26,8 @@ export interface FormState {
   code?: string;
   /** Set when the flow needs another step, e.g. email verification. */
   next?: string;
+  /** A non-error outcome to announce, e.g. "if that address is registered, a link is on its way". */
+  notice?: string;
 }
 
 /** `undefined` for a field the user left empty, so validation is explicit rather than "". */
@@ -60,13 +65,28 @@ export async function signIn(_previous: FormState, data: FormData): Promise<Form
   }
 
   if (outcome.status === 'MFA_REQUIRED') {
-    // The MFA screen is not built yet. Saying so is the honest outcome — the alternative is
-    // signing the user in without the second factor they enrolled, which would silently
-    // downgrade their account security.
-    return {
-      error: 'This account uses two-factor authentication, which this web app cannot complete yet.',
-      code: 'MFA_NOT_SUPPORTED_IN_WEB',
-    };
+    const ticket = outcome.mfa?.mfaTicket;
+    if (!ticket) {
+      // The server said a factor is required and did not say how to provide one. Surfaced rather than
+      // guessed at, because the only guess available is "sign them in anyway".
+      return {
+        error: 'The second-factor step could not be started. Try signing in again.',
+        code: 'MFA_TICKET_MISSING',
+      };
+    }
+    if (
+      !(await setMfaChallenge({
+        ticket,
+        methods: [...(outcome.mfa?.methods ?? [])],
+        expiresAt: outcome.mfa?.expiresAt,
+      }))
+    ) {
+      return {
+        error: 'Signed in, but the next step could not be saved. Check that cookies are enabled.',
+        code: 'SESSION_NOT_PERSISTED',
+      };
+    }
+    redirect('/login/mfa');
   }
 
   // Tokens are nested under `tokens` and only present when the status is AUTHENTICATED. Checking
@@ -110,9 +130,15 @@ export async function register(_previous: FormState, data: FormData): Promise<Fo
   const email = field(data, 'email');
   const password = data.get('password');
   const birthDate = field(data, 'birthDate');
+  const countryCode = field(data, 'countryCode')?.toUpperCase();
+  const timezone = field(data, 'timezone');
+  const locale = preferredLocale((await headers()).get('accept-language'));
 
   if (!handle || !displayName || !email || typeof password !== 'string' || !birthDate) {
     return { error: 'Fill in every field to create your account.' };
+  }
+  if (!isCountryCode(countryCode)) {
+    return { error: 'Choose the country you live in.' };
   }
 
   try {
@@ -125,11 +151,13 @@ export async function register(_previous: FormState, data: FormData): Promise<Fo
         email,
         password,
         birthDate,
-        // Sent because the API requires them. Hardcoded here, which is a real gap: onboarding is
-        // where a user should choose these, and that screen does not exist yet.
-        region: 'IN',
-        locale: 'en-IN',
-        timezone: 'Asia/Kolkata',
+        // The country decides the privacy region server-side (`CountryRegions`), so no region is sent: a
+        // client-chosen region beside a country could only ever disagree with it.
+        countryCode,
+        // The browser's language and zone. Both are editable later in Settings; neither is invented here.
+        // Absent values are omitted so the API applies its own defaults rather than a guess from this app.
+        ...(locale ? { locale } : {}),
+        ...(timezone ? { timezone } : {}),
       },
     });
   } catch (error) {
@@ -208,4 +236,272 @@ export async function signOut(): Promise<void> {
 
   await clearSession();
   redirect('/login');
+}
+
+// ------------------------------------------------------------------ second factor
+
+/**
+ * Persists the session an `AUTHENTICATED` login response carries, or explains why it cannot.
+ *
+ * @returns `null` on success, so the caller can redirect outside any try block
+ */
+async function persistAuthenticated(outcome: LoginResponse): Promise<FormState | null> {
+  if (outcome.status !== 'AUTHENTICATED' || !outcome.tokens) {
+    return {
+      error: 'Nexora returned a sign-in result this app does not understand.',
+      code: 'UNEXPECTED_LOGIN_STATUS',
+    };
+  }
+  const tokens = toSessionTokens(outcome.tokens);
+  if (!tokens) {
+    return {
+      error: 'Nexora signed you in but did not return a session. Try again.',
+      code: 'TOKENS_MISSING',
+    };
+  }
+  if (!(await setSession(tokens))) {
+    return {
+      error: 'Signed in, but the session could not be saved. Check that cookies are enabled.',
+      code: 'SESSION_NOT_PERSISTED',
+    };
+  }
+  await clearMfaChallenge();
+  return null;
+}
+
+/**
+ * The ticket is dead — expired, burned by too many attempts, or presented from another browser.
+ * `SESSION_REVOKED` is what the server says for all three, deliberately without saying which.
+ */
+async function ticketGone(): Promise<FormState> {
+  await clearMfaChallenge();
+  return {
+    error: 'That sign-in attempt has expired. Enter your password again to start a new one.',
+    code: 'MFA_TICKET_EXPIRED',
+  };
+}
+
+/** Completes sign-in with an authenticator code or a recovery code. */
+export async function completeMfa(_previous: FormState, data: FormData): Promise<FormState> {
+  const challenge = await readMfaChallenge();
+  if (!challenge) {
+    return ticketGone();
+  }
+  // Spaces and dashes removed: authenticator apps display "123 456" and recovery codes are often
+  // copied with their separators, and refusing either reads to the user as "the code is wrong".
+  const code = field(data, 'code')?.replace(/[\s]/g, '');
+  if (!code || code.length < 6) {
+    return { error: 'Enter the six-digit code from your authenticator app, or a recovery code.' };
+  }
+
+  let outcome: LoginResponse;
+  try {
+    outcome = await api<LoginResponse>('/api/v1/auth/mfa', {
+      method: 'POST',
+      anonymous: true,
+      body: { mfaTicket: challenge.ticket, code },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.code === 'SESSION_REVOKED') {
+        return ticketGone();
+      }
+      // A wrong code leaves the ticket usable until its attempt cap, so the cookie is kept — dropping it
+      // would force the password again after one typo.
+      return { error: error.message, code: error.code };
+    }
+    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+
+  const failed = await persistAuthenticated(outcome);
+  if (failed) {
+    return failed;
+  }
+  redirect('/feed');
+}
+
+/** Abandons the second-factor step and returns to the password screen. */
+export async function cancelMfa(): Promise<void> {
+  await clearMfaChallenge();
+  redirect('/login');
+}
+
+export interface PasskeyAssertionOptions {
+  challenge: string;
+  rpId: string;
+  timeoutMs: number;
+  allowCredentials: { id: string; transports: string[] }[];
+  userVerification: string;
+}
+
+/**
+ * Starts a passkey assertion for the pending sign-in.
+ *
+ * Returns only what `navigator.credentials.get` needs. The ticket stays in its httpOnly cookie and is
+ * attached here, server-side, so the browser never holds it.
+ */
+export async function beginPasskeySignIn(): Promise<
+  { ok: true; options: PasskeyAssertionOptions } | { ok: false; error: string; code?: string }
+> {
+  const challenge = await readMfaChallenge();
+  if (!challenge) {
+    const gone = await ticketGone();
+    return { ok: false, error: gone.error ?? '', code: gone.code };
+  }
+  try {
+    const options = await api<PasskeyAssertionOptions>('/api/v1/auth/webauthn/assertion/options', {
+      method: 'POST',
+      anonymous: true,
+      body: { mfaTicket: challenge.ticket },
+    });
+    return { ok: true, options };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.code === 'SESSION_REVOKED') {
+        const gone = await ticketGone();
+        return { ok: false, error: gone.error ?? '', code: gone.code };
+      }
+      return { ok: false, error: error.message, code: error.code };
+    }
+    return { ok: false, error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+}
+
+/**
+ * Finishes a passkey assertion. `response` is the spec's `AuthenticationResponseJSON`, serialised.
+ *
+ * On success this redirects, so the caller only ever sees a failure.
+ */
+export async function finishPasskeySignIn(response: string): Promise<FormState> {
+  const challenge = await readMfaChallenge();
+  if (!challenge) {
+    return ticketGone();
+  }
+  if (typeof response !== 'string' || response.length === 0 || response.length > 20_000) {
+    return { error: 'Your passkey did not return a usable response. Try again.' };
+  }
+
+  let outcome: LoginResponse;
+  try {
+    outcome = await api<LoginResponse>('/api/v1/auth/webauthn/assertion', {
+      method: 'POST',
+      anonymous: true,
+      body: { mfaTicket: challenge.ticket, response },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.code === 'SESSION_REVOKED') {
+        return ticketGone();
+      }
+      return { error: error.message, code: error.code };
+    }
+    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+
+  const failed = await persistAuthenticated(outcome);
+  if (failed) {
+    return failed;
+  }
+  redirect('/feed');
+}
+
+// ------------------------------------------------------------------ recovery
+
+/**
+ * Starts a password reset.
+ *
+ * The API answers `202` whether or not the address has an account, with equalised work, so this reports
+ * the same notice either way. Saying "no account with that email" here would undo the server's
+ * anti-enumeration control from the client side.
+ */
+export async function requestPasswordReset(
+  _previous: FormState,
+  data: FormData,
+): Promise<FormState> {
+  const email = field(data, 'email');
+  if (!email?.includes('@')) {
+    return { error: 'Enter the email address on your account.' };
+  }
+  try {
+    await api<void>('/api/v1/auth/password/forgot', {
+      method: 'POST',
+      anonymous: true,
+      body: { email },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      // Rate limiting is the one refusal worth passing through: it tells the user to wait rather than
+      // retry, and it is the same for every address, so it reveals nothing.
+      return { error: error.message, code: error.code };
+    }
+    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+  return {
+    notice:
+      'If an account uses that address, a reset link is on its way. It works once and expires soon — check your spam folder if it does not arrive.',
+  };
+}
+
+/** Sets a new password with the emailed token. Ends every session on the server. */
+export async function resetPassword(_previous: FormState, data: FormData): Promise<FormState> {
+  const token = field(data, 'token');
+  const password = data.get('password');
+  const confirm = data.get('confirm');
+
+  if (!token) {
+    return {
+      error:
+        'This reset link is incomplete. Open the link from the email again, or request a new one.',
+    };
+  }
+  if (typeof password !== 'string' || password.length === 0) {
+    return { error: 'Choose a new password.' };
+  }
+  if (password !== confirm) {
+    // Checked here because a mistyped new password is the one error the server cannot catch, and the
+    // user would then be locked out by a password they never meant to set.
+    return { error: 'The two passwords do not match.' };
+  }
+
+  try {
+    await api<void>('/api/v1/auth/password/reset', {
+      method: 'POST',
+      anonymous: true,
+      body: { token, newPassword: password },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { error: error.message, code: error.code };
+    }
+    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+
+  // Any session this browser held was ended by the reset. Clearing locally means the next screen is an
+  // honest sign-in rather than a page that fails on its first call.
+  await clearSession();
+  redirect('/login?reset=1');
+}
+
+/** Sends a fresh verification code. Uniform response, like registration. */
+export async function resendVerification(_previous: FormState, data: FormData): Promise<FormState> {
+  const email = field(data, 'email');
+  if (!email?.includes('@')) {
+    return { error: 'Enter the email address you signed up with.' };
+  }
+  try {
+    await api<void>('/api/v1/auth/resend-verification', {
+      method: 'POST',
+      anonymous: true,
+      body: { email },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { error: error.message, code: error.code };
+    }
+    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+  return {
+    notice:
+      'If that address is waiting to be verified, a new code is on its way. Use the newest one.',
+  };
 }

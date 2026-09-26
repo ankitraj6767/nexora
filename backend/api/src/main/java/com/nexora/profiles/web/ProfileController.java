@@ -165,7 +165,16 @@ public class ProfileController {
                 Optional.ofNullable(request.locationText()),
                 Optional.ofNullable(request.websiteUrl()),
                 Optional.ofNullable(request.workplace()),
-                Optional.ofNullable(request.education()));
+                Optional.ofNullable(request.education()),
+                imageChange(request.avatarMediaId(), request.clearAvatar()),
+                imageChange(request.coverMediaId(), request.clearCover()));
+    }
+
+    private static ProfileService.ImageChange imageChange(java.util.UUID mediaId, Boolean clear) {
+        if (Boolean.TRUE.equals(clear)) {
+            return ProfileService.ImageChange.CLEAR;
+        }
+        return mediaId == null ? ProfileService.ImageChange.KEEP : ProfileService.ImageChange.set(mediaId);
     }
 
     /**
@@ -180,7 +189,13 @@ public class ProfileController {
             @Size(max = 120) String locationText,
             @Size(max = 500) String websiteUrl,
             @Size(max = 120) String workplace,
-            @Size(max = 120) String education
+            @Size(max = 120) String education,
+            /** An uploaded asset of the caller's own. Absent leaves the avatar alone. */
+            java.util.UUID avatarMediaId,
+            java.util.UUID coverMediaId,
+            /** True removes the image. Distinct from absent, which means "leave alone". */
+            Boolean clearAvatar,
+            Boolean clearCover
     ) {
     }
 }

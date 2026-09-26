@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { brand } from '@nexora/design-tokens';
+import { cookies } from 'next/headers';
+import { THEME_COOKIE, dataTheme } from '@/lib/theme';
 import './globals.css';
 
 /**
@@ -30,9 +32,12 @@ export const viewport: Viewport = {
   ],
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Server-side, so the chosen theme is in the first byte of HTML and there is no flash of the wrong one.
+  // Absent means "follow the system", which the tokens' prefers-color-scheme rule handles on its own.
+  const theme = dataTheme((await cookies()).get(THEME_COOKIE)?.value);
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" data-theme={theme} suppressHydrationWarning>
       <body>
         {/*
           A skip link is the first focusable element on every page. Without it a keyboard user tabs

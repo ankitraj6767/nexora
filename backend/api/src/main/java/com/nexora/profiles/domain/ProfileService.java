@@ -53,17 +53,20 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
     private final AccountDirectory accounts;
     private final PrivacyDecisionService privacy;
     private final SocialGraph socialGraph;
+    private final com.nexora.media.api.MediaAccess media;
     private final Clock clock;
 
     public ProfileService(ProfileRepository profiles,
                           AccountDirectory accounts,
                           PrivacyDecisionService privacy,
                           SocialGraph socialGraph,
+                          com.nexora.media.api.MediaAccess media,
                           Clock clock) {
         this.profiles = profiles;
         this.accounts = accounts;
         this.privacy = privacy;
         this.socialGraph = socialGraph;
+        this.media = media;
         this.clock = clock;
     }
 
@@ -225,6 +228,10 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
         boolean friendsVisible = visible(settings, PrivacySetting.FRIENDS_LIST_VISIBILITY,
                 relationship, isSelf);
 
+        UUID avatarId = profile.map(ProfileEntity::getAvatarMediaId).orElse(null);
+        UUID coverId = profile.map(ProfileEntity::getCoverMediaId).orElse(null);
+        Map<UUID, com.nexora.media.api.MediaView> rendered = renderImages(avatarId, coverId);
+
         return new ProfileView(
                 account.userId(),
                 account.handle(),
@@ -251,7 +258,32 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                 pending.outgoingId(),
                 pending.incomingId(),
                 canMessage(settings, relationship, isSelf),
-                isSelf);
+                isSelf,
+                avatarId == null ? null : rendered.get(avatarId),
+                coverId == null ? null : rendered.get(coverId));
+    }
+
+    /**
+     * One batch render for both images. A failure degrades to initials rather than failing the profile: a
+     * storage signing hiccup must not make somebody's whole profile unreadable.
+     */
+    private Map<UUID, com.nexora.media.api.MediaView> renderImages(UUID avatarId, UUID coverId) {
+        List<UUID> ids = new ArrayList<>(2);
+        if (avatarId != null) {
+            ids.add(avatarId);
+        }
+        if (coverId != null) {
+            ids.add(coverId);
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return media.renderAll(ids);
+        } catch (RuntimeException e) {
+            log.warn("Could not render profile images: {}", e.toString());
+            return Map.of();
+        }
     }
 
     /**
@@ -268,14 +300,85 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                               Optional<String> website,
                               Optional<String> workplace,
                               Optional<String> education) {
+        return update(viewer, bio, pronouns, location, website, workplace, education,
+                ImageChange.KEEP, ImageChange.KEEP);
+    }
+
+    /**
+     * An avatar or cover change: keep, clear, or set to one of the caller's own uploaded assets.
+     *
+     * @param mediaId the asset for {@code SET}; ignored otherwise
+     */
+    public record ImageChange(Kind kind, UUID mediaId) {
+        public enum Kind { KEEP, CLEAR, SET }
+
+        public static final ImageChange KEEP = new ImageChange(Kind.KEEP, null);
+        public static final ImageChange CLEAR = new ImageChange(Kind.CLEAR, null);
+
+        public static ImageChange set(UUID mediaId) {
+            return new ImageChange(Kind.SET, mediaId);
+        }
+    }
+
+    @Transactional
+    public ProfileView update(NexoraPrincipal viewer,
+                              Optional<String> bio,
+                              Optional<String> pronouns,
+                              Optional<String> location,
+                              Optional<String> website,
+                              Optional<String> workplace,
+                              Optional<String> education,
+                              ImageChange avatar,
+                              ImageChange cover) {
         ProfileEntity profile = profiles.findById(viewer.userId())
                 .orElseGet(() -> new ProfileEntity(viewer.userId(), clock.instant()));
 
         profile.apply(bio, pronouns, location, website, workplace, education);
+        applyImage(viewer, avatar, com.nexora.media.api.MediaAccess.AttachmentTarget.PROFILE_AVATAR,
+                profile);
+        applyImage(viewer, cover, com.nexora.media.api.MediaAccess.AttachmentTarget.PROFILE_COVER,
+                profile);
         profiles.save(profile);
 
         log.info("Profile updated for {}", viewer.userId());
         return own(viewer);
+    }
+
+    /**
+     * Attaches the new image through {@code media}, which is where ownership is enforced: another account's
+     * asset is a {@code 403} there, so a client cannot put somebody else's photo on its profile by id.
+     *
+     * <p>The previous image is detached first, so the replaced photo stops being "in use" and can be deleted
+     * by its owner — and so the same asset cannot be both the old and the new avatar in the attachment table.
+     */
+    private void applyImage(NexoraPrincipal viewer, ImageChange change,
+                            com.nexora.media.api.MediaAccess.AttachmentTarget target, ProfileEntity profile) {
+        if (change == null || change.kind() == ImageChange.Kind.KEEP) {
+            return;
+        }
+        boolean isAvatar = target == com.nexora.media.api.MediaAccess.AttachmentTarget.PROFILE_AVATAR;
+        media.detachAll(target, viewer.userId());
+        if (change.kind() == ImageChange.Kind.CLEAR) {
+            if (isAvatar) {
+                profile.setAvatar(null, null);
+            } else {
+                profile.setCover(null);
+            }
+            return;
+        }
+        List<UUID> attached = media.attach(viewer.userId(), target, viewer.userId(),
+                List.of(change.mediaId()));
+        if (attached.isEmpty()) {
+            // Absent, deleted, or already in use elsewhere (a photo attached to a post is that post's).
+            throw NexoraException.validation(isAvatar ? "avatarMediaId" : "coverMediaId", "UNAVAILABLE",
+                    "That photo can't be used. Upload it again and try once more.");
+        }
+        if (isAvatar) {
+            com.nexora.media.api.MediaView view = media.renderAll(attached).get(change.mediaId());
+            profile.setAvatar(change.mediaId(), view == null ? null : view.blurhash());
+        } else {
+            profile.setCover(change.mediaId());
+        }
     }
 
     // ------------------------------------------------------------------ helpers

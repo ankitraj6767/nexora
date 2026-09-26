@@ -186,6 +186,8 @@ export async function registerThroughUi(page: Page, account: TestAccount): Promi
   await page.getByLabel('Email', { exact: true }).fill(account.email);
   await page.getByLabel('Password', { exact: true }).fill(account.password);
   await page.getByLabel('Date of birth', { exact: true }).fill('1989-02-19');
+  // Chosen explicitly rather than trusting the Accept-Language guess, which differs between projects.
+  await page.getByLabel('Country', { exact: true }).selectOption('IN');
   await page.getByRole('button', { name: /create account/i }).click();
 }
 

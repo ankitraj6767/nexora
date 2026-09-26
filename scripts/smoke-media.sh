@@ -349,6 +349,9 @@ check "another account cannot set its alt text" 404 "$code" "$(body)"
 code="$(request DELETE "/api/v1/media/$ASSET_ID" '' "$TOKEN_B")"
 check "another account cannot delete it" 404 "$code" "$(body)"
 
+code="$(request PATCH /api/v1/users/me/profile "{\"avatarMediaId\":\"$ASSET_ID\"}" "$TOKEN_B")"
+check "another account cannot use it as their avatar" 403 "$code" "$(body)"
+
 # Attaching somebody else's asset is not a stale id, so unlike the omissions below
 # it must be refused loudly rather than silently dropped.
 code="$(request POST /api/v1/posts \
@@ -440,6 +443,21 @@ code="$(request POST /api/v1/posts \
     "{\"audience\":\"PUBLIC\",\"mediaAssetIds\":[\"$ASSET_ID3\"]}" "$TOKEN_A")"
 check "media-only post needs no caption" 201 "$code" "$(body)"
 check "one asset yields kind IMAGE" "IMAGE" "$(json kind <<<"$(body)")"
+
+# The race the web composer hits on every photo post: alt text and attachment are written while the
+# worker still holds the asset mid-decode. The worker used to save its whole stale row afterwards and
+# revert both. Asserted after READY, which is the moment the revert happened.
+request PATCH "/api/v1/media/$ASSET_ID3/alt-text" '{"altText":"race probe"}' "$TOKEN_A" >/dev/null
+for _ in $(seq 1 30); do
+  request GET "/api/v1/media/$ASSET_ID3" '' "$TOKEN_A" >/dev/null
+  [[ "$(json status <<<"$(body)")" == "READY" ]] && break
+  sleep 1
+done
+check "alt text set during processing survives the worker" "race probe" "$(json altText <<<"$(body)")"
+attached="$(nexora_psql_raw -tAq -c \
+  "SELECT coalesce(attached_to_type,'NONE') FROM media_asset WHERE id = '$ASSET_ID3'" \
+  2>/dev/null | tr -d '[:space:]')"
+check "attachment made during processing survives the worker" "POST" "$attached"
 
 code="$(request POST /api/v1/posts '{"audience":"PUBLIC"}' "$TOKEN_A")"
 check "neither body nor media is refused" 400 "$code" "$(body)"

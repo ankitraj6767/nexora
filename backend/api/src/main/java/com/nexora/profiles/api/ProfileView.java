@@ -52,7 +52,14 @@ public record ProfileView(
         UUID outgoingFriendRequestId,
         UUID incomingFriendRequestId,
         boolean canMessage,
-        boolean isSelf
+        boolean isSelf,
+        /**
+         * The avatar and cover as renderable media — signed rendition URLs, empty until processed — or null
+         * when none is set. Additive beside the ids, which older clients read. The profile gate has already
+         * admitted this viewer by the time either is rendered, so they carry no gate of their own.
+         */
+        com.nexora.media.api.MediaView avatar,
+        com.nexora.media.api.MediaView cover
 ) {
 
     /**

@@ -398,6 +398,52 @@ public class AccountDirectoryService implements AccountDirectory {
     }
 
     @Override
+    @Transactional
+    public Account updateLocalePreferences(UUID userId, String locale, String timezone) {
+        String normalisedLocale = locale == null ? null : normaliseLocale(locale);
+        String normalisedZone = timezone == null ? null : normaliseTimezone(timezone);
+
+        UserEntity user = users.findById(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        user.changeLocalePreferences(normalisedLocale, normalisedZone, clock.instant());
+        users.save(user);
+
+        // The principal carries the locale — it is what server-rendered notification and error copy is written
+        // in — so a cached principal would keep answering in the old language for up to the cache TTL.
+        principalLoader.invalidate(userId);
+        return toAccount(user);
+    }
+
+    /**
+     * A BCP-47 tag the JDK can resolve, in canonical form ({@code en-in} becomes {@code en-IN}).
+     *
+     * <p>Not restricted to the languages with translations: formatting of dates and numbers is locale-aware for
+     * every tag, and message catalogues fall back to the default for a language they lack. Refusing a real
+     * locale would be refusing somebody's correct answer to "which language do you read".
+     */
+    static String normaliseLocale(String raw) {
+        String trimmed = raw.strip();
+        java.util.Locale parsed = java.util.Locale.forLanguageTag(trimmed);
+        String canonical = parsed.toLanguageTag();
+        if (trimmed.isEmpty() || parsed.getLanguage().isEmpty() || "und".equals(canonical)
+                || canonical.length() > 10) {
+            throw NexoraException.validation("locale", "INVALID",
+                    "Choose a language from the list.");
+        }
+        return canonical;
+    }
+
+    /** An IANA zone id ({@code Asia/Kolkata}). Offsets like {@code +05:30} are refused: they ignore DST. */
+    static String normaliseTimezone(String raw) {
+        String trimmed = raw.strip();
+        if (trimmed.length() > 64 || !java.time.ZoneId.getAvailableZoneIds().contains(trimmed)) {
+            throw NexoraException.validation("timezone", "INVALID",
+                    "Choose a time zone from the list.");
+        }
+        return trimmed;
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public List<Account> findAllById(java.util.Collection<UUID> userIds) {
         if (userIds == null || userIds.isEmpty()) {

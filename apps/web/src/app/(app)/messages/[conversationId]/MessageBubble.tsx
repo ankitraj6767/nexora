@@ -2,6 +2,8 @@ import Link from 'next/link';
 import type { MessageView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { MessageActions } from './MessageActions';
+import { MessageReactions } from './MessageReactions';
+import { PostMedia } from '../../PostMedia';
 
 /**
  * One message.
@@ -138,17 +140,14 @@ export function MessageBubble({
         ) : null}
 
         {/*
-          Attachments are acknowledged, not rendered. There is no upload path in this composer and no
-          avatar/message rendition endpoint wired here, so an <img> would point at nothing. Saying "1
-          attachment" is honest; a broken image frame is not, and a silently empty bubble is worse than
-          both because it reads as a bug.
+          Attachments render through the same component as post photos: signed rendition URLs from the
+          conversation read, a processing state while the worker runs, and an explicit "couldn't be shown"
+          rather than a broken frame. The URL expires in minutes, which suits a thread re-read per visit.
         */}
         {message.media.length > 0 ? (
-          <p className={`text-xs italic ${isOwn ? 'text-text-on-accent/80' : 'text-text-muted'}`}>
-            {message.media.length === 1 ? '1 attachment' : `${message.media.length} attachments`}
-            <span aria-hidden="true"> · </span>
-            not shown here yet
-          </p>
+          <div className="w-[240px] max-w-full sm:w-[320px]">
+            <PostMedia media={message.media} all={true} />
+          </div>
         ) : null}
       </div>
 
@@ -172,12 +171,13 @@ export function MessageBubble({
           </span>
         ) : null}
 
-        {message.reactionCount > 0 ? (
-          <span className="text-2xs text-text-subtle">
-            <span aria-hidden="true">· </span>
-            {message.reactionCount} {message.reactionCount === 1 ? 'reaction' : 'reactions'}
-          </span>
-        ) : null}
+        <MessageReactions
+          conversationId={message.conversationId}
+          messageId={message.id}
+          count={message.reactionCount}
+          own={message.ownReaction}
+          isOwnMessage={isOwn}
+        />
 
         {/*
           Read state, own messages only, and only when there is something to report. In a group this is

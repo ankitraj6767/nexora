@@ -1,0 +1,112 @@
+import { test, expect } from '@playwright/test';
+import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
+import { befriend, tokenFor } from './helpers/graph';
+
+/**
+ * Host tools on an event: edit, invite friends, appoint and remove a co-host.
+ *
+ * All four had working endpoints and server actions and no surface — `updateEvent`, `inviteToEvent`,
+ * `addCohost` and `removeCohost` were called by nothing.
+ */
+
+async function createEvent(
+  account: { email: string; password: string },
+  title: string,
+): Promise<string> {
+  const token = await tokenFor(account);
+  const response = await fetch(`${API_URL}/api/v1/events`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      'X-Nexora-Platform': 'web',
+      'X-Nexora-App-Version': '0.1.0',
+    },
+    body: JSON.stringify({
+      title,
+      visibility: 'FRIENDS',
+      startsAt: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
+      timezone: 'Asia/Kolkata',
+      online: false,
+      locationName: 'Old venue',
+    }),
+  });
+  const raw = await response.text();
+  expect(response.status, raw).toBe(201);
+  return (JSON.parse(raw) as { id: string }).id;
+}
+
+test.describe('event hosting', () => {
+  test('the host edits the details, including the venue', async ({ page }) => {
+    const host = await createVerifiedAccount('evhostedit');
+    const eventId = await createEvent(host, 'Original title');
+    await signIn(page, host);
+
+    await page.goto(`/e/${eventId}`);
+    await page.getByRole('link', { name: 'Edit details' }).click();
+    await expect(page.getByRole('heading', { name: 'Edit event' })).toBeVisible();
+
+    await page.getByLabel('Name', { exact: true }).fill('Renamed meetup');
+    // The venue is the field that silently did nothing without `relocate`; this proves it is sent.
+    await page.getByLabel('Where (optional)', { exact: true }).fill('New venue');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+
+    await page.waitForURL(`**/e/${eventId}`);
+    await expect(page.getByRole('heading', { name: 'Renamed meetup', level: 1 })).toBeVisible();
+    await expect(page.getByText('New venue')).toBeVisible();
+  });
+
+  test('the host invites a friend, and a friend who answers can be made co-host', async ({
+    browser,
+  }) => {
+    test.slow();
+    const host = await createVerifiedAccount('evhostinv');
+    const friend = await createVerifiedAccount('evfriend');
+    await befriend(host, friend);
+    const eventId = await createEvent(host, `Invite test ${Date.now()}`);
+
+    const hostContext = await browser.newContext();
+    const friendContext = await browser.newContext();
+    try {
+      const hostPage = await hostContext.newPage();
+      const friendPage = await friendContext.newPage();
+      await signIn(hostPage, host);
+      await signIn(friendPage, friend);
+
+      // ---- invite
+      await hostPage.goto(`/e/${eventId}`);
+      const invites = hostPage.getByRole('list', { name: 'Friends you can invite' });
+      await invites.getByRole('checkbox').first().check();
+      await hostPage.getByRole('button', { name: /^Invite 1$/ }).click();
+      await expect(
+        hostPage.getByRole('status').filter({ hasText: /invited 1 person/i }),
+      ).toBeVisible();
+
+      // ---- the friend sees the invitation and answers
+      await friendPage.goto(`/e/${eventId}`);
+      await expect(friendPage.getByText('You were invited')).toBeVisible();
+      await friendPage.getByRole('button', { name: 'Going', exact: true }).click();
+      // aria-pressed is optimistic; a reload shows what the server recorded, which is what the host reads.
+      await expect(async () => {
+        await friendPage.reload();
+        await expect(friendPage.getByText(/^2 going$/)).toBeVisible({ timeout: 2_000 });
+      }).toPass({ timeout: 20_000 });
+
+      // ---- co-host appointment, then removal
+      await hostPage.reload();
+      const makeCohost = hostPage.getByRole('button', { name: /^Make co-host:/ });
+      await expect(makeCohost).toBeVisible();
+      await makeCohost.click();
+      await expect(hostPage.getByText('Co-host', { exact: true })).toBeVisible();
+
+      await friendPage.reload();
+      await expect(friendPage.getByText('You’re a co-host of this event.')).toBeVisible();
+
+      await hostPage.getByRole('button', { name: /^Remove co-host:/ }).click();
+      await expect(hostPage.getByRole('button', { name: /^Make co-host:/ })).toBeVisible();
+    } finally {
+      await hostContext.close();
+      await friendContext.close();
+    }
+  });
+});

@@ -1150,6 +1150,34 @@
         },
         "type": "object"
       },
+      "Completed": {
+        "properties": {
+          "otherSessionsEnded": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ConfirmEmailChangeRequest": {
+        "properties": {
+          "code": {
+            "maxLength": 12,
+            "minLength": 4,
+            "type": "string"
+          },
+          "newEmail": {
+            "maxLength": 320,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "newEmail"
+        ],
+        "type": "object"
+      },
       "ContactDetails": {
         "properties": {
           "email": {
@@ -1758,6 +1786,19 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "EditCommentRequest": {
+        "properties": {
+          "body": {
+            "maxLength": 2000,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
         "type": "object"
       },
       "EditMessageRequest": {
@@ -2992,6 +3033,9 @@
             "format": "uuid",
             "type": "string"
           },
+          "countryCode": {
+            "type": "string"
+          },
           "lastStepUpAt": {
             "format": "date-time",
             "type": "string"
@@ -3120,6 +3164,12 @@
           "id": {
             "format": "uuid",
             "type": "string"
+          },
+          "payload": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
           },
           "read": {
             "type": "boolean"
@@ -3754,6 +3804,17 @@
         },
         "type": "object"
       },
+      "PinCommentRequest": {
+        "properties": {
+          "pinned": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pinned"
+        ],
+        "type": "object"
+      },
       "PollRequest": {
         "properties": {
           "durationSeconds": {
@@ -3934,6 +3995,23 @@
         },
         "type": "object"
       },
+      "PreferencesView": {
+        "properties": {
+          "countryCode": {
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Presence": {
         "properties": {
           "lastSeen": {
@@ -4012,6 +4090,9 @@
       },
       "ProfileView": {
         "properties": {
+          "avatar": {
+            "$ref": "#/components/schemas/MediaView"
+          },
           "avatarBlurhash": {
             "type": "string"
           },
@@ -4024,6 +4105,9 @@
           },
           "canMessage": {
             "type": "boolean"
+          },
+          "cover": {
+            "$ref": "#/components/schemas/MediaView"
           },
           "coverMediaId": {
             "format": "uuid",
@@ -4382,6 +4466,10 @@
             "minLength": 0,
             "type": "string"
           },
+          "countryCode": {
+            "pattern": "^[A-Za-z]{2}$",
+            "type": "string"
+          },
           "displayName": {
             "maxLength": 50,
             "minLength": 0,
@@ -4617,6 +4705,19 @@
         },
         "type": "object"
       },
+      "RequestEmailChangeRequest": {
+        "properties": {
+          "newEmail": {
+            "maxLength": 320,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "newEmail"
+        ],
+        "type": "object"
+      },
       "RequestResponse": {
         "properties": {
           "cancellable": {
@@ -4688,6 +4789,57 @@
           "userId": {
             "format": "uuid",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Requested": {
+        "properties": {
+          "changeId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "notice": {
+            "type": "string"
+          },
+          "validFor": {
+            "properties": {
+              "nano": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "negative": {
+                "type": "boolean"
+              },
+              "positive": {
+                "type": "boolean"
+              },
+              "seconds": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "units": {
+                "items": {
+                  "properties": {
+                    "dateBased": {
+                      "type": "boolean"
+                    },
+                    "durationEstimated": {
+                      "type": "boolean"
+                    },
+                    "timeBased": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "zero": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
           }
         },
         "type": "object"
@@ -5556,6 +5708,10 @@
           "media": {
             "$ref": "#/components/schemas/MediaView"
           },
+          "reactionCount": {
+            "format": "int32",
+            "type": "integer"
+          },
           "stickers": {
             "items": {
               "$ref": "#/components/schemas/StoryStickerView"
@@ -5571,6 +5727,9 @@
           },
           "viewerHasViewed": {
             "type": "boolean"
+          },
+          "viewerReaction": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -5984,9 +6143,23 @@
       },
       "UpdateProfileRequest": {
         "properties": {
+          "avatarMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
           "bio": {
             "maxLength": 300,
             "minLength": 0,
+            "type": "string"
+          },
+          "clearAvatar": {
+            "type": "boolean"
+          },
+          "clearCover": {
+            "type": "boolean"
+          },
+          "coverMediaId": {
+            "format": "uuid",
             "type": "string"
           },
           "education": {
@@ -6019,35 +6192,15 @@
       },
       "UpdateRequest": {
         "properties": {
-          "categories": {
-            "additionalProperties": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array",
-              "uniqueItems": true
-            },
-            "type": "object"
-          },
-          "clearQuietHours": {
-            "type": "boolean"
-          },
-          "previewMode": {
-            "maxLength": 16,
+          "locale": {
+            "maxLength": 35,
             "minLength": 0,
             "type": "string"
           },
-          "quietHoursEnd": {
-            "format": "int32",
-            "maximum": 23,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "quietHoursStart": {
-            "format": "int32",
-            "maximum": 23,
-            "minimum": 0,
-            "type": "integer"
+          "timezone": {
+            "maxLength": 64,
+            "minLength": 0,
+            "type": "string"
           }
         },
         "type": "object"
@@ -6854,7 +7007,7 @@
     },
     "/api/v1/admin/users/{userId}": {
       "get": {
-        "operationId": "read_5",
+        "operationId": "read_6",
         "parameters": [
           {
             "in": "path",
@@ -7292,6 +7445,77 @@
         },
         "tags": [
           "appeal-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/contact/email": {
+      "post": {
+        "operationId": "requestEmailChange",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestEmailChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Requested"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "contact-change-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/contact/email/{changeId}/confirm": {
+      "post": {
+        "operationId": "confirmEmailChange",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmEmailChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Completed"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "contact-change-controller"
         ]
       }
     },
@@ -8202,7 +8426,7 @@
     },
     "/api/v1/comments/{commentId}": {
       "delete": {
-        "operationId": "delete_5",
+        "operationId": "delete_2",
         "parameters": [
           {
             "in": "path",
@@ -8217,6 +8441,45 @@
         "responses": {
           "204": {
             "description": "No Content"
+          }
+        },
+        "tags": [
+          "comment-controller"
+        ]
+      },
+      "patch": {
+        "operationId": "edit_2",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "commentId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentView"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "tags": [
@@ -8272,6 +8535,47 @@
         "responses": {
           "204": {
             "description": "No Content"
+          }
+        },
+        "tags": [
+          "comment-controller"
+        ]
+      }
+    },
+    "/api/v1/comments/{commentId}/pin": {
+      "put": {
+        "operationId": "pin",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "commentId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PinCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentView"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "tags": [
@@ -8678,7 +8982,7 @@
         ]
       },
       "patch": {
-        "operationId": "update_4",
+        "operationId": "update_5",
         "parameters": [
           {
             "in": "path",
@@ -10582,7 +10886,7 @@
         ]
       },
       "patch": {
-        "operationId": "update_3",
+        "operationId": "update_4",
         "parameters": [
           {
             "in": "path",
@@ -11977,7 +12281,7 @@
     },
     "/api/v1/media/{assetId}": {
       "delete": {
-        "operationId": "delete_4",
+        "operationId": "delete_5",
         "parameters": [
           {
             "in": "path",
@@ -11999,7 +12303,7 @@
         ]
       },
       "get": {
-        "operationId": "read_4",
+        "operationId": "read_5",
         "parameters": [
           {
             "in": "path",
@@ -12409,7 +12713,7 @@
     },
     "/api/v1/moderation/cases/{caseId}": {
       "get": {
-        "operationId": "read_3",
+        "operationId": "read_4",
         "parameters": [
           {
             "in": "path",
@@ -13121,7 +13425,7 @@
         ]
       },
       "patch": {
-        "operationId": "update_2",
+        "operationId": "update_3",
         "parameters": [
           {
             "in": "path",
@@ -14001,7 +14305,7 @@
         ]
       },
       "get": {
-        "operationId": "read_2",
+        "operationId": "read_3",
         "parameters": [
           {
             "in": "path",
@@ -14421,7 +14725,7 @@
     },
     "/api/v1/privacy/settings": {
       "get": {
-        "operationId": "read_1",
+        "operationId": "read_2",
         "responses": {
           "200": {
             "content": {
@@ -14439,7 +14743,7 @@
         ]
       },
       "patch": {
-        "operationId": "update_1",
+        "operationId": "update_2",
         "requestBody": {
           "content": {
             "application/json": {
@@ -15420,7 +15724,7 @@
     },
     "/api/v1/shortvideos/{itemId}": {
       "delete": {
-        "operationId": "delete_3",
+        "operationId": "delete_4",
         "parameters": [
           {
             "in": "path",
@@ -15640,7 +15944,7 @@
     },
     "/api/v1/stories/{storyId}": {
       "delete": {
-        "operationId": "delete_2",
+        "operationId": "delete_3",
         "parameters": [
           {
             "in": "path",
@@ -15948,7 +16252,7 @@
     },
     "/api/v1/users/me/notification-preferences": {
       "get": {
-        "operationId": "read",
+        "operationId": "read_1",
         "responses": {
           "200": {
             "content": {
@@ -15966,7 +16270,7 @@
         ]
       },
       "patch": {
-        "operationId": "update",
+        "operationId": "update_1",
         "requestBody": {
           "content": {
             "application/json": {
@@ -15991,6 +16295,54 @@
         },
         "tags": [
           "notification-preference-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/preferences": {
+      "get": {
+        "operationId": "read",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "account-preferences-controller"
+        ]
+      },
+      "patch": {
+        "operationId": "update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "account-preferences-controller"
         ]
       }
     },

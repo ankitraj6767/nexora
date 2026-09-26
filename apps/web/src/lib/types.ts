@@ -96,6 +96,8 @@ export interface PostView {
    * post is held has no way to tell "under review" from "lost".
    */
   pendingApproval: boolean;
+  /** Attachments in the author's order. An asset still processing is present with empty renditions. */
+  media?: MediaView[];
 }
 
 export interface FeedResponse {
@@ -613,16 +615,54 @@ export interface MessageView {
 }
 
 /**
- * A media attachment as the API returns it.
+ * A media attachment as the API returns it — `media/api/MediaView`.
  *
- * Thin on purpose: this client does not yet upload or render message media, so only the fields it
- * needs to say "there is an attachment" are transcribed. Widening this is part of adding media to the
- * composer, not something to guess at now.
+ * `renditions` is empty until `status` is `READY`, and sorted smallest first. Every `url` is a signed GET
+ * that expires in minutes (`expiresAt`), so renditions are rendered from a fresh read and never cached
+ * client-side.
  */
 export interface MediaView {
   id: string;
   kind?: string;
+  /** PENDING | UPLOADED | PROCESSING | READY | FAILED | REJECTED */
   status?: string;
+  contentType?: string;
+  width?: number;
+  height?: number;
+  altText?: string;
+  /** A `g4x3:` gradient placeholder, not a BlurHash. */
+  blurhash?: string;
+  renditions?: MediaRendition[];
+  failureCode?: string;
+}
+
+export interface MediaRendition {
+  /** THUMB | SMALL | MEDIUM | LARGE | ORIGINAL */
+  variant: string;
+  url: string;
+  expiresAt: string;
+  width: number;
+  height: number;
+  byteSize: number;
+}
+
+/**
+ * The minimum an image slot needs, loose enough to accept both the hand-written `MediaView` and the generated
+ * contract shape (whose fields are all optional, since springdoc cannot know which are non-null).
+ */
+export interface ImageLike {
+  readonly status?: string;
+  readonly renditions?: readonly { readonly variant?: string; readonly url?: string }[];
+}
+
+/** `POST /api/v1/media/tickets` — a presigned PUT. `url` is a credential until `expiresAt`. */
+export interface UploadTicket {
+  assetId: string;
+  ticketId: string;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  expiresAt: string;
 }
 
 /** `GET /api/v1/conversations/unread-count`. Conversations, not messages. */

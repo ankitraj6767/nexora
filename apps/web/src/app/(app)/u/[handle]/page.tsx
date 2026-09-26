@@ -142,19 +142,34 @@ export default async function ProfilePage({
     profile.education ? { label: 'Education', value: profile.education } : null,
   ].filter((row): row is { label: string; value: string } => row !== null);
 
+  const coverRenditions = profile.cover?.status === 'READY' ? (profile.cover.renditions ?? []) : [];
+  const coverImage =
+    coverRenditions.find((rendition) => rendition.variant === 'LARGE')?.url ??
+    coverRenditions.find((rendition) => rendition.variant === 'MEDIUM')?.url ??
+    coverRenditions[coverRenditions.length - 1]?.url;
+
   return (
     <div className="space-y-16">
       <header className="nx-card overflow-hidden">
         {/*
-          A flat tinted band, not an <img>. `coverMediaId` exists on the response and nothing can
-          upload one — there is no avatar or cover field on the profile PATCH — so an image element
-          would be a broken graphic on every profile. A tone from the palette is honest decoration.
+          The cover as a background image (decorative, so no alt), or a flat tinted band when there is none
+          or it is still processing. Signed URLs expire in minutes, which is fine for a page rendered per
+          request.
         */}
-        <div aria-hidden="true" className="h-64 bg-accent-subtle sm:h-96" />
+        <div
+          aria-hidden="true"
+          className="h-64 bg-accent-subtle bg-cover bg-center sm:h-96"
+          style={coverImage ? { backgroundImage: `url("${coverImage}")` } : undefined}
+        />
 
         <div className="p-16 sm:p-24">
           <div className="-mt-40 flex flex-wrap items-end justify-between gap-16 sm:-mt-48">
-            <Avatar displayName={displayName} size="xl" className="ring-4 ring-surface" />
+            <Avatar
+              displayName={displayName}
+              size="xl"
+              className="ring-4 ring-surface"
+              image={profile.avatar}
+            />
 
             {isSelf ? (
               <Link href="/settings/profile" className="nx-btn-secondary">

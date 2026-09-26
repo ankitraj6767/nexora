@@ -4,9 +4,12 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.nexora.platform.config.EdgeTrustProperties;
 import com.nexora.platform.config.NexoraProperties;
 import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.core.Ordered;
 import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
@@ -25,7 +28,7 @@ import java.time.ZoneOffset;
  * sharing is the reason the three-process split in {@code adr/0009} costs nothing in duplication.
  */
 @Configuration
-@EnableConfigurationProperties(NexoraProperties.class)
+@EnableConfigurationProperties({NexoraProperties.class, EdgeTrustProperties.class})
 @ComponentScan(basePackages = "com.nexora.platform")
 public class PlatformConfiguration {
 
@@ -88,7 +91,13 @@ public class PlatformConfiguration {
      * origin only accepts traffic from the CloudFront prefix list.
      */
     @Bean
-    public ForwardedHeaderFilter forwardedHeaderFilter() {
-        return new ForwardedHeaderFilter();
+    public FilterRegistrationBean<ForwardedHeaderFilter> forwardedHeaderFilter() {
+        // Explicitly ordered. A bare Filter bean runs at LOWEST_PRECEDENCE — after Spring Security and
+        // after TrustedClientAddressFilter — so the address it resolved was not the one the rate limiters
+        // saw, and it would overwrite the BFF-asserted address that filter is there to establish.
+        FilterRegistrationBean<ForwardedHeaderFilter> registration =
+                new FilterRegistrationBean<>(new ForwardedHeaderFilter());
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 1);
+        return registration;
     }
 }

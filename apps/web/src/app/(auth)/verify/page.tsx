@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { AuthForm } from '../AuthForm';
-import { verifyEmail } from '../actions';
+import { resendVerification, verifyEmail } from '../actions';
 
 export const metadata: Metadata = { title: 'Confirm your email' };
 
@@ -71,6 +71,40 @@ export default async function VerifyPage({
       <p className="mt-24 text-center text-xs text-text-muted">
         Codes are attempt-limited. After too many wrong tries you will need a new one.
       </p>
+
+      {/*
+        A separate form, not a second button in the one above: it must not require the code field, and a
+        second submit inside one form is where a keyboard user presses Enter and triggers the wrong one.
+      */}
+      <section aria-labelledby="resend-heading" className="mt-24 border-t border-border pt-24">
+        <h2 id="resend-heading" className="mb-8 text-sm font-semibold">
+          No code?
+        </h2>
+        <AuthForm
+          action={resendVerification}
+          submitLabel="Send a new code"
+          pendingLabel="Sending…"
+          variant="secondary"
+        >
+          {email ? (
+            <input type="hidden" name="email" value={email} />
+          ) : (
+            <div>
+              <label className="nx-label" htmlFor="resend-email">
+                Email
+              </label>
+              <input
+                id="resend-email"
+                name="email"
+                type="email"
+                className="nx-input"
+                autoComplete="email"
+                required
+              />
+            </div>
+          )}
+        </AuthForm>
+      </section>
     </>
   );
 }

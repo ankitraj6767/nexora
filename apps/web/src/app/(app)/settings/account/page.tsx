@@ -131,8 +131,11 @@ export default async function AccountSettingsPage() {
         </h2>
         <ul className="nx-card divide-y divide-border text-xs text-text-muted">
           <li className="p-12">
-            Changing your email or phone number is not built yet, though the API supports contact
-            changes.
+            Your email address is changed under{' '}
+            <Link href="/settings/security" className="text-accent-text hover:underline">
+              Security
+            </Link>
+            . Adding a phone number is not available yet.
           </li>
           <li className="p-12">
             Deletion removes your content and anonymises what has to be retained. Backups are on

@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { API_URL, clearRateLimits, createVerifiedAccount, signIn } from './helpers/account';
+import { createVerifiedAccount, signIn } from './helpers/account';
+import { gradientPng } from './helpers/png';
+import { befriend } from './helpers/graph';
 
 /**
  * The messaging surface.
@@ -274,90 +276,61 @@ test.describe('messaging', () => {
   });
 });
 
-/**
- * Makes two accounts friends, over the API.
- *
- * A friendship rather than a follow, because `WHO_CAN_MESSAGE` defaults to `FRIENDS_OF_FRIENDS` and a
- * follow does not satisfy that. Uses the same client headers the app sends, because the server enforces
- * a minimum-version policy from them.
- */
-async function befriend(
-  a: { handle: string; email: string; password: string },
-  b: { handle: string; email: string; password: string },
-): Promise<void> {
-  const aToken = await tokenFor(a);
-  const bToken = await tokenFor(b);
-  const bId = await userIdFor(bToken);
+test.describe('message photos and reactions', () => {
+  test('a photo is sent and seen by the recipient, who reacts to it', async ({ browser }) => {
+    test.slow();
+    const alice = await createVerifiedAccount('msgpica');
+    const bob = await createVerifiedAccount('msgpicb');
+    await befriend(alice, bob);
 
-  clearRateLimits();
-  const sent = await fetch(`${API_URL}/api/v1/graph/friend-requests/${bId}`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${aToken}`, 'X-Nexora-Platform': 'web' },
+    const aliceContext = await browser.newContext();
+    const bobContext = await browser.newContext();
+    try {
+      const alicePage = await aliceContext.newPage();
+      const bobPage = await bobContext.newPage();
+      await signIn(alicePage, alice);
+      await signIn(bobPage, bob);
+
+      await alicePage.goto(`/u/${bob.handle}`);
+      await alicePage.getByRole('button', { name: 'Message', exact: true }).click();
+      await alicePage.waitForURL(/\/messages\/[0-9a-f-]{36}$/);
+      const conversationUrl = alicePage.url();
+
+      await alicePage.getByLabel('Attach a photo').setInputFiles({
+        name: 'hello.png',
+        mimeType: 'image/png',
+        buffer: gradientPng(480, 320),
+      });
+      const send = alicePage.getByRole('button', { name: 'Send', exact: true });
+      await expect(send).toBeEnabled({ timeout: 30_000 });
+      await alicePage.getByLabel('Description of photo 1', { exact: true }).fill('A test gradient');
+      await send.click();
+      await expect(alicePage.getByRole('list', { name: 'Attached photos' })).toHaveCount(0, {
+        timeout: 15_000,
+      });
+
+      // Bob sees the processed photo with its description, loaded from its signed URL.
+      await bobPage.goto(conversationUrl);
+      const photo = bobPage.getByRole('img', { name: 'A test gradient' });
+      await expect(async () => {
+        await bobPage.reload();
+        await expect(photo).toBeVisible({ timeout: 2_000 });
+      }).toPass({ timeout: 60_000 });
+
+      // And reacts. Hover reveals the control; it is also in the tab order.
+      await photo.hover();
+      await bobPage.getByRole('button', { name: 'React to message' }).first().click();
+      await bobPage.getByRole('button', { name: 'Love', exact: true }).click();
+      await expect(bobPage.getByText(/1 reaction/)).toBeVisible();
+
+      // The reaction is real: it survives a reload and Alice sees it too.
+      await bobPage.reload();
+      await expect(bobPage.getByText(/1 reaction/)).toBeVisible();
+      await alicePage.reload();
+      await expect(alicePage.getByText(/1 reaction/)).toBeVisible();
+    } finally {
+      await aliceContext.close();
+      await bobContext.close();
+    }
   });
-  if (!sent.ok) {
-    throw new Error(`Friend request failed: ${sent.status} ${await sent.text()}`);
-  }
-
-  // `requestId`, not `id`. Reading the wrong one yields an empty path segment, a 400, and a cascade of
-  // failures that all look like an unrelated bug — which is exactly what happened in
-  // scripts/smoke-communities.sh, per TODO.md.
-  const body = (await sent.json()) as { requestId?: string; state?: string };
-  if (!body.requestId) {
-    throw new Error('No requestId on the friend-request response');
-  }
-
-  // `ACCEPTED` already means the other side had requested first and this call completed the friendship,
-  // so there is nothing left to accept.
-  if (body.state === 'ACCEPTED') {
-    return;
-  }
-
-  clearRateLimits();
-  const accepted = await fetch(`${API_URL}/api/v1/graph/friend-requests/${body.requestId}/accept`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${bToken}`, 'X-Nexora-Platform': 'web' },
-  });
-  if (!accepted.ok) {
-    throw new Error(
-      `Accepting the friend request failed: ${accepted.status} ${await accepted.text()}`,
-    );
-  }
-}
-
-async function tokenFor(account: { email: string; password: string }): Promise<string> {
-  clearRateLimits();
-  const response = await fetch(`${API_URL}/api/v1/auth/login`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Nexora-Platform': 'web',
-      'X-Nexora-App-Version': '0.1.0',
-    },
-    body: JSON.stringify({ identifier: account.email, password: account.password }),
-  });
-  if (!response.ok) {
-    throw new Error(`Login failed for ${account.email}: ${response.status}`);
-  }
-  // Nested under `tokens`, not flat. This is the exact shape that was once typed wrongly and wrote an
-  // empty cookie while reporting a successful sign-in.
-  const body = (await response.json()) as { tokens?: { accessToken?: string } };
-  const token = body.tokens?.accessToken;
-  if (!token) {
-    throw new Error(`No access token in the login response for ${account.email}`);
-  }
-  return token;
-}
-
-async function userIdFor(token: string): Promise<string> {
-  const response = await fetch(`${API_URL}/api/v1/users/me`, {
-    headers: { Authorization: `Bearer ${token}`, 'X-Nexora-Platform': 'web' },
-  });
-  if (!response.ok) {
-    throw new Error(`Could not read own profile: ${response.status}`);
-  }
-  const body = (await response.json()) as { userId?: string };
-  if (!body.userId) {
-    throw new Error('No userId on the profile response');
-  }
-  return body.userId;
-}
+});

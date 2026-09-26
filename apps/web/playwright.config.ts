@@ -98,6 +98,10 @@ export default defineConfig({
       // contained `secure:!0` outright, with the runtime value ignored. This variable is an
       // ordinary server-side one and is genuinely read per request.
       NEXORA_COOKIE_SECURE: 'false',
+      // The API's local profile default. A production build only asserts client addresses when this is
+      // set, so without it the suite would exercise the degraded one-address path instead of the real one.
+      NEXORA_EDGE_BFF_SHARED_SECRET:
+        process.env.NEXORA_EDGE_BFF_SHARED_SECRET ?? 'nexora_edge_bff_secret_local_only',
     },
   },
 });

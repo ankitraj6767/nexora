@@ -75,11 +75,34 @@ async function waitForFanout(postId: string): Promise<boolean> {
 }
 
 export async function createPost(_previous: ActionResult, data: FormData): Promise<ActionResult> {
-  const body = data.get('body');
+  const rawBody = data.get('body');
+  const body = typeof rawBody === 'string' ? rawBody.trim() : '';
   const audience = data.get('audience');
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const mediaAssetIds = data
+    .getAll('mediaAssetIds')
+    .filter((value): value is string => typeof value === 'string' && UUID.test(value))
+    .slice(0, 10);
 
-  if (typeof body !== 'string' || body.trim() === '') {
-    return { ok: false, error: 'Write something first.' };
+  if (body === '' && mediaAssetIds.length === 0) {
+    return { ok: false, error: 'Write something or add a photo first.' };
+  }
+
+  // Descriptions are set on the assets before the post exists, so the first reader already has them. A
+  // failure here does not block the post — the photo is still worth publishing — but it is reported.
+  let altFailed = false;
+  for (const id of mediaAssetIds) {
+    const alt = data.get(`alt:${id}`);
+    if (typeof alt === 'string' && alt.trim() !== '') {
+      try {
+        await api<unknown>(`/api/v1/media/${id}/alt-text`, {
+          method: 'PATCH',
+          body: { altText: alt.trim().slice(0, 1000) },
+        });
+      } catch {
+        altFailed = true;
+      }
+    }
   }
 
   let created: PostView;
@@ -87,8 +110,9 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
     created = await api<PostView>('/api/v1/posts', {
       method: 'POST',
       body: {
-        body: body.trim(),
+        ...(body !== '' ? { body } : {}),
         audience: typeof audience === 'string' && audience !== '' ? audience : 'FOLLOWERS',
+        ...(mediaAssetIds.length > 0 ? { mediaAssetIds } : {}),
       },
     });
   } catch (error) {
@@ -103,6 +127,14 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
   // Revalidate even if the wait timed out. The post is committed either way, so refreshing is still
   // the best available action — it just may take one more navigation to show up.
   revalidatePath('/feed');
+  if (altFailed) {
+    // ok stays true so the composer clears — the post exists — while the message says what to fix.
+    return {
+      ok: true,
+      code: 'ALT_TEXT_NOT_SAVED',
+      error: 'Posted, but a photo description could not be saved.',
+    };
+  }
   return { ok: true };
 }
 

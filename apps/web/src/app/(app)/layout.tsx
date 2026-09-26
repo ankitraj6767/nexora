@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 import { brand } from '@nexora/design-tokens';
 import { hasSession } from '@/lib/session';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { signOut } from '../(auth)/actions';
 import type { ProfileView } from '@/lib/types';
 
@@ -37,10 +37,17 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   let me: ProfileView;
   try {
     me = await api<ProfileView>('/api/v1/users/me');
-  } catch {
-    // The cookie exists but the session is gone — revoked, expired past refresh, or the account was
-    // deleted. Sending the user to sign in is the only honest outcome.
-    redirect('/login');
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      // The cookie exists but the session is gone — revoked from another device, expired past refresh, or
+      // the account was deleted. It goes through a route that *clears* the cookies first: redirecting
+      // straight to /login looped, because /login sees a cookie, assumes a session and sends the user
+      // back here, and a revoked session produced ERR_TOO_MANY_REDIRECTS instead of a sign-in screen.
+      redirect('/session/expired');
+    }
+    // Anything else — the API is down, a 5xx — is not a reason to sign somebody out. It goes to the error
+    // boundary, which offers a retry and keeps the session for when the API is back.
+    throw error;
   }
 
   /*

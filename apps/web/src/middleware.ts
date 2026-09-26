@@ -1,4 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import {
+  DEVICE_COOKIE,
+  DEVICE_MAX_AGE_SECONDS,
+  edgeHeadersFrom,
+  validDeviceId,
+} from '@/lib/edge-core';
 
 /**
  * Token refresh, done here because this is the only place in a page navigation that can write
@@ -111,7 +117,10 @@ interface RefreshResult {
  */
 const inFlight = new Map<string, Promise<RefreshResult | null>>();
 
-async function refresh(refreshToken: string): Promise<RefreshResult | null> {
+async function refresh(
+  refreshToken: string,
+  edge: Record<string, string>,
+): Promise<RefreshResult | null> {
   const existing = inFlight.get(refreshToken);
   if (existing) {
     return existing;
@@ -125,6 +134,7 @@ async function refresh(refreshToken: string): Promise<RefreshResult | null> {
           'Content-Type': 'application/json',
           'X-Nexora-Platform': 'web',
           'X-Nexora-App-Version': process.env.NEXT_PUBLIC_APP_VERSION ?? '0.1.0',
+          ...edge,
         },
         body: JSON.stringify({ refreshToken }),
         cache: 'no-store',
@@ -148,29 +158,60 @@ async function refresh(refreshToken: string): Promise<RefreshResult | null> {
   return attempt;
 }
 
+/**
+ * A stable, random, per-browser device id.
+ *
+ * The API uses it for new-device sign-in alerts, the sessions list, and to bind an MFA ticket to the
+ * browser that passed the password step. Without one every web sign-in looked like a new device. It is
+ * random and carries nothing about the device — it is a name for "this browser", not a fingerprint.
+ */
+function withDevice(response: NextResponse, deviceId: string, issued: boolean) {
+  if (issued) {
+    response.cookies.set(DEVICE_COOKIE, deviceId, {
+      ...cookieOptions(),
+      maxAge: DEVICE_MAX_AGE_SECONDS,
+    });
+  }
+  return response;
+}
+
 export async function middleware(request: NextRequest) {
   const accessToken = request.cookies.get(ACCESS_COOKIE)?.value;
   const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
 
+  const existingDevice = validDeviceId(request.cookies.get(DEVICE_COOKIE)?.value);
+  const deviceId = existingDevice ?? `web-${crypto.randomUUID()}`;
+  const issued = existingDevice === undefined;
+  if (issued) {
+    // Set on the request too, so the render that follows — often the sign-in itself — already sends it.
+    request.cookies.set(DEVICE_COOKIE, deviceId);
+  }
+  const passThrough = () =>
+    withDevice(
+      issued ? NextResponse.next({ request: { headers: request.headers } }) : NextResponse.next(),
+      deviceId,
+      issued,
+    );
+
   // Nothing to refresh with, or nothing to refresh. Either way this request passes through
   // untouched and the layout decides what the viewer may see.
   if (!refreshToken || !needsRefresh(accessToken)) {
-    return NextResponse.next();
+    return passThrough();
   }
 
-  const refreshed = await refresh(refreshToken);
+  const refreshed = await refresh(refreshToken, edgeHeadersFrom(request.headers, deviceId));
 
   if (!refreshed) {
     if (accessToken) {
       // An access token that is still present but past its expiry, with a refresh token the server
       // will not honour. Leaving them in place would make every request fail identically forever,
       // so they are cleared and the layout sends the user to sign in once.
-      const response = NextResponse.next();
+      const response = passThrough();
       response.cookies.delete(ACCESS_COOKIE);
       response.cookies.delete(REFRESH_COOKIE);
       return response;
     }
-    return NextResponse.next();
+    return passThrough();
   }
 
   // Update the *request* so this render sees the new token, and the *response* so the browser keeps
@@ -178,7 +219,11 @@ export async function middleware(request: NextRequest) {
   // signed-out, which looks exactly like a broken login.
   request.cookies.set(ACCESS_COOKIE, refreshed.accessToken);
 
-  const response = NextResponse.next({ request: { headers: request.headers } });
+  const response = withDevice(
+    NextResponse.next({ request: { headers: request.headers } }),
+    deviceId,
+    issued,
+  );
 
   const options = cookieOptions();
   response.cookies.set(ACCESS_COOKIE, refreshed.accessToken, options);

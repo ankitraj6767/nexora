@@ -45,6 +45,17 @@ public interface AccountDirectory {
 
     Optional<Account> findById(UUID userId);
 
+    /**
+     * Changes the account's language and/or timezone. {@code null} leaves that value alone.
+     *
+     * <p>Country and privacy region are deliberately not changeable here — see
+     * {@code UserEntity#changeLocalePreferences}.
+     *
+     * @throws com.nexora.platform.error.NexoraException {@code VALIDATION_FAILED} for an unknown locale tag or a
+     *         timezone that is not an IANA region id
+     */
+    Account updateLocalePreferences(UUID userId, String locale, String timezone);
+
     /** Batch hydration for list surfaces. One query, whatever the page size. */
     List<Account> findAllById(java.util.Collection<UUID> userIds);
 

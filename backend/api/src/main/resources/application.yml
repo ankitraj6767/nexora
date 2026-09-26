@@ -361,6 +361,12 @@ nexora:
     data-encryption-key: ${NEXORA_DATA_ENCRYPTION_KEY:}
     analytics-salt: ${NEXORA_ANALYTICS_SALT:}
 
+  # Lets the web BFFs assert the end user's address. See EdgeTrustProperties. Empty
+  # disables it (asserted addresses are ignored), which is safe but meters every web
+  # user as the web server's one address.
+  edge:
+    bff-shared-secret: ${NEXORA_EDGE_BFF_SHARED_SECRET:}
+
   providers:
     mail: ${NEXORA_MAIL_PROVIDER:log}
     sms: ${NEXORA_SMS_PROVIDER:log}
@@ -452,6 +458,10 @@ nexora:
     pseudonymisation-key: ${NEXORA_PSEUDONYMISATION_KEY:nexora_local_dev_only_pseudonym_key_32b+}
     data-encryption-key: ${NEXORA_DATA_ENCRYPTION_KEY:bmV4b3JhX2xvY2FsX2Rldl9vbmx5X2Rla18zMmJ5dGU=}
     analytics-salt: ${NEXORA_ANALYTICS_SALT:nexora_local_dev_only_analytics_salt_32b+}
+  edge:
+    # Must match NEXORA_EDGE_BFF_SHARED_SECRET in apps/web, apps/admin and apps/creator-studio,
+    # which default to the same local-only value.
+    bff-shared-secret: ${NEXORA_EDGE_BFF_SHARED_SECRET:nexora_edge_bff_secret_local_only}
   bootstrap:
     admin-enabled: ${NEXORA_BOOTSTRAP_ADMIN_ENABLED:true}
     admin-email: ${NEXORA_BOOTSTRAP_ADMIN_EMAIL:admin@nexora.local}

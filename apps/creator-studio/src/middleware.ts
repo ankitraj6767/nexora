@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { DEVICE_COOKIE, edgeHeadersFrom } from '@/lib/edge-core';
 
 /**
  * Token refresh, done here because this is the only place in a page navigation that can write cookies.
@@ -85,7 +86,10 @@ interface RefreshResult {
  */
 const inFlight = new Map<string, Promise<RefreshResult | null>>();
 
-async function refresh(refreshToken: string): Promise<RefreshResult | null> {
+async function refresh(
+  refreshToken: string,
+  edge: Record<string, string>,
+): Promise<RefreshResult | null> {
   const existing = inFlight.get(refreshToken);
   if (existing) {
     return existing;
@@ -99,6 +103,7 @@ async function refresh(refreshToken: string): Promise<RefreshResult | null> {
           'Content-Type': 'application/json',
           'X-Nexora-Platform': 'creator',
           'X-Nexora-App-Version': process.env.NEXT_PUBLIC_APP_VERSION ?? '0.1.0',
+          ...edge,
         },
         body: JSON.stringify({ refreshToken }),
         cache: 'no-store',
@@ -127,7 +132,10 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const refreshed = await refresh(refreshToken);
+  const refreshed = await refresh(
+    refreshToken,
+    edgeHeadersFrom(request.headers, request.cookies.get(DEVICE_COOKIE)?.value),
+  );
 
   if (!refreshed) {
     if (accessToken) {

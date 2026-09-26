@@ -7,17 +7,38 @@ import { signIn } from '../actions';
 
 export const metadata: Metadata = { title: 'Sign in' };
 
-export default async function LoginPage() {
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ reset?: string; expired?: string }>;
+}) {
   // Checked server-side. There is no client-readable session to inspect, which is the point of the
   // httpOnly design — and it means an already-signed-in user is redirected before any render.
   if (await hasSession()) {
     redirect('/feed');
   }
+  const { reset, expired } = await searchParams;
 
   return (
     <>
       <h1 className="mb-4 text-xl">Sign in</h1>
       <p className="mb-24 text-sm text-text-muted">Welcome back.</p>
+
+      {reset === '1' ? (
+        <div
+          role="status"
+          className="mb-16 rounded-md border border-border bg-surface-sunken px-12 py-8 text-sm text-text"
+        >
+          Your password was changed and every device was signed out. Sign in with your new password.
+        </div>
+      ) : expired === '1' ? (
+        <div
+          role="status"
+          className="mb-16 rounded-md border border-border bg-surface-sunken px-12 py-8 text-sm text-text"
+        >
+          You were signed out on this device. Sign in again to continue.
+        </div>
+      ) : null}
 
       <AuthForm action={signIn} submitLabel="Sign in" pendingLabel="Signing in…">
         <div>

@@ -62,6 +62,9 @@ export default defineConfig({
     env: {
       NEXORA_API_URL: API_URL,
       NEXORA_ADMIN_COOKIE_SECURE: 'false',
+      // The API's local profile default, so the suite exercises the real client-address path.
+      NEXORA_EDGE_BFF_SHARED_SECRET:
+        process.env.NEXORA_EDGE_BFF_SHARED_SECRET ?? 'nexora_edge_bff_secret_local_only',
     },
   },
 });

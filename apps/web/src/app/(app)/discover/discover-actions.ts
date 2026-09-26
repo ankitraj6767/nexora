@@ -116,3 +116,24 @@ export async function dismissPerson(candidateId: string): Promise<ActionResult> 
   }
   return outcomes[0];
 }
+
+/**
+ * Follows somebody from a suggestion card, without revalidating.
+ *
+ * The same reasoning as the two actions above, and newly load-bearing: the recommender now drops anybody the viewer
+ * already follows at read time, so a revalidating follow re-rendered the page without the card and unmounted the
+ * "Following" confirmation the instant it was earned. The follow is durable; the feed and the profile pick it up on
+ * their next render, which in this app is every navigation (nothing personalised is cached).
+ */
+export async function followFromSuggestion(
+  targetId: string,
+): Promise<ActionResult & { pending?: boolean }> {
+  try {
+    const response = await api<{ pending?: boolean }>(`/api/v1/graph/follows/${targetId}`, {
+      method: 'POST',
+    });
+    return { ok: true, pending: response.pending };
+  } catch (error) {
+    return failure(error, 'We could not follow that account.');
+  }
+}

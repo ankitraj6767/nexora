@@ -5,9 +5,87 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-09-19 · Current phase: **4/5 — clients catching up with the backend**
+Last updated: 2026-09-26 · Current phase: **4/5 — web client at launch scope; providers and video outstanding**
 
-## This pass: a 501 that was correct, a 501 that was not, and a module that published no port
+## This pass: the web app reaches launch scope, and seven defects only a browser could find
+
+Every launch-scope flow in brief §72 now has a working web surface backed by the real API, and the whole stack
+was booted and driven end to end — which is how seven defects that no previous pass could see were found. Four
+of them would have broken launch outright.
+
+### P0 defects found and fixed
+
+- **Every web user shared one IP address.** The BFF calls the API server-side, so the API's peer was the Next.js
+  server: one `signup.ip` bucket of **3 per hour for the whole web app**, one `login.ip` bucket, one `/24`.
+  `TrustedClientAddressFilter` (platform) now honours `X-Nexora-Client-Ip` / `X-Nexora-Client-User-Agent` only
+  alongside `X-Nexora-Edge-Secret` (constant-time compare, IP literals only, header stripped downstream,
+  placeholder or short secret refused in staging/production). All three Next apps send it via `lib/edge-core.ts`,
+  and web issues a random `nx_did` device cookie so sign-ins stop looking like new devices. New env:
+  `NEXORA_EDGE_BFF_SHARED_SECRET`, `NEXORA_CLIENT_IP_HOPS`. `ForwardedHeaderFilter` is now explicitly ordered —
+  as a bare bean it ran after Spring Security. Verified by curl: asserted addresses get separate buckets; a spoof
+  without the secret is metered as one client and hits 429 on the fourth signup.
+- **The first notification-preference change of every account returned 500.** `NotificationPreferences.with`
+  copied with `new EnumMap<>(map)`, which throws on an empty non-EnumMap — i.e. every uncustomised account.
+  `NotificationPreferencesTest` pins it.
+- **Photo alt text and post attachments were silently reverted.** The media worker holds the asset across a
+  multi-second decode and then saved the whole stale row. The composer posts as soon as an upload completes, so
+  this was the common case. `MediaAssetEntity` is now `@DynamicUpdate`; `smoke-media.sh` asserts both survive.
+- **A revoked session produced `ERR_TOO_MANY_REDIRECTS`.** The layout redirected to `/login`, which saw the stale
+  cookie and bounced back. A 401 now goes through `/session/expired` (clears cookies); other errors reach the new
+  `app/error.tsx` instead of signing people out during an outage.
+
+### Other defects
+
+- A TOTP replay inside the current window made `MfaService` refuse **recovery codes** too.
+- All three API clients reported a bodiless `202` (forgot-password, resend) as "could not reach Nexora".
+- The recommender kept suggesting people the viewer had just followed, and a dismissal under "People you may
+  know" left the same person under "Creators to follow". The read path now drops followed/friended candidates
+  against the live graph, and dismissals apply across every domain of the same entity type.
+- `minio/minio` and `minio/mc` no longer pull from Docker Hub, so `dev-up.sh` failed on a fresh machine.
+  Compose now uses `pgsty/minio` / `pgsty/mc` (community builds of the same AGPL source; local only).
+- `smoke-social.sh` still asserted `STORY` reactions were 501 after they shipped.
+
+### Web surfaces added (all against existing or new API routes, none stubbed)
+
+- Auth: `/forgot-password`, `/reset-password`, `/recover` (both previously linked from emails and 404),
+  `/login/mfa` (authenticator code, recovery code, **passkey**; ticket in an httpOnly `nx_mfa` cookie), resend
+  verification code, and registration now collects **country** and sends the browser's timezone/locale instead
+  of hardcoding `IN` / `Asia/Kolkata` for everybody.
+- Settings: **Security** (password, TOTP enrol/disable with shown-once recovery codes, passkeys add/remove,
+  email change, step-up prompts that retry the action), **Devices** (sessions, revoke, sign-in history),
+  **Notifications**, **Language and region** (new `GET/PATCH /users/me/preferences`; region deliberately
+  read-only), **Appearance** (server-rendered `data-theme`, no flash), **Account standing** (strikes,
+  restrictions, decisions, appeals).
+- Photos: composer upload straight to storage with progress/cancel/retry/reorder/alt text and a session draft;
+  post galleries; **avatar and cover images** (new `avatarMediaId`/`coverMediaId`/`clear*` on the profile PATCH,
+  attached through `MediaAccess` so another account's asset is a 403; `ProfileView.avatar`/`cover` additive).
+- Messaging: photo attachments, rendered attachments, reactions.
+- Events: edit (with `relocate` derived from venue changes), invite friends (receipt reports a count only),
+  co-host appoint/remove/step-down.
+- `app/not-found.tsx`, `app/error.tsx`; enforcement and security notifications link to their screens.
+
+### Measured this pass
+
+- `scripts/mvnq.sh clean install` → **BUILD SUCCESS**, **1340 tests** (platform 421, api 919), **0 warnings**.
+- `scripts/verify-all.sh` → **25 suites, 1154 assertions, 0 failures** (including realtime across two processes).
+- `apps/web` Playwright → **160/160** (desktop + Pixel 7); `apps/admin` → **11/11**.
+- `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `verify.sh`, `verify-routes.sh` → all pass.
+  `openapi.json` synced from the running API (`sync-openapi.mjs --check` clean).
+
+### Still not done — do not describe these as working
+
+- **Video** (posts, stories, reels upload): no transcoder; the API returns 501 and the UI does not offer it.
+- **Push, email and SMS delivery**, **Google/Apple sign-in**: need provider credentials. Push/email switches in
+  notification settings render disabled for this reason.
+- **Web realtime**: the web client still polls messages (see the open item under P0 → messaging).
+- **`COMMUNITY`-visibility events** from the web form: no community picker yet.
+- **QR code** for TOTP enrolment: setup key and `otpauth://` link only (no encoder shipped, and a remote QR
+  service would receive the seed).
+- **Mobile** has not been updated for any of the above in this pass.
+- **Translations**: language can be chosen, but screens outside the existing en/hi catalogue are English.
+- Load tests S1–S3, legal review, and container scanning remain open exactly as listed below.
+
+## Previous pass: a 501 that was correct, a 501 that was not, and a module that published no port
 
 Six gaps closed and one instruction in this file found to be **wrong** — following it would have introduced a
 bug rather than a feature, which is a new category for this document and the item worth reading first.
@@ -1440,7 +1518,7 @@ these is a correctness or honesty problem, not a nice-to-have.
       and stays shadowed; a migration that renamed somebody's handle without telling them would be worse
       than the bug. Verifying that is an operational step, not done here.
 
-- [ ] **`ProfileService.label()` can never return `REQUESTED`.** `ProfileView.RelationshipLabel` declares
+- [x] **`ProfileService.label()` can never return `REQUESTED`.** (Fixed in an earlier pass.) `ProfileView.RelationshipLabel` declares
       the value and the derivation has no branch that produces it — it checks friends, mutual follow,
       follows-out, follows-in, then falls through to `NONE`. So a profile the viewer has already
       friend-requested reports `NONE`, and a client rendering the primary button from the label alone
@@ -3032,7 +3110,7 @@ is a test that calls the function directly.
       follower who is not a member cannot. Anyone reading the list as a ladder gets that one wrong, so
       `lib/events.ts` pairs every label with who can actually read it.
 
-- [ ] Web: events — editing, invitations and co-host management have actions and no surface
+- [x] Web: events — editing, invitations and co-host management (2026-09-26: `/e/[id]/edit`, invite panel, co-host controls)
 
       `updateEvent`, `inviteToEvent`, `addCohost` and `removeCohost` all exist in `event-actions.ts` and are
       called by nothing. That is deliberate rather than half-finished: each needs a surface `HostControls` is the
@@ -3404,11 +3482,11 @@ is a test that calls the function directly.
       review. Until one exists the web surface is _functional_ and not _live_; a client that holds its own
       token — the Flutter app — should use the gateway directly and must not copy the poller.
 
-- [ ] Message media in the web client. `MessageView.media` is acknowledged as "1 attachment · not shown here
+- [x] Message media in the web client (2026-09-26: attach one photo, rendered attachments). `MessageView.media` is acknowledged as "1 attachment · not shown here
       yet" rather than rendered, because there is no rendition URL wired on this path and an `<img>` would
       point at nothing. The composer cannot attach anything either — send takes `mediaAssetId` and no UI
       supplies one
-- [ ] Message reactions in the web client. The API is real (`PUT /reactions/MESSAGE/{id}`, and `MessageView`
+- [x] Message reactions in the web client (2026-09-26: reaction picker). The API is real (`PUT /reactions/MESSAGE/{id}`, and `MessageView`
       already carries `reactionCount` and `ownReaction`, both of which are rendered) but there is no control
       to add or remove one
 - [ ] Voice notes, forwarding, and multi-asset attachments per message. `messaging_message` carries

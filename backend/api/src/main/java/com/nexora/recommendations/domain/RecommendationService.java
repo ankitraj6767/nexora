@@ -154,8 +154,12 @@ public class RecommendationService {
      * interested" survive a cache refresh.
      */
     private void generate(UUID viewerId, RecommendationDomain domain, Instant now) {
-        Set<UUID> suppressed = new LinkedHashSet<>(
-                impressions.findDismissed(viewerId, domain.name(), Limit.of(DISMISSAL_SCAN)));
+        Set<UUID> suppressed = new LinkedHashSet<>();
+        // Dismissals from sibling domains count too — see dismiss().
+        for (RecommendationDomain sibling : siblingsOf(domain)) {
+            suppressed.addAll(impressions.findDismissed(viewerId, sibling.name(),
+                    Limit.of(DISMISSAL_SCAN)));
+        }
         suppressed.addAll(impressions.findRecentlyShown(viewerId, domain.name(),
                 now.minus(RECENTLY_SHOWN_WINDOW), Limit.of(RECENT_SCAN)));
 
@@ -265,13 +269,23 @@ public class RecommendationService {
         if (typeFor(domain) != CandidateEntity.CandidateType.USER) {
             return live;
         }
-        Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(viewer,
-                live.stream().map(CandidateEntity::getCandidateId).toList());
+        List<UUID> ids = live.stream().map(CandidateEntity::getCandidateId).toList();
+        Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(viewer, ids);
+
+        // The live graph, not the one at generation time. A set is cached for its TTL, so somebody the viewer has
+        // since followed or befriended — often from this very surface, a moment ago — was still being suggested,
+        // with a "Follow" button on an account they already follow. One batch lookup for the page.
+        Map<UUID, com.nexora.socialgraph.api.Relationship> relationships =
+                socialGraph.relationships(viewer.userId(), ids);
 
         List<CandidateEntity> permitted = new ArrayList<>(live.size());
         for (CandidateEntity candidate : live) {
             PrivacyDecision decision = decisions.get(candidate.getCandidateId());
-            if (decision != null && decision.isAllowed()) {
+            com.nexora.socialgraph.api.Relationship relationship =
+                    relationships.get(candidate.getCandidateId());
+            boolean alreadyConnected = relationship != null
+                    && (relationship.viewerFollowsTarget() || relationship.friends());
+            if (decision != null && decision.isAllowed() && !alreadyConnected) {
                 permitted.add(candidate);
             }
         }
@@ -364,9 +378,23 @@ public class RecommendationService {
         resolve(viewer, domain, candidateId, ImpressionEntity.Outcome.DISMISSED);
         // Removed from the live set immediately, not only from the next generation. A dismissal that took effect on
         // the next cache cycle would leave the card there for up to a day.
-        candidates.findLive(viewer.userId(), domain.name(), clock.instant(), Limit.of(200)).stream()
-                .filter(candidate -> candidate.getCandidateId().equals(candidateId))
-                .forEach(candidates::delete);
+        //
+        // Across every domain that names the same kind of thing: PEOPLE and CREATORS both suggest a person, and
+        // "not interested" in somebody under one heading reappearing under the other a second later reads as the
+        // control being ignored.
+        for (RecommendationDomain sibling : siblingsOf(domain)) {
+            candidates.findLive(viewer.userId(), sibling.name(), clock.instant(), Limit.of(200)).stream()
+                    .filter(candidate -> candidate.getCandidateId().equals(candidateId))
+                    .forEach(candidates::delete);
+        }
+    }
+
+    /** The domains whose candidates are the same kind of entity, including {@code domain} itself. */
+    private static List<RecommendationDomain> siblingsOf(RecommendationDomain domain) {
+        CandidateEntity.CandidateType type = typeFor(domain);
+        return java.util.Arrays.stream(RecommendationDomain.values())
+                .filter(candidate -> typeFor(candidate) == type)
+                .toList();
     }
 
     private void resolve(NexoraPrincipal viewer, RecommendationDomain domain, UUID candidateId,

@@ -5,6 +5,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -27,6 +28,12 @@ import java.util.UUID;
  */
 @Entity
 @Table(name = "media_asset")
+// Only changed columns are written. Without this, the processing worker — which holds the row across a
+// multi-second decode and then saves the whole entity — overwrote whatever the API had written meanwhile:
+// alt text set, and the post attachment made, while the photo was processing were silently reverted. The
+// composer posts the moment an upload completes, so that race was the common case rather than a corner.
+// The two writers touch disjoint columns, so column-level updates are sufficient and no retry is needed.
+@DynamicUpdate
 public class MediaAssetEntity {
 
     public enum Kind {
