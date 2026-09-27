@@ -19,7 +19,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.4.1</version>
+        <version>3.5.16</version>
         <relativePath/>
     </parent>
 
@@ -36,10 +36,17 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
         <archunit.version>1.3.0</archunit.version>
-        <springdoc.version>2.7.0</springdoc.version>
-        <bouncycastle.version>1.79</bouncycastle.version>
+        <springdoc.version>2.8.17</springdoc.version>
+        <bouncycastle.version>1.86</bouncycastle.version>
         <testcontainers.version>1.20.4</testcontainers.version>
-        <jackson.version>2.18.2</jackson.version>
+        <!-- Security patch levels released after Spring Boot 3.5.16's BOM. -->
+        <jackson-bom.version>2.21.7</jackson-bom.version>
+        <netty.version>4.1.138.Final</netty.version>
+        <opentelemetry.version>1.66.0</opentelemetry.version>
+        <commons-lang3.version>3.20.0</commons-lang3.version>
+        <log4j2.version>2.26.1</log4j2.version>
+        <tomcat.version>10.1.60</tomcat.version>
+        <postgresql.version>42.7.13</postgresql.version>
         <!--
           WebAuthn server-side verification. A dependency rather than our own code, deliberately:
           the ceremony is CBOR decoding, COSE key parsing and ES256/RS256/EdDSA signature checks over
@@ -50,12 +57,12 @@
 
           Deliberately NOT the latest (0.31.9). The 0.31 line moved to Jackson 3 (`tools.jackson`),
           whose Jackson-2 compatibility shim loads `com.fasterxml.jackson.annotation.JsonSerializeAs`
-          — a class that does not exist in the jackson-annotations 2.18.2 that Spring Boot 3.4.1 pins.
+          — a class that does not exist in the Jackson 2 line that Spring Boot 3.5 pins.
           The result is not a compile error but a NoClassDefFoundError at bean construction, i.e. the
           application builds and then does not start. Fixing it forward would mean either running two
           Jackson majors in one process or overriding the Jackson version Spring Boot is tested
           against, to serve one dependency. 0.30.3 is the last release on Jackson 2 and has the API
-          this integration uses. Revisit when Spring Boot itself moves to Jackson 3.
+          this integration uses. Revisit as part of a Spring Boot 4 / Jackson 3 migration.
         -->
         <webauthn4j.version>0.30.3.RELEASE</webauthn4j.version>
         <!--

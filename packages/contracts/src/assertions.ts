@@ -33,7 +33,8 @@ export type LoginResponseHasNoTopLevelRefreshToken = LoginResponse['refreshToken
 export type LoginResponseNestsItsTokens = NonNullable<LoginResponse['tokens']>;
 
 /** And what is nested is the same envelope the flat endpoints return directly. */
-const _nestedIsATokenResponse: TokenResponse = {} as LoginResponseNestsItsTokens;
+declare const _nestedTokenResponse: LoginResponseNestsItsTokens;
+const _nestedIsATokenResponse: TokenResponse = _nestedTokenResponse;
 void _nestedIsATokenResponse;
 
 /* ------------------------------------------------------------- optionality forces real narrowing */

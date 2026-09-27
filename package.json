@@ -50,5 +50,11 @@
     "printWidth": 100,
     "tabWidth": 2,
     "plugins": []
+  },
+  "pnpm": {
+    "overrides": {
+      "js-yaml@>=4.0.0 <4.3.2": "4.3.2",
+      "postcss@<8.5.23": "8.5.28"
+    }
   }
 }

@@ -247,9 +247,47 @@ jobs:
       SPRING_DATASOURCE_PASSWORD: nexora_ci_only
       REDIS_HOST: localhost
       REDIS_PORT: '6379'
+      # Static credentials belong only to the ephemeral MinIO instance started
+      # below. The API still exercises its S3 client and presigned URL path.
+      NEXORA_STORAGE_PROVIDER: s3
+      NEXORA_S3_ACCESS_KEY: nexora_ci_minio
+      NEXORA_S3_SECRET_KEY: nexora_ci_minio_only
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Start S3-compatible object storage
+        run: |
+          docker run -d --name nexora-ci-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER="$NEXORA_S3_ACCESS_KEY" \
+            -e MINIO_ROOT_PASSWORD="$NEXORA_S3_SECRET_KEY" \
+            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
+
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:9000/minio/health/ready >/dev/null; then
+              break
+            fi
+            if [ "$i" = 60 ]; then
+              docker logs nexora-ci-minio
+              exit 1
+            fi
+            sleep 1
+          done
+
+          docker run --rm --network host \
+            -e NEXORA_S3_ACCESS_KEY="$NEXORA_S3_ACCESS_KEY" \
+            -e NEXORA_S3_SECRET_KEY="$NEXORA_S3_SECRET_KEY" \
+            --entrypoint /bin/sh \
+            pgsty/mc:RELEASE.2026-09-16T00-00-00Z -c '
+              mc alias set ci http://localhost:9000 "$NEXORA_S3_ACCESS_KEY" "$NEXORA_S3_SECRET_KEY" &&
+              mc mb --ignore-existing ci/nexora-uploads &&
+              mc mb --ignore-existing ci/nexora-media &&
+              mc mb --ignore-existing ci/nexora-exports
+            '
+        env:
+          NEXORA_S3_ACCESS_KEY: nexora_ci_minio
+          NEXORA_S3_SECRET_KEY: nexora_ci_minio_only
 
       - name: Set up JDK ${{ env.JAVA_VERSION }}
         uses: actions/setup-java@v4
@@ -394,6 +432,16 @@ jobs:
           status=0
           for dir in modules/*/ environments/*/; do
             echo "::group::${dir}"
+            # A child module that declares configuration_aliases cannot be
+            # validated as a root module: there is intentionally no provider
+            # configuration inside it. Both environments below instantiate
+            # these modules and supply every alias, so their successful
+            # validation is the correct validation context.
+            if [[ "$dir" == modules/* ]] && grep -Rq 'configuration_aliases' "$dir"; then
+              echo "validated through environments (module requires provider aliases)"
+              echo "::endgroup::"
+              continue
+            fi
             if ! (cd "$dir" && tofu init -backend=false -input=false >/dev/null && tofu validate); then
               echo "::error::${dir} failed validation"
               status=1
@@ -425,10 +473,12 @@ jobs:
 
       - name: Upload the scan result
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: actions/upload-artifact@v4
         with:
-          sarif_file: infrastructure/terraform/checkov.sarif
-          category: checkov-terraform
+          name: checkov-terraform-sarif
+          path: checkov.sarif
+          retention-days: 14
+          if-no-files-found: error
 
       # ---------------------------------------------------------------- Kubernetes
       #
@@ -722,11 +772,10 @@ jobs:
           echo "no read-only filesystem errors"
 
       - name: Scan ${{ matrix.deployable }} for vulnerabilities
-        # The tag is v0.28.0, not 0.28.0 — this reference was written without the `v` and would have
-        # failed to resolve at runtime. Found by scripts/verify.sh's pinning check, which is a useful
-        # illustration of why the check earns its place: a wrong action reference is a red job on a
-        # branch, and this one had not run yet.
-        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
+        # Pinned to the commit behind v0.36.0. Older releases referenced a
+        # setup-trivy tag that no longer exists, which failed every matrix leg
+        # before an image was built.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: nexora/${{ matrix.deployable }}:${{ github.sha }}
           format: sarif
@@ -742,10 +791,12 @@ jobs:
       - name: Upload the scan result
         # Runs even when the scan failed — that is precisely when the detail is wanted.
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: actions/upload-artifact@v4
         with:
-          sarif_file: trivy-${{ matrix.deployable }}.sarif
-          category: trivy-${{ matrix.deployable }}
+          name: trivy-${{ matrix.deployable }}-sarif
+          path: trivy-${{ matrix.deployable }}.sarif
+          retention-days: 14
+          if-no-files-found: error
 
   # --------------------------------------------------------------------------
   # API contract. packages/contracts/openapi.json is the committed OpenAPI
@@ -873,8 +924,6 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
-        with:
-          version: 9
 
       - uses: actions/setup-node@v4
         with:
@@ -925,33 +974,43 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
-        with:
-          version: 9
 
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
       - name: Install workspace dependencies
         # The lockfile alone is enough for OSV, but `pnpm audit` needs the tree
         # resolved, and installing here keeps both scanners reading the same graph.
         run: pnpm install --frozen-lockfile
 
+      - name: Generate the Maven dependency SBOM
+        # OSV's POM resolver independently downloads every parent and can be
+        # throttled by Maven Central. Let Maven resolve the reactor once, then
+        # scan the resulting complete CycloneDX graph.
+        run: |
+          cd backend
+          mvn -B --no-transfer-progress \
+            org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
+            -DskipTests -DoutputFormat=json -DoutputName=bom
+
       - name: Scan the Maven and pnpm dependency graphs
-        uses: google/osv-scanner-action/osv-scanner-action@e69cc6c86b31f1e7e23935bbe7031b50e51082de # v2.0.2
+        uses: google/osv-scanner-action/osv-scanner-action@9a498708959aeaef5ef730655706c5a1df1edbc2 # v2.3.8
         with:
-          # Explicit paths rather than a recursive scan of the repo: a recursive scan
-          # also walks node_modules and every target/ directory, which turns a
-          # ten-second job into a several-minute one and reports the same finding
-          # once per copy.
+          # Explicit package graphs rather than a recursive scan of the repo: a
+          # recursive scan also walks node_modules and every target/ directory,
+          # reporting the same finding once per copy.
           scan-args: |-
             --lockfile=./pnpm-lock.yaml
-            --lockfile=pom.xml:./backend/pom.xml
-            --lockfile=pom.xml:./backend/platform/pom.xml
-            --lockfile=pom.xml:./backend/api/pom.xml
-            --lockfile=pom.xml:./backend/realtime/pom.xml
-            --lockfile=pom.xml:./backend/workers/pom.xml
+            --lockfile=./backend/target/bom.json
 
       - name: pnpm audit
         # Overlaps with OSV on purpose. They disagree in both directions — OSV has
@@ -1021,6 +1080,21 @@ jobs:
         uses: github/codeql-action/analyze@v3
         with:
           category: /language:${{ matrix.language }}
+          # This private repository does not have GitHub Advanced Security,
+          # so uploading to Code Scanning fails after a successful analysis.
+          # Keep the analysis as a gate and retain its SARIF as an artifact.
+          upload: never
+          upload-database: false
+          output: codeql-results
+
+      - name: Upload CodeQL results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-${{ matrix.language }}-sarif
+          path: codeql-results
+          retention-days: 14
+          if-no-files-found: error
 
   # --------------------------------------------------------------------------
   # Frontend. Runs only when there is something to build, so an empty apps/
@@ -1046,8 +1120,6 @@ jobs:
 
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         if: steps.probe.outputs.found == 'true'
-        with:
-          version: 9
 
       - uses: actions/setup-node@v4
         if: steps.probe.outputs.found == 'true'
@@ -1339,6 +1411,10 @@ jobs:
       SPRING_DATASOURCE_PASSWORD: nexora_ci_only
       REDIS_HOST: localhost
       REDIS_PORT: '6379'
+      # CI has no object-store service. The supported test provider exercises
+      # the same ticket and ownership flow through a local upload endpoint.
+      NEXORA_STORAGE_PROVIDER: local
+      NEXORA_STORAGE_LOCAL_PATH: /tmp/nexora-media
 
       NEXORA_API_URL: http://localhost:8080
       # The suite reads verification codes from the API's own log, because there is
@@ -1364,8 +1440,6 @@ jobs:
           cache: maven
 
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
-        with:
-          version: 9
 
       - uses: actions/setup-node@v4
         with:
@@ -1509,6 +1583,8 @@ jobs:
       SPRING_DATASOURCE_PASSWORD: nexora_ci_only
       REDIS_HOST: localhost
       REDIS_PORT: '6379'
+      NEXORA_STORAGE_PROVIDER: local
+      NEXORA_STORAGE_LOCAL_PATH: /tmp/nexora-media
 
       NEXORA_API_URL: http://localhost:8080
       NEXORA_API_LOG: /tmp/boot.log
@@ -1534,8 +1610,6 @@ jobs:
           cache: maven
 
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
-        with:
-          version: 9
 
       - uses: actions/setup-node@v4
         with:
