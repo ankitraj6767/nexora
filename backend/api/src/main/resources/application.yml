@@ -340,6 +340,19 @@ nexora:
       # constantly spends more on listing than it recovers.
       interval-ms: ${NEXORA_MEDIA_REAPER_INTERVAL_MS:3600000}
       initial-delay-ms: 120000
+    # Video: ffmpeg cuts an HLS ladder (360/480/720/1080, never above the source) and a
+    # poster. auto = on when ffmpeg with libx264 + aac is installed; ffmpeg = required
+    # (boot fails without it); disabled = video uploads answer 501. See VideoProperties.
+    video:
+      transcoder: ${NEXORA_VIDEO_TRANSCODER:auto}
+      ffmpeg-path: ${NEXORA_FFMPEG_PATH:ffmpeg}
+      ffprobe-path: ${NEXORA_FFPROBE_PATH:ffprobe}
+      concurrency: ${NEXORA_VIDEO_CONCURRENCY:1}
+      threads: ${NEXORA_VIDEO_THREADS:0}
+      job-timeout: ${NEXORA_VIDEO_JOB_TIMEOUT:PT30M}
+      lease: ${NEXORA_VIDEO_LEASE:PT45M}
+      segment-seconds: 4
+      poll-interval-ms: 3000
 
   outbox:
     drain:
@@ -367,15 +380,99 @@ nexora:
   edge:
     bff-shared-secret: ${NEXORA_EDGE_BFF_SHARED_SECRET:}
 
+  # Outbound mail. The provider is nexora.providers.mail (log | smtp | ses); only the
+  # chosen one reads its block. See MailProperties.
+  mail:
+    from: ${NEXORA_MAIL_FROM:no-reply@nexora.example}
+    from-name: ${NEXORA_MAIL_FROM_NAME:Nexora}
+    smtp:
+      host: ${SMTP_HOST:}
+      port: ${SMTP_PORT:587}
+      username: ${SMTP_USERNAME:}
+      password: ${SMTP_PASSWORD:}
+      starttls: ${SMTP_STARTTLS:true}
+    ses:
+      region: ${NEXORA_SES_REGION:}
+      configuration-set: ${NEXORA_SES_CONFIGURATION_SET:}
+
+  # Push. Each provider is enabled exactly when its credentials are present;
+  # NEXORA_PUSH_PROVIDER=noop disables all of them. See PushProperties.
+  push:
+    fcm:
+      project-id: ${NEXORA_FCM_PROJECT_ID:}
+      service-account-json: ${NEXORA_FCM_SERVICE_ACCOUNT_JSON:}
+      endpoint: ${NEXORA_FCM_ENDPOINT:}
+      token-endpoint: ${NEXORA_FCM_TOKEN_ENDPOINT:}
+    apns:
+      team-id: ${NEXORA_APNS_TEAM_ID:}
+      key-id: ${NEXORA_APNS_KEY_ID:}
+      private-key: ${NEXORA_APNS_PRIVATE_KEY:}
+      bundle-id: ${NEXORA_APNS_BUNDLE_ID:}
+      sandbox: ${NEXORA_APNS_SANDBOX:false}
+      endpoint: ${NEXORA_APNS_ENDPOINT:}
+
+  # ClamAV, when nexora.providers.malware-scanner=clamav. clamd's StreamMaxLength must be
+  # at least max-video-bytes, or large videos are never promoted (an error is not a verdict).
+  clamav:
+    host: ${NEXORA_CLAMAV_HOST:localhost}
+    port: ${NEXORA_CLAMAV_PORT:3310}
+    timeout: ${NEXORA_CLAMAV_TIMEOUT:PT2M}
+
+  # Google and Apple sign-in. Each is enabled exactly when its credentials are set; the
+  # apps' client ids only add accepted ID-token audiences. Endpoints are overridable for
+  # tests only (scripts/dev/mock-oauth-provider.py). See OAuthProperties.
+  oauth:
+    redirect-origins: ${NEXORA_OAUTH_REDIRECT_ORIGINS:http://localhost:3000,http://localhost:3100}
+    google:
+      client-id: ${NEXORA_GOOGLE_CLIENT_ID:}
+      client-secret: ${NEXORA_GOOGLE_CLIENT_SECRET:}
+      native-client-ids: ${NEXORA_GOOGLE_NATIVE_CLIENT_IDS:}
+      authorization-endpoint: ${NEXORA_GOOGLE_AUTHORIZATION_ENDPOINT:}
+      token-endpoint: ${NEXORA_GOOGLE_TOKEN_ENDPOINT:}
+      jwks-uri: ${NEXORA_GOOGLE_JWKS_URI:}
+      issuer: ${NEXORA_GOOGLE_ISSUER:}
+    apple:
+      services-id: ${NEXORA_APPLE_SERVICES_ID:}
+      bundle-ids: ${NEXORA_APPLE_BUNDLE_IDS:}
+      team-id: ${NEXORA_APPLE_TEAM_ID:}
+      key-id: ${NEXORA_APPLE_KEY_ID:}
+      private-key: ${NEXORA_APPLE_PRIVATE_KEY:}
+      authorization-endpoint: ${NEXORA_APPLE_AUTHORIZATION_ENDPOINT:}
+      token-endpoint: ${NEXORA_APPLE_TOKEN_ENDPOINT:}
+      jwks-uri: ${NEXORA_APPLE_JWKS_URI:}
+      issuer: ${NEXORA_APPLE_ISSUER:}
+
+  # Text messages. The provider is nexora.providers.sms (log | twilio | sns | disabled);
+  # only the chosen one reads its block. See SmsProperties.
+  sms:
+    # The anti-SMS-pumping control: only numbers with these prefixes are texted. Empty
+    # means every country, which a public sign-in form should not do by default.
+    allowed-prefixes: ${NEXORA_SMS_ALLOWED_PREFIXES:+91}
+    twilio:
+      account-sid: ${TWILIO_ACCOUNT_SID:}
+      auth-token: ${TWILIO_AUTH_TOKEN:}
+      from-number: ${TWILIO_FROM_NUMBER:}
+      messaging-service-sid: ${TWILIO_MESSAGING_SERVICE_SID:}
+      endpoint: ${NEXORA_TWILIO_ENDPOINT:}
+    sns:
+      region: ${NEXORA_SNS_REGION:}
+      sender-id: ${NEXORA_SNS_SENDER_ID:}
+      origination-number: ${NEXORA_SNS_ORIGINATION_NUMBER:}
+      dlt-entity-id: ${NEXORA_SNS_DLT_ENTITY_ID:}
+      dlt-template-ids: ${NEXORA_SNS_DLT_TEMPLATE_IDS:}
+      endpoint: ${NEXORA_SNS_ENDPOINT:}
+
   providers:
     mail: ${NEXORA_MAIL_PROVIDER:log}
     sms: ${NEXORA_SMS_PROVIDER:log}
-    push: ${NEXORA_PUSH_PROVIDER:noop}
+    push: ${NEXORA_PUSH_PROVIDER:auto}
+    # noop (local/CI; refused in staging/production) | clamav (clamd over TCP, below)
     malware-scanner: ${NEXORA_MALWARE_SCANNER:noop}
     search: ${NEXORA_SEARCH_ENGINE:postgres}
     events-transport: ${NEXORA_EVENTS_TRANSPORT:inprocess}
-    # Derived from whether credentials are present. When false the provider button is
-    # hidden in the clients and the endpoint returns 501 - it does not pretend to work.
+    # Not read: Google and Apple are enabled by their credentials under nexora.oauth, and
+    # GET /api/v1/meta/config reports what is actually configured. Kept false so nothing
+    # that still binds these could claim a provider that is not there.
     google-oauth-configured: false
     apple-sign-in-configured: false
 

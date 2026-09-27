@@ -1,7 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { putToStorage, precheck, UploadAborted, type UploadHandle } from '@/lib/upload-client';
+import {
+  isVideoFile,
+  putToStorage,
+  precheck,
+  UploadAborted,
+  type UploadHandle,
+} from '@/lib/upload-client';
 import { completeUpload, discardMedia, requestUploadTicket } from './media-actions';
 
 export type AttachmentState = 'uploading' | 'finishing' | 'done' | 'failed';
@@ -16,6 +22,8 @@ export interface Attachment {
   assetId?: string;
   error?: string;
   alt: string;
+  /** A video, previewed with a player and required to be the only attachment. */
+  video: boolean;
 }
 
 /**
@@ -25,7 +33,8 @@ export interface Attachment {
  * is usually already in storage. Nothing is lost on a failed upload — the file stays in the tray with a retry,
  * and the words in the composer are untouched.
  */
-export function useAttachments(max: number) {
+export function useAttachments(max: number, options: { allowVideo?: boolean } = {}) {
+  const allowVideo = options.allowVideo ?? false;
   const [items, setItems] = useState<Attachment[]>([]);
   const handles = useRef(new Map<string, UploadHandle>());
   const itemsRef = useRef(items);
@@ -96,9 +105,23 @@ export function useAttachments(max: number) {
       }
       const accepted: Attachment[] = [];
       for (const file of chosen.slice(0, Math.max(0, room))) {
-        const problem = precheck(file);
+        const problem = precheck(file, allowVideo);
         if (problem) {
           problems.push(problem);
+          continue;
+        }
+        const video = isVideoFile(file);
+        // A video post carries one video and nothing else: the reader gets a player, not a gallery.
+        const existing = itemsRef.current.length + accepted.length;
+        if (video && existing > 0) {
+          problems.push(`${file.name}: a video has to be posted on its own.`);
+          continue;
+        }
+        if (
+          !video &&
+          (itemsRef.current.some((item) => item.video) || accepted.some((item) => item.video))
+        ) {
+          problems.push(`${file.name}: remove the video to add photos instead.`);
           continue;
         }
         accepted.push({
@@ -108,6 +131,7 @@ export function useAttachments(max: number) {
           state: 'uploading',
           progress: 0,
           alt: '',
+          video,
         });
       }
       if (accepted.length > 0) {
@@ -118,7 +142,7 @@ export function useAttachments(max: number) {
       }
       return problems;
     },
-    [max, run],
+    [max, run, allowVideo],
   );
 
   const remove = useCallback((localId: string) => {

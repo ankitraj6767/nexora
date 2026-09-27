@@ -118,7 +118,17 @@ class SessionController extends ChangeNotifier {
 
   /// Signs out. Revoke server-side first, then clear locally — the other order discards the token
   /// needed to authenticate the revocation, leaving a live session the user believes they ended.
+  /// Runs at the start of [signOut], while the session is still valid — for work that needs it, such as
+  /// unregistering this device's push token so the next person to use the phone gets nothing meant for
+  /// the last one. Failures are swallowed: signing out must always complete.
+  Future<void> Function()? beforeSignOut;
+
   Future<void> signOut() async {
+    try {
+      await beforeSignOut?.call().timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // Best effort; the server also drops a token once the provider reports it dead.
+    }
     try {
       await _auth.logout();
     } catch (_) {

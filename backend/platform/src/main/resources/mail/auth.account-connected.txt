@@ -1,0 +1,6 @@
+subject: {{providerName}} was connected to your {{productName}} account
+---
+Your {{providerName}} account was just connected to your {{productName}} account. It can now be used to sign in.
+If you didn't do this, disconnect it and secure your account now:
+{{securityUrl}}
+Questions? {{supportEmail}}

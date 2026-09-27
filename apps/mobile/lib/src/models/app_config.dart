@@ -68,7 +68,10 @@ class AppConfig {
   final Map<String, bool> capabilities;
 
   /// Whether this deployment can accept a video upload at all.
-  bool get videoUploadAvailable => allowedVideoTypes.isNotEmpty;
+  ///
+  /// Both halves: the server's `videoUpload` capability (a transcoder is running) and a non-empty type
+  /// list. Accepting the bytes without a transcoder would leave the video processing for ever.
+  bool get videoUploadAvailable => capability('videoUpload') && allowedVideoTypes.isNotEmpty;
 
   bool capability(String key) => capabilities[key] ?? false;
 

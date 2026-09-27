@@ -40,6 +40,12 @@ class _NexoraAppState extends State<NexoraApp> {
       if (mounted && !_updateRequired) setState(() => _updateRequired = true);
     };
 
+    // A tapped notification opens what it is about. Pushed rather than replacing the stack, so back
+    // returns to wherever the person was.
+    widget.services.push.onOpen = (route) {
+      if (mounted) _router.push(route);
+    };
+
     _bootstrap();
   }
 

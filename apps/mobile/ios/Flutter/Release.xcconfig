@@ -1,2 +1,8 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
 #include "Generated.xcconfig"
+
+// Google Sign-In on iOS returns to the app through its reversed client id, which must be a URL scheme
+// in Info.plist at build time. The placeholder keeps the plist valid; Secrets.xcconfig (not committed)
+// sets the real value. See Secrets.xcconfig.example.
+GOOGLE_REVERSED_CLIENT_ID = com.nexora.google-signin-not-configured
+#include? "Secrets.xcconfig"

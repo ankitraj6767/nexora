@@ -174,6 +174,61 @@ class NexoraApiClient {
     _setReachable(true);
   }
 
+  /// [uploadToSignedUrl] for a body that should not sit in memory — a video read from disk.
+  ///
+  /// `contentLength` is set on the streamed request, so it goes out with a `Content-Length` header rather
+  /// than chunked, which is what the signature is pinned to. That also makes byte-level progress honest:
+  /// each chunk is counted as it is handed to the socket.
+  Future<void> uploadStreamToSignedUrl({
+    required String url,
+    required String method,
+    required Map<String, String> headers,
+    required Stream<List<int>> body,
+    required int length,
+    Duration timeout = const Duration(minutes: 30),
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final request = http.StreamedRequest(method.toUpperCase(), Uri.parse(url))
+      ..headers.addAll(headers)
+      ..contentLength = length;
+
+    var sent = 0;
+    onProgress?.call(0, length);
+    final piping = body.listen(
+      (chunk) {
+        request.sink.add(chunk);
+        sent += chunk.length;
+        onProgress?.call(sent, length);
+      },
+      onError: request.sink.addError,
+      onDone: request.sink.close,
+      cancelOnError: true,
+    );
+
+    late http.StreamedResponse response;
+    try {
+      response = await _http.send(request).timeout(timeout);
+      await response.stream.drain<void>();
+    } on TimeoutException {
+      await piping.cancel();
+      _setReachable(false);
+      throw ApiException.network();
+    } catch (_) {
+      await piping.cancel();
+      _setReachable(false);
+      throw ApiException.network();
+    }
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiException(
+        status: response.statusCode,
+        code: 'UPLOAD_REJECTED',
+        message: 'Storage rejected the upload. Start the upload again.',
+      );
+    }
+    _setReachable(true);
+  }
+
   // ------------------------------------------------------------------ internals
 
   Future<dynamic> _send(
@@ -249,6 +304,7 @@ class NexoraApiClient {
     String code = 'UNKNOWN';
     String message = 'Request failed with status ${response.statusCode}.';
     String? requestId;
+    Object? details;
     try {
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is Map && decoded['error'] is Map) {
@@ -256,6 +312,7 @@ class NexoraApiClient {
         code = (error['code'] as String?) ?? code;
         message = (error['message'] as String?) ?? message;
         requestId = error['requestId'] as String?;
+        details = error['details'];
       }
     } catch (_) {
       // A non-JSON error body means something upstream of the application failed. The status is all
@@ -266,6 +323,7 @@ class NexoraApiClient {
       code: code,
       message: message,
       requestId: requestId,
+      details: details,
     );
   }
 

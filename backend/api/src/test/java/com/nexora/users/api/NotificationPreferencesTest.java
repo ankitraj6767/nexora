@@ -52,6 +52,21 @@ class NotificationPreferencesTest {
     }
 
     @Test
+    void emailDefaultsOnOnlyForWhatSomebodyWouldBeSorryToMiss() {
+        NotificationPreferences defaults = NotificationPreferences.defaults();
+        assertThat(defaults.allows(NotificationCategory.FRIEND_REQUEST, Channel.EMAIL)).isTrue();
+        assertThat(defaults.allows(NotificationCategory.EVENT_INVITE, Channel.EMAIL)).isTrue();
+        assertThat(defaults.allows(NotificationCategory.SECURITY_ALERT, Channel.EMAIL)).isTrue();
+        assertThat(defaults.allows(NotificationCategory.REACTION, Channel.EMAIL)).isFalse();
+        assertThat(defaults.allows(NotificationCategory.MESSAGE, Channel.EMAIL)).isFalse();
+        // Push and in-app stay on by default.
+        assertThat(defaults.allows(NotificationCategory.REACTION, Channel.PUSH)).isTrue();
+        // An explicit choice beats the default in both directions.
+        assertThat(defaults.with(NotificationCategory.REACTION, Set.of(Channel.EMAIL))
+                .allows(NotificationCategory.REACTION, Channel.EMAIL)).isTrue();
+    }
+
+    @Test
     void quietHoursWrapMidnight() {
         NotificationPreferences quiet = NotificationPreferences.defaults().withQuietHours(22, 7);
         assertThat(quiet.isQuietAt(23)).isTrue();

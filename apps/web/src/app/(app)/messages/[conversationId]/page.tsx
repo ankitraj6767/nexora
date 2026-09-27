@@ -8,7 +8,7 @@ import { Avatar } from '../../Avatar';
 import { MessageBubble } from './MessageBubble';
 import { MessageComposer } from './MessageComposer';
 import { MarkRead } from './MarkRead';
-import { ConversationPoller } from './ConversationPoller';
+import { LiveConversation } from './LiveConversation';
 import { RequestDecision } from './RequestDecision';
 
 export const metadata: Metadata = {
@@ -124,18 +124,10 @@ export default async function ConversationPage({
       ) : null}
 
       {/*
-        Polling, not a WebSocket, and the reason is architectural rather than laziness.
-
-        The realtime gateway authenticates with the same bearer JWT the REST API takes. This app keeps
-        that token in an httpOnly cookie precisely so JavaScript cannot read it (adr/0012), which means
-        a browser WebSocket here would first have to hand the token to client-side script — undoing the
-        one property that makes an XSS an incident rather than a breach.
-
-        So the web client polls and says so. The gateway is real and is used by clients that hold their
-        own tokens; wiring this surface to it needs a server-side socket relay per session, which is a
-        genuine piece of work and not a flag to flip. Recorded in TODO.md.
+        Live through the server-side realtime relay (/api/realtime), which holds the bearer token so this page's
+        script never sees it; falls back to polling when the relay or gateway is unreachable.
       */}
-      <ConversationPoller />
+      <LiveConversation conversationId={conversation.id} />
 
       <header className="nx-card flex items-center gap-12 p-12">
         <Link

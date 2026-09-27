@@ -1,0 +1,3 @@
+{{code}} is your {{productName}} sign-in code. It expires in {{validForMinutes}} min. We will never call or message you to ask for it.
+
+@{{webHost}} #{{code}}

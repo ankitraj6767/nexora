@@ -46,15 +46,24 @@ public class MetaController {
     private final JdbcTemplate jdbc;
     private final StringRedisTemplate redis;
     private final Clock clock;
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.platform.outbound.SmsSender> sms;
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.auth.api.SignInMethods> signIn;
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.media.domain.VideoTranscoder> video;
 
     public MetaController(NexoraProperties properties,
                           JdbcTemplate jdbc,
                           StringRedisTemplate redis,
-                          Clock clock) {
+                          Clock clock,
+                          org.springframework.beans.factory.ObjectProvider<com.nexora.platform.outbound.SmsSender> sms,
+                          org.springframework.beans.factory.ObjectProvider<com.nexora.auth.api.SignInMethods> signIn,
+                          org.springframework.beans.factory.ObjectProvider<com.nexora.media.domain.VideoTranscoder> video) {
         this.properties = properties;
         this.jdbc = jdbc;
         this.redis = redis;
         this.clock = clock;
+        this.sms = sms;
+        this.signIn = signIn;
+        this.video = video;
     }
 
     /**
@@ -161,7 +170,25 @@ public class MetaController {
                 List.of("en", "hi"),
                 // Stated as data so no client has to hardcode it, and so the absence of E2EE is
                 // discoverable rather than assumed. See PRIVACY_MODEL.md#messaging.
-                new Capabilities(false, false, false)));
+                new Capabilities(false, false, false, phoneSignIn(),
+                        signInWith(com.nexora.auth.api.SignInMethods::googleSignIn),
+                        signInWith(com.nexora.auth.api.SignInMethods::appleSignIn),
+                        videoUpload())));
+    }
+
+    private boolean phoneSignIn() {
+        com.nexora.platform.outbound.SmsSender sender = sms.getIfAvailable();
+        return sender != null && sender.available();
+    }
+
+    private boolean videoUpload() {
+        com.nexora.media.domain.VideoTranscoder transcoder = video.getIfAvailable();
+        return transcoder != null && transcoder.available();
+    }
+
+    private boolean signInWith(java.util.function.Predicate<com.nexora.auth.api.SignInMethods> method) {
+        com.nexora.auth.api.SignInMethods methods = signIn.getIfAvailable();
+        return methods != null && method.test(methods);
     }
 
     /** The configurable reaction set, so adding one is a row rather than a client release. */
@@ -221,13 +248,24 @@ public class MetaController {
     /**
      * What the platform can and cannot do, stated as data.
      *
-     * <p>All three are {@code false} and that is the honest answer today. A client reads this rather
+     * <p>The first three are {@code false} and that is the honest answer today. A client reads this rather
      * than assuming, and a UI that would imply any of them can be gated on it instead of on a comment
      * nobody reads.
+     *
+     * @param phoneSignIn whether this deployment can text codes, and so offers phone numbers and signing in
+     *                    with one. False with {@code NEXORA_SMS_PROVIDER=disabled}
+     * @param googleSignIn whether "Continue with Google" works here — true exactly when its credentials are set
+     * @param appleSignIn  the same for Apple
+     * @param videoUpload  whether video uploads are accepted (a transcoder is installed). {@code allowedVideoTypes}
+     *                     lists what would be accepted; this says whether anything is
      */
     public record Capabilities(boolean endToEndEncryptedMessaging,
                                boolean automatedContentClassification,
-                               boolean verifiedAgeAssurance) {
+                               boolean verifiedAgeAssurance,
+                               boolean phoneSignIn,
+                               boolean googleSignIn,
+                               boolean appleSignIn,
+                               boolean videoUpload) {
     }
 
     public record ReactionType(String key, String iconKey, int sortOrder) {

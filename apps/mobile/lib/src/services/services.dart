@@ -16,8 +16,10 @@ import 'notification_service.dart';
 import 'outbox.dart';
 import 'page_service.dart';
 import 'post_service.dart';
+import 'push_service.dart';
 import 'session_controller.dart';
 import 'settings_controller.dart';
+import 'social_sign_in.dart';
 import 'social_service.dart';
 import 'story_service.dart';
 
@@ -55,6 +57,8 @@ class Services {
     required this.account,
     required this.moderation,
     required this.analytics,
+    required this.push,
+    required this.providers,
   });
 
   final NexoraApiClient api;
@@ -83,6 +87,10 @@ class Services {
   final AccountService account;
   final ModerationService moderation;
   final AnalyticsService analytics;
+  final PushService push;
+
+  /// The native Google and Apple sheets.
+  final SocialSignIn providers;
 
   factory Services.create() {
     final store = LocalStore();
@@ -92,13 +100,22 @@ class Services {
     final session = SessionController(api: api, auth: auth, store: store);
     final posts = PostService(api);
     final outbox = Outbox(store: store, posts: posts);
+    final push = PushService(api: api);
+    // Unregistered while the session can still authenticate the request.
+    session.beforeSignOut = push.unregister;
 
     // The socket follows the session rather than being started by whichever screen needs it first.
     // Wired here because this is the only place that can see both, and because a screen-owned socket
     // reconnects on every navigation.
+    var previous = session.status;
     session.addListener(() {
+      final enteredSignedIn = session.status == AuthStatus.signedIn && previous != AuthStatus.signedIn;
+      previous = session.status;
       if (session.status == AuthStatus.signedIn) {
         realtime.start();
+        // Once per sign-in, not on every profile refresh, and not awaited: the permission prompt and
+        // token fetch must not hold up the feed.
+        if (enteredSignedIn) push.register();
         // Anything composed offline goes out as soon as there is a validated session. Deliberately not
         // awaited: a queued post must not delay the first frame of the feed.
         outbox.drain();
@@ -145,12 +162,15 @@ class Services {
       account: AccountService(api),
       moderation: ModerationService(api),
       analytics: AnalyticsService(api),
+      push: push,
+      providers: const SocialSignIn(),
     );
   }
 
   void dispose() {
     analytics.flush();
     realtime.dispose();
+    push.dispose();
     session.dispose();
     settings.dispose();
     outbox.dispose();

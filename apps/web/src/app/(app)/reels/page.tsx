@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { Page, ShortVideoView } from '@/lib/types';
 import { ReelCard } from './ReelCard';
+import { videoUploadAvailable } from '@/lib/capabilities';
 
 export const metadata: Metadata = { title: 'Reels' };
 
@@ -19,6 +20,7 @@ export default async function ReelsPage({
   searchParams: Promise<{ cursor?: string }>;
 }) {
   const { cursor } = await searchParams;
+  const canUpload = await videoUploadAvailable();
 
   let page: Page<ShortVideoView> | null = null;
   let error: string | null = null;
@@ -33,11 +35,18 @@ export default async function ReelsPage({
 
   return (
     <div className="space-y-16">
-      <header>
-        <h1 className="text-xl">Reels</h1>
-        <p className="mt-4 text-sm text-text-muted">
-          Short videos from across Nexora, newest first.
-        </p>
+      <header className="flex flex-wrap items-end justify-between gap-12">
+        <div>
+          <h1 className="text-xl">Reels</h1>
+          <p className="mt-4 text-sm text-text-muted">
+            Short videos from across Nexora, newest first.
+          </p>
+        </div>
+        {canUpload ? (
+          <Link href="/reels/new" className="nx-btn-primary">
+            New reel
+          </Link>
+        ) : null}
       </header>
 
       {error ? (

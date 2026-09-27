@@ -5,8 +5,9 @@ import { redirect } from 'next/navigation';
 import { isCountryCode, preferredLocale } from '@/lib/locale-options';
 import { api, ApiError } from '@/lib/api';
 import { setSession, clearSession, getAccessToken, toSessionTokens } from '@/lib/session';
-import { setMfaChallenge, readMfaChallenge, clearMfaChallenge } from '@/lib/mfa-challenge';
+import { readMfaChallenge, clearMfaChallenge } from '@/lib/mfa-challenge';
 import type { LoginResponse, TokenResponse } from '@/lib/types';
+import { applyLoginOutcome } from '@/lib/login-outcome';
 
 /**
  * Authentication, as Server Actions.
@@ -64,64 +65,19 @@ export async function signIn(_previous: FormState, data: FormData): Promise<Form
     return { error: 'We could not reach Nexora. Check your connection and try again.' };
   }
 
-  if (outcome.status === 'MFA_REQUIRED') {
-    const ticket = outcome.mfa?.mfaTicket;
-    if (!ticket) {
-      // The server said a factor is required and did not say how to provide one. Surfaced rather than
-      // guessed at, because the only guess available is "sign them in anyway".
-      return {
-        error: 'The second-factor step could not be started. Try signing in again.',
-        code: 'MFA_TICKET_MISSING',
-      };
-    }
-    if (
-      !(await setMfaChallenge({
-        ticket,
-        methods: [...(outcome.mfa?.methods ?? [])],
-        expiresAt: outcome.mfa?.expiresAt,
-      }))
-    ) {
-      return {
-        error: 'Signed in, but the next step could not be saved. Check that cookies are enabled.',
-        code: 'SESSION_NOT_PERSISTED',
-      };
-    }
-    redirect('/login/mfa');
-  }
+  return finishLogin(outcome);
+}
 
-  // Tokens are nested under `tokens` and only present when the status is AUTHENTICATED. Checking
-  // explicitly rather than trusting the type: this response is exactly where a hand-written type
-  // drifted from the server before, and the failure was silent.
-  if (outcome.status !== 'AUTHENTICATED' || !outcome.tokens) {
-    return {
-      error: 'Nexora returned a sign-in result this app does not understand.',
-      code: 'UNEXPECTED_LOGIN_STATUS',
-    };
+/**
+ * What every first-factor step shares once the API has answered: on to the second factor, or into the app.
+ * Used by the password and the text-message sign-in, so the checks below cannot drift between them.
+ */
+async function finishLogin(outcome: LoginResponse): Promise<FormState> {
+  const applied = await applyLoginOutcome(outcome);
+  if ('error' in applied) {
+    return applied;
   }
-
-  // Narrowed explicitly. The generated envelope has every field optional, so this is the step that
-  // proves a real token arrived — the step whose absence previously wrote an empty cookie and called
-  // it a successful sign-in.
-  const tokens = toSessionTokens(outcome.tokens);
-  if (!tokens) {
-    return {
-      error: 'Nexora signed you in but did not return a session. Try again.',
-      code: 'TOKENS_MISSING',
-    };
-  }
-
-  // A failed cookie write is reported, not ignored. Falling through to the redirect would send
-  // the user to /feed with no session, which bounces straight back to /login and reads exactly
-  // like "my correct password was rejected". Cookie writes are permitted in a Server Action, so
-  // this failing means something is genuinely misconfigured and should be visible.
-  if (!(await setSession(tokens))) {
-    return {
-      error: 'Signed in, but the session could not be saved. Check that cookies are enabled.',
-      code: 'SESSION_NOT_PERSISTED',
-    };
-  }
-
-  redirect('/feed');
+  redirect(applied.next);
 }
 
 export async function register(_previous: FormState, data: FormData): Promise<FormState> {
@@ -504,4 +460,54 @@ export async function resendVerification(_previous: FormState, data: FormData): 
     notice:
       'If that address is waiting to be verified, a new code is on its way. Use the newest one.',
   };
+}
+
+// ------------------------------------------------------------------ phone sign-in
+
+/**
+ * Texts a sign-in code. The server answers identically whether or not the number is on an account, and its
+ * notice is shown as-is — any other wording here would undo that.
+ */
+export async function requestPhoneSignIn(
+  phone: string,
+): Promise<{ ok: boolean; notice?: string; error?: string; code?: string }> {
+  if (!phone.trim()) {
+    return { ok: false, error: 'Enter your phone number with the country code.' };
+  }
+  try {
+    const result = await api<{ notice: string }>('/api/v1/auth/login/phone', {
+      method: 'POST',
+      anonymous: true,
+      body: { phone: phone.trim() },
+    });
+    return { ok: true, notice: result.notice };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, error: error.fieldMessage('phone') ?? error.message, code: error.code };
+    }
+    return { ok: false, error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+}
+
+/** Redeems the texted code, then continues exactly as a correct password would. */
+export async function verifyPhoneSignIn(_previous: FormState, data: FormData): Promise<FormState> {
+  const phone = field(data, 'phone');
+  const code = field(data, 'code')?.replace(/\s/g, '');
+  if (!phone || !code || !/^\d{6}$/.test(code)) {
+    return { error: 'Enter the six-digit code from the text message.' };
+  }
+  let outcome: LoginResponse;
+  try {
+    outcome = await api<LoginResponse>('/api/v1/auth/login/phone/verify', {
+      method: 'POST',
+      anonymous: true,
+      body: { phone, code },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { error: error.message, code: error.code };
+    }
+    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+  return finishLogin(outcome);
 }

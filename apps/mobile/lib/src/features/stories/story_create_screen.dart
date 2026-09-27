@@ -10,13 +10,14 @@ import '../../services/media_service.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../util/video_pick.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
 
-/// Creates a story: a photo, or text on a colour.
+/// Creates a story: a photo, a video, or text on a colour.
 ///
-/// Video stories are not offered when the server cannot accept video — the media service refuses a video
-/// ticket outright on a deployment with no transcoder, so the control would be a button that always fails.
+/// Video is offered only when the server can transcode it (`videoUpload`), and is capped at
+/// [_storyVideoSeconds] because that is the longest a story frame is shown.
 ///
 /// The audience set is four values rather than six, matching the server: `PRIVATE` is a note to self and
 /// `CUSTOM` needs a per-item member list the grouped tray read cannot batch.
@@ -31,6 +32,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   final _text = TextEditingController();
 
   Uint8List? _bytes;
+  PickedVideo? _video;
   String? _contentType;
   String? _assetId;
   UploadPhase _phase = UploadPhase.ready;
@@ -43,6 +45,10 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   bool _submitting = false;
 
   bool get _isPhoto => _bytes != null;
+  bool get _isVideo => _video != null;
+  bool get _hasMedia => _isPhoto || _isVideo;
+
+  static const _storyVideoSeconds = 60;
 
   @override
   void dispose() {
@@ -82,7 +88,31 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
 
     setState(() {
       _bytes = bytes;
+      _video = null;
       _contentType = contentType;
+      _assetId = null;
+      _uploadError = null;
+    });
+    _startUpload();
+  }
+
+  Future<void> _pickVideo() async {
+    final config = NexoraScope.of(context).config.config;
+    final PickedVideo? video;
+    try {
+      video = await pickVideo(config, maxSeconds: _storyVideoSeconds);
+    } on VideoPickRefused catch (refused) {
+      if (mounted) showMessage(context, refused.message, isError: true);
+      return;
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not open your videos.', isError: true);
+      return;
+    }
+    if (video == null || !mounted) return;
+    setState(() {
+      _video = video;
+      _bytes = null;
+      _contentType = video!.contentType;
       _assetId = null;
       _uploadError = null;
     });
@@ -91,8 +121,9 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
 
   void _startUpload() {
     final bytes = _bytes;
+    final video = _video;
     final contentType = _contentType;
-    if (bytes == null || contentType == null) return;
+    if ((bytes == null && video == null) || contentType == null) return;
 
     _upload?.cancel();
     setState(() {
@@ -101,10 +132,11 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
       _uploadError = null;
     });
 
-    _upload = NexoraScope.of(context)
-        .media
-        .upload(bytes: bytes, contentType: contentType)
-        .listen((progress) {
+    final media = NexoraScope.of(context).media;
+    final uploads = video != null
+        ? media.uploadFile(file: video.file, contentType: contentType)
+        : media.upload(bytes: bytes!, contentType: contentType);
+    _upload = uploads.listen((progress) {
       if (!mounted) return;
       setState(() {
         _phase = progress.phase;
@@ -117,7 +149,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
 
   bool get _canPost {
     if (_submitting) return false;
-    if (_isPhoto) {
+    if (_hasMedia) {
       return _assetId != null && _uploadError == null && _phase != UploadPhase.failed;
     }
     return _text.text.trim().isNotEmpty;
@@ -129,10 +161,10 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
     final services = NexoraScope.of(context);
     try {
       await services.stories.create(
-        kind: _isPhoto ? 'PHOTO' : 'TEXT',
-        mediaAssetId: _isPhoto ? _assetId : null,
-        textBody: _isPhoto ? null : _text.text.trim(),
-        background: _isPhoto ? null : _background,
+        kind: _isVideo ? 'VIDEO' : (_isPhoto ? 'PHOTO' : 'TEXT'),
+        mediaAssetId: _hasMedia ? _assetId : null,
+        textBody: _hasMedia ? null : _text.text.trim(),
+        background: _hasMedia ? null : _background,
         audience: _audience,
       );
       services.analytics.record('story_created');
@@ -179,12 +211,26 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
             aspectRatio: 9 / 16,
             child: Container(
               decoration: BoxDecoration(
-                color: _isPhoto ? colors.surfaceSunken : _backgroundFor(context, _background),
+                color: _hasMedia ? colors.surfaceSunken : _backgroundFor(context, _background),
                 borderRadius: BorderRadius.circular(Radii.lg),
                 border: Border.all(color: colors.border),
               ),
               clipBehavior: Clip.antiAlias,
-              child: _isPhoto
+              child: _isVideo
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.movie_outlined, size: 40, color: colors.textMuted),
+                          const SizedBox(height: Space.x8),
+                          Text(
+                            '${_video!.name} · ${(_video!.durationMs / 1000).round()} s',
+                            style: TextStyle(color: colors.textMuted, fontSize: 13),
+                          ),
+                        ],
+                      ),
+                    )
+                  : _isPhoto
                   ? Image.memory(_bytes!, fit: BoxFit.cover)
                   : Center(
                       child: Padding(
@@ -217,14 +263,14 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
             ),
           ),
           const SizedBox(height: Space.x12),
-          if (_isPhoto && (_phase != UploadPhase.ready || _uploadError != null))
+          if (_hasMedia && (_phase != UploadPhase.ready || _uploadError != null))
             UploadProgressRow(
               label: _phase == UploadPhase.processing ? 'Processing…' : 'Uploading…',
               fraction: _fraction,
               error: _uploadError,
               onRetry: _uploadError != null ? _startUpload : null,
             ),
-          if (_isPhoto)
+          if (_hasMedia)
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
@@ -232,13 +278,14 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                   _upload?.cancel();
                   setState(() {
                     _bytes = null;
+                    _video = null;
                     _contentType = null;
                     _assetId = null;
                     _uploadError = null;
                   });
                 },
                 icon: const Icon(Icons.close, size: 16),
-                label: const Text('Remove photo'),
+                label: Text(_isVideo ? 'Remove video' : 'Remove photo'),
               ),
             )
           else
@@ -249,6 +296,12 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                   icon: const Icon(Icons.image_outlined),
                   tooltip: 'Add a photo',
                 ),
+                if (config.videoUploadAvailable)
+                  IconButton(
+                    onPressed: _pickVideo,
+                    icon: const Icon(Icons.videocam_outlined),
+                    tooltip: 'Add a video',
+                  ),
                 const SizedBox(width: Space.x8),
                 Expanded(
                   child: SingleChildScrollView(

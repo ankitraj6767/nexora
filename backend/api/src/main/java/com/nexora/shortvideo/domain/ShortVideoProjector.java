@@ -149,7 +149,9 @@ public class ShortVideoProjector {
                     // shortvideo_item is what the author first wrote and is not the one rendered.
                     post.body(),
                     hashtagsOf(post),
-                    item.getDurationMs(),
+                    // The transcoder's measurement once the video is processed; the client's declaration before.
+                    !post.media().isEmpty() && post.media().getFirst().durationMs() != null
+                            ? post.media().getFirst().durationMs() : item.getDurationMs(),
                     item.getAudience(),
                     item.getViewCount(),
                     item.getCompletionCount(),

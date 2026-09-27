@@ -1,0 +1,10 @@
+subject: {{message}}
+---
+{{message}}
+
+{{openUrl}}
+
+You're getting this because email is on for this kind of notification. Change what we email you about:
+{{settingsUrl}}
+
+Questions? {{supportEmail}}

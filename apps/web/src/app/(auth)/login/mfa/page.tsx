@@ -32,7 +32,7 @@ export default async function MfaPage() {
     <>
       <h1 className="mb-4 text-xl">Confirm it’s you</h1>
       <p className="mb-24 text-sm text-text-muted">
-        Your password was right. Your account also asks for a second step.
+        That worked. Your account also asks for a second step.
       </p>
 
       <div className="space-y-24">

@@ -181,9 +181,16 @@ code="$(request POST /api/v1/media/tickets \
     '{"contentType":"image/heic","byteSize":1024}' "$TOKEN_A")"
 check "HEIC refused (no decoder, so refuse before the upload)" 415 "$code" "$(body)"
 
+# Video is accepted exactly when the API has a transcoder (meta/config says which); otherwise 501, never a
+# PROCESSING asset that can never finish.
+VIDEO_UPLOAD="$(curl -s "$BASE/api/v1/meta/config" | python3 -c "import json,sys;print(json.load(sys.stdin)['capabilities'].get('videoUpload'))")"
 code="$(request POST /api/v1/media/tickets \
     '{"contentType":"video/mp4","byteSize":1024}' "$TOKEN_A")"
-check "video returns 501, not a stuck PROCESSING asset" 501 "$code" "$(body)"
+if [[ "$VIDEO_UPLOAD" == "True" ]]; then
+  check "video tickets are issued when a transcoder is present" 201 "$code" "$(body)"
+else
+  check "video returns 501 without a transcoder" 501 "$code" "$(body)"
+fi
 
 code="$(request POST /api/v1/media/tickets \
     '{"contentType":"image/png","byteSize":99999999999}' "$TOKEN_A")"
@@ -498,13 +505,112 @@ remaining="$(nexora_psql_raw -tAq -c \
   || bad "row was hard-deleted (found $remaining soft-deleted rows)"
 echo
 
+
+# --- video ----------------------------------------------------------------
+
+if [[ "$VIDEO_UPLOAD" == "True" ]]; then
+  echo "video"
+  FFMPEG="${NEXORA_FFMPEG_PATH:-$(command -v ffmpeg || echo /opt/homebrew/bin/ffmpeg)}"
+  VID=/tmp/nexora-media-src.mp4
+  # 3s 854x480 with a tone, and a location tag the re-encode must not carry through.
+  "$FFMPEG" -hide_banner -loglevel error -y -f lavfi -i testsrc=size=854x480:rate=24:duration=3 \
+      -f lavfi -i sine=frequency=440:duration=3 -shortest -metadata "location=+12.9716+077.5946/" \
+      -c:v libx264 -pix_fmt yuv420p -c:a aac "$VID"
+  VSIZE="$(wc -c < "$VID" | tr -d ' ')"
+  code="$(request POST /api/v1/media/tickets "{\"contentType\":\"video/mp4\",\"byteSize\":$VSIZE}" "$TOKEN_A")"
+  check "video ticket issued" 201 "$code" "$(body)"
+  VIDEO_ID="$(json assetId <<<"$(body)")"; VIDEO_URL="$(json url <<<"$(body)")"
+  check "video bytes accepted by storage" 200 "$(upload_bytes "$VID" "$VIDEO_URL" video/mp4)"
+  code="$(request POST "/api/v1/media/$VIDEO_ID/complete" '' "$TOKEN_A")"
+  check "video upload completed" 200 "$code" "$(body)"
+  echo "  …waiting for the transcoder"
+  VREADY=""
+  for _ in $(seq 1 "${NEXORA_VIDEO_WAIT_SECONDS:-120}"); do
+    request GET "/api/v1/media/$VIDEO_ID" '' "$TOKEN_A" >/dev/null
+    STATUS="$(json status <<<"$(body)")"
+    [[ "$STATUS" == "READY" ]] && { VREADY=yes; break; }
+    [[ "$STATUS" == "REJECTED" ]] && { bad "video REJECTED: $(json failureCode <<<"$(body)")"; break; }
+    sleep 1
+  done
+  [[ -n "$VREADY" ]] && ok "video reached READY" || bad "video never reached READY (last: $STATUS)"
+  VVIEW="$(body)"
+  check "  kind is VIDEO" VIDEO "$(json kind <<<"$VVIEW")"
+  check "  probed width" 854 "$(json width <<<"$VVIEW")"
+  dur="$(json durationMs <<<"$VVIEW")"
+  [[ "${dur:-0}" -ge 2900 && "${dur:-0}" -le 3200 ]] && ok "  probed duration ${dur}ms" || bad "  duration $dur"
+  check "  renditions: poster, a rung per size up to the source, then the master" \
+    "POSTER,HLS_360,HLS_480,HLS" "$(python3 -c "import json,sys;print(','.join(r['variant'] for r in json.load(sys.stdin)['renditions']))" <<<"$VVIEW")"
+  MASTER="$(python3 -c "import json,sys;print([r['url'] for r in json.load(sys.stdin)['renditions'] if r['variant']=='HLS'][0])" <<<"$VVIEW")"
+  POSTER="$(python3 -c "import json,sys;print([r['url'] for r in json.load(sys.stdin)['renditions'] if r['variant']=='POSTER'][0])" <<<"$VVIEW")"
+  code="$(curl -s -o /tmp/nexora-media-poster.jpg -w '%{http_code}' "$POSTER")"
+  check "  the poster serves a JPEG" 200 "$code"
+  code="$(curl -s -o /tmp/nexora-master.m3u8 -w '%{http_code}|%{content_type}' "$MASTER")"
+  check "  the master playlist is served, anonymously" "200|application/vnd.apple.mpegurl" "$code"
+  grep -q "RESOLUTION=854x480" /tmp/nexora-master.m3u8 && ok "  the master lists the 480p rung" || bad "  master: $(head -c 300 /tmp/nexora-master.m3u8)"
+  RUNG="$(grep -v '^#' /tmp/nexora-master.m3u8 | tail -1)"
+  code="$(curl -s -o /tmp/nexora-rung.m3u8 -w '%{http_code}' "$RUNG")"
+  check "  a rung playlist is served" 200 "$code"
+  grep -q "#EXT-X-ENDLIST" /tmp/nexora-rung.m3u8 && ok "  it is a complete VOD playlist" || bad "  rung playlist incomplete"
+  SEG="$(grep -v '^#' /tmp/nexora-rung.m3u8 | head -1)"
+  [[ "$SEG" == "$BASE/api/v1/media/$VIDEO_ID/hls/480/seg_0000.ts?"* ]] && ok "  segment links are signed API URLs" || bad "  segment link: $SEG"
+  code="$(curl -s -L -o /tmp/nexora-seg.ts -w '%{http_code}' "$SEG")"
+  check "  a segment is served through a redirect to storage" 200 "$code"
+  python3 -c "import sys;b=open('/tmp/nexora-seg.ts','rb').read(189);sys.exit(0 if b[0]==0x47 and b[188]==0x47 else 1)" \
+    && ok "  and is an MPEG-TS stream" || bad "  the segment is not MPEG-TS"
+  grep -aq "+077.5946" /tmp/nexora-seg.ts && bad "  the uploader's location tag survived" || ok "  container metadata stripped"
+  code="$(curl -s -o /dev/null -w '%{http_code}' "${MASTER/sig=/sig=0}")"
+  check "  an edited signature is refused" 404 "$code"
+  OTHER_RUNG="$(sed 's#/hls/480/#/hls/360/#' <<<"$SEG")"
+  code="$(curl -s -o /dev/null -w '%{http_code}' "$OTHER_RUNG")"
+  check "  a signature does not transfer to another rung" 404 "$code"
+  code="$(request POST /api/v1/posts "{\"body\":\"A video.\",\"audience\":\"PUBLIC\",\"mediaAssetIds\":[\"$VIDEO_ID\"]}" "$TOKEN_A")"
+  check "  a post with one video is a VIDEO post" VIDEO "$(json kind <<<"$(body)")"
+  prefix="$(nexora_psql_raw -tAq -c "SELECT owner_id||'/'||id FROM media_asset WHERE id='$VIDEO_ID'" | tr -d '[:space:]')"
+  code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://localhost:9000/nexora-media/$prefix/hls/480/seg_0000.ts")"
+  [[ "$code" != "200" ]] && ok "  the media bucket is not publicly readable ($code)" || bad "  segments are public"
+  echo
+fi
+
+
+# --- malware --------------------------------------------------------------
+
+if grep -aq "Malware scanning via ClamAV" "$APP_LOG" 2>/dev/null && [[ "$VIDEO_UPLOAD" == "True" ]]; then
+  echo "malware scanning (ClamAV)"
+  # The EICAR test file, declared as a video: the video pipeline scans before any parser touches the
+  # bytes, so this reaches clamd rather than being refused as an unreadable file first.
+  EICAR_FILE=/tmp/nexora-eicar.mp4
+  printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > "$EICAR_FILE"
+  ESIZE="$(wc -c < "$EICAR_FILE" | tr -d ' ')"
+  code="$(request POST /api/v1/media/tickets "{\"contentType\":\"video/mp4\",\"byteSize\":$ESIZE}" "$TOKEN_A")"
+  EICAR_ID="$(json assetId <<<"$(body)")"; EURL="$(json url <<<"$(body)")"
+  check "  the test file uploads" 200 "$(upload_bytes "$EICAR_FILE" "$EURL" video/mp4)"
+  request POST "/api/v1/media/$EICAR_ID/complete" '' "$TOKEN_A" >/dev/null
+  for _ in $(seq 1 60); do
+    request GET "/api/v1/media/$EICAR_ID" '' "$TOKEN_A" >/dev/null
+    [[ "$(json status <<<"$(body)")" == "REJECTED" || "$(json status <<<"$(body)")" == "READY" ]] && break
+    sleep 1
+  done
+  check "  it is rejected" REJECTED "$(json status <<<"$(body)")"
+  check "  as MALWARE_DETECTED" MALWARE_DETECTED "$(json failureCode <<<"$(body)")"
+  ev="$(nexora_psql_raw -tAq -c "SELECT scan_verdict FROM media_asset WHERE id='$EICAR_ID'" | tr -d '[:space:]')"
+  check "  the verdict is recorded" INFECTED "$ev"
+  ekey="$(nexora_psql_raw -tAq -c "SELECT storage_key FROM media_asset WHERE id='$EICAR_ID'" | tr -d '[:space:]')"
+  code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://localhost:9000/nexora-uploads/$ekey")"
+  [[ "$code" != "200" ]] && ok "  and the file is gone from storage" || bad "  the infected upload is still in storage"
+  echo
+fi
+
 # --- recorded pipeline state ----------------------------------------------
 
 echo "recorded state"
 verdict="$(nexora_psql_raw -tAq -c \
   "SELECT coalesce(scan_verdict,'(null)') FROM media_asset WHERE id = '$ASSET_ID'" \
   2>/dev/null | tr -d '[:space:]')"
-check "scan verdict recorded as UNSCANNED, never as CLEAN" "UNSCANNED" "$verdict"
+if grep -aq "Malware scanning via ClamAV" "$APP_LOG" 2>/dev/null; then
+  check "scan verdict recorded as CLEAN by ClamAV" "CLEAN" "$verdict"
+else
+  check "scan verdict recorded as UNSCANNED, never as CLEAN" "UNSCANNED" "$verdict"
+fi
 
 attempts="$(nexora_psql_raw -tAq -c \
   "SELECT processing_attempts FROM media_asset WHERE id = '$ASSET_ID'" \

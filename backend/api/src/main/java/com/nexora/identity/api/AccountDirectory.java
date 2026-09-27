@@ -192,6 +192,34 @@ public interface AccountDirectory {
     String completePrimaryEmailChange(UUID userId, UUID changeId, String newRawAddress,
                                       java.time.Instant now);
 
+    // ------------------------------------------------------------------ phone
+
+    /** Verified-phone lookup. The phone sign-in path. Never matches an unverified row. */
+    Optional<Account> findByVerifiedPhone(PhoneNumber phone);
+
+    /** The account's verified phone number, if it has one. Shown only to the account itself. */
+    Optional<PhoneNumber> verifiedPhone(UUID userId);
+
+    /** Whether any account has verified this number. The caller decides whether the account is its own. */
+    boolean isPhoneTakenByVerifiedAccount(PhoneNumber phone);
+
+    /**
+     * Makes {@code phone} the account's verified number, replacing any previous one.
+     *
+     * <p>Same ordering as {@link #completePrimaryEmailChange}: the new verified row goes in and is flushed against
+     * the partial unique index before the old one is removed.
+     *
+     * @param changeId the {@code identity_contact_change} record when this replaces an existing number, closed here;
+     *                 null for a first number, which is a verification rather than a change
+     * @return the number that was replaced, if any
+     * @throws com.nexora.platform.error.NexoraException {@code CONTACT_NOT_ACCEPTED} when another account verified
+     *         the number between the code being sent and being confirmed
+     */
+    Optional<PhoneNumber> replaceVerifiedPhone(UUID userId, UUID changeId, PhoneNumber phone, java.time.Instant now);
+
+    /** Removes the account's number. @return what was removed, or empty when there was none */
+    Optional<PhoneNumber> removePhone(UUID userId);
+
     // ------------------------------------------------------------------ types
 
     /**

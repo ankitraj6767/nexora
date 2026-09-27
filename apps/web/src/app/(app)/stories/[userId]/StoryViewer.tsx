@@ -5,14 +5,35 @@ import { useRouter } from 'next/navigation';
 import type { StoryView } from '@/lib/types';
 import { relativeTime } from '@/lib/format';
 import { markStoryViewed } from '../../stories-actions';
+import { VideoPlayer } from '../../VideoPlayer';
+import type { MediaView } from '@/lib/types';
+
+/** A photo frame: the largest web-sized rendition, covering the frame. */
+function StoryPhoto({ media }: { media: MediaView }) {
+  const renditions = media.renditions ?? [];
+  const chosen =
+    renditions.find((rendition) => rendition.variant === 'LARGE') ??
+    renditions.find((rendition) => rendition.variant === 'MEDIUM') ??
+    renditions[renditions.length - 1];
+  if (media.status !== 'READY' || !chosen) {
+    return <p className="relative text-sm text-text-muted">Processing photo…</p>;
+  }
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={chosen.url}
+      alt={media.altText ?? ''}
+      className="absolute inset-0 h-full w-full object-cover"
+    />
+  );
+}
 
 /**
  * Steps through one author's live stories.
  *
  * Each frame is marked viewed as it is shown — the real `POST /stories/{id}/views`, which is what
- * populates the author's viewer list. Advancing past the last frame returns to the tray. Only text
- * stories render their content in the web client today; image and video frames show a placeholder,
- * because there is no media rendition endpoint wired here yet.
+ * populates the author's viewer list. Advancing past the last frame returns to the tray. Photo frames show
+ * the photo; video frames play (the tap zones sit beside the player's controls, not over them).
  */
 export function StoryViewer({ frames }: { frames: StoryView[] }) {
   const router = useRouter();
@@ -72,16 +93,27 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
           <div className="absolute inset-0 bg-accent-subtle" aria-hidden="true" />
         ) : null}
 
-        <div className="relative">
-          {frame.kind === 'TEXT' ? (
-            <p className="whitespace-pre-wrap text-xl font-semibold text-text">{frame.textBody}</p>
-          ) : (
-            <p className="text-sm text-text-muted">
-              {frame.kind === 'IMAGE' ? 'Photo story' : 'Video story'} — open the Nexora app to view
-              media.
+        {frame.kind === 'TEXT' || !frame.media ? (
+          <div className="relative">
+            <p className="whitespace-pre-wrap text-xl font-semibold text-text">
+              {frame.textBody ?? (frame.kind === 'VIDEO' ? 'Video story' : 'Photo story')}
             </p>
-          )}
-        </div>
+          </div>
+        ) : frame.kind === 'VIDEO' ? (
+          <VideoPlayer
+            key={frame.id}
+            media={frame.media}
+            className="absolute inset-0 z-10 h-full w-full"
+            autoPlay
+          />
+        ) : (
+          <StoryPhoto media={frame.media} />
+        )}
+        {frame.kind !== 'TEXT' && frame.media && frame.textBody ? (
+          <p className="absolute inset-x-12 bottom-48 z-20 rounded-md bg-overlay px-8 py-4 text-sm text-text-on-accent">
+            {frame.textBody}
+          </p>
+        ) : null}
 
         {/* Tap zones: left third goes back, the rest advances. Buttons, so they are keyboard-reachable. */}
         <button

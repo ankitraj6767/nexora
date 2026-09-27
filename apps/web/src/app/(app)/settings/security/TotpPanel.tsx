@@ -10,6 +10,7 @@ import {
   type TotpEnrolment,
 } from './security-actions';
 import { RecoveryCodes } from './RecoveryCodes';
+import { QrCode } from './QrCode';
 import { useStepUp, type Factors } from './useStepUp';
 
 /** Groups a base32 seed in fours, which is how every authenticator app's manual-entry screen shows it. */
@@ -20,11 +21,10 @@ function grouped(secret: string): string {
 /**
  * The authenticator app (TOTP) and its recovery codes.
  *
- * <h2>No QR code, deliberately for now</h2>
- * The setup key and an `otpauth://` link are shown instead. The link opens the authenticator directly on a
- * phone, which is where most people read this page; on a desktop the key is typed in. A QR code needs an
- * encoder this app does not ship, and drawing one from a third-party image service would send the seed —
- * the second factor itself — to somebody else's server.
+ * <h2>Three ways in, one secret</h2>
+ * A QR code for a desktop (scanned with the phone), an `otpauth://` link that opens the authenticator directly
+ * when this page is read on the phone itself, and the setup key for typing in. The QR code is encoded locally
+ * ({@link QrCode}); a third-party image service would receive the seed, which is the second factor itself.
  */
 export function TotpPanel({
   enrolled,
@@ -141,14 +141,23 @@ export function TotpPanel({
         <div className="mt-12 space-y-12">
           <ol className="list-decimal space-y-8 pl-20 text-sm text-text">
             <li>
-              Open your authenticator app and add an account.{' '}
-              <a
-                href={enrolment.provisioningUri}
-                className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
-              >
-                Open in authenticator app
-              </a>{' '}
-              (on this device), or enter this key:
+              Open your authenticator app, add an account and scan this code.
+              <div className="mt-8 inline-block rounded-md border border-border bg-white p-8">
+                <QrCode
+                  value={enrolment.provisioningUri}
+                  label={`QR code to add ${enrolment.issuer} to your authenticator app`}
+                />
+              </div>
+              <p className="mt-8">
+                On this device instead?{' '}
+                <a
+                  href={enrolment.provisioningUri}
+                  className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
+                >
+                  Open in authenticator app
+                </a>
+                , or enter this key:
+              </p>
               <code
                 aria-label="Setup key"
                 className="mt-4 block select-all break-all rounded-md bg-surface-sunken p-8 font-mono text-sm"

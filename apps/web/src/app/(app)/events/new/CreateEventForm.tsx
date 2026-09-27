@@ -5,15 +5,22 @@ import type { EventVisibility } from '@/lib/types';
 import { visibilityExplanation, visibilityLabel } from '@/lib/events';
 import { createEvent } from '../event-actions';
 
+/** A community the caller may host in: an active, unbanned membership. Resolved by the page. */
+export interface HostableCommunity {
+  id: string;
+  name: string;
+  slug: string;
+}
+
 /**
- * `COMMUNITY` is absent from this list on purpose.
+ * `COMMUNITY` is offered only when the caller has somewhere to host it.
  *
- * The server refuses a `COMMUNITY` event without a `communityId`, and choosing one needs a picker over the
- * caller's own memberships plus a check that they can post there — none of which exists. Offering the radio and
- * then failing every submission would be the fake affordance brief §69 rules out, so it is left off and recorded
- * in TODO.md.
+ * The server refuses a `COMMUNITY` event without a `communityId`, and refuses a `communityId` with any other
+ * visibility. So the radio appears only when the page found at least one hostable community, and the picker and
+ * the id travel only with that visibility. Offering the radio to somebody in no communities would fail every
+ * submission.
  */
-const VISIBILITIES: EventVisibility[] = [
+const BASE_VISIBILITIES: EventVisibility[] = [
   'PUBLIC',
   'FOLLOWERS',
   'FRIENDS',
@@ -63,10 +70,24 @@ function toLocalInputValue(date: Date): string {
  * checked. Enforced here as well as there because the server's message names a field the user cannot see unless
  * the input is on screen.
  */
-export function CreateEventForm() {
+export function CreateEventForm({
+  communities,
+  initialCommunityId,
+}: {
+  communities: HostableCommunity[];
+  initialCommunityId?: string;
+}) {
+  const visibilities: EventVisibility[] =
+    communities.length > 0
+      ? [...BASE_VISIBILITIES.slice(0, 4), 'COMMUNITY', 'PRIVATE']
+      : BASE_VISIBILITIES;
+
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [visibility, setVisibility] = useState<EventVisibility>('PUBLIC');
+  const [visibility, setVisibility] = useState<EventVisibility>(
+    initialCommunityId ? 'COMMUNITY' : 'PUBLIC',
+  );
+  const [communityId, setCommunityId] = useState(initialCommunityId ?? '');
   const [startsAt, setStartsAt] = useState('');
   const [endsAt, setEndsAt] = useState('');
   const [online, setOnline] = useState(false);
@@ -83,7 +104,9 @@ export function CreateEventForm() {
   const endsBeforeStart =
     startsAt !== '' && endsAt !== '' && new Date(endsAt) <= new Date(startsAt);
   const missingUrl = online && onlineUrl.trim() === '';
-  const submittable = title.trim() !== '' && startsAt !== '' && !endsBeforeStart && !missingUrl;
+  const missingCommunity = visibility === 'COMMUNITY' && communityId === '';
+  const submittable =
+    title.trim() !== '' && startsAt !== '' && !endsBeforeStart && !missingUrl && !missingCommunity;
 
   return (
     <form
@@ -99,6 +122,8 @@ export function CreateEventForm() {
             title,
             description,
             visibility,
+            // Only with COMMUNITY: the server refuses a community id paired with any other visibility.
+            ...(visibility === 'COMMUNITY' ? { communityId } : {}),
             startsAt: new Date(startsAt).toISOString(),
             ...(endsAt ? { endsAt: new Date(endsAt).toISOString() } : {}),
             timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -251,7 +276,7 @@ export function CreateEventForm() {
 
       <fieldset className="nx-card space-y-8 p-16">
         <legend className="nx-label">Who can see it</legend>
-        {VISIBILITIES.map((option) => (
+        {visibilities.map((option) => (
           <label
             key={option}
             className="flex cursor-pointer items-start gap-8 rounded-md border border-border p-12 transition-colors duration-fast hover:bg-surface-hover"
@@ -272,6 +297,32 @@ export function CreateEventForm() {
             </span>
           </label>
         ))}
+
+        {visibility === 'COMMUNITY' ? (
+          <div className="pt-8">
+            <label htmlFor="event-community" className="nx-label">
+              Community
+            </label>
+            <select
+              id="event-community"
+              value={communityId}
+              onChange={(event) => setCommunityId(event.target.value)}
+              required
+              aria-describedby="event-community-hint"
+              className="nx-input"
+            >
+              <option value="">Choose a community</option>
+              {communities.map((community) => (
+                <option key={community.id} value={community.id}>
+                  {community.name}
+                </option>
+              ))}
+            </select>
+            <p id="event-community-hint" className="mt-4 text-2xs text-text-subtle">
+              Only communities you are a member of are listed.
+            </p>
+          </div>
+        ) : null}
       </fieldset>
 
       <div className="flex items-center gap-8">

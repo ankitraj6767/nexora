@@ -6,6 +6,8 @@ import { hasSession } from '@/lib/session';
 import { api, ApiError } from '@/lib/api';
 import { signOut } from '../(auth)/actions';
 import type { ProfileView } from '@/lib/types';
+import { RealtimeProvider } from './RealtimeProvider';
+import { NotificationsLabel } from './NotificationsLabel';
 
 export const metadata: Metadata = {
   // Every authenticated surface is noindex. The root layout defaults to indexable for public
@@ -73,7 +75,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
    * architecture pass to group these is the largest outstanding piece of navigation work, recorded in
    * TODO.md.
    */
-  const navigation = [
+  // The badge's starting value; the realtime stream keeps it current. A failure costs the badge, not the page.
+  const unread = await api<{ unread?: number }>('/api/v1/notifications/unread-count')
+    .then((result) => result.unread ?? 0)
+    .catch(() => 0);
+  const navigation: { href: string; label: React.ReactNode }[] = [
     { href: '/feed', label: 'Home' },
     { href: '/search', label: 'Search' },
     { href: '/stories', label: 'Stories' },
@@ -83,7 +89,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     { href: '/communities', label: 'Communities' },
     { href: '/pages', label: 'Pages' },
     { href: '/events', label: 'Events' },
-    { href: '/notifications', label: 'Notifications' },
+    { href: '/notifications', label: <NotificationsLabel initial={unread} /> },
     { href: '/saved', label: 'Saved' },
     { href: '/requests', label: 'Requests' },
     // `handle` is optional in the generated type because springdoc cannot infer non-nullability from
@@ -94,15 +100,16 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   ];
 
   return (
-    <div className="min-h-screen bg-background">
-      <header className="sticky top-0 z-header h-header border-b border-border bg-surface/95 backdrop-blur">
-        <div className="mx-auto flex h-full max-w-content items-center gap-16 px-16">
-          <Link href="/feed" className="nx-focusable rounded-md text-lg font-bold text-text">
-            {brand.name}
-          </Link>
+    <RealtimeProvider>
+      <div className="min-h-screen bg-background">
+        <header className="sticky top-0 z-header h-header border-b border-border bg-surface/95 backdrop-blur">
+          <div className="mx-auto flex h-full max-w-content items-center gap-16 px-16">
+            <Link href="/feed" className="nx-focusable rounded-md text-lg font-bold text-text">
+              {brand.name}
+            </Link>
 
-          <div className="ml-auto flex items-center gap-4">
-            {/*
+            <div className="ml-auto flex items-center gap-4">
+              {/*
               Destinations, desktop only.
 
               Hidden below `lg` because the bottom navigation already carries them there. Rendering
@@ -115,58 +122,58 @@ export default async function AppLayout({ children }: { children: React.ReactNod
               same time on a narrow viewport, so a screen-reader user was offered the same landmark
               twice. Only one is in the tree at any width now.
             */}
-            <nav aria-label="Main" className="hidden items-center gap-4 lg:flex">
-              {navigation.map((item) => (
-                <Link key={item.href} href={item.href} className="nx-btn-ghost px-12">
-                  {item.label}
-                </Link>
-              ))}
-            </nav>
+              <nav aria-label="Main" className="hidden items-center gap-4 lg:flex">
+                {navigation.map((item) => (
+                  <Link key={item.href} href={item.href} className="nx-btn-ghost px-12">
+                    {item.label}
+                  </Link>
+                ))}
+              </nav>
 
-            {/*
+              {/*
               Sign-out is a form POST, not a link. A GET that mutates state can be triggered by a
               prefetch or an image tag, and "signed out by visiting a page" is a real bug class.
 
               Outside the <nav> on purpose: ending a session is an action, not a destination, and a
               navigation landmark that contains a submit button misdescribes what is in it.
             */}
-            <form action={signOut}>
-              <button type="submit" className="nx-btn-ghost px-12">
-                Sign out
-              </button>
-            </form>
+              <form action={signOut}>
+                <button type="submit" className="nx-btn-ghost px-12">
+                  Sign out
+                </button>
+              </form>
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
 
-      <div className="mx-auto flex max-w-content gap-24 px-16 py-24">
-        {/*
+        <div className="mx-auto flex max-w-content gap-24 px-16 py-24">
+          {/*
           Desktop rail. Hidden below lg rather than collapsed into a hamburger: with three
           destinations, a drawer adds a tap to reach anything and hides the whole information
           architecture behind an icon.
         */}
-        <aside className="hidden w-rail shrink-0 lg:block" aria-label="Sections">
-          <nav className="sticky top-[calc(theme(height.header)+24px)] space-y-2">
-            {navigation.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className="nx-focusable flex min-h-tap items-center rounded-md px-12 text-sm font-medium text-text transition-colors duration-fast hover:bg-surface-hover"
-              >
-                {item.label}
-              </Link>
-            ))}
-          </nav>
-        </aside>
+          <aside className="hidden w-rail shrink-0 lg:block" aria-label="Sections">
+            <nav className="sticky top-[calc(theme(height.header)+24px)] space-y-2">
+              {navigation.map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className="nx-focusable flex min-h-tap items-center rounded-md px-12 text-sm font-medium text-text transition-colors duration-fast hover:bg-surface-hover"
+                >
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
+          </aside>
 
-        {/* tabIndex={-1}: a <main> is not focusable by default, so the skip link would scroll
+          {/* tabIndex={-1}: a <main> is not focusable by default, so the skip link would scroll
             without moving focus. See the note in (auth)/layout.tsx. */}
-        <main id="main" tabIndex={-1} className="mx-auto w-full max-w-feed">
-          {children}
-        </main>
-      </div>
+          <main id="main" tabIndex={-1} className="mx-auto w-full max-w-feed">
+            {children}
+          </main>
+        </div>
 
-      {/*
+        {/*
         Mobile bottom navigation. Brief §41.
 
         <h2>Why this scrolls instead of dividing the width evenly</h2>
@@ -191,20 +198,21 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         list is currently reachable *only* from it on a phone. Dropping three would make them unreachable, which
         is worse than a nav that scrolls. Recorded in TODO.md.
       */}
-      <nav
-        aria-label="Main"
-        className="sticky bottom-0 z-header flex h-nav items-center gap-2 overflow-x-auto border-t border-border bg-surface px-4 lg:hidden"
-      >
-        {navigation.map((item) => (
-          <Link
-            key={item.href}
-            href={item.href}
-            className="nx-focusable flex min-h-tap min-w-tap shrink-0 flex-1 items-center justify-center rounded-md px-8 text-xs font-medium text-text-muted"
-          >
-            {item.label}
-          </Link>
-        ))}
-      </nav>
-    </div>
+        <nav
+          aria-label="Main"
+          className="sticky bottom-0 z-header flex h-nav items-center gap-2 overflow-x-auto border-t border-border bg-surface px-4 lg:hidden"
+        >
+          {navigation.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className="nx-focusable flex min-h-tap min-w-tap shrink-0 flex-1 items-center justify-center rounded-md px-8 text-xs font-medium text-text-muted"
+            >
+              {item.label}
+            </Link>
+          ))}
+        </nav>
+      </div>
+    </RealtimeProvider>
   );
 }

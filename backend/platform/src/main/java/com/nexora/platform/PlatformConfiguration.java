@@ -28,7 +28,10 @@ import java.time.ZoneOffset;
  * sharing is the reason the three-process split in {@code adr/0009} costs nothing in duplication.
  */
 @Configuration
-@EnableConfigurationProperties({NexoraProperties.class, EdgeTrustProperties.class})
+@EnableConfigurationProperties({NexoraProperties.class, EdgeTrustProperties.class,
+        com.nexora.platform.outbound.MailProperties.class,
+        com.nexora.platform.outbound.PushProperties.class,
+        com.nexora.platform.outbound.SmsProperties.class})
 @ComponentScan(basePackages = "com.nexora.platform")
 public class PlatformConfiguration {
 

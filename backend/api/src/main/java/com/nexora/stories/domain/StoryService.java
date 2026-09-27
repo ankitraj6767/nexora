@@ -215,6 +215,14 @@ public class StoryService implements StoryAccess {
             if (attached.isEmpty()) {
                 throw NexoraException.notFound(ErrorCode.MEDIA_NOT_FOUND);
             }
+            // The frame's kind is what the viewer renders; a "photo" story carrying a video (or the reverse) would
+            // be shown with the wrong player.
+            String assetKind = media.kindsOf(attached).get(attached.getFirst());
+            String expected = kind == StoryKind.VIDEO ? "VIDEO" : "IMAGE";
+            if (!expected.equals(assetKind)) {
+                throw NexoraException.validation("mediaAssetId", "WRONG_KIND", kind == StoryKind.VIDEO
+                        ? "A video story needs a video." : "A photo story needs a photo.");
+            }
         }
 
         stories.save(story);

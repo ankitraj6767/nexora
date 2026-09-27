@@ -5,6 +5,9 @@ import { PasswordPanel } from './PasswordPanel';
 import { TotpPanel } from './TotpPanel';
 import { PasskeysPanel, type PasskeyView } from './PasskeysPanel';
 import { EmailPanel } from './EmailPanel';
+import { PhonePanel, type PhoneStatus } from './PhonePanel';
+import { ConnectedAccountsPanel, type ConnectedAccountsStatus } from './ConnectedAccountsPanel';
+import { oauthErrorMessage } from '@/lib/oauth';
 
 export const metadata: Metadata = { title: 'Security' };
 
@@ -17,15 +20,22 @@ interface MfaStatus {
 }
 
 /**
- * Security: password, second factors, passkeys, email, and a link to devices.
+ * Security: password, second factors, passkeys, email, phone, and a link to devices.
  *
  * Linked from the security-alert and contact-change emails (`AuthMailer` → `/settings/security`), so it
  * has to work for somebody arriving mid-incident: the page loads the factor status first, and every panel
  * renders from the server's answer rather than from anything the browser remembers.
  */
-export default async function SecuritySettingsPage() {
+export default async function SecuritySettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ connected?: string; oauth?: string }>;
+}) {
+  const { connected: justConnected, oauth } = await searchParams;
   let status: MfaStatus | null = null;
   let passkeys: PasskeyView[] = [];
+  let phone: PhoneStatus | null = null;
+  let connectedAccounts: ConnectedAccountsStatus | null = null;
   let error: string | null = null;
 
   try {
@@ -33,6 +43,8 @@ export default async function SecuritySettingsPage() {
     if (status.webauthnAvailable) {
       passkeys = await api<PasskeyView[]>('/api/v1/auth/webauthn/credentials');
     }
+    phone = await api<PhoneStatus>('/api/v1/auth/contact/phone');
+    connectedAccounts = await api<ConnectedAccountsStatus>('/api/v1/auth/oauth');
   } catch (caught) {
     error =
       caught instanceof ApiError ? caught.message : 'We could not load your security settings.';
@@ -98,10 +110,18 @@ export default async function SecuritySettingsPage() {
             </section>
           )}
           <EmailPanel factors={factors} />
-
-          <p className="text-xs text-text-subtle">
-            Phone numbers cannot be added yet — sign-in by SMS is not available.
-          </p>
+          {phone ? <PhonePanel status={phone} factors={factors} /> : null}
+          {connectedAccounts ? (
+            <ConnectedAccountsPanel
+              status={connectedAccounts}
+              factors={factors}
+              notice={
+                justConnected === 'google' || justConnected === 'apple'
+                  ? `${justConnected === 'google' ? 'Google' : 'Apple'} is connected. You can now use it to sign in.`
+                  : oauthErrorMessage(oauth)
+              }
+            />
+          ) : null}
         </>
       )}
     </div>

@@ -1,0 +1,11 @@
+subject: Confirm your new {{productName}} email address
+---
+Someone asked to move a {{productName}} account to this email address. To confirm, enter this code:
+
+{{code}}
+
+It expires in {{validForMinutes}} minutes.
+
+If this wasn't you, ignore this email. The change cannot complete without this code.
+
+Questions? {{supportEmail}}

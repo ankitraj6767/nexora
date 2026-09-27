@@ -107,6 +107,17 @@ public record RateLimitPolicy(
             closed("otp.send", 5, Duration.ofHours(1));
     public static final RateLimitPolicy OTP_VERIFY =
             closed("otp.verify", 5, Duration.ofMinutes(10));
+    /**
+     * Texts to one number, whatever the purpose.
+     *
+     * <p>Tighter than {@link #OTP_SEND} and keyed on the destination as well as the caller, because every text is
+     * billed and a sign-in form that will text any number is the standard instrument of SMS-pumping fraud. The
+     * per-destination bucket also stops the form being used to harass one number from many accounts or addresses.
+     */
+    public static final RateLimitPolicy SMS_SEND_PER_NUMBER =
+            closed("sms.number", 3, Duration.ofHours(1));
+    public static final RateLimitPolicy SMS_SEND_PER_IP =
+            closed("sms.ip", 10, Duration.ofHours(1));
     public static final RateLimitPolicy HANDLE_AVAILABILITY =
             closed("handle.available", 30, Duration.ofHours(1));
     public static final RateLimitPolicy CONTACT_DISCOVERY =

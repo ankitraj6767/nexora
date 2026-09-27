@@ -10,6 +10,7 @@ import type {
   Page,
   PostView,
   CommunityMemberView,
+  EventView,
 } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import {
@@ -27,6 +28,7 @@ import { MembershipButton } from './MembershipButton';
 import { CommunityComposer } from './CommunityComposer';
 import { AnnouncementComposer } from './AnnouncementComposer';
 import { AnnouncementActions } from './AnnouncementActions';
+import { EventCard } from '../../events/EventCard';
 
 export async function generateMetadata({
   params,
@@ -87,7 +89,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
    * Announcements and the roster are only requested when the server has already said they will succeed, so a
    * failure there is genuinely unexpected and still must not take the page down.
    */
-  const [rules, announcements, roster, posts, meta] = await Promise.all([
+  const [rules, announcements, roster, posts, meta, events] = await Promise.all([
     api<CommunityRuleView[]>(`/api/v1/communities/${community.id}/rules`).catch(() => null),
     community.canRead
       ? api<CommunityAnnouncementView[]>(
@@ -107,6 +109,10 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
     // The composer needs the server's real body limit, so its counter and `maxLength` agree with what the
     // server will actually accept rather than with a number copied into the client.
     api<MetaConfig>('/api/v1/meta/config').catch(() => null),
+    // Upcoming events scoped to this community. Same `canRead` gate the server applies.
+    community.canRead
+      ? api<EventView[]>(`/api/v1/communities/${community.id}/events`).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const standing = viewerStanding(community);
@@ -278,6 +284,43 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
                 yet.
               </p>
             ) : null}
+          </section>
+
+          {/* ------------------------------------------------------------- events */}
+
+          <section aria-labelledby="events-heading" className="space-y-8">
+            <div className="flex items-center gap-12">
+              <h2 id="events-heading" className="text-base font-semibold text-text">
+                Upcoming events
+              </h2>
+              {/* Members only: the server refuses a community event from a non-member or a banned account. */}
+              {standing === 'member' ? (
+                <Link
+                  href={`/events/new?community=${community.id}`}
+                  className="nx-btn-ghost ml-auto px-12 text-xs"
+                >
+                  Create an event
+                </Link>
+              ) : null}
+            </div>
+
+            {events === null ? (
+              <p role="alert" className="nx-card p-16 text-xs text-danger">
+                We could not load events just now.
+              </p>
+            ) : events.length === 0 ? (
+              <p className="nx-card p-24 text-center text-sm text-text-muted">
+                No upcoming events.
+              </p>
+            ) : (
+              <ul className="space-y-8">
+                {events.map((event) => (
+                  <li key={event.id}>
+                    <EventCard event={event} />
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
 
           <section aria-labelledby="announcements-heading" className="space-y-8">

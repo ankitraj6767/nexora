@@ -62,7 +62,7 @@ public class LoginService {
 
     /** Consecutive failures after which the account is locked for the limiter window. */
     private static final long LOCKOUT_THRESHOLD = 10;
-    private static final Duration LOCKOUT_DURATION = Duration.ofMinutes(15);
+    static final Duration LOCKOUT_DURATION = Duration.ofMinutes(15);
     private static final Duration MFA_TICKET_TTL = Duration.ofMinutes(5);
 
     private final AccountDirectory accounts;
@@ -197,12 +197,48 @@ public class LoginService {
             log.debug("Rehashed the credential for {} at the current cost parameters", account.userId());
         }
 
+        return firstFactorPassed(account, "pwd", client);
+    }
+
+    /**
+     * The first factor is satisfied; ask for the second if the account has one, otherwise open the session.
+     *
+     * <p>Shared by the password and phone-code paths so an account with TOTP or a passkey is asked for it however
+     * it started signing in. A texted code is possession of a SIM, which is exactly what a SIM swap transfers — it
+     * must never stand in for a second factor the owner deliberately enrolled.
+     *
+     * @param firstFactor {@code pwd} or {@code sms}, carried through the MFA ticket into the session's AMR
+     */
+    LoginOutcome firstFactorPassed(AccountDirectory.Account account, String firstFactor, ClientContext client) {
         Set<String> availableFactors = availableSecondFactors(account.userId());
         if (!availableFactors.isEmpty()) {
-            return beginMfa(account.userId(), availableFactors, client, now);
+            return beginMfa(account.userId(), firstFactor, availableFactors, client, clock.instant());
         }
+        return completeLogin(account, Set.of(firstFactor), client);
+    }
 
-        return completeLogin(account, Set.of("pwd"), client);
+    /**
+     * The factors a two-step sign-in used, first factor first.
+     *
+     * <p>Ordered on purpose. {@code Set.of} iterates in an order randomised per JVM start, so the session's
+     * {@code auth_methods} and the token's {@code amr} came out as {@code sms,otp} on one boot and
+     * {@code otp,sms} on the next — equal as sets, but unstable for anything that logs or compares them.
+     */
+    static java.util.SequencedSet<String> factors(String first, String second) {
+        java.util.LinkedHashSet<String> factors = new java.util.LinkedHashSet<>();
+        factors.add(first);
+        factors.add(second);
+        return factors;
+    }
+
+    /** Whether the login lockout applies to this account right now. */
+    boolean lockedOut(UUID userId) {
+        return loginEvents.consecutiveFailures(userId) >= LOCKOUT_THRESHOLD;
+    }
+
+    /** Whether the account has a second factor it can produce. Sensitive changes then require a step-up. */
+    boolean hasSecondFactor(UUID userId) {
+        return !availableSecondFactors(userId).isEmpty();
     }
 
     /**
@@ -222,7 +258,9 @@ public class LoginService {
                 LoginEventRecorder.Attempt.success(
                         account.userId(),
                         authMethods.contains("webauthn") ? "webauthn"
-                                : authMethods.contains("otp") ? "otp" : "pwd",
+                                : authMethods.contains("otp") ? "otp"
+                                : authMethods.contains("sms") ? "sms"
+                                : authMethods.contains("oauth") ? "oauth" : "pwd",
                         client.ipAddress(), client.approximateCity(), client.deviceIdHash(),
                         client.platform(), client.appVersion(), session.sessionId()));
 
@@ -336,7 +374,7 @@ public class LoginService {
         return Set.copyOf(factors);
     }
 
-    private LoginOutcome.MfaRequired beginMfa(UUID userId, Set<String> factors,
+    private LoginOutcome.MfaRequired beginMfa(UUID userId, String firstFactor, Set<String> factors,
                                              ClientContext client, Instant now) {
         // Only the newest ticket is redeemable, so restarting a login invalidates the previous
         // attempt rather than accumulating live tickets.
@@ -346,7 +384,7 @@ public class LoginService {
         Instant expiresAt = now.plus(MFA_TICKET_TTL);
 
         mfaChallenges.save(new MfaChallengeEntity(
-                Uuid7.generate(), userId, Hashing.sha256(ticket), client, now, expiresAt));
+                Uuid7.generate(), userId, Hashing.sha256(ticket), firstFactor, client, now, expiresAt));
 
         log.debug("Password step passed for {}; awaiting {}", userId, factors);
         return new LoginOutcome.MfaRequired(ticket, factors, expiresAt);

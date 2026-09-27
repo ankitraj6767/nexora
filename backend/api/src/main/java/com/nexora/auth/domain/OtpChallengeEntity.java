@@ -32,6 +32,8 @@ public class OtpChallengeEntity {
 
     /** Mirrors the {@code auth_otp_challenge_purpose_valid} check constraint. */
     public enum Purpose {
+        /** Signing in with a code texted to a verified number (V1026). Independent of {@link #PHONE_VERIFICATION}. */
+        PHONE_SIGN_IN,
         EMAIL_VERIFICATION,
         PHONE_VERIFICATION,
         LOGIN_MFA,

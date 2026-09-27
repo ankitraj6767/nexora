@@ -65,12 +65,22 @@ public class MfaChallengeEntity {
     @Column(name = "consumed_at")
     private Instant consumedAt;
 
+    @Column(name = "first_factor", nullable = false, length = 16, updatable = false)
+    private String firstFactor = "pwd";
+
     protected MfaChallengeEntity() {
         // JPA
     }
 
     public MfaChallengeEntity(UUID id, UUID userId, byte[] ticketHash,
                               ClientContext client, Instant createdAt, Instant expiresAt) {
+        this(id, userId, ticketHash, "pwd", client, createdAt, expiresAt);
+    }
+
+    /** @param firstFactor the AMR of the factor already passed: {@code pwd} or {@code sms} (V1026) */
+    public MfaChallengeEntity(UUID id, UUID userId, byte[] ticketHash, String firstFactor,
+                              ClientContext client, Instant createdAt, Instant expiresAt) {
+        this.firstFactor = firstFactor;
         this.id = id;
         this.userId = userId;
         this.ticketHash = ticketHash;
@@ -103,6 +113,11 @@ public class MfaChallengeEntity {
 
     public UUID getUserId() {
         return userId;
+    }
+
+    /** {@code pwd} or {@code sms}; becomes the first AMR value of the session this ticket opens. */
+    public String getFirstFactor() {
+        return firstFactor == null ? "pwd" : firstFactor;
     }
 
     public byte[] getDeviceIdHash() {

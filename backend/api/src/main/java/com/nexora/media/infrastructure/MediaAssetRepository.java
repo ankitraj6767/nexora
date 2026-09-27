@@ -49,11 +49,32 @@ public interface MediaAssetRepository extends JpaRepository<MediaAssetEntity, UU
     @Query("""
             SELECT a FROM MediaAssetEntity a
             WHERE a.status IN ('UPLOADED', 'PROCESSING', 'FAILED')
+              AND a.kind <> 'VIDEO'
               AND a.deletedAt IS NULL
               AND a.processingAttempts < :maxAttempts
             ORDER BY a.createdAt
             """)
     List<MediaAssetEntity> claimForProcessing(@Param("maxAttempts") int maxAttempts, Limit limit);
+
+    /**
+     * The video queue: uploaded or failed videos, plus any whose attempt started before {@code staleBefore}
+     * (its worker died). An attempt still inside its lease is left alone, because it is running.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@jakarta.persistence.QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))
+    @Query("""
+            SELECT a FROM MediaAssetEntity a
+            WHERE a.kind = 'VIDEO'
+              AND a.deletedAt IS NULL
+              AND a.processingAttempts < :maxAttempts
+              AND (a.status IN ('UPLOADED', 'FAILED')
+                   OR (a.status = 'PROCESSING'
+                       AND (a.processingStartedAt IS NULL OR a.processingStartedAt < :staleBefore)))
+            ORDER BY a.createdAt
+            """)
+    List<MediaAssetEntity> claimVideosForProcessing(@Param("maxAttempts") int maxAttempts,
+                                                    @Param("staleBefore") java.time.Instant staleBefore,
+                                                    Limit limit);
 
     /**
      * Assets that exhausted their attempts and are waiting for a person.

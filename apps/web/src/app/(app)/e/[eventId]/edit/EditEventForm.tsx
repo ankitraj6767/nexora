@@ -14,6 +14,19 @@ const VISIBILITIES: EventVisibility[] = [
   'PRIVATE',
 ];
 
+/**
+ * An event created in a community keeps its community for life (the column is not updatable), so it can move
+ * back to `COMMUNITY` after being widened. An event with no community cannot gain one here.
+ */
+const COMMUNITY_EVENT_VISIBILITIES: EventVisibility[] = [
+  'PUBLIC',
+  'FOLLOWERS',
+  'FRIENDS',
+  'CLOSE_FRIENDS',
+  'COMMUNITY',
+  'PRIVATE',
+];
+
 function toLocalInputValue(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
@@ -235,7 +248,7 @@ export function EditEventForm({ event }: { event: EventView }) {
       ) : (
         <fieldset className="nx-card space-y-8 p-16">
           <legend className="nx-label">Who can see it</legend>
-          {VISIBILITIES.map((option) => (
+          {(event.communityId ? COMMUNITY_EVENT_VISIBILITIES : VISIBILITIES).map((option) => (
             <label
               key={option}
               className="flex cursor-pointer items-start gap-8 rounded-md border border-border p-12 hover:bg-surface-hover"

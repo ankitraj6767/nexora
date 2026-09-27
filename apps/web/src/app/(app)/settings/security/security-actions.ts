@@ -232,6 +232,149 @@ export async function confirmEmailChange(
   }
 }
 
+// ------------------------------------------------------------------ phone
+
+/**
+ * A field-level message when the server sent one (a wrong password, a number without its country code), and
+ * the envelope's message otherwise.
+ */
+/** An empty password field is "not supplied", which the server treats differently from a wrong one. */
+function blankToUndefined(value: string | undefined): string | undefined {
+  return value === undefined || value === '' ? undefined : value;
+}
+
+function phoneFailure(error: unknown, fallback: string): ActionResult {
+  if (error instanceof ApiError) {
+    const message =
+      error.fieldMessage('currentPassword') ?? error.fieldMessage('phone') ?? error.message;
+    return { ok: false, error: message, code: error.code };
+  }
+  return { ok: false, error: fallback };
+}
+
+/**
+ * Starts adding or replacing the number. The notice is the same whether or not the number is free, so the
+ * caller shows the server's own text. `currentPassword` is only needed for an account with no second factor;
+ * with one, the server asks for a step-up instead and this returns `STEP_UP_REQUIRED` for `useStepUp`.
+ */
+export async function requestPhone(
+  phone: string,
+  currentPassword: string | undefined,
+): Promise<ActionResult & { changeId?: string | null; notice?: string }> {
+  if (!phone.trim()) {
+    return { ok: false, error: 'Enter the full number with the country code.' };
+  }
+  try {
+    const result = await api<{ changeId: string | null; notice: string }>(
+      '/api/v1/auth/contact/phone',
+      {
+        method: 'POST',
+        body: { phone: phone.trim(), currentPassword: blankToUndefined(currentPassword) },
+      },
+    );
+    return { ok: true, changeId: result.changeId, notice: result.notice };
+  } catch (error) {
+    return phoneFailure(error, 'We could not send a code to that number.');
+  }
+}
+
+export async function confirmPhone(
+  changeId: string | null,
+  phone: string,
+  code: string,
+  currentPassword: string | undefined,
+): Promise<ActionResult & { otherSessionsEnded?: number }> {
+  try {
+    const result = await api<{ otherSessionsEnded: number }>('/api/v1/auth/contact/phone/confirm', {
+      method: 'POST',
+      body: {
+        changeId: changeId ?? undefined,
+        phone: phone.trim(),
+        code: code.replace(/\s/g, ''),
+        currentPassword: blankToUndefined(currentPassword),
+      },
+    });
+    revalidatePath(PATH);
+    return { ok: true, otherSessionsEnded: result.otherSessionsEnded };
+  } catch (error) {
+    return phoneFailure(error, 'That code did not work.');
+  }
+}
+
+export async function removePhone(currentPassword: string | undefined): Promise<ActionResult> {
+  try {
+    await api<void>('/api/v1/auth/contact/phone/remove', {
+      method: 'POST',
+      body: { currentPassword: blankToUndefined(currentPassword) },
+    });
+    revalidatePath(PATH);
+    return { ok: true };
+  } catch (error) {
+    return phoneFailure(error, 'We could not remove your number.');
+  }
+}
+
+// ------------------------------------------------------------------ connected accounts
+
+/**
+ * Starts connecting Google or Apple. The owner is confirmed now (password, or a step-up for an account with a
+ * second factor) because nothing can be asked once the browser is at the provider. Returns the provider URL; the
+ * attempt secrets go into an httpOnly cookie that the callback reads.
+ */
+export async function beginConnect(
+  provider: 'google' | 'apple',
+  currentPassword: string | undefined,
+): Promise<ActionResult & { url?: string }> {
+  const { headers } = await import('next/headers');
+  const { newAttemptSecrets, redirectUri, saveAttempt, webOrigin } = await import('@/lib/oauth');
+  const requestHeaders = await headers();
+  const host =
+    requestHeaders.get('x-forwarded-host') ?? requestHeaders.get('host') ?? 'localhost:3000';
+  const proto = requestHeaders.get('x-forwarded-proto') ?? 'http';
+  const origin = webOrigin(`${proto}://${host}`);
+  const secrets = newAttemptSecrets();
+  try {
+    const authorization = await api<{ authorizationUrl: string; nonce: string }>(
+      `/api/v1/auth/oauth/${provider}/link/authorize`,
+      {
+        method: 'POST',
+        body: {
+          redirectUri: redirectUri(origin, provider),
+          state: secrets.state,
+          codeChallenge: secrets.challenge,
+          currentPassword: blankToUndefined(currentPassword),
+        },
+      },
+    );
+    await saveAttempt({
+      provider,
+      intent: 'link',
+      state: secrets.state,
+      verifier: secrets.verifier,
+      nonce: authorization.nonce,
+    });
+    return { ok: true, url: authorization.authorizationUrl };
+  } catch (error) {
+    return phoneFailure(error, 'We could not start connecting that account.');
+  }
+}
+
+export async function disconnect(
+  provider: 'google' | 'apple',
+  currentPassword: string | undefined,
+): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/auth/oauth/${provider}/unlink`, {
+      method: 'POST',
+      body: { currentPassword: blankToUndefined(currentPassword) },
+    });
+    revalidatePath(PATH);
+    return { ok: true };
+  } catch (error) {
+    return phoneFailure(error, 'We could not disconnect that account.');
+  }
+}
+
 // ------------------------------------------------------------------ sessions
 
 export async function revokeSession(sessionId: string): Promise<ActionResult> {

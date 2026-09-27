@@ -12,6 +12,7 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
+import '../../widgets/video_view.dart';
 
 /// The full-screen story viewer.
 ///
@@ -379,7 +380,17 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       );
     }
 
-    final url = story.media?.renditionFor(targetWidth: 1080)?.url;
+    final media = story.media;
+    if (story.isVideo && media != null && media.playbackUrl != null) {
+      // Keyed by story so moving to the next frame disposes this player rather than reusing it. The
+      // viewer's own progress bar runs for the clip's duration (`displayDuration`) and owns the taps.
+      return AssetVideoPlayer(
+        key: ValueKey('story-video-${story.id}'),
+        asset: media,
+        interactive: false,
+      );
+    }
+    final url = media?.renditionFor(targetWidth: 1080)?.url;
     if (url == null) {
       return Container(
         color: Colors.black,

@@ -121,6 +121,26 @@ public final class AuthRequests {
         }
     }
 
+    /** @param phone a full international number; spaces and hyphens are fine */
+    public record PhoneSignInRequest(
+            @NotBlank @Size(max = 32) String phone
+    ) {
+        @Override
+        public String toString() {
+            return "PhoneSignInRequest[number withheld]";
+        }
+    }
+
+    public record PhoneSignInVerifyRequest(
+            @NotBlank @Size(max = 32) String phone,
+            @NotBlank @jakarta.validation.constraints.Pattern(regexp = "^[0-9]{6}$") String code
+    ) {
+        @Override
+        public String toString() {
+            return "PhoneSignInVerifyRequest[number and code withheld]";
+        }
+    }
+
     public record RefreshRequest(
             @NotBlank @Size(max = 128) String refreshToken
     ) {

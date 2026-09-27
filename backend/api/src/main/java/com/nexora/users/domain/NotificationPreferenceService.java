@@ -40,10 +40,75 @@ public class NotificationPreferenceService implements NotificationPreferenceChec
 
     private final NotificationSettingStore store;
     private final Clock clock;
+    private final com.nexora.identity.api.AccountDirectory accounts;
+    private final com.nexora.platform.outbound.PushGateway push;
+    private final boolean emailAvailable;
 
-    public NotificationPreferenceService(NotificationSettingStore store, Clock clock) {
+    public NotificationPreferenceService(NotificationSettingStore store, Clock clock,
+                                         com.nexora.identity.api.AccountDirectory accounts,
+                                         com.nexora.platform.outbound.PushGateway push,
+                                         com.nexora.platform.config.NexoraProperties properties) {
         this.store = store;
         this.clock = clock;
+        this.accounts = accounts;
+        this.push = push;
+        // The log provider "delivers" to the application log; that is not an email channel anybody can rely on.
+        this.emailAvailable = !"log".equalsIgnoreCase(properties.providers().mail());
+    }
+
+    /** Whether email notifications can actually be delivered in this deployment. */
+    public boolean emailAvailable() {
+        return emailAvailable;
+    }
+
+    public boolean pushAvailable() {
+        return push.available();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public DeliveryProfile deliveryProfile(UUID recipientId, NotificationCategory category) {
+        var account = accounts.findById(recipientId).orElse(null);
+        String locale = account == null ? "en" : account.locale();
+        String address = accounts.primaryEmailAddress(recipientId).orElse(null);
+        NotificationPreferences preferences;
+        try {
+            preferences = store.load(recipientId);
+        } catch (RuntimeException e) {
+            log.warn("Could not read notification preferences for {}; using defaults", recipientId);
+            preferences = NotificationPreferences.defaults();
+        }
+        boolean quiet = false;
+        if (account != null && !category.isCritical()) {
+            try {
+                int hour = java.time.ZonedDateTime.now(clock.withZone(java.time.ZoneId.of(account.timezone())))
+                        .getHour();
+                quiet = preferences.isQuietAt(hour);
+            } catch (java.time.DateTimeException e) {
+                quiet = false;
+            }
+        }
+        return new DeliveryProfile(
+                preferences.allows(category, NotificationPreferences.Channel.PUSH),
+                preferences.allows(category, NotificationPreferences.Channel.EMAIL),
+                quiet,
+                preferences.previewMode().name(),
+                locale,
+                address);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> displayNames(Collection<UUID> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, String> names = new java.util.HashMap<>();
+        for (var account : accounts.findAllById(userIds)) {
+            names.put(account.userId(), account.displayName() == null || account.displayName().isBlank()
+                    ? account.handle() : account.displayName());
+        }
+        return Map.copyOf(names);
     }
 
     // ------------------------------------------------------------------ the port
@@ -117,10 +182,10 @@ public class NotificationPreferenceService implements NotificationPreferenceChec
                 preferences.previewMode().name(),
                 preferences.quietHoursStart(),
                 preferences.quietHoursEnd(),
-                // Surfaced so a client can be honest rather than showing a switch that does nothing. Push and
-                // email have no provider configured; the choice is stored and will be honoured when they ship.
-                false,
-                false,
+                // Surfaced so a client can be honest rather than showing a switch that does nothing: each is true
+                // only when a real provider is configured in this deployment.
+                push.available(),
+                emailAvailable,
                 store.lastUpdated(actor.userId()).isPresent());
     }
 

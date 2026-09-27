@@ -1,0 +1,6 @@
+subject: {{providerName}} आपके {{productName}} खाते से हटाया गया
+---
+आपका {{providerName}} खाता अभी आपके {{productName}} खाते से हटाया गया है। अब इससे साइन इन नहीं किया जा सकता।
+अगर यह आपने नहीं किया, तो अभी अपना खाता सुरक्षित करें:
+{{securityUrl}}
+सवाल? {{supportEmail}}

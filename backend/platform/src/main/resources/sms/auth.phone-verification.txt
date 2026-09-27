@@ -1,0 +1,3 @@
+{{code}} is your {{productName}} code to add this number. It expires in {{validForMinutes}} min. If you didn't ask for it, ignore this text.
+
+@{{webHost}} #{{code}}

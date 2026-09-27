@@ -117,6 +117,58 @@ void main() {
       expect(asset.aspectRatio, 2.0);
     });
 
+    test('a video plays its HLS master and shows its poster, never a playlist as a picture', () {
+      final asset = MediaAsset.fromJson({
+        'id': 'v1',
+        'kind': 'VIDEO',
+        'status': 'READY',
+        'width': 1280,
+        'height': 720,
+        'renditions': [
+          {'variant': 'POSTER', 'url': 'poster.jpg', 'width': 1280, 'height': 720, 'contentType': 'image/jpeg'},
+          {
+            'variant': 'HLS_360',
+            'url': 'rung360.m3u8',
+            'width': 640,
+            'height': 360,
+            'contentType': 'application/vnd.apple.mpegurl',
+            'bitrateKbps': 800,
+          },
+          {
+            'variant': 'HLS_720',
+            'url': 'rung720.m3u8',
+            'width': 1280,
+            'height': 720,
+            'contentType': 'application/vnd.apple.mpegurl',
+          },
+          {
+            'variant': 'HLS',
+            'url': 'master.m3u8',
+            'width': 1280,
+            'height': 720,
+            'contentType': 'application/vnd.apple.mpegurl',
+          },
+        ],
+      });
+
+      expect(asset.playbackUrl, 'master.m3u8');
+      expect(asset.poster?.url, 'poster.jpg');
+      expect(asset.thumbnail?.url, 'poster.jpg');
+      expect(asset.renditionFor(targetWidth: 1080)?.url, 'poster.jpg');
+      expect(asset.renditions[1].bitrateKbps, 800);
+    });
+
+    test('a video still processing has nothing to play', () {
+      final asset = MediaAsset.fromJson({
+        'id': 'v2',
+        'kind': 'VIDEO',
+        'status': 'PROCESSING',
+        'renditions': <Object>[],
+      });
+      expect(asset.playbackUrl, isNull);
+      expect(asset.renditionFor(targetWidth: 400), isNull);
+    });
+
     test('aspect ratio degrades to 1 when the server reported no dimensions', () {
       final asset = MediaAsset.fromJson({'id': 'm', 'kind': 'IMAGE', 'status': 'READY'});
       // Used to reserve layout space, so it must never be zero or NaN — that would collapse the row.
@@ -341,10 +393,17 @@ void main() {
   });
 
   group('AppConfig', () {
-    test('video is unavailable unless the server lists a type', () {
+    test('video needs both a listed type and the videoUpload capability', () {
       expect(AppConfig.fallback.videoUploadAvailable, isFalse);
 
-      final withVideo = AppConfig.fromJson({'allowedVideoTypes': ['video/mp4']});
+      // Types without a transcoder: the upload would sit in PROCESSING for ever.
+      final typesOnly = AppConfig.fromJson({'allowedVideoTypes': ['video/mp4']});
+      expect(typesOnly.videoUploadAvailable, isFalse);
+
+      final withVideo = AppConfig.fromJson({
+        'allowedVideoTypes': ['video/mp4'],
+        'capabilities': {'videoUpload': true},
+      });
       expect(withVideo.videoUploadAvailable, isTrue);
     });
 

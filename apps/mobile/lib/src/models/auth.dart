@@ -11,15 +11,21 @@ class LoginResult {
     this.mfaTicket,
     this.methods = const [],
     this.reactivated = false,
+    this.signup,
   });
 
-  final String status; // AUTHENTICATED | MFA_REQUIRED
+  /// `AUTHENTICATED` | `MFA_REQUIRED`, and for a Google/Apple sign-in also `SIGNUP_REQUIRED`.
+  final String status;
   final TokenPair? tokens;
   final String? mfaTicket;
   final List<String> methods;
   final bool reactivated;
 
+  /// Set only with `SIGNUP_REQUIRED`: a verified provider identity that has no account here yet.
+  final OAuthSignup? signup;
+
   bool get needsMfa => status == 'MFA_REQUIRED';
+  bool get needsSignup => status == 'SIGNUP_REQUIRED' && signup != null;
 
   factory LoginResult.fromJson(Map<String, dynamic> json) {
     final rawTokens = json['tokens'] as Map<String, dynamic>?;
@@ -32,8 +38,121 @@ class LoginResult {
           .whereType<String>()
           .toList(growable: false),
       reactivated: json['reactivated'] as bool? ?? false,
+      signup: json['signup'] is Map<String, dynamic>
+          ? OAuthSignup.fromJson(json['signup'] as Map<String, dynamic>)
+          : null,
     );
   }
+}
+
+/// The single-use ticket for finishing a signup that began with Google or Apple.
+///
+/// [email] is the provider's verified address, shown so the person knows which account they are creating;
+/// it cannot be edited because the ticket is bound to it.
+class OAuthSignup {
+  const OAuthSignup({required this.ticket, this.email, this.suggestedName, this.expiresAt});
+
+  final String ticket;
+  final String? email;
+  final String? suggestedName;
+  final DateTime? expiresAt;
+
+  factory OAuthSignup.fromJson(Map<String, dynamic> json) => OAuthSignup(
+        ticket: json['ticket'] as String? ?? '',
+        email: json['email'] as String?,
+        suggestedName: json['suggestedName'] as String?,
+        expiresAt: DateTime.tryParse(json['expiresAt'] as String? ?? ''),
+      );
+}
+
+/// `GET /auth/contact/phone`: whether texts can be sent, the number on the account (masked), and what
+/// confirming a change will ask for.
+class PhoneStatus {
+  const PhoneStatus({
+    required this.available,
+    this.number,
+    this.lastDigits,
+    required this.confirmWith,
+    this.allowedPrefixes = const [],
+  });
+
+  final bool available;
+
+  /// Masked for display, e.g. `+91 ••••• ••321`. Null when there is no number.
+  final String? number;
+  final String? lastDigits;
+
+  /// `password` or `step-up`.
+  final String confirmWith;
+  final List<String> allowedPrefixes;
+
+  bool get hasNumber => number != null && number!.isNotEmpty;
+  bool get needsPassword => confirmWith == 'password';
+
+  factory PhoneStatus.fromJson(Map<String, dynamic> json) => PhoneStatus(
+        available: json['available'] as bool? ?? false,
+        number: json['number'] as String?,
+        lastDigits: json['lastDigits'] as String?,
+        confirmWith: json['confirmWith'] as String? ?? 'password',
+        allowedPrefixes: (json['allowedPrefixes'] as List<dynamic>? ?? const [])
+            .whereType<String>()
+            .toList(growable: false),
+      );
+}
+
+/// One Google or Apple identity linked to this account.
+class ConnectedAccount {
+  const ConnectedAccount({required this.provider, this.email, this.linkedAt});
+
+  /// `GOOGLE` | `APPLE`.
+  final String provider;
+  final String? email;
+  final DateTime? linkedAt;
+
+  factory ConnectedAccount.fromJson(Map<String, dynamic> json) => ConnectedAccount(
+        provider: json['provider'] as String? ?? '',
+        email: json['email'] as String?,
+        linkedAt: DateTime.tryParse(json['linkedAt'] as String? ?? ''),
+      );
+}
+
+/// `GET /auth/oauth`: what this deployment offers, what is linked, and how a change is confirmed.
+class ConnectedAccounts {
+  const ConnectedAccounts({
+    required this.providers,
+    required this.connected,
+    required this.confirmWith,
+    required this.hasPassword,
+  });
+
+  final List<String> providers;
+  final List<ConnectedAccount> connected;
+  final String confirmWith;
+
+  /// False for an account created with Google/Apple and never given a password. Unlinking its last
+  /// provider would lock it out, which the server refuses.
+  final bool hasPassword;
+
+  bool get needsPassword => confirmWith == 'password';
+
+  ConnectedAccount? linked(String provider) {
+    for (final c in connected) {
+      if (c.provider == provider) return c;
+    }
+    return null;
+  }
+
+  factory ConnectedAccounts.fromJson(Map<String, dynamic> json) => ConnectedAccounts(
+        providers: (json['providers'] as List<dynamic>? ?? const [])
+            .whereType<String>()
+            .toList(growable: false),
+        connected: (json['connected'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ConnectedAccount.fromJson)
+            .toList(growable: false),
+        confirmWith: json['confirmWith'] as String? ?? 'password',
+        hasPassword: json['hasPassword'] as bool? ?? true,
+      );
 }
 
 /// Narrows a token envelope to a usable pair, or null when either value is missing. The one place the

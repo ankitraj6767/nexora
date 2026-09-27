@@ -118,6 +118,48 @@ public class AuthMailer {
     }
 
     /**
+     * Tells the primary email that a phone number was added (or replaced) or removed.
+     *
+     * <p>Mail rather than a text to the old number: the mailbox is the account's recovery channel, and a number
+     * being moved is exactly the step a SIM-swap takeover takes. Only the last two digits are included — enough for
+     * the owner to recognise their own number, not enough to hand a stranger reading the mailbox a phone number.
+     */
+    public void sendPhoneChangeAlert(String address, boolean added, String lastDigits, String locale) {
+        Map<String, String> variables = new LinkedHashMap<>();
+        variables.put("productName", branding.productName());
+        variables.put("supportEmail", branding.supportEmail());
+        variables.put("lastDigits", lastDigits);
+        variables.put("securityUrl", branding.webBaseUrl() + "/settings/security");
+
+        mail.send(new MailSender.MailMessage(
+                address,
+                added ? "auth.phone-added" : "auth.phone-removed",
+                added
+                        ? "A phone number was added to your %s account".formatted(branding.productName())
+                        : "The phone number on your %s account was removed".formatted(branding.productName()),
+                variables,
+                locale));
+    }
+
+    /** Tells the primary email that a Google or Apple account was connected or disconnected. */
+    public void sendConnectedAccountAlert(String address, boolean connected, String providerName, String locale) {
+        Map<String, String> variables = new LinkedHashMap<>();
+        variables.put("productName", branding.productName());
+        variables.put("supportEmail", branding.supportEmail());
+        variables.put("providerName", providerName);
+        variables.put("securityUrl", branding.webBaseUrl() + "/settings/security");
+
+        mail.send(new MailSender.MailMessage(
+                address,
+                connected ? "auth.account-connected" : "auth.account-disconnected",
+                connected
+                        ? "%s was connected to your %s account".formatted(providerName, branding.productName())
+                        : "%s was disconnected from your %s account".formatted(providerName, branding.productName()),
+                variables,
+                locale));
+    }
+
+    /**
      * Tells the owner of an address that somebody tried to register with it.
      *
      * <p>Deliberately does not include the attempted handle or any client detail. The useful information
@@ -184,6 +226,10 @@ public class AuthMailer {
         } catch (RuntimeException e) {
             log.warn("Could not send the new-device alert: {}", e.getMessage());
         }
+    }
+
+    public String productName() {
+        return branding.productName();
     }
 
     /** The configured provider name, for {@code /actuator/info} and for the meta config endpoint. */

@@ -1,0 +1,9 @@
+subject: The email address on your {{productName}} account was changed
+---
+The email address on your {{productName}} account was just changed. This address will no longer receive sign-in or recovery emails.
+
+If you didn't do this, you can still recover your account from this address:
+
+{{recoverUrl}}
+
+Questions? {{supportEmail}}

@@ -433,7 +433,7 @@ public class WebauthnService {
         log.info("WebAuthn factor satisfied for {} with credential {}",
                 userId, verified.credentialId());
 
-        return loginService.completeLogin(account, Set.of("pwd", "webauthn"), client);
+        return loginService.completeLogin(account, LoginService.factors(ticket.getFirstFactor(), "webauthn"), client);
     }
 
     // ------------------------------------------------------------------ assertion: step-up

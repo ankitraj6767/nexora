@@ -3,6 +3,8 @@ import 'package:go_router/go_router.dart';
 
 import 'features/auth/forgot_password_screen.dart';
 import 'features/auth/login_screen.dart';
+import 'features/auth/oauth_signup_screen.dart';
+import 'features/auth/phone_sign_in_screen.dart';
 import 'features/auth/register_screen.dart';
 import 'features/auth/reset_password_screen.dart';
 import 'features/auth/verify_screen.dart';
@@ -37,6 +39,7 @@ import 'features/profile/edit_profile_screen.dart';
 import 'features/profile/people_list_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/profile/requests_screen.dart';
+import 'features/reels/reel_create_screen.dart';
 import 'features/reels/reels_screen.dart';
 import 'features/search/search_screen.dart';
 import 'features/settings/about_screen.dart';
@@ -53,6 +56,7 @@ import 'features/settings/settings_screen.dart';
 import 'features/stories/story_create_screen.dart';
 import 'features/stories/story_viewer_screen.dart';
 import 'features/stories/stories_screen.dart';
+import 'models/auth.dart';
 import 'services/services.dart';
 import 'services/session_controller.dart';
 import 'widgets/splash.dart';
@@ -85,7 +89,8 @@ GoRouter buildRouter(Services services) {
           location.startsWith('/register') ||
           location.startsWith('/verify') ||
           location.startsWith('/forgot-password') ||
-          location.startsWith('/reset-password');
+          location.startsWith('/reset-password') ||
+          location.startsWith('/oauth/');
 
       switch (status) {
         case AuthStatus.unknown:
@@ -109,6 +114,11 @@ GoRouter buildRouter(Services services) {
 
       // ------------------------------------------------------------------ auth
       GoRoute(path: '/login', builder: (context, state) => const LoginScreen()),
+      GoRoute(path: '/login/phone', builder: (context, state) => const PhoneSignInScreen()),
+      GoRoute(
+        path: '/oauth/signup',
+        builder: (context, state) => OAuthSignupScreen(signup: state.extra as OAuthSignup?),
+      ),
       GoRoute(path: '/register', builder: (context, state) => const RegisterScreen()),
       GoRoute(
         path: '/verify',
@@ -243,6 +253,7 @@ GoRouter buildRouter(Services services) {
 
       // ------------------------------------------------------------------ reels
       GoRoute(path: '/reels', builder: (context, state) => const ReelsScreen()),
+      GoRoute(path: '/reels/new', builder: (context, state) => const ReelCreateScreen()),
 
       // ------------------------------------------------------------ communities
       GoRoute(path: '/communities', builder: (context, state) => const CommunitiesScreen()),

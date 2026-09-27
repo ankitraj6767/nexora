@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { FeedResponse } from '@/lib/types';
 import { Composer } from '../Composer';
+import { videoUploadAvailable } from '@/lib/capabilities';
 import { PostCard } from '../PostCard';
 
 export const metadata: Metadata = { title: 'Home' };
@@ -36,7 +37,7 @@ export default async function FeedPage({
 
   return (
     <div className="space-y-16">
-      <Composer />
+      <Composer allowVideo={await videoUploadAvailable()} />
 
       <nav aria-label="Feed" className="flex gap-4 border-b border-border">
         {TABS.map((candidate) => {

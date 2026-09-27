@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/media.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
+import 'video_view.dart';
 
 /// A post's attachments.
 ///
@@ -112,8 +113,12 @@ class _MediaTile extends StatelessWidget {
       // The alt text is the label when present. When it is absent that is worth saying rather than
       // silently announcing "image": a caller with a screen reader learns nothing from "image", and the
       // absence is information the author could act on.
-      label: asset.altText?.isNotEmpty == true ? asset.altText : 'Image without a description',
-      image: true,
+      label: asset.altText?.isNotEmpty == true
+          ? asset.altText
+          : asset.isVideo
+              ? 'Video. Opens the player'
+              : 'Image without a description',
+      image: !asset.isVideo,
       button: true,
       child: GestureDetector(onTap: onTap, child: wrapped),
     );
@@ -283,7 +288,12 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
               itemCount: widget.media.length,
               onPageChanged: (index) => setState(() => _index = index),
               itemBuilder: (context, index) {
-                final url = widget.media[index].renditionFor(targetWidth: 2048)?.url;
+                final item = widget.media[index];
+                if (item.isVideo) {
+                  // Plays only while it is the visible page; paging away pauses it.
+                  return AssetVideoPlayer(asset: item, autoplay: index == _index);
+                }
+                final url = item.renditionFor(targetWidth: 2048)?.url;
                 if (url == null) {
                   return const Center(
                     child: Icon(Icons.image_not_supported_outlined, color: Colors.white54, size: 32),

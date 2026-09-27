@@ -10,6 +10,14 @@ export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png'] as const;
 
 /** Mirrors `nexora.limits.max-image-bytes` (25 MiB). The server re-checks; this saves a wasted upload. */
 export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+/** Mirrors `nexora.limits.allowed-video-types`. Accepted only when the API reports a transcoder. */
+export const ACCEPTED_VIDEO_TYPES = ['video/mp4', 'video/quicktime', 'video/webm'] as const;
+/** Mirrors `nexora.limits.max-video-bytes` (512 MiB). */
+export const MAX_VIDEO_BYTES = 512 * 1024 * 1024;
+
+export function isVideoFile(file: File): boolean {
+  return (ACCEPTED_VIDEO_TYPES as readonly string[]).includes(file.type);
+}
 
 export interface UploadHandle {
   promise: Promise<void>;
@@ -59,10 +67,25 @@ export function putToStorage(
   return { promise, abort: () => xhr.abort() };
 }
 
-/** Why a file cannot be attached, before any network call, or null when it can. */
-export function precheck(file: File): string | null {
+/**
+ * Why a file cannot be attached, before any network call, or null when it can.
+ *
+ * @param allowVideo whether this surface takes video and the server can transcode it
+ */
+export function precheck(file: File, allowVideo = false): string | null {
+  if (allowVideo && isVideoFile(file)) {
+    if (file.size === 0) {
+      return `${file.name} is empty.`;
+    }
+    if (file.size > MAX_VIDEO_BYTES) {
+      return `${file.name} is larger than 512 MB.`;
+    }
+    return null;
+  }
   if (!(ACCEPTED_IMAGE_TYPES as readonly string[]).includes(file.type)) {
-    return `${file.name}: only JPEG and PNG photos can be added right now.`;
+    return allowVideo
+      ? `${file.name}: add a JPEG or PNG photo, or an MP4, MOV or WebM video.`
+      : `${file.name}: only JPEG and PNG photos can be added right now.`;
   }
   if (file.size === 0) {
     return `${file.name} is empty.`;

@@ -91,14 +91,14 @@ export async function respondToEvent(
  * Berlin should not be labelled UTC. The host's stored account timezone would be worse — it is a preference that
  * goes stale when somebody moves.
  *
- * `communityId` is deliberately absent from this form. The server refuses a community id paired with any
- * visibility other than `COMMUNITY`, and choosing a community needs a picker over the caller's memberships that
- * does not exist yet. Recorded in TODO.md rather than half-built.
+ * `communityId` is sent only with `COMMUNITY` visibility. The server refuses a community id paired with any
+ * other visibility, and re-checks membership and bans, so the form's picker is a convenience, not the gate.
  */
 export async function createEvent(input: {
   title: string;
   description?: string;
   visibility: EventVisibility;
+  communityId?: string;
   startsAt: string;
   endsAt?: string;
   timezone: string;
@@ -114,6 +114,9 @@ export async function createEvent(input: {
         title: input.title.trim(),
         ...(input.description?.trim() ? { description: input.description.trim() } : {}),
         visibility: input.visibility,
+        ...(input.visibility === 'COMMUNITY' && input.communityId
+          ? { communityId: input.communityId }
+          : {}),
         startsAt: input.startsAt,
         ...(input.endsAt ? { endsAt: input.endsAt } : {}),
         timezone: input.timezone,

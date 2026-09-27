@@ -6,6 +6,7 @@ import com.nexora.auth.domain.LoginOutcome;
 import com.nexora.auth.domain.LoginService;
 import com.nexora.auth.domain.MfaService;
 import com.nexora.auth.domain.PasswordService;
+import com.nexora.auth.domain.PhoneService;
 import com.nexora.auth.domain.RegistrationService;
 import com.nexora.auth.domain.SessionService;
 import com.nexora.auth.domain.TokenIssuer;
@@ -76,8 +77,10 @@ public class AuthController {
      */
     private final WebauthnService webauthn;
     private final NexoraProperties properties;
+    private final PhoneService phones;
 
-    public AuthController(RegistrationService registration,
+    public AuthController(PhoneService phones,
+                          RegistrationService registration,
                           VerificationService verification,
                           LoginService login,
                           MfaService mfa,
@@ -99,6 +102,7 @@ public class AuthController {
         this.rateLimiter = rateLimiter;
         this.webauthn = webauthn;
         this.properties = properties;
+        this.phones = phones;
     }
 
     // ------------------------------------------------------------------ registration
@@ -193,6 +197,33 @@ public class AuthController {
                     AuthResponses.LoginResponse.authenticated(
                             authenticated.session(), authenticated.newDevice(),
                             authenticated.reactivated());
+            case LoginOutcome.MfaRequired challenge ->
+                    AuthResponses.LoginResponse.mfaRequired(
+                            challenge.mfaTicket(), challenge.methods(), challenge.expiresAt());
+        };
+    }
+
+    @PostMapping("/login/phone")
+    @PermitAnonymous(reason = "Texts a sign-in code to a verified number. Refuses numbers outside the allowed "
+            + "prefixes, is metered per number and per IP (fail-closed, because every text is billed), and "
+            + "answers identically whether or not the number is on an account.")
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.ACCEPTED)
+    public PhoneService.SignInRequested requestPhoneSignIn(
+            @Valid @RequestBody AuthRequests.PhoneSignInRequest request,
+            HttpServletRequest httpRequest) {
+        return phones.requestSignIn(request.phone(), ClientContexts.from(httpRequest));
+    }
+
+    @PostMapping("/login/phone/verify")
+    @PermitAnonymous(reason = "The texted code is the credential. Attempt-capped per challenge, rate limited "
+            + "per number and per IP, and an account with a second factor is still asked for it.")
+    public AuthResponses.LoginResponse verifyPhoneSignIn(
+            @Valid @RequestBody AuthRequests.PhoneSignInVerifyRequest request,
+            HttpServletRequest httpRequest) {
+        return switch (phones.completeSignIn(request.phone(), request.code(), ClientContexts.from(httpRequest))) {
+            case LoginOutcome.Authenticated authenticated ->
+                    AuthResponses.LoginResponse.authenticated(
+                            authenticated.session(), authenticated.newDevice(), authenticated.reactivated());
             case LoginOutcome.MfaRequired challenge ->
                     AuthResponses.LoginResponse.mfaRequired(
                             challenge.mfaTicket(), challenge.methods(), challenge.expiresAt());

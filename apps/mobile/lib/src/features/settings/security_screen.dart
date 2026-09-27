@@ -3,14 +3,23 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../l10n/generated/app_localizations.dart';
+import '../../core/api_exception.dart';
+import '../../models/auth.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
+import '../../services/social_sign_in.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/states.dart';
+import '../../widgets/step_up.dart';
 
-/// Password, two-factor, passkeys and sign-in history.
+/// Password, phone number, connected Google/Apple accounts, two-factor, passkeys and sign-in history.
+///
+/// Sensitive changes are confirmed the way the server asks for them: the current password on an account
+/// without a second factor, a step-up (a fresh authenticator code) on one with it. `confirmWith` from the
+/// phone and connected-account status says which, and [withStepUp] handles the second case when the
+/// server answers `STEP_UP_REQUIRED`.
 class SecurityScreen extends StatefulWidget {
   const SecurityScreen({super.key});
 
@@ -22,6 +31,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
   Map<String, dynamic> _mfa = const {};
   List<Map<String, dynamic>> _passkeys = const [];
   List<SignInEvent> _signIns = const [];
+  PhoneStatus? _phone;
+  ConnectedAccounts? _connected;
   Object? _error;
   bool _loading = true;
 
@@ -45,8 +56,19 @@ class _SecurityScreenState extends State<SecurityScreen> {
       // has no passkeys, and sign-in history may be gated by policy.
       final passkeys = await services.account.passkeys().catchError((_) => <Map<String, dynamic>>[]);
       final signIns = await services.account.signIns().catchError((_) => <SignInEvent>[]);
+      // Optional sections: absent rather than fatal if the server predates them.
+      PhoneStatus? phone;
+      ConnectedAccounts? connected;
+      try {
+        phone = await services.account.phoneStatus();
+      } catch (_) {}
+      try {
+        connected = await services.account.connectedAccounts();
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
+        _phone = phone;
+        _connected = connected;
         _mfa = mfa;
         _passkeys = passkeys;
         _signIns = signIns;
@@ -163,6 +185,10 @@ class _SecurityScreenState extends State<SecurityScreen> {
                           ),
                         ],
                       ),
+                      if (_phone != null && (_phone!.available || _phone!.hasNumber))
+                        _phoneSection(context, _phone!),
+                      if (_connected != null && _connectedSectionVisible(_connected!))
+                        _connectedSection(context, _connected!),
                       SettingsSection(
                         title: l10n.settingsTwoFactor,
                         footnote: _totpEnrolled
@@ -202,8 +228,9 @@ class _SecurityScreenState extends State<SecurityScreen> {
                                 onPressed: () async {
                                   final account = NexoraScope.of(context).account;
                                   try {
-                                    final codes = await account.regenerateRecoveryCodes();
-                                    if (mounted) await _showRecoveryCodes(codes);
+                                    final codes =
+                                        await withStepUp(context, account.regenerateRecoveryCodes);
+                                    if (codes != null && mounted) await _showRecoveryCodes(codes);
                                   } catch (error) {
                                     if (context.mounted) {
                                       showMessage(context, describeError(error), isError: true);
@@ -305,45 +332,264 @@ class _SecurityScreenState extends State<SecurityScreen> {
     );
   }
 
-  Future<void> _disableTotp() async {
+  // -------------------------------------------------------------- phone number
+
+  Widget _phoneSection(BuildContext context, PhoneStatus phone) {
+    final colors = context.colors;
+    return SettingsSection(
+      title: 'Phone number',
+      footnote: phone.available
+          ? 'Used to sign in with a text message and to recover your account. Never shown on your profile.'
+          : 'Text messages are not enabled on this server, so the number cannot be changed right now.',
+      children: [
+        ListTile(
+          leading: Icon(Icons.phone_iphone, color: phone.hasNumber ? colors.success : colors.textMuted),
+          title: Text(phone.hasNumber ? phone.number! : 'No number'),
+          subtitle: Text(
+            phone.hasNumber ? 'Verified' : 'Add one to sign in with a text',
+            style: TextStyle(color: colors.textMuted, fontSize: 12),
+          ),
+          trailing: phone.available
+              ? TextButton(
+                  onPressed: () => _changePhone(phone),
+                  child: Text(phone.hasNumber ? 'Change' : 'Add'),
+                )
+              : null,
+        ),
+        if (phone.hasNumber)
+          ListTile(
+            leading: Icon(Icons.phonelink_erase, color: colors.danger),
+            title: Text('Remove number', style: TextStyle(color: colors.danger)),
+            onTap: () => _removePhone(phone),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _changePhone(PhoneStatus phone) async {
+    final changed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => _PhoneSheet(status: phone),
+    );
+    if (changed == true && mounted) {
+      showMessage(context, 'Number saved. Your other sessions were signed out.');
+      await _load();
+    }
+  }
+
+  Future<void> _removePhone(PhoneStatus phone) async {
+    String? password;
+    if (phone.needsPassword) {
+      password = await _askPassword(
+        title: 'Remove your number?',
+        message: 'You won\u2019t be able to sign in with a text any more. Enter your password to confirm.',
+        confirmLabel: 'Remove',
+      );
+      if (password == null) return;
+    } else {
+      final ok = await confirmDestructive(
+        context,
+        title: 'Remove your number?',
+        message: 'You won\u2019t be able to sign in with a text any more.',
+        confirmLabel: 'Remove',
+      );
+      if (!ok) return;
+    }
+    if (!mounted) return;
+    try {
+      final done = await withStepUp(context, () async {
+        await NexoraScope.of(context).account.removePhone(currentPassword: password);
+        return true;
+      });
+      if (done != true) return;
+      await _load();
+      if (mounted) showMessage(context, 'Number removed');
+    } catch (error) {
+      if (mounted) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
+    }
+  }
+
+  // -------------------------------------------------------------- connected accounts
+
+  static const _providerNames = {'GOOGLE': 'Google', 'APPLE': 'Apple'};
+
+  /// Whether this build can run [provider]'s sheet — needed to link it, not to unlink it.
+  bool _canLink(String provider) {
+    final config = NexoraScope.of(context).config.config;
+    return switch (provider) {
+      'GOOGLE' => SocialSignIn.googleAvailable(config),
+      'APPLE' => SocialSignIn.appleAvailable(config),
+      _ => false,
+    };
+  }
+
+  bool _connectedSectionVisible(ConnectedAccounts accounts) =>
+      accounts.connected.isNotEmpty || accounts.providers.any(_canLink);
+
+  Widget _connectedSection(BuildContext context, ConnectedAccounts accounts) {
+    final colors = context.colors;
+    final rows = <String>{
+      ...accounts.connected.map((c) => c.provider),
+      ...accounts.providers.where(_canLink),
+    };
+    return SettingsSection(
+      title: 'Connected accounts',
+      footnote: accounts.hasPassword
+          ? 'Sign in with these instead of your password. Connecting one never merges accounts.'
+          : 'This account has no password, so the last connected account cannot be removed.',
+      children: [
+        for (final provider in rows)
+          Builder(builder: (context) {
+            final linked = accounts.linked(provider);
+            final name = _providerNames[provider] ?? provider;
+            return ListTile(
+              leading: Icon(
+                provider == 'APPLE' ? Icons.apple : Icons.g_mobiledata,
+                color: linked != null ? colors.success : colors.textMuted,
+              ),
+              title: Text(name),
+              subtitle: Text(
+                linked == null ? 'Not connected' : (linked.email ?? 'Connected'),
+                style: TextStyle(color: colors.textMuted, fontSize: 12),
+              ),
+              trailing: linked != null
+                  ? TextButton(
+                      onPressed: () => _unlink(provider, accounts),
+                      style: TextButton.styleFrom(foregroundColor: colors.danger),
+                      child: const Text('Disconnect'),
+                    )
+                  : TextButton(
+                      onPressed: () => _link(provider, accounts),
+                      child: const Text('Connect'),
+                    ),
+            );
+          }),
+      ],
+    );
+  }
+
+  Future<void> _link(String provider, ConnectedAccounts accounts) async {
+    final name = _providerNames[provider] ?? provider;
+    String? password;
+    if (accounts.needsPassword) {
+      password = await _askPassword(
+        title: 'Connect $name?',
+        message: 'You\u2019ll be able to sign in with $name. Enter your password to confirm.',
+        confirmLabel: 'Continue',
+      );
+      if (password == null) return;
+    }
+    if (!mounted) return;
+    final services = NexoraScope.of(context);
+    final path = provider.toLowerCase();
+    try {
+      final nonce = await withStepUp(
+          context, () => services.account.linkNonce(path, currentPassword: password));
+      if (nonce == null) return;
+      final credential = await services.providers.credential(path, nonce);
+      if (credential == null) return;
+      await services.account.link(path, idToken: credential.idToken, nonce: nonce);
+      await _load();
+      if (mounted) showMessage(context, '$name connected');
+    } catch (error) {
+      if (mounted) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
+    }
+  }
+
+  Future<void> _unlink(String provider, ConnectedAccounts accounts) async {
+    final name = _providerNames[provider] ?? provider;
+    String? password;
+    if (accounts.needsPassword) {
+      password = await _askPassword(
+        title: 'Disconnect $name?',
+        message: 'You won\u2019t be able to sign in with $name. Enter your password to confirm.',
+        confirmLabel: 'Disconnect',
+      );
+      if (password == null) return;
+    } else {
+      final ok = await confirmDestructive(
+        context,
+        title: 'Disconnect $name?',
+        message: 'You won\u2019t be able to sign in with $name any more.',
+        confirmLabel: 'Disconnect',
+      );
+      if (!ok) return;
+    }
+    if (!mounted) return;
+    try {
+      final done = await withStepUp(context, () async {
+        await NexoraScope.of(context).account.unlink(provider.toLowerCase(), currentPassword: password);
+        return true;
+      });
+      if (done != true) return;
+      await _load();
+      if (mounted) showMessage(context, '$name disconnected');
+    } catch (error) {
+      if (mounted) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
+    }
+  }
+
+  // -------------------------------------------------------------- helpers
+
+  /// A password prompt. Null when cancelled or left empty.
+  Future<String?> _askPassword({
+    required String title,
+    required String message,
+    required String confirmLabel,
+  }) async {
     final controller = TextEditingController();
     final password = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Turn off two-factor?'),
+        title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
-              'Your account will be protected by your password alone. Enter it to confirm.',
-              style: TextStyle(fontSize: 13, height: 1.4),
-            ),
+            Text(message, style: const TextStyle(fontSize: 13, height: 1.4)),
             const SizedBox(height: Space.x12),
             TextField(
               controller: controller,
               obscureText: true,
               autofocus: true,
-              decoration: const InputDecoration(labelText: 'Password'),
+              autofillHints: const [AutofillHints.password],
+              decoration: const InputDecoration(labelText: 'Current password'),
             ),
           ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
           TextButton(
             onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('Turn off'),
+            child: Text(confirmLabel),
           ),
         ],
       ),
     );
     controller.dispose();
-    if (password == null || password.isEmpty || !mounted) return;
+    return password == null || password.isEmpty ? null : password;
+  }
 
+  static String _fieldOrMessage(Object error, String field) =>
+      error is ApiException ? (error.fieldMessage(field) ?? error.message) : describeError(error);
+
+  /// Step-up protected on the server; no password is involved. (This used to send the password as a
+  /// query parameter, which the server ignored — the removal only worked inside the step-up window that
+  /// signing in happens to open.)
+  Future<void> _disableTotp() async {
+    final ok = await confirmDestructive(
+      context,
+      title: 'Turn off two-factor?',
+      message: 'Your account will be protected by your password alone.',
+      confirmLabel: 'Turn off',
+    );
+    if (!ok || !mounted) return;
     try {
-      await NexoraScope.of(context).account.disableTotp(password: password);
+      final done = await withStepUp(context, () async {
+        await NexoraScope.of(context).account.disableTotp();
+        return true;
+      });
+      if (done != true) return;
       await _load();
       if (mounted) showMessage(context, 'Two-factor turned off');
     } catch (error) {
@@ -588,6 +834,186 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Adds or replaces the phone number: the number (and the password when asked for), then the texted code.
+class _PhoneSheet extends StatefulWidget {
+  const _PhoneSheet({required this.status});
+
+  final PhoneStatus status;
+
+  @override
+  State<_PhoneSheet> createState() => _PhoneSheetState();
+}
+
+class _PhoneSheetState extends State<_PhoneSheet> {
+  final _phone = TextEditingController();
+  final _password = TextEditingController();
+  final _code = TextEditingController();
+
+  bool _codeSent = false;
+  String? _changeId;
+  String? _notice;
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _phone.dispose();
+    _password.dispose();
+    _code.dispose();
+    super.dispose();
+  }
+
+  String? get _confirmingPassword => widget.status.needsPassword ? _password.text : null;
+
+  Future<void> _send() async {
+    final phone = _phone.text.trim();
+    if (!phone.startsWith('+')) {
+      setState(() => _error = 'Enter the full number, starting with + and the country code.');
+      return;
+    }
+    if (widget.status.needsPassword && _password.text.isEmpty) {
+      setState(() => _error = 'Enter your current password.');
+      return;
+    }
+    await _guard(() async {
+      final requested = await withStepUp(
+        context,
+        () => NexoraScope.of(context).account.requestPhone(phone: phone, currentPassword: _confirmingPassword),
+      );
+      if (requested == null || !mounted) return;
+      setState(() {
+        _codeSent = true;
+        _changeId = requested.changeId;
+        _notice = requested.notice;
+      });
+    });
+  }
+
+  Future<void> _confirm() async {
+    final code = _code.text.trim();
+    if (code.length < 4) {
+      setState(() => _error = 'Enter the code from the text.');
+      return;
+    }
+    await _guard(() async {
+      final done = await withStepUp(context, () async {
+        await NexoraScope.of(context).account.confirmPhone(
+              changeId: _changeId,
+              phone: _phone.text.trim(),
+              code: code,
+              currentPassword: _confirmingPassword,
+            );
+        return true;
+      });
+      if (done == true && mounted) Navigator.of(context).pop(true);
+    });
+  }
+
+  Future<void> _guard(Future<void> Function() action) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await action();
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _error = e.fieldMessage('phone') ??
+            e.fieldMessage('code') ??
+            e.fieldMessage('currentPassword') ??
+            e.message);
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = describeError(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final prefixes = widget.status.allowedPrefixes;
+    return Padding(
+      padding: EdgeInsets.only(
+        left: Space.x16,
+        right: Space.x16,
+        top: Space.x16,
+        bottom: MediaQuery.of(context).viewInsets.bottom + Space.x16,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            widget.status.hasNumber ? 'Change your number' : 'Add a phone number',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: Space.x12),
+          TextField(
+            controller: _phone,
+            enabled: !_busy && !_codeSent,
+            keyboardType: TextInputType.phone,
+            autofillHints: const [AutofillHints.telephoneNumber],
+            inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9+ \-]'))],
+            decoration: InputDecoration(
+              labelText: 'Mobile number',
+              hintText: '+91 98765 43210',
+              helperText: prefixes.isEmpty ? null : 'Numbers starting ${prefixes.join(', ')}',
+            ),
+          ),
+          if (widget.status.needsPassword && !_codeSent) ...[
+            const SizedBox(height: Space.x8),
+            TextField(
+              controller: _password,
+              enabled: !_busy,
+              obscureText: true,
+              autofillHints: const [AutofillHints.password],
+              decoration: const InputDecoration(labelText: 'Current password'),
+            ),
+          ],
+          if (_codeSent) ...[
+            const SizedBox(height: Space.x8),
+            if (_notice != null)
+              Text(_notice!, style: TextStyle(color: colors.textMuted, fontSize: 13)),
+            TextField(
+              controller: _code,
+              enabled: !_busy,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              autofillHints: const [AutofillHints.oneTimeCode],
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              maxLength: 6,
+              decoration: const InputDecoration(labelText: 'Code from the text'),
+            ),
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: Space.x8),
+            Semantics(
+              liveRegion: true,
+              child: Text(_error!, style: TextStyle(color: colors.danger, fontSize: 13)),
+            ),
+          ],
+          const SizedBox(height: Space.x12),
+          FilledButton(
+            onPressed: _busy ? null : (_codeSent ? _confirm : _send),
+            child: Text(_busy
+                ? 'Working…'
+                : _codeSent
+                    ? 'Confirm'
+                    : 'Send code'),
+          ),
+          const SizedBox(height: Space.x4),
+          Text(
+            'Saving a new number signs out your other devices.',
+            style: TextStyle(color: colors.textSubtle, fontSize: 12),
+          ),
+        ],
       ),
     );
   }

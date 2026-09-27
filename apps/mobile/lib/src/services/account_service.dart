@@ -1,5 +1,6 @@
 import '../core/api_client.dart';
 import '../models/app_config.dart';
+import '../models/auth.dart';
 import '../models/settings.dart';
 
 /// Everything under Settings: sessions, security, privacy, notifications, data and deletion.
@@ -63,23 +64,27 @@ class AccountService {
   Future<List<String>> confirmTotp(String code) async {
     final json = await _api.post('/api/v1/auth/mfa/totp/confirm', body: {'code': code});
     if (json is Map<String, dynamic>) {
-      return (json['recoveryCodes'] as List<dynamic>? ?? const [])
-          .whereType<String>()
-          .toList(growable: false);
+      return _codes(json);
     }
     return const [];
   }
 
-  Future<void> disableTotp({required String password}) =>
-      _api.delete('/api/v1/auth/mfa/totp', query: {'password': password});
+  /// Removes the authenticator app. Step-up protected server-side (`STEP_UP_REQUIRED` outside the
+  /// window), so callers wrap it in `withStepUp`; no password is involved.
+  Future<void> disableTotp() => _api.delete('/api/v1/auth/mfa/totp');
+
+  /// `RecoveryCodesResponse.codes`. (`recoveryCodes` was read here before and never matched, so enrolment
+  /// on mobile showed no codes at all.)
+  static List<String> _codes(Map<String, dynamic> json) =>
+      ((json['codes'] ?? json['recoveryCodes']) as List<dynamic>? ?? const [])
+          .whereType<String>()
+          .toList(growable: false);
 
   /// Issues a fresh set of recovery codes, invalidating the old ones.
   Future<List<String>> regenerateRecoveryCodes() async {
     final json = await _api.post('/api/v1/auth/mfa/recovery-codes');
     if (json is Map<String, dynamic>) {
-      return (json['recoveryCodes'] as List<dynamic>? ?? const [])
-          .whereType<String>()
-          .toList(growable: false);
+      return _codes(json);
     }
     return const [];
   }
@@ -96,6 +101,73 @@ class AccountService {
 
   Future<void> removePasskey(String credentialId) =>
       _api.delete('/api/v1/auth/webauthn/credentials/${Uri.encodeComponent(credentialId)}');
+
+  // ----------------------------------------------------------------- phone number
+
+  Future<PhoneStatus> phoneStatus() async {
+    final json = await _api.get('/api/v1/auth/contact/phone');
+    return PhoneStatus.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Texts a code to [phone] to add it, or to replace the current number. Returns the change id that
+  /// [confirmPhone] must quote. [currentPassword] is needed when `confirmWith` is `password`; otherwise
+  /// the server wants a step-up instead.
+  Future<({String? changeId, String? notice})> requestPhone({
+    required String phone,
+    String? currentPassword,
+  }) async {
+    final json = await _api.post('/api/v1/auth/contact/phone', body: {
+      'phone': phone,
+      if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
+    });
+    final map = json is Map<String, dynamic> ? json : const <String, dynamic>{};
+    return (changeId: map['changeId'] as String?, notice: map['notice'] as String?);
+  }
+
+  /// Redeems the texted code. Ends every other session, as any contact change does.
+  Future<void> confirmPhone({
+    String? changeId,
+    required String phone,
+    required String code,
+    String? currentPassword,
+  }) =>
+      _api.post('/api/v1/auth/contact/phone/confirm', body: {
+        'changeId': ?changeId,
+        'phone': phone,
+        'code': code,
+        if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
+      });
+
+  Future<void> removePhone({String? currentPassword}) =>
+      _api.post('/api/v1/auth/contact/phone/remove', body: {
+        if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
+      });
+
+  // ----------------------------------------------------------------- connected accounts
+
+  Future<ConnectedAccounts> connectedAccounts() async {
+    final json = await _api.get('/api/v1/auth/oauth');
+    return ConnectedAccounts.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// A nonce bound to this account, for linking [provider] (`google` | `apple`). Owner-confirmed.
+  Future<String> linkNonce(String provider, {String? currentPassword}) async {
+    final json = await _api.post('/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/link/nonce', body: {
+      if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
+    });
+    final nonce = (json as Map<String, dynamic>)['nonce'] as String?;
+    if (nonce == null || nonce.isEmpty) throw StateError('The server did not issue a nonce.');
+    return nonce;
+  }
+
+  Future<void> link(String provider, {required String idToken, required String nonce}) =>
+      _api.post('/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/link',
+          body: {'idToken': idToken, 'nonce': nonce});
+
+  Future<void> unlink(String provider, {String? currentPassword}) =>
+      _api.post('/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/unlink', body: {
+        if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
+      });
 
   // ----------------------------------------------------------------- privacy
 
@@ -286,11 +358,24 @@ class ConfigService {
 
   bool flag(String key) => _flags[key] ?? false;
 
+  Future<void>? _loading;
+  bool _loaded = false;
+
+  /// True once a [load] has fetched the server's real configuration.
+  bool get isLoaded => _loaded;
+
+  /// [load], shared: a screen that needs capabilities before the start-up load has finished (sign-in
+  /// buttons) awaits the same request rather than issuing its own.
+  Future<void> ensureLoaded() => _loaded ? Future.value() : (_loading ??= load().whenComplete(() => _loading = null));
+
   /// Fetches configuration and flags. Tolerant of failure: the app must start without the server.
   Future<void> load() async {
     try {
       final json = await _api.get('/api/v1/meta/config');
-      if (json is Map<String, dynamic>) _config = AppConfig.fromJson(json);
+      if (json is Map<String, dynamic>) {
+        _config = AppConfig.fromJson(json);
+        _loaded = true;
+      }
     } catch (_) {
       // Defaults stand.
     }

@@ -4,6 +4,7 @@ import {
   API_URL,
   clearRateLimits,
   createVerifiedAccount,
+  readMailpitText,
   signIn,
   type TestAccount,
 } from './helpers/account';
@@ -41,9 +42,14 @@ async function readResetToken(email: string): Promise<string> {
     } catch {
       // The log may not exist on the first attempt.
     }
+    // SMTP into Mailpit (scripts/run-api-providers.sh) writes nothing to the log.
+    const mailed = /reset-password\?token=([^\s&)\]]+)/.exec((await readMailpitText(email)) ?? '');
+    if (mailed?.[1]) {
+      return decodeURIComponent(mailed[1]);
+    }
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
-  throw new Error(`No reset link for ${email} in ${API_LOG}`);
+  throw new Error(`No reset link for ${email} in ${API_LOG} or Mailpit`);
 }
 
 async function apiToken(account: TestAccount): Promise<string> {

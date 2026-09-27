@@ -44,4 +44,35 @@ public interface NotificationPreferenceCheck {
      *         check somebody forgets, and the consequence of forgetting is a dropped notification
      */
     Map<UUID, Boolean> allowsInApp(Collection<UUID> recipientIds, NotificationCategory category);
+
+    /**
+     * Everything the push and email worker needs to decide and to write one delivery, resolved at send time.
+     *
+     * <p>Separate from {@link #allowsInApp} on purpose (see the class comment): only the delivery worker calls
+     * this, off the request path, so reading quiet hours, a timezone and an address here costs the write path
+     * nothing. Resolved at send time rather than when the notification was created, so a person who turns email off
+     * or enters quiet hours in the meantime is honoured.
+     *
+     * <p>Fails open for critical categories, as {@link #allowsInApp} does.
+     */
+    DeliveryProfile deliveryProfile(UUID recipientId, NotificationCategory category);
+
+    /** Display names for actors, for push and email copy. Missing ids are omitted. */
+    Map<UUID, String> displayNames(Collection<UUID> userIds);
+
+    /**
+     * @param push         the recipient wants this category by push
+     * @param email        … by email
+     * @param quietNow     the recipient is inside their quiet hours, in their own timezone
+     * @param previewMode  {@code FULL} | {@code SENDER_ONLY} | {@code GENERIC}: how much a lock screen may show
+     * @param locale       the recipient's language, for copy
+     * @param emailAddress the verified primary address, or null
+     */
+    record DeliveryProfile(boolean push, boolean email, boolean quietNow, String previewMode, String locale,
+                           String emailAddress) {
+        @Override
+        public String toString() {
+            return "DeliveryProfile[push=%s, email=%s, quiet=%s]".formatted(push, email, quietNow);
+        }
+    }
 }

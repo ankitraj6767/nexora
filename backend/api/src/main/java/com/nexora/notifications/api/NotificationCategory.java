@@ -165,4 +165,16 @@ public enum NotificationCategory {
         return this == REACTION || this == MESSAGE
                 || this == EVENT_REMINDER || this == PAGE_ACTIVITY || this == CREATOR_UPDATE;
     }
+
+    /**
+     * Whether email is on for this category before the person has chosen.
+     *
+     * <p>Only the things somebody would be sorry to miss while away from the app: an invitation or a request
+     * waiting on them, a reminder, and the critical categories. A reaction by email would be the fastest way to
+     * teach people to filter every mail we send, including the security alert that matters.
+     */
+    public boolean isEmailByDefault() {
+        return isCritical() || this == FRIEND_REQUEST || this == COMMUNITY_INVITE
+                || this == EVENT_INVITE || this == EVENT_REMINDER;
+    }
 }

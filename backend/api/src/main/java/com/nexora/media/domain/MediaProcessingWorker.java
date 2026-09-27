@@ -207,8 +207,8 @@ public class MediaProcessingWorker {
         }
 
         if (asset.getKind() == MediaAssetEntity.Kind.VIDEO) {
-            // Unreachable while issueTicket refuses video, and left here as the honest answer if that
-            // changes before a transcoder exists: refuse it rather than leave it PROCESSING forever.
+            // Unreachable: the image claim excludes video, which VideoProcessingWorker owns. Kept as the safe
+            // answer if that ever changes: refuse rather than decode a video as an image.
             asset.markRejected("VIDEO_NOT_SUPPORTED");
             assets.save(asset);
             return;
@@ -307,6 +307,10 @@ public class MediaProcessingWorker {
                         storage.delete(storageConfig.uploadsBucket(), asset.getStorageKey());
                         for (MediaVariantEntity variant : variants.findByAssetId(asset.getId())) {
                             storage.delete(storageConfig.mediaBucket(), variant.getStorageKey());
+                        }
+                        if (asset.getKind() == MediaAssetEntity.Kind.VIDEO) {
+                            storage.deletePrefix(storageConfig.mediaBucket(),
+                                    asset.getOwnerId() + "/" + asset.getId() + "/");
                         }
                     } catch (RuntimeException e) {
                         log.debug("Orphan {} objects not removed this pass: {}",

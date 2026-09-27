@@ -50,6 +50,8 @@ replay_pid*
 **/ios/Flutter/Flutter.framework
 **/ios/Flutter/Flutter.podspec
 **/ios/Flutter/Generated.xcconfig
+# Per-developer iOS build secrets (Google reversed client id). See Secrets.xcconfig.example.
+**/ios/Flutter/Secrets.xcconfig
 **/ios/Flutter/ephemeral/
 **/ios/Runner/GeneratedPluginRegistrant.*
 **/android/.gradle/

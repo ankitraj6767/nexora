@@ -37,6 +37,8 @@ public enum ErrorCode {
     SESSION_REVOKED(HttpStatus.UNAUTHORIZED, "You've been signed out. Please sign in again."),
     OTP_INVALID(HttpStatus.UNAUTHORIZED, "That code isn't correct."),
     OTP_EXPIRED(HttpStatus.UNAUTHORIZED, "That code has expired. We can send a new one."),
+    /** A Google or Apple response we could not verify: a bad or foreign ID token, a spent nonce, a refused code. */
+    OAUTH_FAILED(HttpStatus.UNAUTHORIZED, "We couldn't confirm that sign-in. Please try again."),
 
     // ---------------------------------------------------------------- 403 authorization
     FORBIDDEN(HttpStatus.FORBIDDEN, "You don't have permission to do that."),
@@ -126,6 +128,12 @@ public enum ErrorCode {
      */
     POLL_ALREADY_VOTED(HttpStatus.CONFLICT, "You've already voted in this poll."),
     CONTACT_ALREADY_VERIFIED(HttpStatus.CONFLICT, "That's already verified."),
+    /**
+     * A first Google/Apple sign-in whose verified email already belongs to an account. Never linked automatically:
+     * the owner signs in the usual way and connects the provider from Security settings.
+     */
+    OAUTH_LINK_REQUIRED(HttpStatus.CONFLICT,
+            "An account already uses this email. Sign in with it, then connect this in Security settings."),
     CASE_LOCKED(HttpStatus.CONFLICT, "Another reviewer is working on this case."),
     APPROVAL_REQUIRED(HttpStatus.CONFLICT, "This action needs a second approver."),
     IDEMPOTENCY_KEY_REUSED(HttpStatus.CONFLICT, "That request was already made with different details."),

@@ -78,9 +78,13 @@ public record NotificationPreferences(
             return true;
         }
         Set<Channel> enabled = channels.get(category);
-        // Absent means "not customised", which means on. A user who has never opened the settings screen has
-        // not asked for silence.
-        return enabled == null || enabled.contains(channel);
+        if (enabled == null) {
+            // Absent means "not customised". In-app and push default on — a user who has never opened the settings
+            // screen has not asked for silence. Email defaults to the category's own choice, because an inbox
+            // flooded with reactions is how people learn to filter every mail we send.
+            return channel != Channel.EMAIL || category.isEmailByDefault();
+        }
+        return enabled.contains(channel);
     }
 
     /** Whether the category is enabled anywhere at all. The cheap check for the notification write path. */

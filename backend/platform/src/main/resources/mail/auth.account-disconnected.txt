@@ -1,0 +1,6 @@
+subject: {{providerName}} was disconnected from your {{productName}} account
+---
+Your {{providerName}} account was just disconnected from your {{productName}} account. It can no longer be used to sign in.
+If you didn't do this, secure your account now:
+{{securityUrl}}
+Questions? {{supportEmail}}

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/api_exception.dart';
 import '../../models/auth.dart';
 import '../../services/services.dart';
+import '../../services/social_sign_in.dart';
 import '../../theme/brand.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -28,6 +29,58 @@ class _LoginScreenState extends State<LoginScreen> {
   String? _mfaTicket;
   String? _error;
   bool _busy = false;
+
+  bool _configRequested = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_configRequested) return;
+    _configRequested = true;
+    // The provider and phone buttons depend on server capabilities, which the start-up load may not have
+    // fetched yet on a cold start straight to sign-in.
+    final config = NexoraScope.of(context).config;
+    if (!config.isLoaded) {
+      config.ensureLoaded().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  /// Google or Apple: nonce from the server, the platform sheet, then the ID token back to the server.
+  Future<void> _providerSignIn(String provider) async {
+    final services = NexoraScope.of(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final nonce = await services.auth.oauthNonce(provider);
+      final credential = await services.providers.credential(provider, nonce);
+      if (credential == null) return; // Dismissed: not an error.
+      final result = await services.auth.oauthSignIn(
+        provider: provider,
+        idToken: credential.idToken,
+        nonce: nonce,
+        name: credential.name,
+      );
+      if (result.needsSignup) {
+        if (!mounted) return;
+        context.push('/oauth/signup', extra: result.signup);
+        return;
+      }
+      await _handleResult(result, services);
+    } on ApiException catch (e) {
+      // OAUTH_LINK_REQUIRED carries its own explanation: the address already has a Nexora account, which
+      // is never linked on the strength of an email match. Sign in with the password, then connect the
+      // provider from Security settings.
+      setState(() => _error = e.message);
+    } catch (_) {
+      setState(() => _error = 'That sign-in did not complete. Please try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -173,6 +226,7 @@ class _LoginScreenState extends State<LoginScreen> {
             ? const _ButtonSpinner()
             : const Text('Continue'),
       ),
+      ..._alternativeSignIns(),
       const SizedBox(height: Space.x8),
       // `AuthService.forgotPassword` existed from the start and nothing called it, so there was no way
       // to recover an account from the mobile app at all. Brief §72 lists account recovery as launch
@@ -190,6 +244,52 @@ class _LoginScreenState extends State<LoginScreen> {
         onPressed: _busy ? null : () => context.push('/verify'),
         child: const Text('I have a verification code'),
       ),
+    ];
+  }
+
+  /// Only what this build and this server can both complete. A button for an unconfigured provider would
+  /// be one that always fails.
+  List<Widget> _alternativeSignIns() {
+    final config = NexoraScope.of(context).config.config;
+    final google = SocialSignIn.googleAvailable(config);
+    final apple = SocialSignIn.appleAvailable(config);
+    final phone = config.capability('phoneSignIn');
+    if (!google && !apple && !phone) return const [];
+    return [
+      const SizedBox(height: Space.x16),
+      Row(
+        children: [
+          const Expanded(child: Divider()),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Space.x8),
+            child: Text('or', style: TextStyle(color: context.colors.textSubtle)),
+          ),
+          const Expanded(child: Divider()),
+        ],
+      ),
+      const SizedBox(height: Space.x16),
+      if (apple) ...[
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => _providerSignIn('apple'),
+          icon: const Icon(Icons.apple),
+          label: const Text('Continue with Apple'),
+        ),
+        const SizedBox(height: Space.x8),
+      ],
+      if (google) ...[
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => _providerSignIn('google'),
+          icon: const Icon(Icons.g_mobiledata, size: 28),
+          label: const Text('Continue with Google'),
+        ),
+        const SizedBox(height: Space.x8),
+      ],
+      if (phone)
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => context.push('/login/phone'),
+          icon: const Icon(Icons.sms_outlined),
+          label: const Text('Sign in with a text message'),
+        ),
     ];
   }
 

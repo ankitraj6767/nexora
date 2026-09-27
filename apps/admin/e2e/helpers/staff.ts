@@ -236,11 +236,40 @@ async function readVerificationCode(email: string): Promise<string> {
     } catch {
       // The log may not exist yet.
     }
+    // With SMTP into Mailpit (scripts/run-api-providers.sh) nothing is written to the log.
+    const mailed = /\b(\d{6})\b/.exec((await readMailpitText(email)) ?? '');
+    if (mailed?.[1]) {
+      return mailed[1];
+    }
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   throw new Error(
-    `No verification code for ${email} in ${API_LOG}. Is the API running and writing there?`,
+    `No verification code for ${email} in ${API_LOG} or Mailpit. Is the API running and writing there?`,
   );
+}
+
+const MAILPIT_URL = process.env.NEXORA_MAILPIT_URL ?? 'http://localhost:8025';
+
+/** The newest message to `email` in Mailpit as plain text, or null (including when Mailpit is absent). */
+async function readMailpitText(email: string): Promise<string | null> {
+  try {
+    const query = encodeURIComponent(`to:"${email}"`);
+    const found = (await (
+      await fetch(`${MAILPIT_URL}/api/v1/search?query=${query}&limit=1`, {
+        signal: AbortSignal.timeout(2000),
+      })
+    ).json()) as { messages?: { ID: string }[] };
+    const id = found.messages?.[0]?.ID;
+    if (!id) {
+      return null;
+    }
+    const message = (await (
+      await fetch(`${MAILPIT_URL}/api/v1/message/${id}`, { signal: AbortSignal.timeout(2000) })
+    ).json()) as { Text?: string };
+    return message.Text ?? null;
+  } catch {
+    return null;
+  }
 }
 
 async function call(

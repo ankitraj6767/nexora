@@ -1,0 +1,6 @@
+subject: A phone number was added to your {{productName}} account
+---
+A phone number ending in {{lastDigits}} was just confirmed on your {{productName}} account. It can now be used to sign in with a text message.
+If you didn't do this, secure your account now. Your other devices were signed out when the number changed.
+{{securityUrl}}
+Questions? {{supportEmail}}

@@ -10,15 +10,29 @@ class Rendition {
     this.height,
     this.byteSize,
     this.expiresAt,
+    this.contentType,
+    this.bitrateKbps,
   });
 
-  /// `THUMBNAIL`, `SMALL`, `MEDIUM`, `LARGE`, `ORIGINAL`, or a video ladder rung.
+  /// Images: `THUMB`, `SMALL`, `MEDIUM`, `LARGE`, `ORIGINAL`. Video: `POSTER`, one `HLS_<height>` per
+  /// ladder rung, and `HLS` — the adaptive master playlist, which is what a player should be given.
   final String variant;
   final String url;
   final int? width;
   final int? height;
   final int? byteSize;
   final DateTime? expiresAt;
+
+  /// `image/jpeg`, `application/vnd.apple.mpegurl`, …
+  final String? contentType;
+
+  /// Peak bitrate of an HLS rung; null otherwise.
+  final int? bitrateKbps;
+
+  /// A playlist rather than a picture: never handed to an image widget.
+  bool get isPlaylist => variant == 'HLS' || variant.startsWith('HLS_') || contentType == hlsContentType;
+
+  static const hlsContentType = 'application/vnd.apple.mpegurl';
 
   factory Rendition.fromJson(Map<String, dynamic> json) => Rendition(
         variant: json['variant'] as String? ?? 'ORIGINAL',
@@ -27,6 +41,8 @@ class Rendition {
         height: (json['height'] as num?)?.toInt(),
         byteSize: (json['byteSize'] as num?)?.toInt(),
         expiresAt: _date(json['expiresAt']),
+        contentType: json['contentType'] as String?,
+        bitrateKbps: (json['bitrateKbps'] as num?)?.toInt(),
       );
 }
 
@@ -88,32 +104,51 @@ class MediaAsset {
   ///
   /// Deliberately prefers *under*-sized to over-sized on a cache miss: a slightly soft thumbnail that
   /// arrives is better on a feed than a sharp one that is still downloading.
+  ///
+  /// Only picture renditions are candidates. A video's HLS playlists carry dimensions too, and handing a
+  /// `.m3u8` to an image widget is a broken tile; for a video this therefore resolves to its poster.
   Rendition? renditionFor({required double targetWidth}) {
-    if (renditions.isEmpty) return null;
-    final sized = renditions.where((r) => (r.width ?? 0) > 0).toList()
+    final pictures = renditions.where((r) => !r.isPlaylist).toList();
+    if (pictures.isEmpty) return null;
+    final sized = pictures.where((r) => (r.width ?? 0) > 0).toList()
       ..sort((a, b) => (a.width ?? 0).compareTo(b.width ?? 0));
-    if (sized.isEmpty) return renditions.first;
+    if (sized.isEmpty) return pictures.first;
     for (final rendition in sized) {
       if ((rendition.width ?? 0) >= targetWidth) return rendition;
     }
     return sized.last;
   }
 
-  /// The smallest rendition, for avatars and tray rings.
+  /// The smallest picture, for avatars and tray rings. A video's poster.
   Rendition? get thumbnail {
     if (renditions.isEmpty) return null;
     for (final r in renditions) {
-      if (r.variant == 'THUMBNAIL') return r;
+      if (r.variant == 'THUMB' || r.variant == 'THUMBNAIL' || r.variant == 'POSTER') return r;
     }
     return renditionFor(targetWidth: 96);
   }
 
-  /// A playable URL for a video asset, preferring the lowest rung so playback starts quickly.
+  /// The poster frame of a video, when the worker produced one.
+  Rendition? get poster {
+    for (final r in renditions) {
+      if (r.variant == 'POSTER') return r;
+    }
+    return null;
+  }
+
+  /// What to give a video player: the HLS master playlist.
+  ///
+  /// The master rather than a single rung, because it lists every rung and the platform player (AVPlayer,
+  /// ExoPlayer) switches between them with the connection. Picking the lowest rung — which this used to
+  /// do — pinned every viewer to 360p on any network. A rung is the fallback only if a master is somehow
+  /// absent; a picture is never returned.
   String? get playbackUrl {
-    if (renditions.isEmpty) return null;
-    final sized = renditions.where((r) => (r.height ?? 0) > 0).toList()
+    for (final r in renditions) {
+      if (r.variant == 'HLS' && r.url.isNotEmpty) return r.url;
+    }
+    final rungs = renditions.where((r) => r.variant.startsWith('HLS_')).toList()
       ..sort((a, b) => (a.height ?? 0).compareTo(b.height ?? 0));
-    return (sized.isEmpty ? renditions.first : sized.first).url;
+    return rungs.isEmpty ? null : rungs.first.url;
   }
 
   factory MediaAsset.fromJson(Map<String, dynamic> json) => MediaAsset(

@@ -92,6 +92,20 @@ run auth    bash "$REPO_ROOT/scripts/smoke-auth.sh"    "$BASE" "$APP_LOG"
 # grant visible — so it must not be interleaved with another suite that is relying on a cached
 # principal of its own.
 run webauthn bash "$REPO_ROOT/scripts/smoke-webauthn.sh" "$BASE" "$APP_LOG"
+# Phone numbers and phone sign-in. Reads codes from the `log` SMS provider or from the Twilio stand-in,
+# so it runs in both configurations. Its accounts, numbers and rate-limit buckets are its own.
+run phone   bash "$REPO_ROOT/scripts/smoke-phone.sh"   "$BASE" "$APP_LOG"
+# Google and Apple need the API booted by scripts/run-api-providers.sh, which points both at
+# scripts/dev/mock-oauth-provider.py on :18091. Without it neither provider is configured and
+# there is nothing to verify, so the suite is skipped and says so (not a failure: an
+# unconfigured provider is a supported state, reported as such by /meta/config).
+if curl -s -o /dev/null -m 3 "${NEXORA_MOCK_OAUTH_URL:-http://127.0.0.1:18091}/google/jwks" \
+    && grep -aq "Google sign-in is configured" "$APP_LOG" 2>/dev/null; then
+  run oauth bash "$REPO_ROOT/scripts/smoke-oauth.sh" "$BASE" "$APP_LOG"
+else
+  printf '%s! oauth%s     skipped: API not in provider mode (scripts/run-api-providers.sh).\n' \
+      "$YELLOW" "$RESET"
+fi
 run privacy bash "$REPO_ROOT/scripts/smoke-privacy.sh" "$BASE" "$APP_LOG"
 run posts   bash "$REPO_ROOT/scripts/smoke-posts.sh"   "$BASE" "$APP_LOG"
 # Directly after posts, because it proves its point by creating posts and counting them: a working
@@ -116,6 +130,17 @@ run friends bash "$REPO_ROOT/scripts/smoke-friends.sh" "$BASE" "$APP_LOG"
 run summaries bash "$REPO_ROOT/scripts/smoke-profile-summaries.sh" "$BASE" "$APP_LOG"
 run feed    bash "$REPO_ROOT/scripts/smoke-feed.sh"    "$BASE" "$APP_LOG"
 run notify  bash "$REPO_ROOT/scripts/smoke-notifications.sh" "$BASE" "$APP_LOG"
+# Push and email delivery need the API booted by scripts/run-api-providers.sh (SMTP into Mailpit,
+# FCM and APNs pointed at scripts/dev/mock-push-provider.py). In the default `log` configuration
+# there is no provider to deliver to, so the suite is skipped and says so; it is not counted as a
+# failure, because log mode is a supported configuration and not a missing dependency.
+if curl -s -o /dev/null -m 3 "${NEXORA_MOCK_PUSH_URL:-http://127.0.0.1:18090}/requests" \
+    && grep -aq "Push providers configured: \[FCM, APNS\]" "$APP_LOG" 2>/dev/null; then
+  run delivery bash "$REPO_ROOT/scripts/smoke-delivery.sh" "$BASE" "$APP_LOG"
+else
+  printf '%s! delivery%s  skipped: API not in provider mode (scripts/run-api-providers.sh).\n' \
+      "$YELLOW" "$RESET"
+fi
 # Communities here rather than later: it is fast (its only wait is the 1s outbox drain, for
 # two notification assertions) and it touches nothing outside its own four fixture accounts.
 #

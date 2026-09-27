@@ -95,13 +95,46 @@ async function readVerificationCode(email: string): Promise<string> {
     } catch {
       // The log may not exist yet on the first attempt.
     }
+    // With a real mail provider (scripts/run-api-providers.sh sends SMTP into Mailpit) nothing is
+    // written to the log, so the code is read from the delivered message instead.
+    const mailed = /\b(\d{6})\b/.exec((await readMailpitText(email)) ?? '');
+    if (mailed?.[1]) {
+      return mailed[1];
+    }
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
 
   throw new Error(
-    `No verification code for ${email} in ${API_LOG}. Is the API running and writing there? ` +
-      'Start it with: cd backend/api && mvn spring-boot:run 2>&1 | tee /tmp/nexora-api.log',
+    `No verification code for ${email} in ${API_LOG} or Mailpit. Is the API running and writing there? ` +
+      'Start it with: bash scripts/run-api.sh 2>&1 | tee /tmp/nexora-api.log',
   );
+}
+
+const MAILPIT_URL = process.env.NEXORA_MAILPIT_URL ?? 'http://localhost:8025';
+
+/**
+ * The plain-text body of the newest message to `email` in Mailpit, or null when there is none (or no
+ * Mailpit at all, which is the normal case in `log` mail mode).
+ */
+async function readMailpitText(email: string): Promise<string | null> {
+  try {
+    const query = encodeURIComponent(`to:"${email}"`);
+    const found = (await (
+      await fetch(`${MAILPIT_URL}/api/v1/search?query=${query}&limit=1`, {
+        signal: AbortSignal.timeout(2000),
+      })
+    ).json()) as { messages?: { ID: string }[] };
+    const id = found.messages?.[0]?.ID;
+    if (!id) {
+      return null;
+    }
+    const message = (await (
+      await fetch(`${MAILPIT_URL}/api/v1/message/${id}`, { signal: AbortSignal.timeout(2000) })
+    ).json()) as { Text?: string };
+    return message.Text ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -191,4 +224,51 @@ export async function registerThroughUi(page: Page, account: TestAccount): Promi
   await page.getByRole('button', { name: /create account/i }).click();
 }
 
-export { readVerificationCode, API_URL };
+/**
+ * The newest texted code for a number: from the `log` SMS provider's block in the API log, or from the
+ * Twilio stand-in (`scripts/dev/mock-push-provider.py`) when the API runs in provider mode.
+ */
+async function readSmsCode(number: string, template: string): Promise<string> {
+  const mock = process.env.NEXORA_MOCK_PUSH_URL ?? 'http://127.0.0.1:18090';
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    try {
+      const blocks = readFileSync(API_LOG, 'utf8').split('SMS (log provider)').reverse();
+      for (const block of blocks) {
+        if (block.includes(`to       : ${number}`) && block.includes(template)) {
+          const match = /code = (\d{6})/.exec(block);
+          if (match?.[1]) {
+            return match[1];
+          }
+        }
+      }
+    } catch {
+      // No log yet.
+    }
+    try {
+      const sent = (await (
+        await fetch(`${mock}/requests`, { signal: AbortSignal.timeout(2000) })
+      ).json()) as { form?: { To?: string; Body?: string } }[];
+      // The English templates differ in one phrase, which tells a sign-in text from an add-number one.
+      const marker = template === 'auth.phone-sign-in' ? 'sign-in code' : 'to add this number';
+      const texts = sent.filter(
+        (entry) => entry.form?.To === number && (entry.form.Body ?? '').includes(marker),
+      );
+      const match = /\b(\d{6})\b/.exec(texts.at(-1)?.form?.Body ?? '');
+      if (match?.[1]) {
+        return match[1];
+      }
+    } catch {
+      // No mock running, which is normal in log mode.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  throw new Error(`No ${template} text for ${number} in ${API_LOG} or the mock provider`);
+}
+
+/** A number unique to this run, inside the default allowed prefix (+91) and a range nobody subscribes to. */
+function uniquePhone(): string {
+  const digits = `${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-9);
+  return `+917${digits}`;
+}
+
+export { readVerificationCode, readMailpitText, readSmsCode, uniquePhone, API_URL };

@@ -249,6 +249,25 @@ public class S3ObjectStorage implements ObjectStoragePort {
     }
 
     @Override
+    public void downloadForProcessing(String bucket, String key, java.nio.file.Path target, long maxBytes) {
+        ObjectMetadata metadata = head(bucket, key)
+                .orElseThrow(() -> new IllegalStateException("Object absent: " + bucket + "/" + key));
+        if (metadata.contentLength() > maxBytes) {
+            throw new IllegalStateException(
+                    "Object %s/%s is %d bytes, over the %d byte processing ceiling"
+                            .formatted(bucket, key, metadata.contentLength(), maxBytes));
+        }
+        try {
+            java.nio.file.Files.deleteIfExists(target);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException("Cannot prepare " + target, e);
+        }
+        // Streams to disk; the SDK refuses to overwrite, hence the delete above.
+        s3.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build(),
+                software.amazon.awssdk.core.sync.ResponseTransformer.toFile(target));
+    }
+
+    @Override
     public void putDerived(String bucket, String key, byte[] bytes, String contentType) {
         s3.putObject(
                 PutObjectRequest.builder()

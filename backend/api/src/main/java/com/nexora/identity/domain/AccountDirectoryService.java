@@ -48,6 +48,7 @@ public class AccountDirectoryService implements AccountDirectory {
     private final ReservedHandleRepository reservedHandles;
     private final SignupAttemptRepository signupAttempts;
     private final com.nexora.identity.infrastructure.ContactChangeRepository contactChanges;
+    private final com.nexora.identity.infrastructure.PhoneRepository phones;
     private final PrincipalLoader principalLoader;
     private final Clock clock;
     private final String contactPepper;
@@ -58,6 +59,7 @@ public class AccountDirectoryService implements AccountDirectory {
                                    ReservedHandleRepository reservedHandles,
                                    SignupAttemptRepository signupAttempts,
                                    com.nexora.identity.infrastructure.ContactChangeRepository contactChanges,
+                                   com.nexora.identity.infrastructure.PhoneRepository phones,
                                    PrincipalLoader principalLoader,
                                    Clock clock,
                                    NexoraProperties properties) {
@@ -67,6 +69,7 @@ public class AccountDirectoryService implements AccountDirectory {
         this.reservedHandles = reservedHandles;
         this.signupAttempts = signupAttempts;
         this.contactChanges = contactChanges;
+        this.phones = phones;
         this.principalLoader = principalLoader;
         this.clock = clock;
         this.contactPepper = properties.secrets().contactLookupPepper().reveal();
@@ -231,11 +234,14 @@ public class AccountDirectoryService implements AccountDirectory {
     @Transactional
     public UUID recordContactChangeRequest(UUID userId, String channel, String newRawAddress,
                                            Instant now) {
+        ContactChangeEntity.Channel kind = ContactChangeEntity.Channel.valueOf(channel);
         ContactChangeEntity record = new ContactChangeEntity(
                 Uuid7.generate(),
                 userId,
-                ContactChangeEntity.Channel.valueOf(channel),
-                lookupHashFor(newRawAddress),
+                kind,
+                kind == ContactChangeEntity.Channel.PHONE
+                        ? lookupHashFor(com.nexora.identity.api.PhoneNumber.parse(newRawAddress, "phone"))
+                        : lookupHashFor(newRawAddress),
                 now);
         contactChanges.save(record);
 
@@ -328,6 +334,94 @@ public class AccountDirectoryService implements AccountDirectory {
 
     private byte[] lookupHashFor(String rawAddress) {
         return Hashing.hmacSha256(contactPepper, EmailEntity.normalise(rawAddress));
+    }
+
+    private byte[] lookupHashFor(com.nexora.identity.api.PhoneNumber phone) {
+        return Hashing.hmacSha256(contactPepper, phone.e164());
+    }
+
+    // ------------------------------------------------------------------ phone
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Account> findByVerifiedPhone(com.nexora.identity.api.PhoneNumber phone) {
+        return phones.findVerifiedByNormalized(phone.e164())
+                .flatMap(row -> users.findById(row.getUserId()))
+                .map(AccountDirectoryService::toAccount);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<com.nexora.identity.api.PhoneNumber> verifiedPhone(UUID userId) {
+        return phones.findVerifiedByUserId(userId).stream().findFirst()
+                .map(row -> new com.nexora.identity.api.PhoneNumber(row.getE164()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isPhoneTakenByVerifiedAccount(com.nexora.identity.api.PhoneNumber phone) {
+        return phones.findVerifiedByNormalized(phone.e164()).isPresent();
+    }
+
+    /**
+     * Swaps in a newly proven number. Insert, flush against {@code identity_phone_verified_unique}, then remove the
+     * old rows — the same crash-safe order as the email change, for the same reason.
+     */
+    @Override
+    @Transactional
+    public Optional<com.nexora.identity.api.PhoneNumber> replaceVerifiedPhone(
+            UUID userId, UUID changeId, com.nexora.identity.api.PhoneNumber phone, Instant now) {
+        ContactChangeEntity record = null;
+        if (changeId != null) {
+            record = contactChanges.findById(changeId)
+                    .filter(found -> found.getUserId().equals(userId))
+                    .filter(found -> found.getChannel() == ContactChangeEntity.Channel.PHONE)
+                    .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+            if (record.isCompleted()) {
+                throw NexoraException.conflict(ErrorCode.CONTACT_ALREADY_VERIFIED);
+            }
+        }
+
+        List<PhoneEntity> previous = phones.findByUserId(userId);
+        if (previous.stream().anyMatch(row -> row.isVerified() && row.getE164().equals(phone.e164()))) {
+            throw new NexoraException(ErrorCode.CONTACT_NOT_ACCEPTED, "That's the number you're already using.");
+        }
+
+        phones.save(PhoneEntity.verified(Uuid7.generate(), userId, phone.e164(), lookupHashFor(phone), now));
+        try {
+            phones.flush();
+        } catch (DataIntegrityViolationException e) {
+            log.info("Phone verification for account {} refused: the number was verified elsewhere first", userId);
+            throw new NexoraException(ErrorCode.CONTACT_NOT_ACCEPTED, "That number isn't available any more.");
+        }
+
+        Optional<PhoneEntity> replaced = previous.stream().filter(PhoneEntity::isVerified).findFirst();
+        phones.deleteAll(previous);
+
+        if (record != null) {
+            // A change record must name what it replaced (V1024's CHECK). With no previous number there is nothing
+            // to name, which is exactly why a first number never opens one.
+            byte[] previousHash = replaced.map(PhoneEntity::getLookupHash).orElse(lookupHashFor(phone));
+            record.complete(previousHash, com.nexora.platform.web.RequestContext.requestId(), now);
+            contactChanges.save(record);
+        }
+        principalLoader.invalidate(userId);
+        log.info("Phone number {} for account {}", replaced.isPresent() ? "replaced" : "added", userId);
+        return replaced.map(row -> new com.nexora.identity.api.PhoneNumber(row.getE164()));
+    }
+
+    @Override
+    @Transactional
+    public Optional<com.nexora.identity.api.PhoneNumber> removePhone(UUID userId) {
+        List<PhoneEntity> rows = phones.findByUserId(userId);
+        Optional<com.nexora.identity.api.PhoneNumber> removed = rows.stream().filter(PhoneEntity::isVerified)
+                .findFirst().map(row -> new com.nexora.identity.api.PhoneNumber(row.getE164()));
+        phones.deleteAll(rows);
+        if (!rows.isEmpty()) {
+            principalLoader.invalidate(userId);
+            log.info("Phone number removed from account {}", userId);
+        }
+        return removed;
     }
 
     /**

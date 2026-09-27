@@ -105,9 +105,12 @@ class _ReelsScreenState extends State<ReelsScreen> {
         actions: [
           if (config.videoUploadAvailable)
             IconButton(
-              onPressed: () => showMessage(context, 'Reel upload is coming to mobile soon.'),
+              onPressed: () async {
+                final posted = await context.push<bool>('/reels/new');
+                if (posted == true && mounted) await _load();
+              },
               icon: const Icon(Icons.add_box_outlined),
-              tooltip: 'Upload',
+              tooltip: 'Post a reel',
             ),
         ],
       ),
@@ -206,7 +209,9 @@ class _ReelPageState extends State<_ReelPage> {
       return;
     }
 
-    final player = VideoPlayerController.networkUrl(Uri.parse(url));
+    // An HLS master playlist: the hint makes ExoPlayer pick its HLS source rather than sniffing a URL whose
+    // path ends in .m3u8 but carries a signature query string. AVPlayer ignores it.
+    final player = VideoPlayerController.networkUrl(Uri.parse(url), formatHint: VideoFormat.hls);
     _player = player;
     try {
       await player.initialize();

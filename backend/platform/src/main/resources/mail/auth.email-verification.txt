@@ -1,0 +1,11 @@
+subject: Your {{productName}} verification code
+---
+Your verification code is:
+
+{{code}}
+
+Enter it on the sign-up screen to confirm this email address. It expires in {{validForMinutes}} minutes.
+
+If you didn't try to create a {{productName}} account, you can ignore this email — nothing happens without the code.
+
+Questions? {{supportEmail}}

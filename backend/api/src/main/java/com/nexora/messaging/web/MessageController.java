@@ -48,12 +48,18 @@ public class MessageController {
     private final MessageService messages;
     private final ReceiptService receipts;
     private final PresenceService presence;
+    /**
+     * The same notices the gateway publishes for its TYPING and READ frames, so a client using REST (the web app)
+     * is seen typing and reading by clients holding a socket, exactly as a socket client would be.
+     */
+    private final com.nexora.platform.realtime.RealtimeBus bus;
 
     public MessageController(MessageService messages, ReceiptService receipts,
-                             PresenceService presence) {
+                             PresenceService presence, com.nexora.platform.realtime.RealtimeBus bus) {
         this.messages = messages;
         this.receipts = receipts;
         this.presence = presence;
+        this.bus = bus;
     }
 
     // ------------------------------------------------------------------ read
@@ -138,8 +144,15 @@ public class MessageController {
     @RequiresPermission(Permission.MESSAGING_RECEIPT_WRITE_OWN)
     public ReadResponse markRead(@PathVariable UUID conversationId,
                                  @Valid @RequestBody MarkReadRequest request) {
-        int written = receipts.markRead(CurrentPrincipal.require(), conversationId,
-                request.throughMessageId());
+        com.nexora.platform.security.NexoraPrincipal actor = CurrentPrincipal.require();
+        int written = receipts.markRead(actor, conversationId, request.throughMessageId());
+        if (written > 0) {
+            // Only when a receipt was written: READ_RECEIPTS off means nobody else may be told.
+            bus.publish(com.nexora.platform.realtime.RealtimeNotice.of("RECEIPT",
+                    com.nexora.platform.realtime.RealtimeChannel.conversation(conversationId), actor.userId(),
+                    java.util.Map.of("messageId", request.throughMessageId().toString(),
+                            "userId", actor.userId().toString(), "state", "READ")));
+        }
         return new ReadResponse(written);
     }
 
@@ -162,7 +175,13 @@ public class MessageController {
     @RequiresPermission(Permission.MESSAGING_TYPING_WRITE_OWN)
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void startTyping(@PathVariable UUID conversationId) {
-        presence.startTyping(CurrentPrincipal.require(), conversationId);
+        com.nexora.platform.security.NexoraPrincipal actor = CurrentPrincipal.require();
+        // Announced only when a signal was written; TYPING_INDICATORS off writes nothing.
+        if (presence.startTyping(actor, conversationId)) {
+            bus.publish(com.nexora.platform.realtime.RealtimeNotice.of("TYPING",
+                    com.nexora.platform.realtime.RealtimeChannel.conversation(conversationId), actor.userId(),
+                    java.util.Map.of("userId", actor.userId().toString())));
+        }
     }
 
     @DeleteMapping("/conversations/{conversationId}/typing")

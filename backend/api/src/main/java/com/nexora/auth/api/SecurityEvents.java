@@ -85,6 +85,15 @@ public final class SecurityEvents {
         /** The primary email address was changed. The alert also goes to the address being left behind. */
         PRIMARY_EMAIL_CHANGED,
 
+        /**
+         * A phone number was added, replaced or removed. One kind for all three: each changes who can sign in with a
+         * text message, which is the fact the reader has to judge. The count is the sessions ended, when any were.
+         */
+        PHONE_NUMBER_CHANGED,
+
+        /** A Google or Apple account was connected or disconnected: a way to sign in was added or removed. */
+        CONNECTED_ACCOUNT_CHANGED,
+
         /** Sessions other than the caller's were signed out. */
         OTHER_SESSIONS_SIGNED_OUT
     }

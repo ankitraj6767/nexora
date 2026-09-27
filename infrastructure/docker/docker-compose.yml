@@ -178,6 +178,29 @@ services:
       - '8025:8025'
 
   # ---------------------------------------------------------------------------
+  # ClamAV (clamd on 3310). Opt-in: `docker compose --profile scanning up -d clamav`.
+  #
+  # The first start downloads the signature database (~300 MB) and clamd answers
+  # only once it has loaded — a few minutes. Until then uploads wait as
+  # UNAVAILABLE rather than being promoted. StreamMaxLength is raised to cover the
+  # 512 MiB video ceiling (nexora.limits.max-video-bytes).
+  # The -debian image because the Alpine one is amd64-only.
+  # ---------------------------------------------------------------------------
+  clamav:
+    image: clamav/clamav-debian:1.4
+    container_name: nexora-clamav
+    profiles: ['scanning']
+    restart: unless-stopped
+    environment:
+      CLAMD_CONF_StreamMaxLength: 600M
+      CLAMD_CONF_MaxFileSize: 600M
+      CLAMD_CONF_MaxScanSize: 600M
+    ports:
+      - '3310:3310'
+    volumes:
+      - clamav-db:/var/lib/clamav
+
+  # ---------------------------------------------------------------------------
   # OpenTelemetry collector
   # ---------------------------------------------------------------------------
   otel-collector:
@@ -233,6 +256,7 @@ services:
       - prometheus
 
 volumes:
+  clamav-db:
   postgres-data:
   minio-data:
   prometheus-data:

@@ -1,0 +1,6 @@
+subject: The phone number on your {{productName}} account was removed
+---
+The phone number ending in {{lastDigits}} was just removed from your {{productName}} account. It can no longer be used to sign in.
+If you didn't do this, secure your account now:
+{{securityUrl}}
+Questions? {{supportEmail}}

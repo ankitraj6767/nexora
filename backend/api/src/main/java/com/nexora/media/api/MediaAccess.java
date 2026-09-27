@@ -55,6 +55,16 @@ public interface MediaAccess {
      */
     Map<UUID, MediaView> renderAll(Collection<UUID> assetIds);
 
+    /**
+     * The kind ({@code IMAGE}, {@code VIDEO}, …) of each live asset, without minting any URLs. For content that
+     * derives its own kind from what was attached — a post with one video is a video post.
+     */
+    default Map<UUID, String> kindsOf(Collection<UUID> assetIds) {
+        Map<UUID, String> kinds = new java.util.HashMap<>();
+        renderAll(assetIds).forEach((id, view) -> kinds.put(id, view.kind()));
+        return kinds;
+    }
+
     /** Where an asset can be attached. Mirrors the values the schema's check constraint permits. */
     enum AttachmentTarget {
         POST, COMMENT, MESSAGE, STORY, PROFILE_AVATAR, PROFILE_COVER, PAGE_AVATAR, COMMUNITY_BANNER

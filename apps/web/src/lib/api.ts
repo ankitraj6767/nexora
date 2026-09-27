@@ -69,6 +69,21 @@ export class ApiError extends Error {
     this.status = status;
     this.code = body?.error?.code ?? 'UNKNOWN';
     this.requestId = body?.error?.requestId;
+    this.details = body?.error?.details;
+  }
+
+  /** Per-field problems on a `VALIDATION_FAILED`, as `{ field, code, message }`. */
+  readonly details: unknown;
+
+  /** The server's message for one field, when it sent one. More useful than the generic envelope text. */
+  fieldMessage(field: string): string | undefined {
+    if (!Array.isArray(this.details)) {
+      return undefined;
+    }
+    const match = (this.details as { field?: string; message?: string }[]).find(
+      (detail) => detail?.field === field,
+    );
+    return match?.message;
   }
 
   /** True when the caller should send the user to sign in rather than show an error. */
@@ -108,6 +123,22 @@ interface RequestOptions {
  * passed the request through.
  */
 const refreshInFlight = new Map<string, Promise<boolean>>();
+
+/**
+ * 401s that are about what the user typed, not about the session: a wrong or expired one-time code, a wrong
+ * password. Refreshing and retrying those would resubmit the same wrong code — spending a second of the
+ * challenge's five attempts on a guess the user never made — and rotate the session for nothing.
+ */
+const CREDENTIAL_REJECTIONS = new Set(['OTP_INVALID', 'OTP_EXPIRED', 'INVALID_CREDENTIALS']);
+
+async function isCredentialRejection(response: Response): Promise<boolean> {
+  try {
+    const parsed = (await response.clone().json()) as ApiErrorBody;
+    return CREDENTIAL_REJECTIONS.has(parsed?.error?.code ?? '');
+  } catch {
+    return false;
+  }
+}
 
 async function refreshSession(): Promise<boolean> {
   const refreshToken = await getRefreshToken();
@@ -194,7 +225,12 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     cache,
   });
 
-  if (response.status === 401 && !anonymous && !noRetry) {
+  if (
+    response.status === 401 &&
+    !anonymous &&
+    !noRetry &&
+    !(await isCredentialRejection(response))
+  ) {
     // The access token is short-lived, so a 401 mid-session is expected rather than exceptional.
     if (await refreshSession()) {
       return api<T>(path, { ...options, noRetry: true });

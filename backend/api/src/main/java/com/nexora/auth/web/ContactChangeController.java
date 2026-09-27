@@ -1,6 +1,10 @@
 package com.nexora.auth.web;
 
 import com.nexora.auth.domain.ContactChangeService;
+import com.nexora.auth.domain.PhoneService;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.CurrentPrincipal;
@@ -40,20 +44,93 @@ import java.util.UUID;
  * free, forever — which is the same disclosure the {@code 202} on registration exists to prevent, reachable from
  * a different door.
  *
- * <h2>Phone is not here</h2>
- * There is no route for it, rather than a route that returns {@code 501}. Changing a phone number requires
- * adding one first, and that does not exist — no phone entity, no SMS provider. A present-but-refusing endpoint
- * would put a "change phone number" control on a settings screen that can never work.
+ * <h2>Phone</h2>
+ * {@code GET/POST /phone}, {@code POST /phone/confirm} and {@code POST /phone/remove}. The same two-call shape, but
+ * the owner check is done by {@link PhoneService#confirmIdentity}: a step-up when the account has a second factor,
+ * the current password when it does not. A step-up-only rule would make the feature unreachable for the many
+ * accounts with no second factor to step up with. Removal is a {@code POST} with a body because it carries the
+ * password.
  */
 @RestController
 @RequestMapping("/api/v1/auth/contact")
 public class ContactChangeController {
 
     private final ContactChangeService contactChange;
+    private final PhoneService phones;
 
-    public ContactChangeController(ContactChangeService contactChange) {
+    public ContactChangeController(ContactChangeService contactChange, PhoneService phones) {
         this.contactChange = contactChange;
+        this.phones = phones;
     }
+
+    // ------------------------------------------------------------------ phone
+
+    /** Whether texts are available, the caller's number (masked), and what confirming a change will ask for. */
+    @GetMapping("/phone")
+    @RequiresPermission(Permission.USERS_ACCOUNT_READ_OWN)
+    public PhoneService.Status phoneStatus() {
+        return phones.status(CurrentPrincipal.require());
+    }
+
+    /** Texts a code to a number to add or to replace the current one with. */
+    @PostMapping("/phone")
+    @RequiresPermission(value = Permission.USERS_CONTACT_CHANGE_OWN, audited = true)
+    public PhoneService.Requested requestPhone(@Valid @RequestBody RequestPhoneRequest request,
+                                               HttpServletRequest httpRequest) {
+        return phones.requestNumber(CurrentPrincipal.require(), request.phone(), request.currentPassword(),
+                ClientContexts.from(httpRequest));
+    }
+
+    /** Redeems the texted code. Ends every other session. */
+    @PostMapping("/phone/confirm")
+    @RequiresPermission(value = Permission.USERS_CONTACT_CHANGE_OWN, audited = true)
+    public PhoneService.Completed confirmPhone(@Valid @RequestBody ConfirmPhoneRequest request,
+                                              HttpServletRequest httpRequest) {
+        return phones.confirmNumber(CurrentPrincipal.require(), request.changeId(), request.phone(),
+                request.code(), request.currentPassword(), ClientContexts.from(httpRequest));
+    }
+
+    @PostMapping("/phone/remove")
+    @RequiresPermission(value = Permission.USERS_CONTACT_CHANGE_OWN, audited = true)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void removePhone(@Valid @RequestBody(required = false) RemovePhoneRequest request) {
+        phones.removeNumber(CurrentPrincipal.require(), request == null ? null : request.currentPassword());
+    }
+
+    /**
+     * @param currentPassword required when the account has no second factor; ignored (a step-up is required
+     *                        instead) when it has one. See {@code GET /phone}'s {@code confirmWith}
+     */
+    public record RequestPhoneRequest(
+            @NotBlank @Size(max = 32) String phone,
+            @Size(max = 256) String currentPassword
+    ) {
+        @Override
+        public String toString() {
+            return "RequestPhoneRequest[withheld]";
+        }
+    }
+
+    public record ConfirmPhoneRequest(
+            UUID changeId,
+            @NotBlank @Size(max = 32) String phone,
+            @NotNull @Size(min = 4, max = 12) String code,
+            @Size(max = 256) String currentPassword
+    ) {
+        @Override
+        public String toString() {
+            return "ConfirmPhoneRequest[changeId=%s]".formatted(changeId);
+        }
+    }
+
+    public record RemovePhoneRequest(@Size(max = 256) String currentPassword) {
+        @Override
+        public String toString() {
+            return "RemovePhoneRequest[withheld]";
+        }
+    }
+
+    // ------------------------------------------------------------------ email
 
     /**
      * Starts a change of the primary email address.

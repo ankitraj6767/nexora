@@ -111,6 +111,24 @@ trap 'rm -f "$BODY_FILE"' EXIT
 
 body() { cat "$BODY_FILE" 2>/dev/null; }
 
+# Whether discovery lists an id anywhere, following the cursor. Discovery is soonest-first, so on a
+# database other suites have filled with events, the probe's event can sit past the first page — and a
+# single-page "is it absent" check would then pass without having looked.
+discovery_has() {
+  local id="$1" token="${2:-}" cursor="" page=0 found="" next
+  while (( page < 40 )); do
+    local path="/api/v1/events?limit=50"
+    [[ -n "$cursor" ]] && path="$path&cursor=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$cursor")"
+    [[ "$(request GET "$path" "" "$token")" == 200 ]] || { echo "error"; return; }
+    found="$(has_id "$id" <<<"$(body)")"
+    [[ -n "$found" ]] && { echo yes; return; }
+    next="$(json nextCursor <<<"$(body)")"
+    [[ -z "$next" || "$next" == "None" ]] && break
+    cursor="$next"; page=$((page + 1))
+  done
+  echo ""
+}
+
 request() {
   local method="$1" path="$2" data="${3:-}" token="${4:-}"
   local args=(-s -m 15 -o "$BODY_FILE" -w '%{http_code}'
@@ -607,14 +625,12 @@ check "an uninvited account cannot RSVP either" 404 "$code" "$(body)"
 
 code="$(request GET /api/v1/events "" "$GUEST_TOKEN")"
 check "discovery lists events" 200 "$code" "$(body)"
-check "  and a PRIVATE event is not in it" "" \
-  "$(has_id "$PRIVATE_ID" <<<"$(body)")" "$(body)"
-check "  while the public one is" yes "$(has_id "$EVENT_ID" <<<"$(body)")" "$(body)"
+check "  and a PRIVATE event is not in it" "" "$(discovery_has "$PRIVATE_ID" "$GUEST_TOKEN")"
+check "  while the public one is" yes "$(discovery_has "$EVENT_ID" "$GUEST_TOKEN")"
 
 code="$(request GET /api/v1/events)"
 check "discovery works anonymously" 200 "$code" "$(body)"
-check "  and still withholds the PRIVATE event" "" \
-  "$(has_id "$PRIVATE_ID" <<<"$(body)")" "$(body)"
+check "  and still withholds the PRIVATE event" "" "$(discovery_has "$PRIVATE_ID")"
 
 # An invitation is the audience for a PRIVATE event, so it is also the read grant.
 code="$(request POST "/api/v1/events/$PRIVATE_ID/invites" \
@@ -634,7 +650,7 @@ check "  which discloses the join url" https://meet.example.test/private \
 # Still not discoverable, even to somebody invited: a PRIVATE event is not a public listing.
 code="$(request GET /api/v1/events "" "$GUEST_TOKEN")"
 check "an invited PRIVATE event is still not in discovery" "" \
-  "$(has_id "$PRIVATE_ID" <<<"$(body)")" "$(body)"
+  "$(discovery_has "$PRIVATE_ID" "$GUEST_TOKEN")"
 
 code="$(request GET /api/v1/events/mine "" "$GUEST_TOKEN")"
 check "but it is in their own list" yes "$(has_id "$PRIVATE_ID" <<<"$(body)")" "$(body)"
@@ -714,7 +730,7 @@ check "  and keeps the first reason" "The venue fell through." \
   "$(json cancelReason <<<"$(body)")" "$(body)"
 
 code="$(request GET /api/v1/events "" "$GUEST_TOKEN")"
-check "a cancelled event leaves discovery" "" "$(has_id "$EVENT_ID" <<<"$(body)")" "$(body)"
+check "a cancelled event leaves discovery" "" "$(discovery_has "$EVENT_ID" "$GUEST_TOKEN")"
 
 # There is deliberately no delete route for an event with attendees.
 code="$(request DELETE "/api/v1/events/$EVENT_ID" '' "$HOST_TOKEN")"

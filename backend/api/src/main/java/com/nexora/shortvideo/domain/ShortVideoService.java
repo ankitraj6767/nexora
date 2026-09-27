@@ -192,6 +192,15 @@ public class ShortVideoService implements ShortVideoAccess {
             throw new IllegalStateException(
                     "Short video " + item.getId() + " was published and could not be projected");
         }
+        if (view.media() != null && !"VIDEO".equals(view.media().kind())) {
+            throw NexoraException.validation("mediaAssetId", "WRONG_KIND", "A reel needs a video.");
+        }
+        if (view.media() != null && view.media().durationMs() != null
+                && view.media().durationMs() > ShortVideoEntity.MAX_DURATION_MS) {
+            // The declared duration is the client's; the probed one is ours, and it wins.
+            throw NexoraException.validation("durationMs", "OUT_OF_RANGE",
+                    "A short video can be up to %d seconds.".formatted(ShortVideoEntity.MAX_DURATION_MS / 1000));
+        }
         if (view.media() == null) {
             // The asset was not claimed, so there is nothing to play.
             //

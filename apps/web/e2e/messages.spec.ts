@@ -320,8 +320,16 @@ test.describe('message photos and reactions', () => {
       // And reacts. Hover reveals the control; it is also in the tab order.
       await photo.hover();
       await bobPage.getByRole('button', { name: 'React to message' }).first().click();
+      // The count is optimistic, so the save is awaited before reloading: a reload would otherwise
+      // abort the in-flight server action and the test would be asserting on a request it cancelled.
+      const saved = bobPage.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' &&
+          response.request().headers()['next-action'] !== undefined,
+      );
       await bobPage.getByRole('button', { name: 'Love', exact: true }).click();
       await expect(bobPage.getByText(/1 reaction/)).toBeVisible();
+      await saved;
 
       // The reaction is real: it survives a reload and Alice sees it too.
       await bobPage.reload();

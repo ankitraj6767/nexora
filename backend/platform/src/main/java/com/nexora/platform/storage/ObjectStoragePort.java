@@ -103,6 +103,17 @@ public interface ObjectStoragePort {
     byte[] getBoundedForProcessing(String bucket, String key, long maxBytes);
 
     /**
+     * Streams an object to a local file. <b>Server-side pipeline only.</b>
+     *
+     * <p>The video counterpart of {@link #getBoundedForProcessing}: a 512 MiB upload cannot be held in heap, and
+     * the transcoder reads from a file anyway. Same rules — the caller is a worker, the size was pinned at upload
+     * and is re-checked here before any byte moves, and nothing on a read path calls it.
+     *
+     * @throws IllegalStateException when the object is absent or larger than {@code maxBytes}
+     */
+    void downloadForProcessing(String bucket, String key, java.nio.file.Path target, long maxBytes);
+
+    /**
      * Writes a derived rendition. <b>Server-side pipeline only.</b>
      *
      * <p>The bytes here were produced by our own encoder from an already-validated original, so their size

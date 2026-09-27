@@ -8,9 +8,8 @@ import type { StoryView } from '@/lib/types';
 /**
  * Story creation and view-tracking.
  *
- * Only text stories are creatable from the web client today, and that is honest rather than a stub:
- * image and video stories need the signed-URL media upload flow, which the web client does not have
- * wired yet. A text story needs no media, so it is fully supported end-to-end.
+ * Text stories post directly; photo and video stories upload through the same signed-URL flow as post photos
+ * first, then post the asset id (`createMediaStory`).
  */
 
 export interface CreateStoryState {
@@ -69,4 +68,41 @@ export async function markStoryViewed(storyId: string, completed: boolean): Prom
   } catch {
     // Non-fatal telemetry.
   }
+}
+
+/**
+ * Posts a photo or video story from an uploaded asset. The server checks the asset is the caller's and matches the
+ * kind; a video keeps transcoding after this returns and plays once it is ready.
+ */
+export async function createMediaStory(input: {
+  mediaAssetId: string;
+  video: boolean;
+  caption: string;
+  audience: string;
+  altText: string;
+}): Promise<CreateStoryState> {
+  try {
+    if (input.altText.trim()) {
+      await api(`/api/v1/media/${encodeURIComponent(input.mediaAssetId)}/alt-text`, {
+        method: 'PATCH',
+        body: { altText: input.altText.trim() },
+      });
+    }
+    await api<StoryView>('/api/v1/stories', {
+      method: 'POST',
+      body: {
+        kind: input.video ? 'VIDEO' : 'PHOTO',
+        mediaAssetId: input.mediaAssetId,
+        ...(input.caption.trim() ? { textBody: input.caption.trim() } : {}),
+        audience: input.audience || 'FOLLOWERS',
+      },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { error: error.message };
+    }
+    return { error: 'We could not post your story. Try again.' };
+  }
+  revalidatePath('/stories');
+  redirect('/stories');
 }

@@ -13,16 +13,26 @@ import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
+import '../../util/video_pick.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
 
 /// One image being attached: its bytes, its upload state, and the asset id once the server has one.
 class _Attachment {
-  _Attachment({required this.bytes, required this.contentType, required this.name});
+  _Attachment({required this.bytes, required this.contentType, required this.name}) : video = null;
+
+  /// A video, streamed from disk rather than read into memory.
+  _Attachment.video(PickedVideo this.video)
+      : bytes = Uint8List(0),
+        contentType = video.contentType,
+        name = video.name;
 
   final Uint8List bytes;
+  final PickedVideo? video;
   final String contentType;
   final String name;
+
+  bool get isVideo => video != null;
 
   String? assetId;
   MediaAsset? asset;
@@ -148,6 +158,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
   // -------------------------------------------------------------- attachments
 
   Future<void> _pickImages() async {
+    if (_attachments.any((a) => a.isVideo)) {
+      showMessage(context, 'A video post carries one video and nothing else.', isError: true);
+      return;
+    }
     if (_attachments.length >= _config.mediaPerPostMax) {
       showMessage(context, 'You can attach up to ${_config.mediaPerPostMax} photos.', isError: true);
       return;
@@ -187,6 +201,30 @@ class _ComposerScreenState extends State<ComposerScreen> {
     }
   }
 
+  /// One video, on its own. A video post gives the reader a player rather than a gallery, so the server
+  /// treats a single video as the post's kind — mixing it with photos is refused here before it starts.
+  Future<void> _pickVideo() async {
+    if (_attachments.isNotEmpty) {
+      showMessage(context, 'A video has to be the only attachment. Remove the photos first.',
+          isError: true);
+      return;
+    }
+    final PickedVideo? video;
+    try {
+      video = await pickVideo(_config);
+    } on VideoPickRefused catch (refused) {
+      if (mounted) showMessage(context, refused.message, isError: true);
+      return;
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not open your videos.', isError: true);
+      return;
+    }
+    if (video == null || !mounted) return;
+    final attachment = _Attachment.video(video);
+    setState(() => _attachments.add(attachment));
+    _startUpload(attachment);
+  }
+
   void _startUpload(_Attachment attachment) {
     final services = NexoraScope.of(context);
     attachment.subscription?.cancel();
@@ -195,9 +233,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
       ..phase = UploadPhase.requestingTicket
       ..fraction = 0;
 
-    attachment.subscription = services.media
-        .upload(bytes: attachment.bytes, contentType: attachment.contentType)
-        .listen((progress) {
+    final video = attachment.video;
+    final uploads = video != null
+        ? services.media.uploadFile(file: video.file, contentType: video.contentType)
+        : services.media.upload(bytes: attachment.bytes, contentType: attachment.contentType);
+    attachment.subscription = uploads.listen((progress) {
       if (!mounted) return;
       setState(() {
         attachment.phase = progress.phase;
@@ -503,6 +543,12 @@ class _ComposerScreenState extends State<ComposerScreen> {
                   icon: const Icon(Icons.image_outlined),
                   tooltip: l10n.composerAddPhoto,
                 ),
+                if (_config.videoUploadAvailable)
+                  IconButton(
+                    onPressed: _submitting ? null : _pickVideo,
+                    icon: const Icon(Icons.videocam_outlined),
+                    tooltip: 'Add video',
+                  ),
                 IconButton(
                   onPressed: _submitting
                       ? null
@@ -751,15 +797,22 @@ class _AttachmentRow extends StatelessWidget {
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(Radii.md),
-              child: Image.memory(
-                attachment.bytes,
-                width: 44,
-                height: 44,
-                fit: BoxFit.cover,
-                // The bytes are already in memory from the picker, so this is a local decode rather than
-                // a fetch — and it means the thumbnail is visible before the upload finishes.
-                gaplessPlayback: true,
-              ),
+              child: attachment.isVideo
+                  ? Container(
+                      width: 44,
+                      height: 44,
+                      color: colors.surfaceSunken,
+                      child: Icon(Icons.movie_outlined, color: colors.textMuted, semanticLabel: 'Video'),
+                    )
+                  : Image.memory(
+                      attachment.bytes,
+                      width: 44,
+                      height: 44,
+                      fit: BoxFit.cover,
+                      // The bytes are already in memory from the picker, so this is a local decode rather
+                      // than a fetch — and it means the thumbnail is visible before the upload finishes.
+                      gaplessPlayback: true,
+                    ),
             ),
             const SizedBox(width: Space.x8),
             Expanded(

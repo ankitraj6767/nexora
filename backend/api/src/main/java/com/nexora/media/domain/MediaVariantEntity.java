@@ -26,9 +26,9 @@ public class MediaVariantEntity {
     /**
      * The variant ladder.
      *
-     * <p>The {@code HLS_*} values are declared because the schema constraint permits them and a future
-     * video ladder needs them. Nothing produces one today — see {@code MediaProcessor}, which refuses video
-     * outright rather than producing a single rendition and calling it adaptive.
+     * <p>{@code HLS_*} rows point at one rung's media playlist; its segments sit beside it under the same
+     * prefix. {@code POSTER} is the still frame shown before playback. Both are produced by
+     * {@code VideoProcessingWorker}.
      */
     public enum Variant {
         THUMB, SMALL, MEDIUM, LARGE, ORIGINAL, POSTER,
@@ -47,6 +47,15 @@ public class MediaVariantEntity {
 
         public boolean isImageRendition() {
             return longestEdge() > 0;
+        }
+
+        public boolean isHls() {
+            return name().startsWith("HLS_");
+        }
+
+        /** The rung's short-side height, for HLS variants; 0 otherwise. */
+        public int hlsHeight() {
+            return isHls() ? Integer.parseInt(name().substring(4)) : 0;
         }
     }
 
@@ -97,6 +106,13 @@ public class MediaVariantEntity {
         this.width = width;
         this.height = height;
         this.createdAt = now;
+    }
+
+    public MediaVariantEntity(UUID id, UUID assetId, Variant variant, String storageKey,
+                              String contentType, Long byteSize, Integer width, Integer height,
+                              Integer bitrateKbps, Instant now) {
+        this(id, assetId, variant, storageKey, contentType, byteSize, width, height, now);
+        this.bitrateKbps = bitrateKbps;
     }
 
     public UUID getId() {

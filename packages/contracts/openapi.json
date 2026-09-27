@@ -358,6 +358,46 @@
         },
         "type": "object"
       },
+      "AuthorizationResponse": {
+        "properties": {
+          "authorizationUrl": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AuthorizeRequest": {
+        "properties": {
+          "codeChallenge": {
+            "maxLength": 128,
+            "minLength": 43,
+            "type": "string"
+          },
+          "redirectUri": {
+            "maxLength": 300,
+            "minLength": 0,
+            "type": "string"
+          },
+          "state": {
+            "maxLength": 128,
+            "minLength": 16,
+            "type": "string"
+          }
+        },
+        "required": [
+          "codeChallenge",
+          "redirectUri",
+          "state"
+        ],
+        "type": "object"
+      },
       "BanRequest": {
         "properties": {
           "expiresAt": {
@@ -434,13 +474,25 @@
       },
       "Capabilities": {
         "properties": {
+          "appleSignIn": {
+            "type": "boolean"
+          },
           "automatedContentClassification": {
             "type": "boolean"
           },
           "endToEndEncryptedMessaging": {
             "type": "boolean"
           },
+          "googleSignIn": {
+            "type": "boolean"
+          },
+          "phoneSignIn": {
+            "type": "boolean"
+          },
           "verifiedAgeAssurance": {
+            "type": "boolean"
+          },
+          "videoUpload": {
             "type": "boolean"
           }
         },
@@ -1178,6 +1230,53 @@
         ],
         "type": "object"
       },
+      "ConfirmPhoneRequest": {
+        "properties": {
+          "changeId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "code": {
+            "maxLength": 12,
+            "minLength": 4,
+            "type": "string"
+          },
+          "currentPassword": {
+            "maxLength": 256,
+            "minLength": 0,
+            "type": "string"
+          },
+          "phone": {
+            "maxLength": 32,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "phone"
+        ],
+        "type": "object"
+      },
+      "Connected": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "linkedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "GOOGLE",
+              "APPLE"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ContactDetails": {
         "properties": {
           "email": {
@@ -1755,6 +1854,32 @@
           },
           "requestId": {
             "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DeviceView": {
+        "properties": {
+          "appVersion": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "lastSuccessAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "provider": {
             "type": "string"
           }
         },
@@ -2452,6 +2577,30 @@
         },
         "type": "object"
       },
+      "IdTokenRequest": {
+        "properties": {
+          "idToken": {
+            "maxLength": 8192,
+            "minLength": 0,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 0,
+            "type": "string"
+          },
+          "nonce": {
+            "maxLength": 128,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "idToken",
+          "nonce"
+        ],
+        "type": "object"
+      },
       "ImpressionRequest": {
         "properties": {
           "postIds": {
@@ -2621,6 +2770,69 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "LinkAuthorizeRequest": {
+        "properties": {
+          "codeChallenge": {
+            "maxLength": 128,
+            "minLength": 43,
+            "type": "string"
+          },
+          "currentPassword": {
+            "maxLength": 256,
+            "minLength": 0,
+            "type": "string"
+          },
+          "redirectUri": {
+            "maxLength": 300,
+            "minLength": 0,
+            "type": "string"
+          },
+          "state": {
+            "maxLength": 128,
+            "minLength": 16,
+            "type": "string"
+          }
+        },
+        "required": [
+          "codeChallenge",
+          "redirectUri",
+          "state"
+        ],
+        "type": "object"
+      },
+      "LinkRequest": {
+        "properties": {
+          "code": {
+            "maxLength": 2048,
+            "minLength": 0,
+            "type": "string"
+          },
+          "codeVerifier": {
+            "maxLength": 128,
+            "minLength": 0,
+            "type": "string"
+          },
+          "idToken": {
+            "maxLength": 8192,
+            "minLength": 0,
+            "type": "string"
+          },
+          "nonce": {
+            "maxLength": 128,
+            "minLength": 0,
+            "type": "string"
+          },
+          "redirectUri": {
+            "maxLength": 300,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "nonce"
+        ],
         "type": "object"
       },
       "LogEntryView": {
@@ -3184,6 +3396,29 @@
         },
         "type": "object"
       },
+      "OAuthSignInResponse": {
+        "properties": {
+          "mfa": {
+            "$ref": "#/components/schemas/MfaChallengeResponse"
+          },
+          "newDevice": {
+            "type": "boolean"
+          },
+          "reactivated": {
+            "type": "boolean"
+          },
+          "signup": {
+            "$ref": "#/components/schemas/SignupResponse"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenResponse"
+          }
+        },
+        "type": "object"
+      },
       "OpenDirectRequest": {
         "properties": {
           "userId": {
@@ -3726,6 +3961,16 @@
         },
         "type": "object"
       },
+      "PasswordRequest": {
+        "properties": {
+          "currentPassword": {
+            "maxLength": 256,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Pending": {
         "properties": {
           "action": {
@@ -3802,6 +4047,37 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "PhoneSignInRequest": {
+        "properties": {
+          "phone": {
+            "maxLength": 32,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "phone"
+        ],
+        "type": "object"
+      },
+      "PhoneSignInVerifyRequest": {
+        "properties": {
+          "code": {
+            "pattern": "^[0-9]{6}$",
+            "type": "string"
+          },
+          "phone": {
+            "maxLength": 32,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "phone"
+        ],
         "type": "object"
       },
       "PinCommentRequest": {
@@ -4457,62 +4733,42 @@
       },
       "RegisterRequest": {
         "properties": {
-          "birthDate": {
-            "format": "date",
-            "type": "string"
-          },
-          "clientFingerprint": {
-            "maxLength": 128,
+          "platform": {
+            "maxLength": 16,
             "minLength": 0,
             "type": "string"
           },
-          "countryCode": {
-            "pattern": "^[A-Za-z]{2}$",
-            "type": "string"
-          },
-          "displayName": {
-            "maxLength": 50,
+          "provider": {
+            "maxLength": 8,
             "minLength": 0,
             "type": "string"
           },
-          "email": {
-            "maxLength": 320,
-            "minLength": 0,
-            "type": "string"
-          },
-          "handle": {
-            "maxLength": 24,
-            "minLength": 3,
-            "pattern": "^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$",
-            "type": "string"
-          },
-          "locale": {
-            "maxLength": 10,
-            "minLength": 0,
-            "type": "string"
-          },
-          "password": {
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          },
-          "region": {
-            "pattern": "^(EU_UK|IN|US_STATE|ROW)$",
-            "type": "string"
-          },
-          "timezone": {
-            "maxLength": 64,
+          "token": {
+            "maxLength": 500,
             "minLength": 0,
             "type": "string"
           }
         },
         "required": [
-          "birthDate",
-          "displayName",
-          "email",
-          "handle",
-          "password"
+          "platform",
+          "provider",
+          "token"
         ],
+        "type": "object"
+      },
+      "Registered": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "RegisteredCredential": {
@@ -4632,6 +4888,16 @@
         },
         "type": "object"
       },
+      "RemovePhoneRequest": {
+        "properties": {
+          "currentPassword": {
+            "maxLength": 256,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RenameRequest": {
         "properties": {
           "from": {
@@ -4662,9 +4928,16 @@
       },
       "Rendition": {
         "properties": {
+          "bitrateKbps": {
+            "format": "int32",
+            "type": "integer"
+          },
           "byteSize": {
             "format": "int64",
             "type": "integer"
+          },
+          "contentType": {
+            "type": "string"
           },
           "expiresAt": {
             "format": "date-time",
@@ -4715,6 +4988,24 @@
         },
         "required": [
           "newEmail"
+        ],
+        "type": "object"
+      },
+      "RequestPhoneRequest": {
+        "properties": {
+          "currentPassword": {
+            "maxLength": 256,
+            "minLength": 0,
+            "type": "string"
+          },
+          "phone": {
+            "maxLength": 32,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "phone"
         ],
         "type": "object"
       },
@@ -5422,6 +5713,53 @@
         },
         "type": "object"
       },
+      "SignInRequested": {
+        "properties": {
+          "notice": {
+            "type": "string"
+          },
+          "validFor": {
+            "properties": {
+              "nano": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "negative": {
+                "type": "boolean"
+              },
+              "positive": {
+                "type": "boolean"
+              },
+              "seconds": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "units": {
+                "items": {
+                  "properties": {
+                    "dateBased": {
+                      "type": "boolean"
+                    },
+                    "durationEstimated": {
+                      "type": "boolean"
+                    },
+                    "timeBased": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "zero": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "SignalRequest": {
         "properties": {
           "authorId": {
@@ -5465,6 +5803,69 @@
             "type": "string"
           },
           "platform": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SignupRequest": {
+        "properties": {
+          "birthDate": {
+            "format": "date",
+            "type": "string"
+          },
+          "countryCode": {
+            "pattern": "^[A-Za-z]{2}$",
+            "type": "string"
+          },
+          "displayName": {
+            "maxLength": 50,
+            "minLength": 0,
+            "type": "string"
+          },
+          "handle": {
+            "maxLength": 24,
+            "minLength": 3,
+            "pattern": "^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$",
+            "type": "string"
+          },
+          "locale": {
+            "maxLength": 10,
+            "minLength": 0,
+            "type": "string"
+          },
+          "ticket": {
+            "maxLength": 128,
+            "minLength": 0,
+            "type": "string"
+          },
+          "timezone": {
+            "maxLength": 64,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "birthDate",
+          "displayName",
+          "handle",
+          "ticket"
+        ],
+        "type": "object"
+      },
+      "SignupResponse": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "suggestedName": {
+            "type": "string"
+          },
+          "ticket": {
             "type": "string"
           }
         },
@@ -5531,6 +5932,33 @@
         "required": [
           "state"
         ],
+        "type": "object"
+      },
+      "Status": {
+        "properties": {
+          "confirmWith": {
+            "type": "string"
+          },
+          "connected": {
+            "items": {
+              "$ref": "#/components/schemas/Connected"
+            },
+            "type": "array"
+          },
+          "hasPassword": {
+            "type": "boolean"
+          },
+          "providers": {
+            "items": {
+              "enum": [
+                "GOOGLE",
+                "APPLE"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "StatusResponse": {
@@ -5941,6 +6369,19 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "UnregisterRequest": {
+        "properties": {
+          "token": {
+            "maxLength": 500,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
         "type": "object"
       },
       "UpdateCommunityRequest": {
@@ -6643,7 +7084,7 @@
     },
     "/api/v1/admin/flags": {
       "get": {
-        "operationId": "list_2",
+        "operationId": "list_3",
         "responses": {
           "200": {
             "content": {
@@ -7519,6 +7960,106 @@
         ]
       }
     },
+    "/api/v1/auth/contact/phone": {
+      "get": {
+        "operationId": "phoneStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "contact-change-controller"
+        ]
+      },
+      "post": {
+        "operationId": "requestPhone",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestPhoneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Requested"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "contact-change-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/contact/phone/confirm": {
+      "post": {
+        "operationId": "confirmPhone",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPhoneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Completed"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "contact-change-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/contact/phone/remove": {
+      "post": {
+        "operationId": "removePhone",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemovePhoneRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "contact-change-controller"
+        ]
+      }
+    },
     "/api/v1/auth/handle-available": {
       "get": {
         "operationId": "handleAvailable",
@@ -7557,6 +8098,66 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/login/phone": {
+      "post": {
+        "operationId": "requestPhoneSignIn",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhoneSignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInRequested"
+                }
+              }
+            },
+            "description": "Accepted"
+          }
+        },
+        "tags": [
+          "auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/login/phone/verify": {
+      "post": {
+        "operationId": "verifyPhoneSignIn",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhoneSignInVerifyRequest"
               }
             }
           },
@@ -7721,6 +8322,357 @@
         ]
       }
     },
+    "/api/v1/auth/oauth": {
+      "get": {
+        "operationId": "status_1",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/signup": {
+      "post": {
+        "operationId": "signup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/authorize": {
+      "post": {
+        "operationId": "authorize",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizationResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/code": {
+      "post": {
+        "operationId": "signInWithCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthSignInResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/link": {
+      "post": {
+        "operationId": "link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connected"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/link/authorize": {
+      "post": {
+        "operationId": "authorizeLink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkAuthorizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizationResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/link/nonce": {
+      "post": {
+        "operationId": "linkNonce",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizationResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/nonce": {
+      "post": {
+        "operationId": "nonce",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizationResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/token": {
+      "post": {
+        "operationId": "signInWithIdToken",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthSignInResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/unlink": {
+      "post": {
+        "operationId": "unlink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "o-auth-controller"
+        ]
+      }
+    },
     "/api/v1/auth/password/change": {
       "post": {
         "operationId": "changePassword",
@@ -7829,7 +8781,7 @@
     },
     "/api/v1/auth/register": {
       "post": {
-        "operationId": "register_1",
+        "operationId": "register_2",
         "requestBody": {
           "content": {
             "application/json": {
@@ -8158,7 +9110,7 @@
     },
     "/api/v1/auth/webauthn/registration": {
       "post": {
-        "operationId": "register",
+        "operationId": "register_1",
         "requestBody": {
           "content": {
             "application/json": {
@@ -8258,7 +9210,7 @@
     },
     "/api/v1/bookmarks": {
       "get": {
-        "operationId": "list_1",
+        "operationId": "list_2",
         "parameters": [
           {
             "in": "query",
@@ -12404,6 +13356,169 @@
         ]
       }
     },
+    "/api/v1/media/{assetId}/hls/master.m3u8": {
+      "get": {
+        "operationId": "master",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "assetId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exp",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sig",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "hls-controller"
+        ]
+      }
+    },
+    "/api/v1/media/{assetId}/hls/{height}.m3u8": {
+      "get": {
+        "operationId": "rung",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "assetId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "height",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exp",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sig",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "hls-controller"
+        ]
+      }
+    },
+    "/api/v1/media/{assetId}/hls/{height}/{segment}": {
+      "get": {
+        "operationId": "segment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "assetId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "height",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "segment",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exp",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sig",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "hls-controller"
+        ]
+      }
+    },
     "/api/v1/message-requests": {
       "get": {
         "operationId": "pending",
@@ -12997,7 +14112,7 @@
     },
     "/api/v1/notifications": {
       "get": {
-        "operationId": "list",
+        "operationId": "list_1",
         "parameters": [
           {
             "in": "query",
@@ -13049,6 +14164,80 @@
         },
         "tags": [
           "notification-controller"
+        ]
+      }
+    },
+    "/api/v1/notifications/devices": {
+      "get": {
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeviceView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "device-token-controller"
+        ]
+      },
+      "put": {
+        "operationId": "register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Registered"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "device-token-controller"
+        ]
+      }
+    },
+    "/api/v1/notifications/devices/unregister": {
+      "post": {
+        "operationId": "unregister",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnregisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "device-token-controller"
         ]
       }
     },

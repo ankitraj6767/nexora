@@ -61,6 +61,23 @@ for the migration rules in [`DATABASE.md`](DATABASE.md).
 | `nexora-workers`       | Rolling, drain in-flight jobs       | Jobs are idempotent, so a killed job retries safely                                                                                                                    |
 | `nexora-web` / `admin` | Atomic or rolling                   | Assets are content-hashed and immutable, so an old client keeps loading its own chunks                                                                                 |
 
+## Providers
+
+Every external provider is chosen by environment variable and documented in [`.env.example`](.env.example).
+Credentials live in Secrets Manager, never in the repository. A provider that is selected but misconfigured
+fails boot rather than degrading silently.
+
+| Capability             | Variables                                                                    | Notes                                                                                                                                                                                                                                                                       |
+| ---------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Email                  | `NEXORA_MAIL_PROVIDER=smtp` + `SMTP_*`, or `ses` + `NEXORA_SES_REGION`       | `smtp` covers SES SMTP, Postmark and similar. STARTTLS is mandatory in staging/production. `ses` uses the task's IAM role (`ses:SendEmail` on the sender identity only)                                                                                                     |
+| SMS                    | `NEXORA_SMS_PROVIDER=twilio` + `TWILIO_*`, or `sns` + `NEXORA_SNS_*`         | Used only for adding a phone number and phone sign-in. `NEXORA_SMS_ALLOWED_PREFIXES` (default `+91`) is the anti-pumping control. India needs DLT ids (SNS) or a DLT-registered messaging service (Twilio). `disabled` hides phone features; `log` is refused outside local |
+| Google / Apple sign-in | `NEXORA_GOOGLE_CLIENT_ID` + `NEXORA_GOOGLE_CLIENT_SECRET`; `NEXORA_APPLE_*`  | Enabled when credentials are present. Register `<origin>/oauth/<provider>/callback` for every origin in `NEXORA_OAUTH_REDIRECT_ORIGINS`. Add app client ids / bundle ids for native sign-in. A new provider identity never attaches to an existing account by email         |
+| Push                   | `NEXORA_FCM_PROJECT_ID` + `NEXORA_FCM_SERVICE_ACCOUNT_JSON`; `NEXORA_APNS_*` | Each provider turns on when its credentials are present (`NEXORA_PUSH_PROVIDER=auto`). Set `NEXORA_APNS_SANDBOX=true` only for development builds. `noop` disables push entirely                                                                                            |
+
+Delivery is verified locally without real accounts: `scripts/run-api-providers.sh` boots the API with SMTP
+into Mailpit and FCM/APNs pointed at `scripts/dev/mock-push-provider.py`, and `scripts/smoke-delivery.sh`
+asserts the whole path (sends, suppression by preference, dead-token disabling).
+
 ## Discipline
 
 - No production deploy after 16:00 local or on a Friday without an incident justification.
@@ -80,6 +97,14 @@ gated at each step on crash-free sessions ≥ 99.5 %.
 The **version floor** (`GET /api/v1/meta/minimum-versions`) is raised only for a security fix, never
 for convenience — a forced update is a hostile act toward users on old devices, and it requires a
 written justification. `/api/v1` is additive-only precisely so a shipped app keeps working.
+
+Release builds pass their provider values as `--dart-define`s (Firebase project and app ids, Google iOS
+and server client ids; see [`apps/mobile/README.md`](apps/mobile/README.md)). They are public client
+identifiers rather than secrets, but they are kept in CI variables so debug and release builds point at
+different projects. The API side must list the app's audiences: the iOS Google client id in
+`NEXORA_GOOGLE_NATIVE_CLIENT_IDS` and the bundle id `com.nexora.nexoraMobile` in `NEXORA_APPLE_BUNDLE_IDS`.
+Release iOS builds need `aps-environment` = `production` (Xcode sets it when archiving for distribution),
+and `NEXORA_APNS_SANDBOX=false` on the API.
 
 ## Initial AWS topology
 

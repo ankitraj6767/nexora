@@ -1,0 +1,14 @@
+subject: New sign-in to your {{productName}} account
+---
+Your {{productName}} account was just signed in to from a device we haven't seen before:
+
+Device: {{platform}} (version {{appVersion}})
+Location: {{approximateCity}}
+
+If this was you, there's nothing to do.
+
+If it wasn't, sign that device out and change your password:
+
+{{sessionsUrl}}
+
+Questions? {{supportEmail}}

@@ -32,12 +32,23 @@ export function AttachmentTray({
           <li key={item.localId} className="overflow-hidden rounded-md border border-border">
             <div className="relative aspect-square bg-surface-sunken">
               {/* A local object URL; nothing here has left the device except via the upload itself. */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={item.preview}
-                alt={item.alt || `Photo ${position}`}
-                className={`h-full w-full object-cover ${item.state === 'done' ? '' : 'opacity-60'}`}
-              />
+              {item.video ? (
+                <video
+                  src={item.preview}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  aria-label={item.alt || `Video ${position}`}
+                  className={`h-full w-full object-cover ${item.state === 'done' ? '' : 'opacity-60'}`}
+                />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={item.preview}
+                  alt={item.alt || `Photo ${position}`}
+                  className={`h-full w-full object-cover ${item.state === 'done' ? '' : 'opacity-60'}`}
+                />
+              )}
               {item.state === 'uploading' || item.state === 'finishing' ? (
                 <div className="absolute inset-x-0 bottom-0 bg-surface/90 px-8 py-4">
                   <div

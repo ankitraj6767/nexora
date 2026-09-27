@@ -64,7 +64,12 @@ test.describe('photos', () => {
       mimeType: 'text/plain',
       buffer: Buffer.from('not a photo'),
     });
-    await expect(page.getByText(/only JPEG and PNG photos/i)).toBeVisible();
+    // Worded for what this server accepts: photos only, or photos and video once a transcoder runs.
+    await expect(
+      page.getByText(
+        /only JPEG and PNG photos|add a JPEG or PNG photo, or an MP4, MOV or WebM video/i,
+      ),
+    ).toBeVisible();
     await expect(page.getByRole('list', { name: 'Attached photos' })).toHaveCount(0);
 
     await page.locator('#composer-photos').setInputFiles({

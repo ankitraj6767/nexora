@@ -7,6 +7,8 @@ import { countryOptions, guessCountry } from '@/lib/locale-options';
 import { AuthForm } from '../AuthForm';
 import { register } from '../actions';
 import { BrowserTimezone } from './BrowserTimezone';
+import { signInCapabilities } from '@/lib/capabilities';
+import { ProviderButtons } from '../ProviderButtons';
 
 export const metadata: Metadata = { title: 'Create an account' };
 
@@ -16,6 +18,7 @@ export default async function RegisterPage() {
   }
   const guessed = guessCountry((await headers()).get('accept-language'));
   const countries = countryOptions();
+  const capabilities = await signInCapabilities();
 
   return (
     <>
@@ -143,6 +146,8 @@ export default async function RegisterPage() {
         </div>
         <BrowserTimezone />
       </AuthForm>
+
+      <ProviderButtons google={capabilities.google} apple={capabilities.apple} />
 
       <p className="mt-24 text-center text-sm text-text-muted">
         Already have an account?{' '}

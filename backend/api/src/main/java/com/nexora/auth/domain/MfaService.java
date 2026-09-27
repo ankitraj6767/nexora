@@ -159,7 +159,7 @@ public class MfaService {
             throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
         }
 
-        return loginService.completeLogin(account, Set.of("pwd", "otp"), client);
+        return loginService.completeLogin(account, LoginService.factors(challenge.getFirstFactor(), "otp"), client);
     }
 
     // ------------------------------------------------------------------ enrolment

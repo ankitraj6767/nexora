@@ -144,6 +144,10 @@ public class MediaAssetEntity {
     @Column(name = "processing_attempts", nullable = false)
     private int processingAttempts;
 
+    /** When the current attempt was claimed (V1028); the video worker's lease. */
+    @Column(name = "processing_started_at")
+    private Instant processingStartedAt;
+
     @Column(name = "attached_to_type", length = 24)
     private String attachedToType;
 
@@ -211,6 +215,12 @@ public class MediaAssetEntity {
         this.status = Status.PROCESSING.name();
         this.processingError = null;
         this.processingAttempts++;
+    }
+
+    /** {@link #markProcessing()} plus the lease start, for work that outlives one scheduler pass. */
+    public void markProcessing(Instant now) {
+        markProcessing();
+        this.processingStartedAt = now;
     }
 
     public void recordScan(MalwareScanner.Verdict verdict, Instant now) {

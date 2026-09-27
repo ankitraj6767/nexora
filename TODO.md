@@ -72,16 +72,43 @@ of them would have broken launch outright.
 - `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `verify.sh`, `verify-routes.sh` → all pass.
   `openapi.json` synced from the running API (`sync-openapi.mjs --check` clean).
 
+### Measured after the provider pass (2026-09-27)
+
+- `scripts/mvnq.sh clean install` → **BUILD SUCCESS**, **1387 tests** (platform 441, api 946).
+- `scripts/verify-all.sh` → provider mode **28 suites, 1302 assertions**; log mode **26 suites, 1226
+  assertions** (oauth and delivery need the mocks); 0 failures in both.
+- `apps/web` Playwright → **188/188** (desktop + mobile viewport); `apps/admin` → **11/11**.
+- `apps/mobile` → `flutter analyze` clean, **91 tests**, iOS simulator build launches. No Android SDK here.
+- Found and fixed while verifying:
+  - **Every `@Scheduled` worker shared one thread.** With virtual threads on, Boot's `SimpleAsyncTaskScheduler`
+    runs all fixed-delay tasks on its single scheduler thread, so a ~35 s search reconciliation held up the
+    notification delivery worker and the outbox drain. `platform/scheduling/SchedulingConfiguration` supplies a
+    4-thread `taskScheduler` (`nexora.scheduling.pool-size`).
+  - Session `auth_methods` / JWT `amr` order came from `Set.of`, randomised per JVM start; two-factor sign-ins now
+    record first factor then second (`LoginService.factors`).
+  - Smoke suites that assumed an empty database or an idle machine: event discovery now follows the cursor, and
+    delivery checks poll until rows settle instead of sleeping. Four web e2e tests waited on optimistic UI
+    rather than the save behind it, or asserted pre-provider copy; each now waits for the real outcome.
+
 ### Still not done — do not describe these as working
 
-- **Video** (posts, stories, reels upload): no transcoder; the API returns 501 and the UI does not offer it.
-- **Push, email and SMS delivery**, **Google/Apple sign-in**: need provider credentials. Push/email switches in
-  notification settings render disabled for this reason.
-- **Web realtime**: the web client still polls messages (see the open item under P0 → messaging).
-- **`COMMUNITY`-visibility events** from the web form: no community picker yet.
-- **QR code** for TOTP enrolment: setup key and `otpauth://` link only (no encoder shipped, and a remote QR
-  service would receive the seed).
-- **Mobile** has not been updated for any of the above in this pass.
+- **Video** (posts, stories, reels): done on web — ffmpeg HLS ladder + poster (`VideoProcessingWorker`), signed
+  HLS playlists (`HlsService`), hls.js player. Needs ffmpeg in the image that runs it (the distroless API image has
+  none); without it `/meta/config` reports `videoUpload=false` and uploads answer 501. No captions track yet.
+- **Push, email, SMS, Google/Apple sign-in**: implemented end to end and verified against local stand-ins
+  (Mailpit, `scripts/dev/mock-push-provider.py`, `scripts/dev/mock-oauth-provider.py`). Each turns on when its
+  credentials are set (see `.env.example`); until then the UI hides or disables it. Not yet exercised against
+  the real Google/Apple/Twilio/FCM/APNs endpoints.
+- **Web realtime**: done — `/api/realtime` relays the gateway as SSE (token stays server-side); conversations and
+  the notifications badge update live, falling back to polling when the gateway is unreachable.
+- **`COMMUNITY`-visibility events**: done — the create form offers `COMMUNITY` with a picker over the host's
+  memberships (preselected from "Create an event" on the community page), and the community page lists its
+  upcoming events.
+- **QR code** for TOTP enrolment: done — encoded in the browser (`qrcode-generator`, zero deps), never by a remote
+  service; e2e decodes it with an independent decoder and checks it carries the setup key.
+- **Mobile**: done — push registration, phone and Google/Apple sign-in, phone and connected-account
+  settings, video upload and HLS playback. Needs devices and provider accounts to exercise end to end; see
+  `apps/mobile/README.md`.
 - **Translations**: language can be chosen, but screens outside the existing en/hi catalogue are English.
 - Load tests S1–S3, legal review, and container scanning remain open exactly as listed below.
 
@@ -1098,12 +1125,8 @@ and each is itemised in its module's section.
 
 `messaging` is no longer in that category. `apps/web` now has `/messages`, `/messages/[conversationId]`,
 `/messages/[conversationId]/details`, `/messages/requests` and `/messages/new`, a Messages nav entry, and a
-Message button on every profile. What it does **not** have is a realtime connection: the surface polls on a
-six-second interval and says so in `ConversationPoller`. The gateway is real and works, but it authenticates
-with the bearer JWT, and this app keeps that token in an httpOnly cookie precisely so JavaScript cannot read
-it (`adr/0012`) — so wiring the browser to it needs either a server-side socket relay per session or a
-socket-only ticket the gateway will accept. Both are real work with security review attached, and neither is
-done. Message media is also acknowledged but not rendered, for the same reason avatars are not: there is no
+Message button on every profile. It is live through `/api/realtime`, a server-side relay that holds the gateway socket and streams SSE, so the
+token never reaches browser script (`adr/0012`); polling remains only as the fallback. Message media is also acknowledged but not rendered, for the same reason avatars are not: there is no
 rendition URL for it on this path.
 
 **No Java module at all, though the schema is in `V1009`/`V1010` and error codes are reserved:**
@@ -1204,10 +1227,8 @@ Stated so the absence is a decision rather than an oversight:
   break-glass approver against `security_approval` — a **different** mechanism from the moderation confirmation
   fixed above, which uses `moderation:decision:create:severe`. Conflating the two would be worse than leaving
   both.
-- **Change phone.** Change _email_ was built this pass and is described under "Auth and identity". Change
-  phone was not, and the reason is not time: `identity_phone` is schema-only, with no entity, no repository and
-  no verification path anywhere. Adding a phone number has to exist before changing one can, and that is blocked
-  on an SMS provider. There is deliberately no phone route rather than one that returns `501`.
+- **Change phone.** Done: `POST /auth/contact/phone`, `/phone/confirm`, `/phone/remove`, with the seven-day
+  cooling period and an `identity_contact_change` row on a replacement. See "Phone numbers" under Auth.
 
 ### Earlier findings
 
@@ -2019,9 +2040,13 @@ these is a correctness or honesty problem, not a nice-to-have.
       of the account's own handle or email. There is **no** external k-anonymity corpus lookup;
       `auth_credential.breach_checked_at` stays null and `PasswordPolicy.breachCorpusConfigured()`
       returns false. Do not describe this as a breach check in user-facing copy.
-- [ ] **Phone registration and SMS OTP.** Only email registration is implemented. The
-      `auth_otp_challenge` schema and `OtpService` already carry a `channel` so adding SMS is a
-      provider plus a controller, but today a phone signup has no code path.
+- [x] **Phone numbers and SMS sign-in.** `SmsSender` (`log` | `twilio` | `sns` | `disabled`), a number added
+      to an existing account after a texted code (`PhoneService`), and `POST /auth/login/phone{,/verify}`, which
+      continues to TOTP/passkey when the account has one and records `amr=[sms,…]` (V1026 `first_factor`).
+      Metered per number and per IP, restricted to `NEXORA_SMS_ALLOWED_PREFIXES`. Verified by
+      `scripts/smoke-phone.sh` (log and Twilio-mock modes) and `apps/web/e2e/phone.spec.ts`.
+- [ ] **Phone-first registration** (signing up with a number and no email) is not built. Email stays mandatory
+      at signup because it is the recovery channel; a number is added afterwards.
 - [x] **WebAuthn / passkeys.** Built. `V1018` adds `auth_webauthn_challenge` plus the credential columns
       a real registration produces; `WebauthnService` runs both ceremonies through `webauthn4j`;
       `WebauthnController` serves eight routes. `LoginService.availableSecondFactors` offers `webauthn`
@@ -2094,9 +2119,13 @@ these is a correctness or honesty problem, not a nice-to-have.
       the protective one. Not currently reachable — `identity_user.age_band` is `NOT NULL` with a `CHECK`,
       so the null branch is dead code — which is exactly why it will survive until something makes the
       column nullable. The protective reading should win in both.
-- [ ] **Google / Apple OAuth.** `auth_oauth_identity` exists; no flow does. The config flags
-      `googleOauthConfigured` / `appleSignInConfigured` are false and surfaced through
-      `GET /api/v1/meta/config` so clients hide the buttons rather than showing ones that fail.
+- [x] **Google / Apple sign-in.** `OAuthService` + `OAuthProviders` (JWKS-verified RS256 ID tokens: issuer,
+      audience, expiry, subject; single-use nonces in `auth_oauth_authorization`, V1027). Web: authorization-code
+      flow with state + PKCE, Apple `form_post` relayed same-origin so the `SameSite=Lax` cookie survives; apps:
+      `/nonce` + `/token`. New identities sign up via a 15-minute ticket (`/register/oauth`); an email that
+      already has an account is never linked automatically (`OAUTH_LINK_REQUIRED`); connect/disconnect in
+      Security settings with password or step-up; the last sign-in method cannot be removed. `amr=[oauth,…]`,
+      second factors still required. Verified by `scripts/smoke-oauth.sh` (47) and `apps/web/e2e/oauth.spec.ts` (4).
 - [ ] **`@RequiresPermission(audited = true)` is declaration only.** Nothing writes
       `security_audit_event`, and the interceptor does not verify that anything did. The flag is set on
       the handlers that will need it so enforcement becomes one change rather than an audit of every
@@ -2112,8 +2141,8 @@ these is a correctness or honesty problem, not a nice-to-have.
       compares what storage holds against what was authorised, a worker that probes the header before
       decoding, scans before decoding, and re-encodes every rendition from pixels — so EXIF, ICC and any
       trailing archive do not survive. `IMAGE` and `GALLERY` post kinds are derived from what actually
-      attached. **`VIDEO` returns 501** and **WebP/HEIC/AVIF are refused at the ticket**, both because the
-      capability is genuinely absent rather than slow.
+      attached, and one video attachment makes a `VIDEO` post. **WebP/HEIC/AVIF are refused at the ticket** because
+      there is no decoder; video is accepted exactly when a transcoder is present.
 - [ ] **Polls, reposts and quotes.** `posts_poll*` and the `original_post_id` self-reference exist;
       no endpoint creates them.
 - [ ] **Reaction counter reconciliation.** The sharded counters and the content row's own counter are both
@@ -2251,11 +2280,12 @@ unit test cannot look and where a clean boot proves nothing.
 
 Two things the suites could **not** verify, recorded rather than glossed:
 
-- [ ] **No short video can be published from a real video.** `POST /media/tickets` refuses every video content
-      type with `501` because there is no transcoder. `smoke-discovery.sh` asserts that refusal as a
-      first-class fact and then drives the six `shortvideo` routes from an **image-backed** asset — which
-      exercises the module's own logic and says nothing about video ingestion. Blocked on a transcoding
-      pipeline, not on this module.
+- [x] **Short videos are published from real videos.** `VideoTranscoder` (ffprobe/ffmpeg, forced demuxer,
+      `-protocol_whitelist file`, re-encode strips metadata) and `VideoProcessingWorker` (own executor, lease in
+      `processing_started_at`, V1028) produce POSTER + HLS_360…1080 (never above the source). A reel must be a
+      VIDEO asset (`WRONG_KIND`) and the probed duration wins. Verified by `smoke-media.sh` (video section),
+      `smoke-discovery.sh` (real clip) and `apps/web/e2e/video.spec.ts` (post, reel, story).
+- [ ] **Video captions.** Players have no `<track>`; uploads carry no caption file and none is generated.
 - [ ] **Trending has never been observed non-empty.** A tag needs 25 distinct authors inside a six-hour window,
       and `TrendingWorker` runs on a 15-minute schedule with no HTTP trigger, so producing a real trend needs
       ~25 accounts and a wait. `smoke-discovery.sh` asserts the envelope and the three-state freshness
@@ -2554,7 +2584,7 @@ is a test that calls the function directly.
 
 - [x] Register by **email**, uniform `202` anti-enumeration response (identical body whether or not
       an account was created; the address owner is notified out of band). Phone signup: see above
-- [x] Email verification, phone OTP with attempt limits
+- [x] Email verification, phone OTP with attempt limits (phone: sign-in and add-number codes, V1026)
 - [x] Argon2id hashing with the `m`/`t`/`p` stored per hash, so raising cost is a rehash-on-next-login
       rather than an impossible migration. Breach-corpus check: **not** implemented, see above
 - [x] Login with uniform failure response and constant-work path for unknown users
@@ -2615,12 +2645,7 @@ is a test that calls the function directly.
       `priya@gmail.com`, so a cosmetic change would be accepted and would burn the cooling period. The rule now
       stays behind `AccountDirectory.isCurrentPrimaryEmail`.
 
-- [ ] Change **phone** — still blocked, and not on a credential. There is no `PhoneEntity`, no
-      `PhoneRepository` and no phone verification anywhere: `identity_phone` is schema-only. **Adding** a phone
-      number does not exist, so changing one cannot. `V1024`'s channel constraint permits `PHONE` and nothing in
-      application code can produce it, and `ContactChangeController` deliberately has **no** phone route rather
-      than one returning `501` — a present-but-refusing endpoint would put a control on a settings screen that
-      can never work. Blocked behind phone registration, which is itself blocked on an SMS provider
+- [x] Change **phone** — `PhoneService`; replacing a number is a contact change with the cooling period
 - [x] **`admin` module.** The whole `admin:*` namespace was catalogued in `Permission`, granted to roles in
       `RolePermissions`, and referenced by **zero** routes — an RBAC matrix describing capabilities no
       request could exercise. Now 14 routes across three controllers: administrative account search and
@@ -3125,11 +3150,13 @@ is a test that calls the function directly.
       - **Co-hosts** need a picker restricted to people who have already answered, since the server refuses
         anybody who is not attending with `userId`/`NOT_ATTENDING`.
 
-- [ ] Web: a `COMMUNITY`-visibility event cannot be created from the form
+- [x] Web: a `COMMUNITY`-visibility event can be created from the form (2026-09-26)
 
-      `CreateEventForm` omits the radio. The server refuses `COMMUNITY` without a `communityId`, and choosing one
-      needs a picker over the caller's memberships plus a check that they can post there. Offering the option and
-      failing every submission would be worse than not offering it.
+      `/events/new` loads `/communities/mine` and offers `COMMUNITY` only when the caller has an active, unbanned
+      membership; the picker is required with that visibility and `communityId` is sent only with it. The server
+      still re-checks membership and bans. The community page lists upcoming events and links members to
+      `/events/new?community=<id>`. The edit form keeps `COMMUNITY` available for an event that has a community.
+      `e2e/community-events-totp.spec.ts`.
 
 - [x] Web: every required state per screen; `noindex` by default; SSR privacy gate for public routes
 
@@ -3187,12 +3214,22 @@ is a test that calls the function directly.
       the device after the app closes and `shared_preferences` is world-readable on a rooted phone.
 - [x] Mobile: `426` forced-update handling — one `onUpdateRequired` on the API client raises a blocking
       screen, rather than each call site deciding.
-- [ ] Mobile: video. The server refuses a video ticket (`501`, no transcoder), so the composer, story
-      composer and reels screen each say so rather than offering a control that always fails. Reel _upload_
-      is the piece that lands when the pipeline does.
-- [ ] Mobile: push notifications. No provider and no device-token endpoint exist server-side, so there is
-      nothing to register with. Surfaced as unavailable in Settings → Notifications and in About rather than
-      shown as a toggle somebody would rely on for a security alert.
+- [x] Mobile: video (2026-09-26). Gated on `capabilities.videoUpload` plus a listed type; posts (one video,
+      alone), stories (≤ 60 s) and reels (new `/reels/new`, ≤ 3 min) stream the file to storage with an exact
+      `Content-Length` and publish while transcoding. Playback uses the `HLS` master (`formatHint: hls`) in
+      the media viewer, story viewer and reels; posters come from `POSTER`, and playlists are never handed
+      to an image widget.
+- [x] Mobile: push notifications (2026-09-26). `PushService` registers on sign-in (`PUT
+/notifications/devices`: FCM on Android, the raw APNs token on iOS) and unregisters before sign-out;
+      tapped notifications open `data.path` mapped onto app routes. Firebase is initialised from
+      `--dart-define`s, so an unconfigured build has no push rather than a crash. Receiving a push needs a
+      device and a Firebase project; not verified here.
+- [x] Mobile: phone sign-in and phone settings; Google/Apple sign-in, signup-ticket completion and
+      connect/disconnect (2026-09-26). Native ID tokens carry a server nonce (Apple gets its SHA-256);
+      `OAUTH_LINK_REQUIRED` is shown, never auto-linked. Sensitive settings use a new step-up prompt
+      (`withStepUp`), which also fixed two existing bugs: removing TOTP sent a password the server ignores
+      (it needs a step-up), and recovery codes were read from `recoveryCodes` while the server sends `codes`,
+      so enrolment showed none. The account sheets need devices; not verified here.
 - [ ] Mobile: passkey _enrolment_. Listing and removing credentials works; creating one needs a platform
       authenticator binding this app does not implement, so Security says enrolment is on the web.
 - [ ] Mobile: appeal form. `POST /appeals` exists and the mobile Settings screen points at the web app
@@ -3470,18 +3507,14 @@ is a test that calls the function directly.
       with tombstones and read state, edit/unsend/hide, group administration, per-member mute and
       notification level, message requests with accept/decline, and a new-conversation picker that opens a
       direct conversation for one person and creates a group for several.
-- [ ] **The web client does not use the realtime gateway.** It polls every six seconds and says so in
-      `ConversationPoller`. This is a genuine architectural obstacle rather than an unfinished job: the
-      gateway authenticates with the bearer JWT, and `adr/0012` keeps that token in an httpOnly cookie
-      specifically so JavaScript cannot read it — which is what makes an XSS an incident rather than a
-      breach. Opening a browser socket from `apps/web` would require handing the token to client-side script
-      first.
-
-      The two honest options are a server-side relay that holds the socket per session and streams to the
-      browser over SSE, or a short-lived socket-only ticket the gateway will accept. Both need security
-      review. Until one exists the web surface is _functional_ and not _live_; a client that holds its own
-      token — the Flutter app — should use the gateway directly and must not copy the poller.
-
+- [x] **The web client uses the realtime gateway.** `apps/web/src/app/api/realtime/route.ts` reads the access
+      cookie server-side, opens the gateway socket (edge headers, so the per-address cap counts the user rather
+      than the web server), subscribes to `user:<me>` and the open conversations, and streams `MSG`, `TYPING`,
+      `RECEIPT` and `NOTIFICATION` as SSE. `RealtimeProvider` keeps one stream per tab; `LiveConversation`
+      refreshes on events and falls back to `ConversationPoller` when offline; the nav badge updates from
+      `NOTIFICATION.unreadCount`. REST typing and read receipts now publish to the bus, so web users are seen typing
+      by socket clients. Token expiry (4401) ends the stream and `EventSource` reconnects through the refreshing
+      middleware. Verified by `apps/web/e2e/realtime.spec.ts`.
 - [x] Message media in the web client (2026-09-26: attach one photo, rendered attachments). `MessageView.media` is acknowledged as "1 attachment · not shown here
       yet" rather than rendered, because there is no rendition URL wired on this path and an `<img>` would
       point at nothing. The composer cannot attach anything either — send takes `mediaAssetId` and no UI
@@ -3634,7 +3667,7 @@ is a test that calls the function directly.
 - [ ] Data-saver mode
 - [ ] Read replica routing with read-your-writes pinning
 - [ ] Load-test stages S1 and S2, results committed
-- [ ] Google OAuth, Apple Sign In, passkeys
+- [x] Google OAuth, Apple Sign In, passkeys
 - [x] **Communities with full moderation tooling.** Built as the `communities` module on the `V1009` schema:
       three visibilities, container-scoped roles, join requests with an oldest-first approval queue,
       invitations, bans (time-boxed or indefinite), rules, announcements, a per-community moderation log,
@@ -3960,9 +3993,9 @@ is a test that calls the function directly.
 # Blocked
 
 - [ ] Push notifications — needs FCM and APNs credentials. `NEXORA_PUSH_PROVIDER=noop` until then, and the UI does not pretend push works
-- [ ] Google OAuth / Apple Sign In — needs client credentials. Provider buttons are **hidden** when unconfigured, and the endpoint returns `501 NOT_IMPLEMENTED`
-- [ ] SMS OTP in production — needs an SNS or Twilio account. `NEXORA_SMS_PROVIDER=log` locally
-- [ ] Malware scanning in production — needs a ClamAV deployment. `NEXORA_MALWARE_SCANNER=noop` locally, **fails closed** in production once configured
+- [ ] Google OAuth / Apple Sign In in production — code is done; needs the client credentials and the callback URLs registered. Buttons are **hidden** until configured, and the endpoints return `501 NOT_IMPLEMENTED`
+- [ ] SMS in production — code is done; needs Twilio or SNS credentials (and India DLT registration). `NEXORA_SMS_PROVIDER=log` locally
+- [ ] Malware scanning in production — `ClamdMalwareScanner` is done and verified against real clamd (EICAR rejected, verdicts recorded, `smoke-media.sh`); needs a clamd deployment. `noop` locally, refused in staging/production, and an unreachable scanner holds uploads rather than promoting them
 - [ ] Under-18 accounts in India / EU / UK — blocked on `docs/security/PRIVACY_MODEL.md#legal-review` item 6 (age assurance and verifiable parental consent)
 - [ ] Public launch in EU/UK — blocked on legal review items 1, 3, 4, 5, 8, 11, 16
 - [ ] Any capacity claim — blocked on load-test stages S1–S3 having committed results

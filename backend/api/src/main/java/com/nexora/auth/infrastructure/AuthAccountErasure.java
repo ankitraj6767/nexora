@@ -42,6 +42,8 @@ public class AuthAccountErasure implements AccountErasure {
             "auth_mfa_totp",
             "auth_webauthn_credential",
             "auth_oauth_identity",
+            // LINK nonces are bound to the account; SIGN_IN ones carry no user_id and expire in minutes.
+            "auth_oauth_authorization",
             "auth_credential");
 
     private final TableEraser eraser;

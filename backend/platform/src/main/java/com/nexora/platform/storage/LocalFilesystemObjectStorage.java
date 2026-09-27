@@ -115,6 +115,23 @@ public class LocalFilesystemObjectStorage implements ObjectStoragePort {
     }
 
     @Override
+    public void downloadForProcessing(String bucket, String key, Path target, long maxBytes) {
+        Path source = resolve(bucket, key);
+        try {
+            if (!Files.isRegularFile(source)) {
+                throw new IllegalStateException("Object absent: " + bucket + "/" + key);
+            }
+            if (Files.size(source) > maxBytes) {
+                throw new IllegalStateException("Object %s/%s is over the %d byte processing ceiling"
+                        .formatted(bucket, key, maxBytes));
+            }
+            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Download failed", e);
+        }
+    }
+
+    @Override
     public void delete(String bucket, String key) {
         try {
             Files.deleteIfExists(resolve(bucket, key));

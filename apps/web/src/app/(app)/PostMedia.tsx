@@ -1,4 +1,5 @@
 import type { MediaRendition, MediaView } from '@/lib/types';
+import { VideoPlayer } from './VideoPlayer';
 
 /**
  * A post's photos.
@@ -114,6 +115,14 @@ export function PostMedia({
   if (!media || media.length === 0) {
     return null;
   }
+  if (media.length === 1 && media[0]?.kind === 'VIDEO') {
+    return (
+      <div className="mt-12">
+        <VideoPlayer media={media[0]} className="w-full" />
+      </div>
+    );
+  }
+
   if (media.length === 1 && media[0]) {
     return (
       <div className="mt-12">

@@ -204,6 +204,18 @@ export interface MetaConfig {
   commentBodyMaxChars: number;
   mediaPerPostMax: number;
   pageSizeMax: number;
+  capabilities?: {
+    endToEndEncryptedMessaging: boolean;
+    automatedContentClassification: boolean;
+    verifiedAgeAssurance: boolean;
+    /** The server can text codes, so phone numbers and phone sign-in are offered. */
+    phoneSignIn?: boolean;
+    /** Google / Apple credentials are configured on the API. */
+    googleSignIn?: boolean;
+    appleSignIn?: boolean;
+    /** A transcoder is installed, so video uploads are accepted. */
+    videoUpload?: boolean;
+  };
 }
 
 // ---------------------------------------------------------------------------- social graph
@@ -629,6 +641,8 @@ export interface MediaView {
   contentType?: string;
   width?: number;
   height?: number;
+  /** Probed by the server for video; absent for images. */
+  durationMs?: number;
   altText?: string;
   /** A `g4x3:` gradient placeholder, not a BlurHash. */
   blurhash?: string;
@@ -637,13 +651,15 @@ export interface MediaView {
 }
 
 export interface MediaRendition {
-  /** THUMB | SMALL | MEDIUM | LARGE | ORIGINAL */
+  /** THUMB | SMALL | MEDIUM | LARGE | ORIGINAL for photos; POSTER | HLS_360…HLS_1080 | HLS (master) for video */
   variant: string;
   url: string;
   expiresAt: string;
   width: number;
   height: number;
   byteSize: number;
+  contentType?: string;
+  bitrateKbps?: number;
 }
 
 /**
@@ -1203,7 +1219,8 @@ export interface ShortVideoView {
 
 // ---------------------------------------------------------------------------- stories
 
-export type StoryKind = 'TEXT' | 'IMAGE' | 'VIDEO';
+/** Matches `stories/api/StoryKind`. */
+export type StoryKind = 'TEXT' | 'PHOTO' | 'VIDEO';
 
 /** `stories/api/StoryTrayEntry` — one author's row in the tray, grouped server-side. */
 export interface StoryTrayEntry {

@@ -48,6 +48,56 @@ class Environment {
     return '$scheme://$authority/ws';
   }
 
+  // ------------------------------------------------------------------ push (Firebase)
+  //
+  // Firebase is initialised from these rather than from google-services.json / GoogleService-Info.plist,
+  // so the repository carries no project file and a build without them has no push instead of failing
+  // at start-up. The values are public client identifiers, not secrets: the server's FCM service account
+  // and APNs key are what authorise sending.
+
+  static const String firebaseApiKey = String.fromEnvironment('NEXORA_FIREBASE_API_KEY');
+  static const String firebaseProjectId = String.fromEnvironment('NEXORA_FIREBASE_PROJECT_ID');
+  static const String firebaseSenderId = String.fromEnvironment('NEXORA_FIREBASE_SENDER_ID');
+  static const String firebaseAndroidAppId = String.fromEnvironment('NEXORA_FIREBASE_ANDROID_APP_ID');
+  static const String firebaseIosAppId = String.fromEnvironment('NEXORA_FIREBASE_IOS_APP_ID');
+
+  /// The Firebase app id for this platform, or empty when push is not configured for it.
+  static String get firebaseAppId {
+    if (kIsWeb) return '';
+    if (Platform.isAndroid) return firebaseAndroidAppId;
+    if (Platform.isIOS) return firebaseIosAppId;
+    return '';
+  }
+
+  static bool get pushConfigured =>
+      firebaseApiKey.isNotEmpty &&
+      firebaseProjectId.isNotEmpty &&
+      firebaseSenderId.isNotEmpty &&
+      firebaseAppId.isNotEmpty;
+
+  // ------------------------------------------------------------------ Google / Apple sign-in
+
+  /// The **web** OAuth client id. On Android the ID token is minted for this audience, which the API
+  /// accepts as `NEXORA_GOOGLE_CLIENT_ID`.
+  static const String googleServerClientId = String.fromEnvironment('NEXORA_GOOGLE_SERVER_CLIENT_ID');
+
+  /// The iOS OAuth client id; its token audience must be listed in the API's
+  /// `NEXORA_GOOGLE_NATIVE_CLIENT_IDS`. The reversed id also has to be a URL scheme in Info.plist
+  /// (see ios/Flutter/Secrets.xcconfig.example).
+  static const String googleIosClientId = String.fromEnvironment('NEXORA_GOOGLE_IOS_CLIENT_ID');
+
+  /// Whether this build can run the native Google flow at all. The server's `googleSignIn` capability
+  /// is the other half: both must be true for the button to appear.
+  static bool get googleConfigured {
+    if (kIsWeb) return false;
+    if (Platform.isAndroid) return googleServerClientId.isNotEmpty;
+    if (Platform.isIOS) return googleIosClientId.isNotEmpty;
+    return false;
+  }
+
+  /// Apple's native sheet exists only on Apple platforms; Android would need the web flow.
+  static bool get appleSupported => !kIsWeb && Platform.isIOS;
+
   /// Sent as `X-Nexora-Platform`, so the server can tell an Android request from an iOS one in the
   /// access log and in any platform-scoped feature flag or version policy.
   static String get platform {

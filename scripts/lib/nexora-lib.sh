@@ -196,7 +196,8 @@ log_path, recipient, template, variable = sys.argv[1:5]
 # whole block in one logging call, so a block is never interleaved with other events
 # even under load — but it IS preceded by a timestamped log prefix, so the banner is
 # matched as a substring rather than anchored.
-BANNER = "MAIL (log provider)"
+import os
+BANNER = os.environ.get("NEXORA_LOG_BANNER", "MAIL (log provider)")
 
 best = None
 current = None
@@ -231,7 +232,74 @@ print(best[variable])
 PY
 }
 
+# The newest mail to one address in Mailpit, as plain text. Used when the API runs with
+# a real mail provider (NEXORA_MAIL_PROVIDER=smtp against Mailpit), where nothing is
+# written to the log. Polls briefly, because SMTP delivery is asynchronous.
+nexora_mailpit_text() {
+  local recipient="$1" mailpit="${NEXORA_MAILPIT_URL:-http://localhost:8025}"
+  python3 - "$recipient" "$mailpit" <<'PY'
+import json, sys, time, urllib.parse, urllib.request
+recipient, base = sys.argv[1], sys.argv[2]
+for _ in range(20):
+    try:
+        query = urllib.parse.quote(f'to:"{recipient}"')
+        found = json.load(urllib.request.urlopen(f"{base}/api/v1/search?query={query}&limit=1", timeout=3))
+        messages = found.get("messages") or []
+        if messages:
+            message = json.load(urllib.request.urlopen(f"{base}/api/v1/message/{messages[0]['ID']}", timeout=3))
+            print(message.get("Text", ""))
+            sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(0.5)
+sys.exit(1)
+PY
+}
+
 # The six-digit email verification code for one address. The common case.
+#
+# Read from the log provider's output first, then from Mailpit, so every suite works
+# whether the API runs with `log` mail (the default) or with SMTP into Mailpit.
 nexora_verification_code() {
-  nexora_mail_variable "$1" "$2" "auth.email-verification" "code"
+  local code
+  if code="$(nexora_mail_variable "$1" "$2" "auth.email-verification" "code")" && [[ -n "$code" ]]; then
+    printf '%s\n' "$code"
+    return 0
+  fi
+  nexora_mailpit_text "$2" | grep -oE '\b[0-9]{6}\b' | head -1
+}
+
+# ---------------------------------------------------------------- sms
+
+# The newest texted code for one number.
+#
+#   nexora_sms_code <log-path> <e164> [template]
+#
+# Read from the `log` SMS provider's block first (same format as mail, different banner), then from the
+# Twilio stand-in in scripts/dev/mock-push-provider.py when the API runs with scripts/run-api-providers.sh.
+# The mock is polled because Twilio sends are asynchronous.
+nexora_sms_code() {
+  local log_path="$1" number="$2" template="${3:-auth.phone-sign-in}" code
+  if code="$(NEXORA_LOG_BANNER="SMS (log provider)" nexora_mail_variable "$log_path" "$number" "$template" code)" \
+      && [[ -n "$code" ]]; then
+    printf '%s\n' "$code"
+    return 0
+  fi
+  python3 - "$number" "${NEXORA_MOCK_PUSH_URL:-http://127.0.0.1:18090}" <<'PY'
+import json, re, sys, time, urllib.request
+number, base = sys.argv[1], sys.argv[2]
+for _ in range(20):
+    try:
+        sent = json.load(urllib.request.urlopen(f"{base}/requests", timeout=3))
+        texts = [r["form"] for r in sent if r.get("form", {}).get("To") == number]
+        if texts:
+            match = re.search(r"\b(\d{6})\b", texts[-1].get("Body", ""))
+            if match:
+                print(match.group(1))
+                sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(0.5)
+sys.exit(1)
+PY
 }

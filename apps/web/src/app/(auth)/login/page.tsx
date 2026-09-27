@@ -4,25 +4,40 @@ import type { Metadata } from 'next';
 import { hasSession } from '@/lib/session';
 import { AuthForm } from '../AuthForm';
 import { signIn } from '../actions';
+import { signInCapabilities } from '@/lib/capabilities';
+import { oauthErrorMessage } from '@/lib/oauth';
+import { ProviderButtons } from '../ProviderButtons';
 
 export const metadata: Metadata = { title: 'Sign in' };
 
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ reset?: string; expired?: string }>;
+  searchParams: Promise<{ reset?: string; expired?: string; oauth?: string }>;
 }) {
   // Checked server-side. There is no client-readable session to inspect, which is the point of the
   // httpOnly design — and it means an already-signed-in user is redirected before any render.
   if (await hasSession()) {
     redirect('/feed');
   }
-  const { reset, expired } = await searchParams;
+  const { reset, expired, oauth } = await searchParams;
+  const capabilities = await signInCapabilities();
+  const phone = capabilities.phone;
+  const oauthError = oauthErrorMessage(oauth);
 
   return (
     <>
       <h1 className="mb-4 text-xl">Sign in</h1>
       <p className="mb-24 text-sm text-text-muted">Welcome back.</p>
+
+      {oauthError ? (
+        <div
+          role="alert"
+          className="mb-16 rounded-md border border-danger bg-danger-subtle px-12 py-8 text-sm text-text"
+        >
+          {oauthError}
+        </div>
+      ) : null}
 
       {reset === '1' ? (
         <div
@@ -87,6 +102,14 @@ export default async function LoginPage({
           </div>
         </div>
       </AuthForm>
+
+      <ProviderButtons google={capabilities.google} apple={capabilities.apple} />
+
+      {phone ? (
+        <Link href="/login/phone" className="nx-btn-secondary mt-8 w-full">
+          Sign in with a text message
+        </Link>
+      ) : null}
 
       <p className="mt-24 text-center text-sm text-text-muted">
         New here?{' '}

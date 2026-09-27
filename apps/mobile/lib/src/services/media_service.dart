@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:io' show File;
 import 'dart:typed_data';
 
 import '../core/api_client.dart';
@@ -57,12 +59,68 @@ class MediaService {
     required Uint8List bytes,
     required String contentType,
     String? altText,
+  }) =>
+      _run(
+        length: bytes.length,
+        contentType: contentType,
+        altText: altText,
+        pollAttempts: 12,
+        send: (ticket, onProgress) => _api.uploadToSignedUrl(
+          url: ticket.url,
+          method: ticket.method,
+          headers: ticket.headers,
+          bytes: bytes,
+          onProgress: onProgress,
+        ),
+      );
+
+  /// Uploads a file from disk — a video — streaming it rather than loading it into memory.
+  ///
+  /// Polls only briefly afterwards. Transcoding takes as long as the clip and the ladder need, and the
+  /// server accepts a processing asset on a post, story or reel, so the stream ends in
+  /// [UploadPhase.processing] and the caller publishes; the feed shows the pending state until the worker
+  /// is done.
+  Stream<UploadProgress> uploadFile({
+    required File file,
+    required String contentType,
+    String? altText,
+  }) async* {
+    final int length;
+    try {
+      length = await file.length();
+    } catch (_) {
+      yield const UploadProgress(phase: UploadPhase.failed, error: 'That file could not be read.');
+      return;
+    }
+    yield* _run(
+      length: length,
+      contentType: contentType,
+      altText: altText,
+      pollAttempts: 3,
+      send: (ticket, onProgress) => _api.uploadStreamToSignedUrl(
+        url: ticket.url,
+        method: ticket.method,
+        headers: ticket.headers,
+        body: file.openRead(),
+        length: length,
+        onProgress: onProgress,
+      ),
+    );
+  }
+
+  Stream<UploadProgress> _run({
+    required int length,
+    required String contentType,
+    required String? altText,
+    required int pollAttempts,
+    required Future<void> Function(UploadTicket ticket, void Function(int sent, int total) onProgress)
+        send,
   }) async* {
     yield const UploadProgress(phase: UploadPhase.requestingTicket);
 
     late UploadTicket ticket;
     try {
-      ticket = await requestTicket(byteSize: bytes.length, contentType: contentType);
+      ticket = await requestTicket(byteSize: length, contentType: contentType);
     } on ApiException catch (e) {
       // A refusal here is the server's own policy answer — an unsupported type, an oversized file, or a
       // deployment that cannot accept video at all. Its message is written for the user, so it is passed
@@ -74,26 +132,46 @@ class MediaService {
     yield UploadProgress(
       phase: UploadPhase.uploading,
       assetId: ticket.assetId,
-      totalBytes: bytes.length,
+      totalBytes: length,
     );
 
-    try {
-      await _api.uploadToSignedUrl(
-        url: ticket.url,
-        method: ticket.method,
-        headers: ticket.headers,
-        bytes: bytes,
+    // Byte progress arrives from a callback while the upload future runs, so it is relayed through a
+    // controller and the future is awaited alongside it.
+    final progress = StreamController<UploadProgress>();
+    Object? failure;
+    var lastPercent = -1;
+    unawaited(send(ticket, (sent, total) {
+      final percent = total <= 0 ? 0 : (sent * 100) ~/ total;
+      if (percent == lastPercent) return;
+      lastPercent = percent;
+      if (!progress.isClosed) {
+        progress.add(UploadProgress(
+          phase: UploadPhase.uploading,
+          assetId: ticket.assetId,
+          sentBytes: sent,
+          totalBytes: total,
+        ));
+      }
+    }).then<void>((_) {}, onError: (Object error) {
+      failure = error;
+    }).whenComplete(progress.close));
+    yield* progress.stream;
+
+    if (failure != null) {
+      final error = failure;
+      yield UploadProgress(
+        phase: UploadPhase.failed,
+        assetId: ticket.assetId,
+        error: error is ApiException ? error.message : 'The upload did not finish. Try again.',
       );
-    } on ApiException catch (e) {
-      yield UploadProgress(phase: UploadPhase.failed, assetId: ticket.assetId, error: e.message);
       return;
     }
 
     yield UploadProgress(
       phase: UploadPhase.finalising,
       assetId: ticket.assetId,
-      sentBytes: bytes.length,
-      totalBytes: bytes.length,
+      sentBytes: length,
+      totalBytes: length,
     );
 
     MediaAsset asset;
@@ -115,12 +193,12 @@ class MediaService {
     // Poll until the worker finishes. Bounded, with a widening interval: the common case is a second or
     // two, and a fixed tight poll would hammer the API for the tail case that takes a minute.
     var attempt = 0;
-    while (!asset.isReady && !asset.hasFailed && attempt < 12) {
+    while (!asset.isReady && !asset.hasFailed && attempt < pollAttempts) {
       yield UploadProgress(
         phase: UploadPhase.processing,
         assetId: asset.id,
-        sentBytes: bytes.length,
-        totalBytes: bytes.length,
+        sentBytes: length,
+        totalBytes: length,
         asset: asset,
       );
       await Future<void>.delayed(Duration(milliseconds: 500 + (attempt * 350)));
@@ -145,8 +223,8 @@ class MediaService {
     yield UploadProgress(
       phase: asset.isReady ? UploadPhase.ready : UploadPhase.processing,
       assetId: asset.id,
-      sentBytes: bytes.length,
-      totalBytes: bytes.length,
+      sentBytes: length,
+      totalBytes: length,
       asset: asset,
     );
   }

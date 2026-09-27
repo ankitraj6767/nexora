@@ -5,22 +5,29 @@ import Link from 'next/link';
 import type { ShortVideoView } from '@/lib/types';
 import { compactCount, relativeTime } from '@/lib/format';
 import { Avatar } from '../Avatar';
-import { recordWatch } from '../shortvideo-actions';
+import { recordWatch, type WatchEvent } from '../shortvideo-actions';
+import { VideoPlayer } from '../VideoPlayer';
 
 /**
  * One short video in the reels surface.
  *
- * <h2>Why this is a card and not an autoplaying player</h2>
- * There is no avatar or media rendition endpoint wired into the web client yet, so a `<video>` here
- * would point at nothing. Rather than fake a player, this shows the video's real metadata — author,
- * caption, duration, and its true counts — and links to the post for comments and reactions, which
- * already exist on the post routes (`postId` is exactly why the short video carries one).
+ * <h2>Playback</h2>
+ * Muted, looping, and playing only while mostly on screen (the reels convention); sound is one tap on the
+ * controls. The stream is the server's HLS ladder, attached when the card first becomes visible. Comments and
+ * reactions live on the companion post, which "Open" leads to.
  *
  * <h2>The telemetry is real</h2>
  * An `IMPRESSION` is recorded once, the first time the card actually enters the viewport, via an
  * IntersectionObserver — which is what the event means. It is not fired on mount, because a card
  * mounted below the fold has not been seen.
  */
+const MARKS: [number, WatchEvent][] = [
+  [0.25, 'P25'],
+  [0.5, 'P50'],
+  [0.75, 'P75'],
+  [0.98, 'COMPLETE'],
+];
+
 export function ReelCard({ video }: { video: ShortVideoView }) {
   const ref = useRef<HTMLElement>(null);
   const seen = useRef(false);
@@ -46,18 +53,33 @@ export function ReelCard({ video }: { video: ShortVideoView }) {
   }, [video.id]);
 
   const seconds = Math.round(video.durationMs / 1000);
+  // Each milestone is reported once per page view; the server aggregates them into completion rates.
+  const sent = useRef(new Set<WatchEvent>());
+  const report = (event: WatchEvent) => {
+    if (!sent.current.has(event)) {
+      sent.current.add(event);
+      void recordWatch(video.id, event);
+    }
+  };
 
   return (
     <article ref={ref} className="nx-card overflow-hidden">
-      {/* Cover stand-in. A 9:16 tinted panel with a duration chip, until media renditions land. */}
-      <div className="relative flex aspect-[9/16] max-h-96 items-center justify-center bg-accent-subtle">
-        <span aria-hidden="true" className="text-4xl text-accent-text">
-          ▶
-        </span>
-        <span className="absolute bottom-8 right-8 rounded-sm bg-overlay px-6 py-2 text-2xs font-medium text-text-on-accent">
-          {seconds}s
-        </span>
-      </div>
+      <VideoPlayer
+        media={video.media}
+        className="max-h-[70vh]"
+        autoPlay
+        muted
+        loop
+        onPlay={() => report('START')}
+        onProgress={(fraction) => {
+          for (const [mark, event] of MARKS) {
+            if (fraction >= mark) {
+              report(event);
+            }
+          }
+        }}
+      />
+      <span className="sr-only">{seconds} seconds</span>
 
       <div className="p-16">
         <div className="flex items-center gap-8">

@@ -50,12 +50,10 @@ import java.util.stream.Collectors;
  * <p>The order matters for reasons beyond cost. Checking the budget before the block would let a blocked
  * account consume its target's budget, which is a way to suppress notifications from everyone else.
  *
- * <h2>Nothing here is pushed</h2>
- * These are in-app notifications only. There is no push provider configured, no device-token registration
- * endpoint, and no email fan-out. {@code notifications_device_token} and {@code notifications_delivery} exist
- * in the schema and are deliberately left unwritten rather than filled with rows describing deliveries that
- * never happened — a {@code delivery} table full of fictional sends is worse than an empty one, because it
- * reads as evidence.
+ * <h2>Push and email</h2>
+ * Written here as in-app rows; {@link NotificationDeliveryService#enqueue} queues push and email in the same
+ * transaction, only for channels that actually exist in this deployment (a registered device and a configured
+ * push provider; a real mail provider). No delivery row describes a send that could never happen.
  */
 @Service
 public class NotificationService {
@@ -78,6 +76,7 @@ public class NotificationService {
     private final RealtimeBus bus;
     private final NexoraProperties.Limits limits;
     private final Clock clock;
+    private final NotificationDeliveryService deliveries;
 
     public NotificationService(NotificationRepository notifications,
                               NotificationGroupStore groups,
@@ -86,7 +85,8 @@ public class NotificationService {
                               SocialGraph socialGraph,
                               RealtimeBus bus,
                               NexoraProperties properties,
-                              Clock clock) {
+                              Clock clock,
+                              NotificationDeliveryService deliveries) {
         this.notifications = notifications;
         this.groups = groups;
         this.budgets = budgets;
@@ -95,6 +95,7 @@ public class NotificationService {
         this.bus = bus;
         this.limits = properties.limits();
         this.clock = clock;
+        this.deliveries = deliveries;
     }
 
     // ------------------------------------------------------------------ write
@@ -226,6 +227,9 @@ public class NotificationService {
         }
 
         NotificationEntity saved = notifications.save(entity);
+        // Same transaction as the row: a notification that commits has its push and email queued, and one that
+        // rolls back has neither. See NotificationDeliveryService.
+        deliveries.enqueue(saved);
         log.debug("Notified {} of {} by {}", command.recipientId(), command.category(),
                 command.actorId());
         announce(saved);

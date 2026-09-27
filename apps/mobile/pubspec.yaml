@@ -59,6 +59,17 @@ dependencies:
   video_player: ^2.9.2
   cached_network_image: ^3.4.1
   intl: ^0.20.2
+  #   firebase_core/_messaging — the device push token (FCM on Android, the raw APNs token on iOS, which
+  #                            the API sends to Apple directly). Initialised from --dart-define options,
+  #                            so no google-services.json is needed and a build without them simply has
+  #                            no push instead of crashing at start-up.
+  #   google_sign_in         — the platform Google account picker, returning an ID token with our nonce.
+  #   sign_in_with_apple     — the native Apple sheet on iOS. Apple hashes the nonce, hence `crypto`.
+  firebase_core: ^4.15.0
+  firebase_messaging: ^16.7.0
+  google_sign_in: ^7.2.0
+  sign_in_with_apple: ^8.2.0
+  crypto: ^3.0.7
 
 dev_dependencies:
   flutter_test:

@@ -1,0 +1,11 @@
+subject: Someone is changing the email address on your {{productName}} account
+---
+A request was made to change the email address on your {{productName}} account. It is not complete yet.
+
+If this was you, there's nothing to do.
+
+If it wasn't, secure your account now. Resetting your password signs out every device, including one that isn't yours:
+
+{{recoverUrl}}
+
+Questions? {{supportEmail}}

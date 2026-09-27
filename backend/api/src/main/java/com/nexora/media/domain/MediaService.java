@@ -69,6 +69,8 @@ public class MediaService implements MediaAccess {
     private final Clock clock;
     private final NexoraProperties.Storage storageConfig;
     private final NexoraProperties.Limits limits;
+    private final VideoTranscoder videoTranscoder;
+    private final HlsService hls;
 
     public MediaService(MediaAssetRepository assets,
                         MediaVariantRepository variants,
@@ -76,7 +78,11 @@ public class MediaService implements MediaAccess {
                         ObjectStoragePort storage,
                         RateLimiter rateLimiter,
                         Clock clock,
-                        NexoraProperties properties) {
+                        NexoraProperties properties,
+                        VideoTranscoder videoTranscoder,
+                        HlsService hls) {
+        this.videoTranscoder = videoTranscoder;
+        this.hls = hls;
         this.assets = assets;
         this.variants = variants;
         this.tickets = tickets;
@@ -95,7 +101,7 @@ public class MediaService implements MediaAccess {
      * @throws NexoraException {@code UNSUPPORTED_MEDIA_TYPE} for a type outside the allow-list,
      *         {@code PAYLOAD_TOO_LARGE} for a declared size over the per-kind ceiling,
      *         {@code RATE_LIMITED} when the account has too many open tickets or has exhausted its budget,
-     *         {@code NOT_IMPLEMENTED} for video
+     *         {@code NOT_IMPLEMENTED} for video when no transcoder is available
      */
     @Transactional
     public UploadTicket issueTicket(NexoraPrincipal actor, String declaredContentType,
@@ -107,10 +113,10 @@ public class MediaService implements MediaAccess {
         MediaAssetEntity.Kind kind = kindFor(contentType);
         validateSize(kind, declaredByteSize);
 
-        // Video needs a transcoding pipeline that does not exist. Refusing with 501 is the honest answer:
-        // accepting the upload and leaving the asset in PROCESSING forever would look like a slow system
-        // rather than an absent feature, and the user would have spent their data allowance to find out.
-        if (kind == MediaAssetEntity.Kind.VIDEO) {
+        // Without a transcoder a video could never become playable. Refusing with 501 is the honest answer:
+        // accepting the upload and leaving the asset in PROCESSING forever would look like a slow system rather
+        // than an absent feature, and the user would have spent their data allowance to find out.
+        if (kind == MediaAssetEntity.Kind.VIDEO && !videoTranscoder.available()) {
             throw NexoraException.notImplemented("video-upload");
         }
 
@@ -283,6 +289,10 @@ public class MediaService implements MediaAccess {
             for (MediaVariantEntity variant : variants.findByAssetId(assetId)) {
                 storage.delete(storageConfig.mediaBucket(), variant.getStorageKey());
             }
+            if (asset.getKind() == MediaAssetEntity.Kind.VIDEO) {
+                // HLS segments have no rows of their own; they live under the asset's prefix.
+                storage.deletePrefix(storageConfig.mediaBucket(), asset.getOwnerId() + "/" + assetId + "/");
+            }
         } catch (RuntimeException e) {
             log.warn("Asset {} marked deleted but its objects could not be removed now: {}",
                     assetId, e.getMessage());
@@ -357,6 +367,16 @@ public class MediaService implements MediaAccess {
 
     @Override
     @Transactional(readOnly = true)
+    public Map<UUID, String> kindsOf(Collection<UUID> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Map.of();
+        }
+        return assets.findAllLiveByIdIn(assetIds).stream().collect(java.util.stream.Collectors.toMap(
+                MediaAssetEntity::getId, asset -> asset.getKind().name()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Map<UUID, MediaView> renderAll(Collection<UUID> assetIds) {
         if (assetIds == null || assetIds.isEmpty()) {
             return Map.of();
@@ -406,10 +426,33 @@ public class MediaService implements MediaAccess {
             List<MediaVariantEntity> sorted = new ArrayList<>(assetVariants);
             sorted.sort(java.util.Comparator.comparingInt(v -> {
                 int edge = v.getVariant().longestEdge();
-                return edge == 0 ? Integer.MAX_VALUE : edge;
+                if (v.getVariant().isHls()) {
+                    // After the poster, smallest rung first.
+                    return Integer.MAX_VALUE - 10_000 + v.getVariant().hlsHeight();
+                }
+                return edge == 0 ? Integer.MAX_VALUE - 20_000 : edge;
             }));
 
+            // HLS links are this API's own HMAC URLs, not S3 presigns, so they are not bound by the 15-minute
+            // presign ceiling. The public TTL lets a player that attaches on first play (not on render) still find
+            // its playlist valid; each segment redirect still presigns for minutes.
+            java.time.Instant expiresAt = clock.instant().plus(storageConfig.signedReadTtlPublic());
+            boolean hasHls = false;
             for (MediaVariantEntity variant : sorted) {
+                if (variant.getVariant().isHls()) {
+                    // A signed playlist URL on this API, not a presigned object: see HlsService.
+                    hasHls = true;
+                    renditions.add(new MediaView.Rendition(
+                            variant.getVariant().name(),
+                            hls.rungUrl(asset.getId(), variant.getVariant(), expiresAt),
+                            expiresAt,
+                            variant.getWidth(),
+                            variant.getHeight(),
+                            variant.getByteSize(),
+                            variant.getContentType(),
+                            variant.getBitrateKbps()));
+                    continue;
+                }
                 ObjectStoragePort.PresignedRead read = storage.presignRead(
                         storageConfig.mediaBucket(),
                         variant.getStorageKey(),
@@ -420,7 +463,14 @@ public class MediaService implements MediaAccess {
                         read.expiresAt(),
                         variant.getWidth(),
                         variant.getHeight(),
-                        variant.getByteSize()));
+                        variant.getByteSize(),
+                        variant.getContentType(),
+                        null));
+            }
+            if (hasHls) {
+                // The adaptive master, last: what a player should actually be given.
+                renditions.add(new MediaView.Rendition("HLS", hls.masterUrl(asset.getId(), expiresAt), expiresAt,
+                        asset.getWidth(), asset.getHeight(), null, HlsService.PLAYLIST_TYPE, null));
             }
         }
 

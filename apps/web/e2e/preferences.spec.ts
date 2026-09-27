@@ -25,8 +25,17 @@ test.describe('preferences', () => {
     await reactions.uncheck();
     await expect(page.getByText(/reactions to your posts: saved/i)).toBeVisible();
 
-    // Push and email are disabled while no provider exists, rather than offered and ignored.
-    await expect(page.getByLabel('Reactions to your posts — Push', { exact: true })).toBeDisabled();
+    // Push is disabled while no provider exists, rather than offered and ignored — and offered once one
+    // does. The page states which, so the test follows it instead of assuming a mode.
+    const push = page.getByLabel('Reactions to your posts — Push', { exact: true });
+    const pushUnavailable = await page
+      .getByText(/push( and email)? notifications are not available yet/i)
+      .isVisible();
+    if (pushUnavailable) {
+      await expect(push).toBeDisabled();
+    } else {
+      await expect(push).toBeEnabled();
+    }
 
     await page.reload();
     await expect(
@@ -74,9 +83,18 @@ test.describe('preferences', () => {
     await signIn(page, account);
 
     await page.goto('/settings/appearance');
-    await page.getByLabel('Dark', { exact: false }).check();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    // Retried as a unit: a click that lands before hydration toggles the native radio but not React's
+    // state, which is a property of the test's timing rather than of the page.
+    // Hydration then re-renders the radio from React state, unchecking it, so checking again is the retry.
+    await expect(async () => {
+      await page.getByLabel('Dark', { exact: false }).check();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark', { timeout: 2_000 });
+    }).toPass({ timeout: 15_000 });
 
+    // The attribute is applied optimistically; the cookie is what survives a reload, so wait for the save.
+    await expect
+      .poll(async () => (await page.context().cookies()).find((c) => c.name === 'nx_theme')?.value)
+      .toBe('dark');
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 

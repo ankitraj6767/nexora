@@ -398,6 +398,11 @@ public class PostService implements com.nexora.posts.api.PostComposition,
          * `kind` would render it as a photo.
          */
         PostEntity.Kind kind = hasPoll ? PostEntity.Kind.POLL : kindFor(attachedMedia.size());
+        if (kind == PostEntity.Kind.IMAGE
+                && "VIDEO".equals(mediaAccess.kindsOf(attachedMedia).get(attachedMedia.getFirst()))) {
+            // One attachment and it is a video: a video post, which every reader renders with a player.
+            kind = PostEntity.Kind.VIDEO;
+        }
         if (!hasPoll && command.kindOverride() != null) {
             kind = command.kindOverride();
         }

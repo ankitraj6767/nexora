@@ -61,6 +61,86 @@ class AuthService {
     return LoginResult.fromJson(json as Map<String, dynamic>);
   }
 
+  // ------------------------------------------------------------------ phone sign-in
+
+  /// Texts a sign-in code. The answer is identical whether or not the number is on an account, so the
+  /// caller always moves on to the code step. Returns the server's notice for that step.
+  Future<String?> requestPhoneSignIn(String phone) async {
+    final json = await _api.post('/api/v1/auth/login/phone', anonymous: true, body: {'phone': phone});
+    return json is Map<String, dynamic> ? json['notice'] as String? : null;
+  }
+
+  /// Redeems the texted code. A phone code is a first factor only: an account with an authenticator app
+  /// still gets `MFA_REQUIRED`, completed with [completeMfa].
+  Future<LoginResult> verifyPhoneSignIn({required String phone, required String code}) async {
+    final json = await _api.post('/api/v1/auth/login/phone/verify', anonymous: true, body: {
+      'phone': phone,
+      'code': code,
+    });
+    return LoginResult.fromJson(json as Map<String, dynamic>);
+  }
+
+  // ------------------------------------------------------------------ Google / Apple
+
+  /// A single-use nonce for the platform SDK. [provider] is `google` or `apple`.
+  Future<String> oauthNonce(String provider) async {
+    final json = await _api.post('/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/nonce',
+        anonymous: true);
+    final nonce = (json as Map<String, dynamic>)['nonce'] as String?;
+    if (nonce == null || nonce.isEmpty) throw StateError('The server did not issue a nonce.');
+    return nonce;
+  }
+
+  /// Signs in with a provider-signed ID token carrying [nonce].
+  ///
+  /// Three outcomes: signed in, `MFA_REQUIRED` (finish with [completeMfa]), or `SIGNUP_REQUIRED` with a
+  /// ticket for [completeOAuthSignup]. An email that already belongs to a Nexora account is never linked
+  /// automatically: that is an `ApiException` with code `OAUTH_LINK_REQUIRED`.
+  ///
+  /// [name] is only ever sent by Apple, once, on the first authorisation — it is not in the token.
+  Future<LoginResult> oauthSignIn({
+    required String provider,
+    required String idToken,
+    required String nonce,
+    String? name,
+  }) async {
+    final json = await _api.post('/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/token',
+        anonymous: true,
+        body: {
+          'idToken': idToken,
+          'nonce': nonce,
+          if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+        });
+    return LoginResult.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Creates the account a [OAuthSignup] ticket was issued for. The age gate runs here, as for a
+  /// password signup.
+  Future<LoginResult> completeOAuthSignup({
+    required String ticket,
+    required String handle,
+    required String displayName,
+    required DateTime birthDate,
+    String? locale,
+    String? timezone,
+  }) async {
+    final json = await _api.post('/api/v1/auth/oauth/signup', anonymous: true, body: {
+      'ticket': ticket,
+      'handle': handle,
+      'displayName': displayName,
+      'birthDate': _isoDate(birthDate),
+      if (locale != null && locale.isNotEmpty) 'locale': locale,
+      if (timezone != null && timezone.isNotEmpty) 'timezone': timezone,
+    });
+    return LoginResult.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Re-asserts a second factor for this session, opening the server's step-up window for sensitive
+  /// changes. The window lives on the session server-side, so nothing is stored here.
+  Future<void> stepUp(String code) async {
+    await _api.post('/api/v1/auth/step-up', body: {'code': code.replaceAll(RegExp(r'\s'), '')});
+  }
+
   /// Starts a password reset. The response is uniform for known and unknown addresses.
   Future<void> forgotPassword(String email) async {
     await _api.post('/api/v1/auth/password/forgot', anonymous: true, body: {'email': email});

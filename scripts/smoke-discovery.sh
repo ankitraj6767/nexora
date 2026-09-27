@@ -13,11 +13,10 @@
 #     list is never a cold-cache artefact — it means this account genuinely has no candidates, which
 #     is the normal state of a fresh account with no graph. Asserting non-empty would make the suite
 #     depend on seeded data and fail for the wrong reason;
-#   - video upload is refused with 501, on purpose: there is no transcoder, and `MediaService`
-#     refuses the ticket rather than accepting the bytes and leaving the asset PROCESSING forever.
-#     That refusal is asserted here as a first-class fact. It also means the short-video publish path
-#     cannot be exercised with a real video, so the rest of the surface is driven from an
-#     image-backed asset — see the note above that section.
+#   - video tickets are issued only when the API reports a transcoder (`videoUpload`); otherwise
+#     they are refused with 501. With a transcoder the short-video surface is driven from a real,
+#     generated clip; without one, a photo-backed reel is shown to be refused (WRONG_KIND) and the
+#     publish path is skipped, because no reel can exist on that deployment.
 #
 # Two traps this suite exists to pin:
 #
@@ -333,20 +332,20 @@ code="$(request GET /api/v1/recommendations/topics "" "$VIEWER_TOKEN")"
   && ok "and there is deliberately no GET /recommendations/topics       $code" \
   || bad "GET /recommendations/topics answered $code — a topics read route now exists"
 
-# ---------------------------------------------------------------- video upload is 501
+# ---------------------------------------------------------------- video upload
 
-printf '\n\033[33mVideo upload is refused, on purpose\033[0m\n'
-
-# The honest refusal. There is no transcoding pipeline, so the ticket is refused up front rather
-# than accepting the bytes and leaving the asset PROCESSING forever — which would look like a slow
-# system rather than an absent feature, after the user had already spent their data allowance.
-#
-# This is asserted rather than skipped because it is the fact that bounds the whole short-video
-# surface below: no video can be uploaded, so no short video can be published from a real video.
+# Video tickets are issued exactly when the API has a transcoder (meta/config `videoUpload`), and
+# refused with 501 otherwise — never accepted into a PROCESSING state that could not finish.
+VIDEO_UPLOAD="$(curl -s "$BASE/api/v1/meta/config" | python3 -c "import json,sys;print(json.load(sys.stdin)['capabilities'].get('videoUpload'))")"
+printf '\n\033[33mVideo upload (transcoder: %s)\033[0m\n' "$VIDEO_UPLOAD"
 for ctype in video/mp4 video/quicktime video/webm; do
   code="$(request POST /api/v1/media/tickets \
     "{\"contentType\":\"$ctype\",\"byteSize\":1048576}" "$AUTHOR_TOKEN")"
-  check "$ctype is refused with NOT_IMPLEMENTED" 501 "$code" "$(body)"
+  if [[ "$VIDEO_UPLOAD" == "True" ]]; then
+    check "$ctype is accepted" 201 "$code" "$(body)"
+  else
+    check "$ctype is refused with NOT_IMPLEMENTED" 501 "$code" "$(body)"
+  fi
 done
 
 # ---------------------------------------------------------------- short video
@@ -416,53 +415,57 @@ ORPHANS="$(nexora_psql_raw -tAq -c \
   2>/dev/null | tr -d '[:space:]')"
 check "  and no short video row survived the refusal" 0 "${ORPHANS:-x}"
 
-# --- the rest of the surface, from an image-backed asset ---
+# --- the rest of the surface, from a real video ---
 #
-# Video upload is 501 (asserted above), so there is no way to obtain a video asset and the publish
-# path cannot be driven with a real video. The remaining assertions use a READY *image* asset.
-#
-# That is a deliberate substitution and it is worth being precise about what it does and does not
-# prove. `shortvideo` validates the asset id, the duration and the caption; it does not inspect the
-# asset's kind, so an image-backed row exercises the module's own logic — the companion post, the
-# feed, the watch counters, the author-watch exclusion and the cascading delete — exactly as a video
-# would. What it does NOT prove is that a real video survives ingestion, because nothing can today.
-#
-# The alternative was to skip this section entirely and leave the whole surface unexercised until a
-# transcoder exists, which would mean shipping six routes nothing has ever called.
-printf '\n\033[33m  …driven from an image asset, because video upload is 501\033[0m\n'
-
+# A reel needs a VIDEO asset (ShortVideoService refuses anything else with WRONG_KIND). With a
+# transcoder the suite uploads a generated clip and waits for the ladder; without one it proves the
+# refusal of an image-backed reel and stops, because no reel can exist on such a deployment.
 IMG="/tmp/nexora-disc-asset.$$.png"
 make_png "$IMG"
 IMG_SIZE="$(wc -c < "$IMG" | tr -d ' ')"
-
-code="$(request POST /api/v1/media/tickets \
-  "{\"contentType\":\"image/png\",\"byteSize\":$IMG_SIZE}" "$AUTHOR_TOKEN")"
-check "an image ticket is issued" 201 "$code" "$(body)"
-ASSET_ID="$(json assetId <<<"$(body)")"
-UPLOAD_URL="$(json url <<<"$(body)")"
-
-READY=""
-if [[ -n "$ASSET_ID" && -n "$UPLOAD_URL" ]]; then
-  code="$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X PUT "$UPLOAD_URL" \
-    -H 'Content-Type: image/png' --data-binary "@$IMG")"
+upload_ready() { # file content-type seconds -> sets ASSET_ID, READY
+  local file="$1" ctype="$2" wait="$3" size code url
+  size="$(wc -c < "$file" | tr -d ' ')"
+  READY=""
+  code="$(request POST /api/v1/media/tickets \
+    "{\"contentType\":\"$ctype\",\"byteSize\":$size}" "$AUTHOR_TOKEN")"
+  check "a $ctype ticket is issued" 201 "$code" "$(body)"
+  ASSET_ID="$(json assetId <<<"$(body)")"; url="$(json url <<<"$(body)")"
+  [[ -n "$ASSET_ID" && -n "$url" ]] || return 0
+  code="$(curl -s -m 60 -o /dev/null -w '%{http_code}' -X PUT "$url" -H "Content-Type: $ctype" --data-binary "@$file")"
   check "storage accepts the bytes" 200 "$code"
-
   code="$(request POST "/api/v1/media/$ASSET_ID/complete" '' "$AUTHOR_TOKEN")"
   check "completion accepted" 200 "$code" "$(body)"
-
-  # The processing worker polls, so this waits for READY rather than sleeping a fixed amount: a slow
-  # machine would otherwise produce a spurious failure and a fast one would waste time.
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 "$wait"); do
     request GET "/api/v1/media/$ASSET_ID" '' "$AUTHOR_TOKEN" >/dev/null
     [[ "$(json status <<<"$(body)")" == "READY" ]] && { READY=yes; break; }
     sleep 1
   done
   [[ -n "$READY" ]] && ok "the asset reached READY" \
     || bad "the asset never reached READY (last status: $(json status <<<"$(body)"))"
+}
+
+upload_ready "$IMG" image/png 30
+if [[ -n "$READY" ]]; then
+  code="$(request POST /api/v1/shortvideos \
+    "{\"mediaAssetId\":\"$ASSET_ID\",\"durationMs\":8000}" "$AUTHOR_TOKEN")"
+  check "a reel backed by a photo is refused" 400 "$code" "$(body)"
+  check "  mediaAssetId/WRONG_KIND" WRONG_KIND "$(json error.details.0.code <<<"$(body)")" "$(body)"
+fi
+
+READY=""
+if [[ "$VIDEO_UPLOAD" == "True" ]]; then
+  VID="/tmp/nexora-disc-asset.$$.mp4"
+  "${NEXORA_FFMPEG_PATH:-$(command -v ffmpeg || echo /opt/homebrew/bin/ffmpeg)}" -hide_banner -loglevel error -y \
+    -f lavfi -i testsrc=size=640x360:rate=24:duration=4 -f lavfi -i sine=duration=4 -shortest \
+    -c:v libx264 -pix_fmt yuv420p -c:a aac "$VID"
+  upload_ready "$VID" video/mp4 "${NEXORA_VIDEO_WAIT_SECONDS:-120}"
+else
+  ok "  no transcoder, so no reel can be published in this run"
 fi
 
 if [[ -z "$READY" ]]; then
-  ok "  no READY asset, so the publish path is not exercised in this run"
+  ok "  no READY video, so the publish path is not exercised in this run"
 else
   code="$(request POST /api/v1/shortvideos "$(cat <<JSON
 {"mediaAssetId":"$ASSET_ID","caption":"Nexora discovery probe #nexoraprobe",

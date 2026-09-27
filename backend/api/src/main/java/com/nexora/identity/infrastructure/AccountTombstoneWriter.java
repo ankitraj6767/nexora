@@ -90,8 +90,9 @@ public class AccountTombstoneWriter implements AccountTombstone {
         // column exists for the case where a seal happens without a full erasure (a legal-hold release, say), and
         // an empty array is the honest value rather than a missing one.
         List<byte[]> contactHashes = jdbc.queryForList(
-                "SELECT lookup_hash FROM identity_email WHERE user_id = ?",
-                byte[].class, command.userId());
+                "SELECT lookup_hash FROM identity_email WHERE user_id = ?"
+                        + " UNION ALL SELECT lookup_hash FROM identity_phone WHERE user_id = ?",
+                byte[].class, command.userId(), command.userId());
 
         String retentionJson = writeRetentions(command.retained());
 

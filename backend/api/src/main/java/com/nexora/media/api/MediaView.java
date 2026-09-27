@@ -38,7 +38,9 @@ public record MediaView(
     /**
      * One downloadable size.
      *
-     * @param variant   {@code THUMB} | {@code SMALL} | {@code MEDIUM} | {@code LARGE} | {@code ORIGINAL}
+     * @param variant   {@code THUMB} | {@code SMALL} | {@code MEDIUM} | {@code LARGE} | {@code ORIGINAL} for
+     *                  images; {@code POSTER}, {@code HLS_360}…{@code HLS_1080} (one rung each) and {@code HLS}
+     *                  (the adaptive master playlist — what a player should be given) for video
      * @param url       short-lived signed URL
      * @param expiresAt when {@code url} stops working. Clients must re-fetch the view rather than caching
      *                  the URL past this, and the field exists so they can do that without guessing
@@ -49,7 +51,11 @@ public record MediaView(
             java.time.Instant expiresAt,
             Integer width,
             Integer height,
-            Long byteSize
+            Long byteSize,
+            /** {@code image/jpeg}, {@code application/vnd.apple.mpegurl}, … so a client can pick a player. */
+            String contentType,
+            /** Peak video bitrate for an HLS rung; null otherwise. */
+            Integer bitrateKbps
     ) {
     }
 }

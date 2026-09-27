@@ -9,6 +9,7 @@ class ApiException implements Exception {
     required this.code,
     required this.message,
     this.requestId,
+    this.details,
   });
 
   /// HTTP status. 0 means the request never reached the server (network failure, timeout).
@@ -16,6 +17,23 @@ class ApiException implements Exception {
   final String code;
   final String message;
   final String? requestId;
+
+  /// `error.details` as sent: a list of `{field, code, message}` for a validation failure, otherwise
+  /// whatever the code documents. Null when absent.
+  final Object? details;
+
+  /// The server's message for one field of a `VALIDATION_FAILED`, if it named that field.
+  String? fieldMessage(String field) {
+    final list = details;
+    if (list is! List) return null;
+    for (final entry in list) {
+      if (entry is Map && entry['field'] == field) return entry['message'] as String?;
+    }
+    return null;
+  }
+
+  /// A sensitive action needs the second factor re-asserted first (`POST /auth/step-up`).
+  bool get needsStepUp => code == 'STEP_UP_REQUIRED';
 
   /// The user should be sent to sign in rather than shown an error.
   bool get isUnauthenticated => status == 401;

@@ -91,7 +91,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["list_2"];
+        readonly get: operations["list_3"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -420,6 +420,54 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/auth/contact/phone": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["phoneStatus"];
+        readonly put?: never;
+        readonly post: operations["requestPhone"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/contact/phone/confirm": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["confirmPhone"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/contact/phone/remove": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["removePhone"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/auth/handle-available": {
         readonly parameters: {
             readonly query?: never;
@@ -446,6 +494,38 @@ export interface paths {
         readonly get?: never;
         readonly put?: never;
         readonly post: operations["login"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/login/phone": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["requestPhoneSignIn"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/login/phone/verify": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["verifyPhoneSignIn"];
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -532,6 +612,166 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/auth/oauth": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["status_1"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/oauth/signup": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["signup"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/oauth/{provider}/authorize": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["authorize"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/oauth/{provider}/code": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["signInWithCode"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/oauth/{provider}/link": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["link"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/oauth/{provider}/link/authorize": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["authorizeLink"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/oauth/{provider}/link/nonce": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["linkNonce"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/oauth/{provider}/nonce": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["nonce"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/oauth/{provider}/token": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["signInWithIdToken"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/oauth/{provider}/unlink": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["unlink"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/auth/password/change": {
         readonly parameters: {
             readonly query?: never;
@@ -605,7 +845,7 @@ export interface paths {
         };
         readonly get?: never;
         readonly put?: never;
-        readonly post: operations["register_1"];
+        readonly post: operations["register_2"];
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -797,7 +1037,7 @@ export interface paths {
         };
         readonly get?: never;
         readonly put?: never;
-        readonly post: operations["register"];
+        readonly post: operations["register_1"];
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -859,7 +1099,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["list_1"];
+        readonly get: operations["list_2"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -2436,6 +2676,54 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/media/{assetId}/hls/master.m3u8": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["master"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/media/{assetId}/hls/{height}.m3u8": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["rung"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/media/{assetId}/hls/{height}/{segment}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["segment"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/message-requests": {
         readonly parameters: {
             readonly query?: never;
@@ -2779,9 +3067,41 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["list"];
+        readonly get: operations["list_1"];
         readonly put?: never;
         readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/notifications/devices": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["list"];
+        readonly put: operations["register"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/notifications/devices/unregister": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["unregister"];
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -4191,6 +4511,17 @@ export interface components {
             readonly slug?: string;
             readonly verified?: boolean;
         };
+        readonly AuthorizationResponse: {
+            readonly authorizationUrl?: string;
+            /** Format: date-time */
+            readonly expiresAt?: string;
+            readonly nonce?: string;
+        };
+        readonly AuthorizeRequest: {
+            readonly codeChallenge: string;
+            readonly redirectUri: string;
+            readonly state: string;
+        };
         readonly BanRequest: {
             /** Format: date-time */
             readonly expiresAt?: string;
@@ -4220,9 +4551,13 @@ export interface components {
             readonly reason: string;
         };
         readonly Capabilities: {
+            readonly appleSignIn?: boolean;
             readonly automatedContentClassification?: boolean;
             readonly endToEndEncryptedMessaging?: boolean;
+            readonly googleSignIn?: boolean;
+            readonly phoneSignIn?: boolean;
             readonly verifiedAgeAssurance?: boolean;
+            readonly videoUpload?: boolean;
         };
         readonly CaseDetail: {
             readonly assignedToYou?: boolean;
@@ -4497,6 +4832,20 @@ export interface components {
             readonly code: string;
             readonly newEmail: string;
         };
+        readonly ConfirmPhoneRequest: {
+            /** Format: uuid */
+            readonly changeId?: string;
+            readonly code: string;
+            readonly currentPassword?: string;
+            readonly phone: string;
+        };
+        readonly Connected: {
+            readonly email?: string;
+            /** Format: date-time */
+            readonly linkedAt?: string;
+            /** @enum {string} */
+            readonly provider?: "GOOGLE" | "APPLE";
+        };
         readonly ContactDetails: {
             readonly email?: string;
             /** Format: uuid */
@@ -4672,6 +5021,17 @@ export interface components {
             readonly effectiveAt?: string;
             /** Format: uuid */
             readonly requestId?: string;
+        };
+        readonly DeviceView: {
+            readonly appVersion?: string;
+            /** Format: date-time */
+            readonly createdAt?: string;
+            /** Format: uuid */
+            readonly id?: string;
+            /** Format: date-time */
+            readonly lastSuccessAt?: string;
+            readonly platform?: string;
+            readonly provider?: string;
         };
         readonly DomainQuality: {
             /** Format: double */
@@ -4914,6 +5274,11 @@ export interface components {
             readonly type?: string;
             readonly verified?: boolean;
         };
+        readonly IdTokenRequest: {
+            readonly idToken: string;
+            readonly name?: string;
+            readonly nonce: string;
+        };
         readonly ImpressionRequest: {
             readonly postIds?: readonly string[];
         };
@@ -4972,6 +5337,19 @@ export interface components {
             readonly state?: string;
             /** Format: uuid */
             readonly userId?: string;
+        };
+        readonly LinkAuthorizeRequest: {
+            readonly codeChallenge: string;
+            readonly currentPassword?: string;
+            readonly redirectUri: string;
+            readonly state: string;
+        };
+        readonly LinkRequest: {
+            readonly code?: string;
+            readonly codeVerifier?: string;
+            readonly idToken?: string;
+            readonly nonce: string;
+            readonly redirectUri?: string;
         };
         readonly LogEntryView: {
             readonly action?: string;
@@ -5166,6 +5544,14 @@ export interface components {
             /** Format: uuid */
             readonly targetId?: string;
             readonly targetType?: string;
+        };
+        readonly OAuthSignInResponse: {
+            readonly mfa?: components["schemas"]["MfaChallengeResponse"];
+            readonly newDevice?: boolean;
+            readonly reactivated?: boolean;
+            readonly signup?: components["schemas"]["SignupResponse"];
+            readonly status?: string;
+            readonly tokens?: components["schemas"]["TokenResponse"];
         };
         readonly OpenDirectRequest: {
             /** Format: uuid */
@@ -5366,6 +5752,9 @@ export interface components {
             /** Format: int32 */
             readonly otherSessionsEnded?: number;
         };
+        readonly PasswordRequest: {
+            readonly currentPassword?: string;
+        };
         readonly Pending: {
             readonly action?: string;
             /** Format: uuid */
@@ -5401,6 +5790,13 @@ export interface components {
             readonly reactions?: number;
             /** Format: int64 */
             readonly shares?: number;
+        };
+        readonly PhoneSignInRequest: {
+            readonly phone: string;
+        };
+        readonly PhoneSignInVerifyRequest: {
+            readonly code: string;
+            readonly phone: string;
         };
         readonly PinCommentRequest: {
             readonly pinned: boolean;
@@ -5636,17 +6032,15 @@ export interface components {
             readonly refreshToken: string;
         };
         readonly RegisterRequest: {
-            /** Format: date */
-            readonly birthDate: string;
-            readonly clientFingerprint?: string;
-            readonly countryCode?: string;
-            readonly displayName: string;
-            readonly email: string;
-            readonly handle: string;
-            readonly locale?: string;
-            readonly password: string;
-            readonly region?: string;
-            readonly timezone?: string;
+            readonly platform: string;
+            readonly provider: string;
+            readonly token: string;
+        };
+        readonly Registered: {
+            /** Format: uuid */
+            readonly id?: string;
+            readonly platform?: string;
+            readonly provider?: string;
         };
         readonly RegisteredCredential: {
             readonly backedUp?: boolean;
@@ -5686,6 +6080,9 @@ export interface components {
             readonly friends?: boolean;
             readonly muted?: boolean;
         };
+        readonly RemovePhoneRequest: {
+            readonly currentPassword?: string;
+        };
         readonly RenameRequest: {
             readonly from: string;
             readonly to: string;
@@ -5695,8 +6092,11 @@ export interface components {
             readonly moved?: number;
         };
         readonly Rendition: {
+            /** Format: int32 */
+            readonly bitrateKbps?: number;
             /** Format: int64 */
             readonly byteSize?: number;
+            readonly contentType?: string;
             /** Format: date-time */
             readonly expiresAt?: string;
             /** Format: int32 */
@@ -5715,6 +6115,10 @@ export interface components {
         };
         readonly RequestEmailChangeRequest: {
             readonly newEmail: string;
+        };
+        readonly RequestPhoneRequest: {
+            readonly currentPassword?: string;
+            readonly phone: string;
         };
         readonly RequestResponse: {
             readonly cancellable?: boolean;
@@ -5952,6 +6356,23 @@ export interface components {
             readonly viewerFollowsAuthor?: boolean;
             readonly viewerReaction?: string;
         };
+        readonly SignInRequested: {
+            readonly notice?: string;
+            readonly validFor?: {
+                /** Format: int32 */
+                readonly nano?: number;
+                readonly negative?: boolean;
+                readonly positive?: boolean;
+                /** Format: int64 */
+                readonly seconds?: number;
+                readonly units?: readonly {
+                    readonly dateBased?: boolean;
+                    readonly durationEstimated?: boolean;
+                    readonly timeBased?: boolean;
+                }[];
+                readonly zero?: boolean;
+            };
+        };
         readonly SignalRequest: {
             /** Format: uuid */
             readonly authorId?: string;
@@ -5970,6 +6391,23 @@ export interface components {
             readonly outcome?: string;
             readonly platform?: string;
         };
+        readonly SignupRequest: {
+            /** Format: date */
+            readonly birthDate: string;
+            readonly countryCode?: string;
+            readonly displayName: string;
+            readonly handle: string;
+            readonly locale?: string;
+            readonly ticket: string;
+            readonly timezone?: string;
+        };
+        readonly SignupResponse: {
+            readonly email?: string;
+            /** Format: date-time */
+            readonly expiresAt?: string;
+            readonly suggestedName?: string;
+            readonly ticket?: string;
+        };
         readonly StaffMember: {
             readonly displayName?: string;
             readonly grants?: readonly components["schemas"]["RoleGrant"][];
@@ -5987,6 +6425,12 @@ export interface components {
         readonly StateRequest: {
             /** @enum {string} */
             readonly state: "DRAFT" | "PUBLISHED" | "UNPUBLISHED";
+        };
+        readonly Status: {
+            readonly confirmWith?: string;
+            readonly connected?: readonly components["schemas"]["Connected"][];
+            readonly hasPassword?: boolean;
+            readonly providers?: readonly ("GOOGLE" | "APPLE")[];
         };
         readonly StatusResponse: {
             readonly databaseWritable?: boolean;
@@ -6148,6 +6592,9 @@ export interface components {
         readonly UnreadResponse: {
             /** Format: int64 */
             readonly unread?: number;
+        };
+        readonly UnregisterRequest: {
+            readonly token: string;
         };
         readonly UpdateCommunityRequest: {
             readonly approvalRequired?: boolean;
@@ -6324,6 +6771,8 @@ export type SchemaAssertionRequest = components['schemas']['AssertionRequest'];
 export type SchemaAssignRoleRequest = components['schemas']['AssignRoleRequest'];
 export type SchemaAuditEntry = components['schemas']['AuditEntry'];
 export type SchemaAuthorPage = components['schemas']['AuthorPage'];
+export type SchemaAuthorizationResponse = components['schemas']['AuthorizationResponse'];
+export type SchemaAuthorizeRequest = components['schemas']['AuthorizeRequest'];
 export type SchemaBanRequest = components['schemas']['BanRequest'];
 export type SchemaBanView = components['schemas']['BanView'];
 export type SchemaBlockedView = components['schemas']['BlockedView'];
@@ -6352,6 +6801,8 @@ export type SchemaCommunityRuleView = components['schemas']['CommunityRuleView']
 export type SchemaCommunityView = components['schemas']['CommunityView'];
 export type SchemaCompleted = components['schemas']['Completed'];
 export type SchemaConfirmEmailChangeRequest = components['schemas']['ConfirmEmailChangeRequest'];
+export type SchemaConfirmPhoneRequest = components['schemas']['ConfirmPhoneRequest'];
+export type SchemaConnected = components['schemas']['Connected'];
 export type SchemaContactDetails = components['schemas']['ContactDetails'];
 export type SchemaConversationView = components['schemas']['ConversationView'];
 export type SchemaCountResponse = components['schemas']['CountResponse'];
@@ -6373,6 +6824,7 @@ export type SchemaDecided = components['schemas']['Decided'];
 export type SchemaDecisionRequest = components['schemas']['DecisionRequest'];
 export type SchemaDeletionRequest = components['schemas']['DeletionRequest'];
 export type SchemaDeletionResponse = components['schemas']['DeletionResponse'];
+export type SchemaDeviceView = components['schemas']['DeviceView'];
 export type SchemaDomainQuality = components['schemas']['DomainQuality'];
 export type SchemaEditCommentRequest = components['schemas']['EditCommentRequest'];
 export type SchemaEditMessageRequest = components['schemas']['EditMessageRequest'];
@@ -6399,6 +6851,7 @@ export type SchemaGroupCreated = components['schemas']['GroupCreated'];
 export type SchemaGroupView = components['schemas']['GroupView'];
 export type SchemaHandleAvailabilityResponse = components['schemas']['HandleAvailabilityResponse'];
 export type SchemaHit = components['schemas']['Hit'];
+export type SchemaIdTokenRequest = components['schemas']['IdTokenRequest'];
 export type SchemaImpressionRequest = components['schemas']['ImpressionRequest'];
 export type SchemaIngestRequest = components['schemas']['IngestRequest'];
 export type SchemaIngestResult = components['schemas']['IngestResult'];
@@ -6409,6 +6862,8 @@ export type SchemaInviteRequest = components['schemas']['InviteRequest'];
 export type SchemaJoinOutcome = components['schemas']['JoinOutcome'];
 export type SchemaJoinRequest = components['schemas']['JoinRequest'];
 export type SchemaJoinRequestView = components['schemas']['JoinRequestView'];
+export type SchemaLinkAuthorizeRequest = components['schemas']['LinkAuthorizeRequest'];
+export type SchemaLinkRequest = components['schemas']['LinkRequest'];
 export type SchemaLogEntryView = components['schemas']['LogEntryView'];
 export type SchemaLoginRequest = components['schemas']['LoginRequest'];
 export type SchemaLoginResponse = components['schemas']['LoginResponse'];
@@ -6428,6 +6883,7 @@ export type SchemaNexoraPrincipal = components['schemas']['NexoraPrincipal'];
 export type SchemaNotice = components['schemas']['Notice'];
 export type SchemaNotificationLevelRequest = components['schemas']['NotificationLevelRequest'];
 export type SchemaNotificationView = components['schemas']['NotificationView'];
+export type SchemaOAuthSignInResponse = components['schemas']['OAuthSignInResponse'];
 export type SchemaOpenDirectRequest = components['schemas']['OpenDirectRequest'];
 export type SchemaOption = components['schemas']['Option'];
 export type SchemaOutcome = components['schemas']['Outcome'];
@@ -6448,10 +6904,13 @@ export type SchemaPageStoryViewerView = components['schemas']['PageStoryViewerVi
 export type SchemaPageView = components['schemas']['PageView'];
 export type SchemaParticipant = components['schemas']['Participant'];
 export type SchemaPasswordChangedResponse = components['schemas']['PasswordChangedResponse'];
+export type SchemaPasswordRequest = components['schemas']['PasswordRequest'];
 export type SchemaPending = components['schemas']['Pending'];
 export type SchemaPendingCountResponse = components['schemas']['PendingCountResponse'];
 export type SchemaPendingFollowView = components['schemas']['PendingFollowView'];
 export type SchemaPerformance = components['schemas']['Performance'];
+export type SchemaPhoneSignInRequest = components['schemas']['PhoneSignInRequest'];
+export type SchemaPhoneSignInVerifyRequest = components['schemas']['PhoneSignInVerifyRequest'];
 export type SchemaPinCommentRequest = components['schemas']['PinCommentRequest'];
 export type SchemaPollRequest = components['schemas']['PollRequest'];
 export type SchemaPollView = components['schemas']['PollView'];
@@ -6478,16 +6937,19 @@ export type SchemaReconcileReceipt = components['schemas']['ReconcileReceipt'];
 export type SchemaRecoveryCodesResponse = components['schemas']['RecoveryCodesResponse'];
 export type SchemaRefreshRequest = components['schemas']['RefreshRequest'];
 export type SchemaRegisterRequest = components['schemas']['RegisterRequest'];
+export type SchemaRegistered = components['schemas']['Registered'];
 export type SchemaRegisteredCredential = components['schemas']['RegisteredCredential'];
 export type SchemaRegistrationOptions = components['schemas']['RegistrationOptions'];
 export type SchemaRegistrationRequest = components['schemas']['RegistrationRequest'];
 export type SchemaRejection = components['schemas']['Rejection'];
 export type SchemaRelationshipResponse = components['schemas']['RelationshipResponse'];
+export type SchemaRemovePhoneRequest = components['schemas']['RemovePhoneRequest'];
 export type SchemaRenameRequest = components['schemas']['RenameRequest'];
 export type SchemaRenamedResponse = components['schemas']['RenamedResponse'];
 export type SchemaRendition = components['schemas']['Rendition'];
 export type SchemaReportedDetail = components['schemas']['ReportedDetail'];
 export type SchemaRequestEmailChangeRequest = components['schemas']['RequestEmailChangeRequest'];
+export type SchemaRequestPhoneRequest = components['schemas']['RequestPhoneRequest'];
 export type SchemaRequestResponse = components['schemas']['RequestResponse'];
 export type SchemaRequestState = components['schemas']['RequestState'];
 export type SchemaRequestView = components['schemas']['RequestView'];
@@ -6517,11 +6979,15 @@ export type SchemaSettingsResponse = components['schemas']['SettingsResponse'];
 export type SchemaShareRequest = components['schemas']['ShareRequest'];
 export type SchemaSharedPost = components['schemas']['SharedPost'];
 export type SchemaShortVideoView = components['schemas']['ShortVideoView'];
+export type SchemaSignInRequested = components['schemas']['SignInRequested'];
 export type SchemaSignalRequest = components['schemas']['SignalRequest'];
 export type SchemaSigninResponse = components['schemas']['SigninResponse'];
+export type SchemaSignupRequest = components['schemas']['SignupRequest'];
+export type SchemaSignupResponse = components['schemas']['SignupResponse'];
 export type SchemaStaffMember = components['schemas']['StaffMember'];
 export type SchemaStaleFlag = components['schemas']['StaleFlag'];
 export type SchemaStateRequest = components['schemas']['StateRequest'];
+export type SchemaStatus = components['schemas']['Status'];
 export type SchemaStatusResponse = components['schemas']['StatusResponse'];
 export type SchemaStepUpResponse = components['schemas']['StepUpResponse'];
 export type SchemaStickerRequest = components['schemas']['StickerRequest'];
@@ -6540,6 +7006,7 @@ export type SchemaTrendingTerm = components['schemas']['TrendingTerm'];
 export type SchemaTypingResponse = components['schemas']['TypingResponse'];
 export type SchemaUnreadCountResponse = components['schemas']['UnreadCountResponse'];
 export type SchemaUnreadResponse = components['schemas']['UnreadResponse'];
+export type SchemaUnregisterRequest = components['schemas']['UnregisterRequest'];
 export type SchemaUpdateCommunityRequest = components['schemas']['UpdateCommunityRequest'];
 export type SchemaUpdateControlsRequest = components['schemas']['UpdateControlsRequest'];
 export type SchemaUpdateEventRequest = components['schemas']['UpdateEventRequest'];
@@ -6672,7 +7139,7 @@ export interface operations {
             };
         };
     };
-    readonly list_2: {
+    readonly list_3: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -7217,6 +7684,96 @@ export interface operations {
             };
         };
     };
+    readonly phoneStatus: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Status"];
+                };
+            };
+        };
+    };
+    readonly requestPhone: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RequestPhoneRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Requested"];
+                };
+            };
+        };
+    };
+    readonly confirmPhone: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ConfirmPhoneRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Completed"];
+                };
+            };
+        };
+    };
+    readonly removePhone: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RemovePhoneRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     readonly handleAvailable: {
         readonly parameters: {
             readonly query: {
@@ -7249,6 +7806,54 @@ export interface operations {
         readonly requestBody: {
             readonly content: {
                 readonly "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["LoginResponse"];
+                };
+            };
+        };
+    };
+    readonly requestPhoneSignIn: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["PhoneSignInRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description Accepted */
+            readonly 202: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["SignInRequested"];
+                };
+            };
+        };
+    };
+    readonly verifyPhoneSignIn: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["PhoneSignInVerifyRequest"];
             };
         };
         readonly responses: {
@@ -7407,6 +8012,252 @@ export interface operations {
             };
         };
     };
+    readonly status_1: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Status"];
+                };
+            };
+        };
+    };
+    readonly signup: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["SignupRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["LoginResponse"];
+                };
+            };
+        };
+    };
+    readonly authorize: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly provider: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["AuthorizeRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["AuthorizationResponse"];
+                };
+            };
+        };
+    };
+    readonly signInWithCode: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly provider: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["CodeRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["OAuthSignInResponse"];
+                };
+            };
+        };
+    };
+    readonly link: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly provider: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["LinkRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Connected"];
+                };
+            };
+        };
+    };
+    readonly authorizeLink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly provider: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["LinkAuthorizeRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["AuthorizationResponse"];
+                };
+            };
+        };
+    };
+    readonly linkNonce: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly provider: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["PasswordRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["AuthorizationResponse"];
+                };
+            };
+        };
+    };
+    readonly nonce: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly provider: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["AuthorizationResponse"];
+                };
+            };
+        };
+    };
+    readonly signInWithIdToken: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly provider: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["IdTokenRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["OAuthSignInResponse"];
+                };
+            };
+        };
+    };
+    readonly unlink: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly provider: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["PasswordRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     readonly changePassword: {
         readonly parameters: {
             readonly query?: never;
@@ -7499,7 +8350,7 @@ export interface operations {
             };
         };
     };
-    readonly register_1: {
+    readonly register_2: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -7765,7 +8616,7 @@ export interface operations {
             };
         };
     };
-    readonly register: {
+    readonly register_1: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -7853,7 +8704,7 @@ export interface operations {
             };
         };
     };
-    readonly list_1: {
+    readonly list_2: {
         readonly parameters: {
             readonly query?: {
                 readonly collection?: string;
@@ -10632,6 +11483,82 @@ export interface operations {
             };
         };
     };
+    readonly master: {
+        readonly parameters: {
+            readonly query: {
+                readonly exp: number;
+                readonly sig: string;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly assetId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": string;
+                };
+            };
+        };
+    };
+    readonly rung: {
+        readonly parameters: {
+            readonly query: {
+                readonly exp: number;
+                readonly sig: string;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly assetId: string;
+                readonly height: number;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": string;
+                };
+            };
+        };
+    };
+    readonly segment: {
+        readonly parameters: {
+            readonly query: {
+                readonly exp: number;
+                readonly sig: string;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly assetId: string;
+                readonly height: number;
+                readonly segment: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     readonly pending: {
         readonly parameters: {
             readonly query?: never;
@@ -11084,7 +12011,7 @@ export interface operations {
             };
         };
     };
-    readonly list: {
+    readonly list_1: {
         readonly parameters: {
             readonly query?: {
                 readonly tab?: "MENTIONS" | "REQUESTS" | "SECURITY";
@@ -11105,6 +12032,72 @@ export interface operations {
                 content: {
                     readonly "*/*": readonly components["schemas"]["NotificationView"][];
                 };
+            };
+        };
+    };
+    readonly list: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["DeviceView"][];
+                };
+            };
+        };
+    };
+    readonly register: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RegisterRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Registered"];
+                };
+            };
+        };
+    };
+    readonly unregister: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["UnregisterRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

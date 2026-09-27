@@ -211,8 +211,14 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 |        | **`auth`**                                                              |                                            |
 | POST   | `/api/v1/auth/contact/email`                                            | `users:contact:change:own`                 |
 | POST   | `/api/v1/auth/contact/email/{changeId}/confirm`                         | `users:contact:change:own`                 |
+| GET    | `/api/v1/auth/contact/phone`                                            | `users:account:read:own`                   |
+| POST   | `/api/v1/auth/contact/phone`                                            | `users:contact:change:own`                 |
+| POST   | `/api/v1/auth/contact/phone/confirm`                                    | `users:contact:change:own`                 |
+| POST   | `/api/v1/auth/contact/phone/remove`                                     | `users:contact:change:own`                 |
 | GET    | `/api/v1/auth/handle-available`                                         | _anonymous_                                |
 | POST   | `/api/v1/auth/login`                                                    | _anonymous_                                |
+| POST   | `/api/v1/auth/login/phone`                                              | _anonymous_                                |
+| POST   | `/api/v1/auth/login/phone/verify`                                       | _anonymous_                                |
 | POST   | `/api/v1/auth/logout`                                                   | `auth:session:revoke:own`                  |
 | GET    | `/api/v1/auth/mfa`                                                      | `users:account:read:own`                   |
 | POST   | `/api/v1/auth/mfa`                                                      | _anonymous_                                |
@@ -220,6 +226,16 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | DELETE | `/api/v1/auth/mfa/totp`                                                 | `auth:mfa:remove:own`                      |
 | POST   | `/api/v1/auth/mfa/totp`                                                 | `auth:mfa:enroll:own`                      |
 | POST   | `/api/v1/auth/mfa/totp/confirm`                                         | `auth:mfa:enroll:own`                      |
+| GET    | `/api/v1/auth/oauth`                                                    | `users:account:read:own`                   |
+| POST   | `/api/v1/auth/oauth/signup`                                             | _anonymous_                                |
+| POST   | `/api/v1/auth/oauth/{provider}/authorize`                               | _anonymous_                                |
+| POST   | `/api/v1/auth/oauth/{provider}/code`                                    | _anonymous_                                |
+| POST   | `/api/v1/auth/oauth/{provider}/link`                                    | `users:contact:change:own`                 |
+| POST   | `/api/v1/auth/oauth/{provider}/link/authorize`                          | `users:contact:change:own`                 |
+| POST   | `/api/v1/auth/oauth/{provider}/link/nonce`                              | `users:contact:change:own`                 |
+| POST   | `/api/v1/auth/oauth/{provider}/nonce`                                   | _anonymous_                                |
+| POST   | `/api/v1/auth/oauth/{provider}/token`                                   | _anonymous_                                |
+| POST   | `/api/v1/auth/oauth/{provider}/unlink`                                  | `users:contact:change:own`                 |
 | POST   | `/api/v1/auth/password/change`                                          | `auth:password:change:own`                 |
 | POST   | `/api/v1/auth/password/forgot`                                          | _anonymous_                                |
 | POST   | `/api/v1/auth/password/reset`                                           | _anonymous_                                |
@@ -322,6 +338,9 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/media/{assetId}`                                               | `media:asset:read`                         |
 | PATCH  | `/api/v1/media/{assetId}/alt-text`                                      | `media:alt-text:write:own`                 |
 | POST   | `/api/v1/media/{assetId}/complete`                                      | `media:upload:ticket:create`               |
+| GET    | `/api/v1/media/{assetId}/hls/master.m3u8`                               | _anonymous_                                |
+| GET    | `/api/v1/media/{assetId}/hls/{height}.m3u8`                             | _anonymous_                                |
+| GET    | `/api/v1/media/{assetId}/hls/{height}/{segment:seg_\\d{4}\\.ts}`        | _anonymous_                                |
 |        | **`messaging`**                                                         |                                            |
 | GET    | `/api/v1/conversations`                                                 | `messaging:conversation:list:own`          |
 | POST   | `/api/v1/conversations/direct`                                          | `messaging:conversation:create`            |
@@ -380,6 +399,9 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | DELETE | `/api/v1/reports/{reportId}`                                            | `reports:report:withdraw:own`              |
 |        | **`notifications`**                                                     |                                            |
 | GET    | `/api/v1/notifications`                                                 | `notifications:read:own`                   |
+| GET    | `/api/v1/notifications/devices`                                         | `notifications:read:own`                   |
+| PUT    | `/api/v1/notifications/devices`                                         | `notifications:write:own`                  |
+| POST   | `/api/v1/notifications/devices/unregister`                              | `notifications:write:own`                  |
 | GET    | `/api/v1/notifications/groups/{groupId}`                                | `notifications:read:own`                   |
 | POST   | `/api/v1/notifications/read-all`                                        | `notifications:write:own`                  |
 | GET    | `/api/v1/notifications/unread-count`                                    | `notifications:read:own`                   |
@@ -518,7 +540,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                   |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                  |
 
-**303 routes.** Regenerate with `scripts/list-routes.sh`.
+**325 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
