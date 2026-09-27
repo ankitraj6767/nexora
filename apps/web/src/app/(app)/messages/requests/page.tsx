@@ -94,7 +94,7 @@ export default async function MessageRequestsPage() {
                       <time
                         dateTime={timestamp}
                         title={absoluteTime(timestamp)}
-                        className="ml-auto shrink-0 text-xs text-text-subtle"
+                        className="ms-auto shrink-0 text-xs text-text-subtle"
                       >
                         {relativeTime(timestamp)}
                       </time>
@@ -115,7 +115,7 @@ export default async function MessageRequestsPage() {
                 </div>
 
                 {/* Indented to line up with the text column, past the 40px avatar and its 12px gap. */}
-                <div className="flex flex-wrap items-center gap-8 pl-48">
+                <div className="flex flex-wrap items-center gap-8 ps-48">
                   <Link
                     href={`/messages/${conversation.id}`}
                     className="nx-btn-ghost px-12 text-xs"

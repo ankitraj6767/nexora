@@ -35,7 +35,9 @@ fmt = os.environ.get("FORMAT", "--markdown")
 MAPPING = re.compile(
     r'@(Get|Post|Put|Patch|Delete)Mapping'
     r'(?:\(\s*(?:value\s*=\s*)?"([^"]*)"[^)]*\))?')
-PERM = re.compile(r'@RequiresPermission\(\s*(?:value\s*=\s*)?Permission\.([A-Z0-9_]+)')
+PERM = re.compile(r'@RequiresPermission\((.*?)\)', re.DOTALL)
+PERM_VALUE = re.compile(r'Permission\.([A-Z][A-Z0-9_]*)(?![A-Za-z0-9_])')
+PERM_ANY = re.compile(r'mode\s*=\s*RequiresPermission\.Mode\.ANY')
 ANON = re.compile(r'@PermitAnonymous')
 CONST = re.compile(r'public\s+static\s+final\s+String\s+([A-Z0-9_]+)\s*=\s*"([^"]+)"')
 
@@ -73,13 +75,19 @@ for dirpath, _, files in os.walk(src):
             # signature. Bound the window at the method body so a following
             # handler's annotation is never attributed to this one.
             window = text[m.end(): m.end() + 900]
-            cut = window.find("{")
-            if cut != -1:
-                window = window[:cut]
+            # Array-valued annotations contain braces, so a plain search for the
+            # first "{" truncates the permission before its values. The method
+            # body's opening brace is the one that follows the parameter list.
+            body = re.search(r'\)\s*(?:throws\s+[^\{]+)?\{', window)
+            if body:
+                window = window[:body.start()]
 
             pm = PERM.search(window)
             if pm:
-                guard = perm_values.get(pm.group(1), pm.group(1).lower())
+                names = PERM_VALUE.findall(pm.group(1))
+                values = [perm_values.get(name, name.lower()) for name in names]
+                separator = " OR " if PERM_ANY.search(pm.group(1)) else " AND "
+                guard = separator.join(values) if values else "UNDECLARED"
             elif ANON.search(window):
                 guard = "anonymous"
             else:

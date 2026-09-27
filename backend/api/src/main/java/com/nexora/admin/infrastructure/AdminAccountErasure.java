@@ -1,0 +1,46 @@
+package com.nexora.admin.infrastructure;
+
+import com.nexora.platform.account.AccountErasure;
+import com.nexora.platform.persistence.TableEraser;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Erases which announcements an account dismissed.
+ *
+ * <p>{@code admin_announcement} itself names only the staff member who wrote it and is kept: what the platform told
+ * people is part of the record, and the author column is staff attribution like the audit log's.
+ */
+@Component
+public class AdminAccountErasure implements AccountErasure {
+
+    private final TableEraser eraser;
+
+    public AdminAccountErasure(TableEraser eraser) {
+        this.eraser = eraser;
+    }
+
+    @Override
+    public String participantName() {
+        return "admin";
+    }
+
+    @Override
+    public int order() {
+        return ORDER_SETTINGS;
+    }
+
+    @Override
+    public Set<String> tablesCovered() {
+        return Set.of("admin_announcement_dismissal", "admin_announcement");
+    }
+
+    @Override
+    @Transactional
+    public Result erase(UUID userId) {
+        return Result.of(eraser.eraseBy("admin_announcement_dismissal", "user_id", userId));
+    }
+}

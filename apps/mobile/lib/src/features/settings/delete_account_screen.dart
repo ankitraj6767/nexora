@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
+import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
-import '../../util/format.dart';
 import '../../widgets/states.dart';
 
 /// Deactivation and deletion.
@@ -53,6 +54,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   }
 
   Future<String?> _askPassword(String title, String explanation) async {
+    final l10n = L10n.of(context);
     final controller = TextEditingController();
     final password = await showDialog<String>(
       context: context,
@@ -68,18 +70,18 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
               controller: controller,
               obscureText: true,
               autofocus: true,
-              decoration: const InputDecoration(labelText: 'Password'),
+              decoration: InputDecoration(labelText: l10n.authPassword),
             ),
           ],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
+            child: Text(l10n.actionCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('Continue'),
+            child: Text(l10n.deleteAccountScreenContinue),
           ),
         ],
       ),
@@ -89,10 +91,10 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   }
 
   Future<void> _deactivate() async {
+    final l10n = L10n.of(context);
     final password = await _askPassword(
-      'Deactivate your account?',
-      'Your profile and posts stop being visible and every session is signed out. Signing back in '
-          'reactivates everything.',
+      l10n.deleteAccountScreenDeactivateTitle,
+      l10n.deleteAccountScreenDeactivateBody,
     );
     if (password == null || !mounted) return;
 
@@ -111,18 +113,19 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   }
 
   Future<void> _delete() async {
+    final l10n = L10n.of(context);
     final confirmed = await confirmDestructive(
       context,
-      title: 'Delete your account?',
-      message: 'After the grace period this cannot be undone. Your posts, comments, messages and media '
-          'are deleted or anonymised.',
-      confirmLabel: 'Continue',
+      title: l10n.deleteAccountScreenDeleteTitle,
+      message: l10n.deleteAccountScreenDeleteBody,
+      confirmLabel: l10n.deleteAccountScreenContinue,
+      cancelLabel: l10n.actionCancel,
     );
     if (!confirmed || !mounted) return;
 
     final password = await _askPassword(
-      'Confirm deletion',
-      'Enter your password to schedule deletion. You can cancel while the grace period runs.',
+      l10n.deleteAccountScreenConfirmTitle,
+      l10n.deleteAccountScreenConfirmBody,
     );
     if (password == null || !mounted) return;
 
@@ -134,7 +137,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       await _load();
       if (mounted) {
         setState(() => _busy = false);
-        showMessage(context, 'Deletion scheduled. You can still cancel it.');
+        showMessage(context, l10n.deleteAccountScreenScheduled);
       }
     } catch (error) {
       if (!mounted) return;
@@ -144,13 +147,14 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   }
 
   Future<void> _cancelDeletion() async {
+    final l10n = L10n.of(context);
     setState(() => _busy = true);
     try {
       await NexoraScope.of(context).account.cancelDeletion();
       await _load();
       if (mounted) {
         setState(() => _busy = false);
-        showMessage(context, 'Deletion cancelled');
+        showMessage(context, l10n.deleteAccountScreenCancelled);
       }
     } catch (error) {
       if (!mounted) return;
@@ -161,11 +165,12 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final pending = _pendingDeletion;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Deactivate or delete')),
+      appBar: AppBar(title: Text(l10n.deleteAccountScreenTitle)),
       body: _loading
           ? const LoadingState()
           : ListView(
@@ -183,34 +188,37 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Deletion is scheduled',
+                          l10n.deleteAccountScreenPendingTitle,
                           style: TextStyle(fontWeight: FontWeight.w600, color: colors.danger),
                         ),
                         const SizedBox(height: Space.x8),
                         Text(
                           pending.scheduledFor == null
-                              ? 'Your account will be deleted after the grace period.'
-                              : 'Your account will be deleted on ${shortDate(pending.scheduledFor)}.',
+                              ? l10n.deleteAccountScreenPendingNoDate
+                              : l10n.deleteAccountScreenPendingOn(
+                                  DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag())
+                                      .format(pending.scheduledFor!.toLocal()),
+                                ),
                           style: const TextStyle(fontSize: 13, height: 1.4),
                         ),
                         const SizedBox(height: Space.x12),
                         FilledButton(
                           onPressed: _busy ? null : _cancelDeletion,
-                          child: const Text('Cancel deletion'),
+                          child: Text(l10n.deleteAccountScreenCancelDeletion),
                         ),
                       ],
                     ),
                   ),
                 SettingsSection(
-                  title: 'Take a break',
-                  footnote: 'Reversible. Sign back in whenever you want.',
+                  title: l10n.deleteAccountScreenBreakTitle,
+                  footnote: l10n.deleteAccountScreenBreakFootnote,
                   children: [
                     ListTile(
                       onTap: _busy ? null : _deactivate,
                       leading: const Icon(Icons.pause_circle_outline),
-                      title: const Text('Deactivate account'),
+                      title: Text(l10n.settingsDeactivate),
                       subtitle: Text(
-                        'Hides your profile and posts, signs out every device',
+                        l10n.deleteAccountScreenDeactivateSubtitle,
                         style: TextStyle(color: colors.textMuted, fontSize: 12),
                       ),
                     ),
@@ -218,16 +226,15 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                 ),
                 if (pending == null)
                   SettingsSection(
-                    title: 'Leave for good',
-                    footnote: 'Some records are kept where the law requires it, and backups roll off on '
-                        'their own schedule. Everything else is deleted or anonymised.',
+                    title: l10n.deleteAccountScreenLeaveTitle,
+                    footnote: l10n.deleteAccountScreenLeaveFootnote,
                     children: [
                       ListTile(
                         onTap: _busy ? null : _delete,
                         leading: Icon(Icons.delete_forever_outlined, color: colors.danger),
-                        title: Text('Delete account', style: TextStyle(color: colors.danger)),
+                        title: Text(l10n.settingsDelete, style: TextStyle(color: colors.danger)),
                         subtitle: Text(
-                          'Scheduled after a grace period, then permanent',
+                          l10n.deleteAccountScreenDeleteSubtitle,
                           style: TextStyle(color: colors.textMuted, fontSize: 12),
                         ),
                       ),

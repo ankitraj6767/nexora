@@ -1,0 +1,15 @@
+subject: Confirm it's you signing in to {{productName}}
+---
+Someone is signing in to your {{productName}} account from a device we don't recognise:
+{{platform}} {{appVersion}}
+
+If this is you, enter this code to finish signing in:
+{{code}}
+
+It expires in {{validForMinutes}} minutes and works once.
+
+If this wasn't you, don't share the code with anyone. Your password may be known to someone else — change it now, then review your signed-in devices in Settings > Security.
+
+{{productName}} will never ask you for this code by phone, chat or message.
+
+Questions? {{supportEmail}}

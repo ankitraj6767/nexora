@@ -47,6 +47,8 @@ import java.util.UUID;
  * classic version of this mistake.
  */
 @Service
+@org.springframework.boot.context.properties.EnableConfigurationProperties(
+        com.nexora.media.api.AttachmentLimits.class)
 public class MediaService implements MediaAccess {
 
     private static final Logger log = LoggerFactory.getLogger(MediaService.class);
@@ -68,9 +70,13 @@ public class MediaService implements MediaAccess {
     private final RateLimiter rateLimiter;
     private final Clock clock;
     private final NexoraProperties.Storage storageConfig;
-    private final NexoraProperties.Limits limits;
+    /** Limits with runtime overrides applied; read through {@link #limits()} at the point of use. */
+    private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
     private final VideoTranscoder videoTranscoder;
     private final HlsService hls;
+
+    /** Voice-note and document allow-lists and ceilings. See {@link com.nexora.media.api.AttachmentLimits}. */
+    private final com.nexora.media.api.AttachmentLimits attachmentLimits;
 
     public MediaService(MediaAssetRepository assets,
                         MediaVariantRepository variants,
@@ -79,8 +85,11 @@ public class MediaService implements MediaAccess {
                         RateLimiter rateLimiter,
                         Clock clock,
                         NexoraProperties properties,
+                          com.nexora.platform.config.EffectiveLimits effectiveLimits,
                         VideoTranscoder videoTranscoder,
-                        HlsService hls) {
+                        HlsService hls,
+                        com.nexora.media.api.AttachmentLimits attachmentLimits) {
+        this.attachmentLimits = attachmentLimits;
         this.videoTranscoder = videoTranscoder;
         this.hls = hls;
         this.assets = assets;
@@ -90,7 +99,7 @@ public class MediaService implements MediaAccess {
         this.rateLimiter = rateLimiter;
         this.clock = clock;
         this.storageConfig = properties.storage();
-        this.limits = properties.limits();
+        this.effectiveLimits = effectiveLimits;
     }
 
     // ------------------------------------------------------------------ upload
@@ -257,9 +266,9 @@ public class MediaService implements MediaAccess {
             value = null;
         }
         if (value != null
-                && com.nexora.platform.text.LinearScanner.codePointLength(value) > limits.altTextMaxChars()) {
+                && com.nexora.platform.text.LinearScanner.codePointLength(value) > limits().altTextMaxChars()) {
             throw NexoraException.validation("altText", "TOO_LONG",
-                    "Descriptions can be up to %d characters.".formatted(limits.altTextMaxChars()));
+                    "Descriptions can be up to %d characters.".formatted(limits().altTextMaxChars()));
         }
 
         asset.setAltText(value);
@@ -314,8 +323,8 @@ public class MediaService implements MediaAccess {
         // Deduplicated with order preserved: a client that sends the same asset twice meant to send it once,
         // and a gallery rendering the same photo in slots 1 and 3 looks like a bug in our product.
         List<UUID> ordered = new ArrayList<>(new LinkedHashSet<>(requestedIds));
-        if (ordered.size() > limits.mediaPerPostMax()) {
-            ordered = ordered.subList(0, limits.mediaPerPostMax());
+        if (ordered.size() > limits().mediaPerPostMax()) {
+            ordered = ordered.subList(0, limits().mediaPerPostMax());
         }
 
         Map<UUID, MediaAssetEntity> found = assets.findAllLiveByIdIn(ordered).stream()
@@ -337,6 +346,15 @@ public class MediaService implements MediaAccess {
                 log.warn("Account {} attempted to attach asset {} owned by {}",
                         ownerId, id, asset.getOwnerId());
                 throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+            }
+            if (!target.equals(AttachmentTarget.MESSAGE)
+                    && (asset.getKind() == MediaAssetEntity.Kind.AUDIO
+                    || asset.getKind() == MediaAssetEntity.Kind.DOCUMENT)) {
+                // Voice notes and documents are message-only. Omitted like any other unusable id, so an avatar,
+                // a story or a post can never end up rendering a PDF — each caller that wants a friendlier error
+                // checks kindsOf first, as posts does.
+                log.debug("Asset {} is {} and cannot be attached to {}; omitted", id, asset.getKind(), target);
+                continue;
             }
             if (asset.isAttached() && !targetId.equals(asset.getAttachedToId())) {
                 log.debug("Asset {} is already attached to {} {}; omitted",
@@ -366,6 +384,26 @@ public class MediaService implements MediaAccess {
     }
 
     @Override
+    @Transactional
+    public void detachAssets(AttachmentTarget target, Collection<UUID> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return;
+        }
+        MediaAssetEntity.AttachmentType type = MediaAssetEntity.AttachmentType.valueOf(target.name());
+        int released = 0;
+        for (MediaAssetEntity asset : assets.findAllById(assetIds)) {
+            if (asset.getAttachedToType() == type) {
+                asset.detach();
+                assets.save(asset);
+                released++;
+            }
+        }
+        if (released > 0) {
+            log.debug("Released {} {} asset(s) by id", released, target);
+        }
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public Map<UUID, String> kindsOf(Collection<UUID> assetIds) {
         if (assetIds == null || assetIds.isEmpty()) {
@@ -373,6 +411,16 @@ public class MediaService implements MediaAccess {
         }
         return assets.findAllLiveByIdIn(assetIds).stream().collect(java.util.stream.Collectors.toMap(
                 MediaAssetEntity::getId, asset -> asset.getKind().name()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> statusesOf(Collection<UUID> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            return Map.of();
+        }
+        return assets.findAllLiveByIdIn(assetIds).stream().collect(java.util.stream.Collectors.toMap(
+                MediaAssetEntity::getId, asset -> asset.getStatus().name()));
     }
 
     @Override
@@ -504,14 +552,22 @@ public class MediaService implements MediaAccess {
      * ({@code THREAT_MODEL.md} §7.11).
      */
     private MediaAssetEntity.Kind kindFor(String contentType) {
-        if (limits.allowedImageTypes().contains(contentType)) {
+        if (limits().allowedImageTypes().contains(contentType)) {
             return MediaAssetEntity.Kind.IMAGE;
         }
-        if (limits.allowedVideoTypes().contains(contentType)) {
+        if (limits().allowedVideoTypes().contains(contentType)) {
             return MediaAssetEntity.Kind.VIDEO;
         }
         if ("image/gif".equals(contentType)) {
             return MediaAssetEntity.Kind.GIF;
+        }
+        // Message-only kinds. Accepted at the ticket like any other upload; what they may be attached to is the
+        // attaching module's decision — posts refuse them, messages carry them alone.
+        if (attachmentLimits.allowedAudioTypes().contains(contentType)) {
+            return MediaAssetEntity.Kind.AUDIO;
+        }
+        if (attachmentLimits.allowedDocumentTypes().contains(contentType)) {
+            return MediaAssetEntity.Kind.DOCUMENT;
         }
         throw new NexoraException(ErrorCode.UNSUPPORTED_MEDIA_TYPE,
                 "We don't support that file type yet.");
@@ -522,13 +578,21 @@ public class MediaService implements MediaAccess {
             throw NexoraException.validation("byteSize", "REQUIRED",
                     "We need the file size before we can accept an upload.");
         }
-        long ceiling = kind == MediaAssetEntity.Kind.VIDEO
-                ? limits.maxVideoBytes()
-                : limits.maxImageBytes();
+        long ceiling = ceilingFor(kind);
         if (declaredBytes > ceiling) {
             throw new NexoraException(ErrorCode.PAYLOAD_TOO_LARGE,
                     "That file is larger than the %d MB limit.".formatted(ceiling / (1024 * 1024)));
         }
+    }
+
+    /** The byte ceiling for one kind. Shared with the processing worker, so the two can never disagree. */
+    long ceilingFor(MediaAssetEntity.Kind kind) {
+        return switch (kind) {
+            case VIDEO -> limits().maxVideoBytes();
+            case AUDIO -> attachmentLimits.maxAudioBytes();
+            case DOCUMENT -> attachmentLimits.maxDocumentBytes();
+            default -> limits().maxImageBytes();
+        };
     }
 
     private static String normaliseContentType(String value) {
@@ -565,6 +629,13 @@ public class MediaService implements MediaAccess {
             case "video/mp4" -> "mp4";
             case "video/quicktime" -> "mov";
             case "video/webm" -> "webm";
+            case "audio/mpeg" -> "mp3";
+            case "audio/mp4" -> "m4a";
+            case "audio/aac" -> "aac";
+            case "audio/ogg" -> "ogg";
+            case "audio/webm" -> "weba";
+            case "application/pdf" -> "pdf";
+            case "text/plain" -> "txt";
             // Unreachable while kindFor() runs first, but a silent "bin" is better than an exception in a
             // key-building helper if a type is ever added to the allow-list and not to this map.
             default -> "bin";
@@ -593,4 +664,9 @@ public class MediaService implements MediaAccess {
         }
     }
 
+
+    /** The limits in effect now, runtime overrides applied ({@code PUT /api/v1/admin/config}). */
+    private NexoraProperties.Limits limits() {
+        return effectiveLimits.current();
+    }
 }

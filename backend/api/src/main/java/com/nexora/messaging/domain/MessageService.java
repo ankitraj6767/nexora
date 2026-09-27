@@ -33,6 +33,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -100,7 +101,18 @@ public class MessageService {
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
     private final Clock clock;
-    private final NexoraProperties.Limits limits;
+    /** Limits with runtime overrides applied; read through {@link #limits()} at the point of use. */
+    private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
+    private final com.nexora.platform.security.LinkGuard linkGuard;
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.nexora.platform.security.signal.SecuritySignals> signals;
+    private final com.nexora.messaging.infrastructure.MessageAttachmentStore attachments;
+    private final com.nexora.messaging.infrastructure.MessageSearchStore search;
+    private final com.nexora.media.api.AttachmentLimits attachmentLimits;
+    private final com.nexora.platform.pagination.SignedCursor cursors;
+    /** One transaction per forward target, so one refused target cannot roll back the others. */
+    private final org.springframework.transaction.support.TransactionTemplate perTarget;
+    private final org.springframework.transaction.support.TransactionTemplate readOnly;
 
     public MessageService(MessageRepository messages,
                           ConversationRepository conversations,
@@ -116,7 +128,27 @@ public class MessageService {
                           RateLimiter rateLimiter,
                           DomainEventPublisher events,
                           Clock clock,
-                          NexoraProperties properties) {
+                          NexoraProperties properties,
+                          com.nexora.platform.config.EffectiveLimits effectiveLimits,
+                          com.nexora.messaging.infrastructure.MessageAttachmentStore attachments,
+                          com.nexora.messaging.infrastructure.MessageSearchStore search,
+                          com.nexora.media.api.AttachmentLimits attachmentLimits,
+                          com.nexora.platform.pagination.SignedCursor cursors,
+                          org.springframework.transaction.PlatformTransactionManager transactions,
+                          com.nexora.platform.security.LinkGuard linkGuard,
+                          org.springframework.beans.factory.ObjectProvider<
+                                  com.nexora.platform.security.signal.SecuritySignals> signals) {
+        this.linkGuard = linkGuard;
+        this.signals = signals;
+        this.attachments = attachments;
+        this.search = search;
+        this.attachmentLimits = attachmentLimits;
+        this.cursors = cursors;
+        this.perTarget = new org.springframework.transaction.support.TransactionTemplate(transactions);
+        this.perTarget.setPropagationBehavior(
+                org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.readOnly = new org.springframework.transaction.support.TransactionTemplate(transactions);
+        this.readOnly.setReadOnly(true);
         this.messages = messages;
         this.conversations = conversations;
         this.participants = participants;
@@ -131,23 +163,78 @@ public class MessageService {
         this.rateLimiter = rateLimiter;
         this.events = events;
         this.clock = clock;
-        this.limits = properties.limits();
+        this.effectiveLimits = effectiveLimits;
     }
 
     // ------------------------------------------------------------------ send
 
     /**
-     * Sends a message.
-     *
-     * @param clientId    the sender's correlation token, echoed back so an optimistic bubble reconciles
-     * @param mediaAssetId an asset the sender already uploaded, or null
-     * @throws NexoraException {@code CONVERSATION_NOT_FOUND} for a non-member, {@code MESSAGE_NOT_PERMITTED} for a
-     *         block or a prior decline, {@code VALIDATION_FAILED} for an empty or over-long body,
-     *         {@code RATE_LIMITED} for either brake
+     * Sends a message with at most one attachment — the original shape, kept for the realtime gateway and for
+     * clients that send {@code mediaAssetId}.
      */
     @Transactional
     public Sent send(NexoraPrincipal actor, UUID conversationId, String body, UUID replyToMessageId,
                      UUID mediaAssetId, String clientId) {
+        return send(actor, conversationId, new Outgoing(body, replyToMessageId,
+                mediaAssetId == null ? List.of() : List.of(mediaAssetId), clientId));
+    }
+
+    /**
+     * Sends a message.
+     *
+     * @throws NexoraException {@code CONVERSATION_NOT_FOUND} for a non-member, {@code MESSAGE_NOT_PERMITTED} for a
+     *         block or a prior decline, {@code VALIDATION_FAILED} for an empty or over-long body or an attachment
+     *         combination a message cannot carry, {@code RATE_LIMITED} for either brake
+     */
+    @Transactional
+    public Sent send(NexoraPrincipal actor, UUID conversationId, Outgoing outgoing) {
+        List<UUID> requested = outgoing.mediaAssetIds() == null
+                ? List.of()
+                : outgoing.mediaAssetIds().stream().filter(java.util.Objects::nonNull).distinct().toList();
+        return deliver(actor, conversationId, normalise(outgoing.body()), outgoing.replyToMessageId(),
+                AttachmentPlan.claim(requested), outgoing.clientId(), null);
+    }
+
+    /**
+     * What a client sends.
+     *
+     * @param mediaAssetIds assets the sender uploaded, in display order: up to ten photos/videos/GIFs, or one voice
+     *                      note, or one document. Stale ids are dropped rather than failing the message
+     */
+    public record Outgoing(String body, UUID replyToMessageId, List<UUID> mediaAssetIds, String clientId) {
+        /** Never prints the body. */
+        @Override
+        public String toString() {
+            return "Outgoing[bodyLength=%d, replyTo=%s, media=%d]".formatted(body == null ? 0 : body.length(),
+                    replyToMessageId, mediaAssetIds == null ? 0 : mediaAssetIds.size());
+        }
+    }
+
+    /**
+     * How a message's attachments are obtained: claimed from the sender's own uploads, or — for a forward —
+     * referenced from the message being forwarded, whose assets are already attached to it.
+     */
+    private record AttachmentPlan(List<UUID> assetIds, boolean reuse) {
+        static AttachmentPlan claim(List<UUID> requested) {
+            return new AttachmentPlan(requested, false);
+        }
+
+        static AttachmentPlan reuse(List<UUID> existing) {
+            return new AttachmentPlan(existing, true);
+        }
+
+        boolean any() {
+            return !assetIds.isEmpty();
+        }
+    }
+
+    /**
+     * The one write path every message takes — sent, or forwarded — so a forward is gated exactly like a send:
+     * the same rate limit, membership check, per-conversation brake, block check, and deliverability rules
+     * including message requests and prior declines.
+     */
+    private Sent deliver(NexoraPrincipal actor, UUID conversationId, String text, UUID replyToMessageId,
+                         AttachmentPlan plan, String clientId, UUID forwardedFromMessageId) {
         UUID senderId = actor.userId();
         rateLimiter.consumeOrThrow(RateLimitPolicy.MESSAGE_SEND, RateLimiter.userKey(senderId));
 
@@ -155,15 +242,31 @@ public class MessageService {
                 membership.requireWithConversation(actor, conversationId);
         ConversationEntity conversation = resolved.conversation();
 
-        String text = normalise(body);
-        boolean hasMedia = mediaAssetId != null;
+        boolean hasMedia = plan.any();
         if ((text == null || text.isBlank()) && !hasMedia) {
             throw NexoraException.validation("body", "REQUIRED", "Write something first.");
         }
-        if (text != null && LinearScanner.codePointLength(text) > limits.messageBodyMaxChars()) {
+        if (text != null && LinearScanner.codePointLength(text) > limits().messageBodyMaxChars()) {
             throw NexoraException.validation("body", "TOO_LONG",
-                    "Messages can be up to %d characters.".formatted(limits.messageBodyMaxChars()));
+                    "Messages can be up to %d characters.".formatted(limits().messageBodyMaxChars()));
         }
+        if (text != null) {
+            // BLOCKED domains refuse the send (LINK_BLOCKED); SUSPICIOUS ones are recorded and delivered.
+            linkGuard.check(text, "message", senderId);
+        }
+        if (plan.assetIds().size() > attachmentLimits.maxPerMessage()) {
+            throw NexoraException.validation("mediaAssetIds", "TOO_MANY",
+                    "A message can carry up to %d attachments.".formatted(attachmentLimits.maxPerMessage()));
+        }
+
+        // The combination is validated against the assets' own kinds before anything is written, so a refused
+        // album costs the sender nothing but the error. Kinds of assets that are gone are simply absent here, and
+        // a stale id is handled below exactly as before.
+        Map<UUID, String> requestedKinds = hasMedia ? media.kindsOf(plan.assetIds()) : Map.of();
+        MessageAttachments.kindOf(plan.assetIds().stream()
+                .map(requestedKinds::get)
+                .filter(java.util.Objects::nonNull)
+                .toList(), attachmentLimits.maxPerMessage());
 
         Instant now = clock.instant();
         List<ParticipantEntity> members = participants.findActiveMembers(conversationId);
@@ -198,7 +301,6 @@ public class MessageService {
         // message request rather than a refusal.
         Deliverability deliverability = resolveDeliverability(actor, conversation, recipientIds, now);
 
-        MessageEntity.Kind kind = hasMedia ? MessageEntity.Kind.IMAGE : MessageEntity.Kind.TEXT;
         Long simhash = text == null ? null : SimHash.of(text);
 
         UUID replyTo = validateReplyTarget(conversationId, replyToMessageId,
@@ -206,33 +308,43 @@ public class MessageService {
 
         UUID messageId = Uuid7.generate();
 
-        // Media is claimed before the insert so the message is written once, with its final asset id. Both happen in
-        // this transaction, so a failure on either rolls back the other and no asset is left claimed by a message
-        // that does not exist. attach() verifies ownership and throws only when the asset belongs to somebody else.
-        UUID resolvedAsset = null;
-        if (hasMedia) {
-            List<UUID> attached = media.attach(senderId, MediaAccess.AttachmentTarget.MESSAGE,
-                    messageId, List.of(mediaAssetId));
-            if (attached.isEmpty()) {
-                // A stale asset id, usually a client retrying with an expired upload. The text still sends — losing
-                // what somebody typed because their upload expired is worse than sending it without the picture.
-                log.info("Message {} sending without media: asset {} was not attachable",
-                        messageId, mediaAssetId);
-                if (text == null || text.isBlank()) {
-                    // Nothing left to send.
-                    throw NexoraException.validation("mediaAssetId", "UNAVAILABLE",
-                            "That attachment is no longer available.");
-                }
-            } else {
-                resolvedAsset = attached.get(0);
+        // Media is claimed before the insert so the message is written once, with its final asset ids. Both happen
+        // in this transaction, so a failure on either rolls back the other and no asset is left claimed by a
+        // message that does not exist. attach() verifies ownership and throws only when the asset belongs to
+        // somebody else. A forward claims nothing: its assets stay attached to the original and are referenced.
+        List<UUID> attached;
+        if (!hasMedia) {
+            attached = List.of();
+        } else if (plan.reuse()) {
+            attached = plan.assetIds().stream().filter(requestedKinds::containsKey).toList();
+        } else {
+            attached = media.attach(senderId, MediaAccess.AttachmentTarget.MESSAGE, messageId, plan.assetIds());
+        }
+        if (hasMedia && attached.isEmpty()) {
+            // A stale asset id, usually a client retrying with an expired upload. The text still sends — losing
+            // what somebody typed because their upload expired is worse than sending it without the picture.
+            log.info("Message {} sending without media: none of {} asset(s) was attachable",
+                    messageId, plan.assetIds().size());
+            if (text == null || text.isBlank()) {
+                // Nothing left to send.
+                throw NexoraException.validation("mediaAssetId", "UNAVAILABLE",
+                        "That attachment is no longer available.");
             }
         }
 
-        MessageEntity.Kind resolvedKind =
-                resolvedAsset == null ? MessageEntity.Kind.TEXT : kind;
-        MessageEntity message = MessageEntity.of(messageId, conversationId, senderId, resolvedKind,
-                text, replyTo, resolvedAsset, clientId, simhash, now);
+        MessageEntity.Kind resolvedKind = MessageAttachments.kindOf(
+                attached.stream().map(requestedKinds::get).filter(java.util.Objects::nonNull).toList(),
+                attachmentLimits.maxPerMessage());
+        UUID legacyAsset = attached.isEmpty() ? null : attached.getFirst();
+        MessageEntity message = forwardedFromMessageId == null
+                ? MessageEntity.of(messageId, conversationId, senderId, resolvedKind, text, replyTo, legacyAsset,
+                        clientId, simhash, now)
+                : MessageEntity.forwarded(messageId, conversationId, senderId, resolvedKind, text, legacyAsset,
+                        forwardedFromMessageId, simhash, now);
         messages.save(message);
+        if (!attached.isEmpty()) {
+            attachments.insert(conversationId, messageId, attached);
+        }
 
         conversation.recordMessage(messageId, now);
         conversations.save(conversation);
@@ -247,15 +359,28 @@ public class MessageService {
                 // Logged, not refused. See DUPLICATE_RECIPIENT_SIGNAL.
                 log.warn("DM duplicate signal: {} has sent the same body to {} conversations in {}",
                         senderId, duplicateRecipients, DUPLICATE_WINDOW);
+                com.nexora.platform.security.signal.SecuritySignals sink = signals.getIfAvailable();
+                if (sink != null) {
+                    // About the sender, aggregated per sender per hash per day. Counts only; never the text.
+                    sink.record(com.nexora.platform.security.signal.SecuritySignals.Signal.about(
+                            com.nexora.platform.security.signal.SignalType.DUPLICATE_CONTENT, senderId,
+                            Math.min(1.0, 0.2 + 0.05 * duplicateRecipients), "message-simhash",
+                            java.util.Map.of("surface", "message",
+                                    "conversations", Long.toString(duplicateRecipients)),
+                            "DUPLICATE_DM:" + senderId + ":" + simhash + ":" + now.toString().substring(0, 10)));
+                }
             }
         }
 
         // Only a deliverable message is announced. Publishing for a pending request and filtering downstream would
         // put the decision in the consumer, where the next consumer would forget it.
+        //
+        // The kind is the resolved one. It used to be the requested one, so a message whose only attachment had
+        // gone stale was stored as TEXT and announced as IMAGE.
         if (deliverability.deliverable()) {
             events.publish(new MessagingEvents.MessageSent(
                     Uuid7.generate(), messageId, conversationId, senderId, recipientIds,
-                    kind.name(), conversation.isGroup(), replyTo, now, now));
+                    resolvedKind.name(), conversation.isGroup(), replyTo, now, now));
         } else {
             log.info("Message {} stored pending request {} — not delivered",
                     messageId, deliverability.requestId());
@@ -265,6 +390,209 @@ public class MessageService {
                 List.of(message), Set.of());
         return new Sent(rendered.isEmpty() ? null : rendered.get(0), deliverability.deliverable(),
                 deliverability.requestId());
+    }
+
+    // ------------------------------------------------------------------ forward
+
+    /** Most conversations one forward may reach. A forward to more is a broadcast, which is what groups are for. */
+    public static final int MAX_FORWARD_TARGETS = 5;
+
+    /**
+     * Forwards one message into up to {@link #MAX_FORWARD_TARGETS} conversations.
+     *
+     * <h2>What may be forwarded</h2>
+     * Only a message the caller can read right now: they are a current participant of its conversation, it was
+     * sent after they joined, it is not unsent, not hidden by them, and not a system line. Anything else is
+     * {@code MESSAGE_NOT_FOUND}, the same answer as a message that does not exist.
+     *
+     * <h2>Each target is an ordinary send</h2>
+     * Through the same write path, so each target independently applies membership, blocks in either direction,
+     * message requests and declines, the per-conversation brake and the {@code MESSAGE_SEND} rate limit — every
+     * target consumes one send. Targets run in their own transactions and are reported individually, so one
+     * blocked target does not stop the rest and the caller learns which ones were refused. A refused target
+     * reports the same error code a send there would have, and nothing more.
+     *
+     * <h2>Attachments are referenced, not copied</h2>
+     * The forward points at the original's assets. Their signed URLs are minted for whoever reads the forward,
+     * which is what forwarding means; the original sender's unsend removes the original's copy but does not reach
+     * into forwards, as on every messenger.
+     *
+     * @throws NexoraException {@code CONVERSATION_NOT_FOUND} / {@code MESSAGE_NOT_FOUND} for the source,
+     *         {@code VALIDATION_FAILED} for an empty, duplicate-only or over-long target list
+     */
+    public ForwardResult forward(NexoraPrincipal actor, UUID sourceConversationId, UUID messageId,
+                                 List<UUID> targetConversationIds) {
+        List<UUID> targets = targetConversationIds == null
+                ? List.of()
+                : targetConversationIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (targets.isEmpty()) {
+            throw NexoraException.validation("conversationIds", "REQUIRED", "Choose where to forward it.");
+        }
+        if (targets.size() > MAX_FORWARD_TARGETS) {
+            throw NexoraException.validation("conversationIds", "TOO_MANY",
+                    "Forward to up to %d conversations at a time.".formatted(MAX_FORWARD_TARGETS));
+        }
+
+        ForwardSource source = readOnly.execute(status -> resolveForwardSource(actor, sourceConversationId,
+                messageId));
+        if (source.legacyAsset() != null) {
+            perTarget.executeWithoutResult(status -> attachments.backfillLegacy(sourceConversationId,
+                    source.messageId(), source.legacyAsset()));
+        }
+
+        List<ForwardResult.Item> items = new java.util.ArrayList<>(targets.size());
+        for (UUID target : targets) {
+            try {
+                Sent sent = perTarget.execute(status -> deliver(actor, target, source.body(), null,
+                        AttachmentPlan.reuse(source.assetIds()), null, source.messageId()));
+                items.add(ForwardResult.Item.sent(target, sent));
+            } catch (NexoraException e) {
+                log.debug("Forward of {} to {} refused: {}", messageId, target, e.code());
+                items.add(ForwardResult.Item.refused(target, e.code().name()));
+            }
+        }
+        log.info("Message {} forwarded by {} to {} of {} conversation(s)", messageId, actor.userId(),
+                items.stream().filter(ForwardResult.Item::sent).count(), items.size());
+        return new ForwardResult(List.copyOf(items));
+    }
+
+    private ForwardSource resolveForwardSource(NexoraPrincipal actor, UUID conversationId, UUID messageId) {
+        ParticipantEntity self = membership.require(actor, conversationId);
+        MessageEntity message = messages.findInConversation(conversationId, messageId)
+                .filter(candidate -> candidate.isVisibleToMemberJoinedAt(self.getJoinedAt()))
+                .filter(candidate -> !candidate.isDeletedForEveryone() && !candidate.isSystem())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.MESSAGE_NOT_FOUND));
+        if (hidden.hiddenIn(conversationId, actor.userId(), ConversationProjector.hiddenScanLimit())
+                .contains(messageId)) {
+            throw NexoraException.notFound(ErrorCode.MESSAGE_NOT_FOUND);
+        }
+        List<UUID> rows = attachments.byMessages(conversationId, List.of(messageId)).get(messageId);
+        if (rows != null) {
+            return new ForwardSource(message.getId(), normalise(message.getBody()), List.copyOf(rows), null);
+        }
+        UUID legacy = message.getMediaAssetId();
+        return new ForwardSource(message.getId(), normalise(message.getBody()),
+                legacy == null ? List.of() : List.of(legacy), legacy);
+    }
+
+    /** @param legacyAsset set when the source predates attachment rows and needs one written for it */
+    private record ForwardSource(UUID messageId, String body, List<UUID> assetIds, UUID legacyAsset) {
+    }
+
+    /**
+     * @param items one per requested target, in the order they were given
+     */
+    public record ForwardResult(List<Item> items) {
+
+        /**
+         * @param sent      whether a message was written into this conversation
+         * @param message   the new message as the forwarder sees it, when sent
+         * @param delivered as on a send: false when it went into a message request. Not something to show the
+         *                  forwarder as "filtered" — see {@link Sent}
+         * @param errorCode the refusal a send there would have produced, when not sent
+         */
+        public record Item(UUID conversationId, boolean sent, MessageView message, boolean delivered,
+                           UUID requestId, String errorCode) {
+            static Item sent(UUID conversationId, Sent sent) {
+                return new Item(conversationId, true, sent.message(), sent.delivered(), sent.requestId(), null);
+            }
+
+            static Item refused(UUID conversationId, String code) {
+                return new Item(conversationId, false, null, false, null, code);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ search
+
+    private static final String SEARCH_ENDPOINT = "messaging.search";
+    private static final int SEARCH_QUERY_MAX = 200;
+
+    /**
+     * Searches the caller's own messages, newest first.
+     *
+     * <p>Only what the caller could scroll to: conversations they are currently in, messages from after they
+     * joined, nothing unsent or hidden by them, and nothing in a message request they have not accepted — the
+     * whole predicate is in {@link com.nexora.messaging.infrastructure.MessageSearchStore}. Messages from an
+     * account they have blocked or that has blocked them are dropped too. Rate limited separately from history,
+     * because a full-text query across every conversation is the most expensive read messaging has.
+     *
+     * @param conversationId restrict to one conversation; a conversation the caller is not in is
+     *                       {@code CONVERSATION_NOT_FOUND}, like every other read of it
+     * @throws NexoraException {@code VALIDATION_FAILED} for an empty or over-long query, {@code INVALID_CURSOR},
+     *         {@code RATE_LIMITED}
+     */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<MessageView> search(NexoraPrincipal actor, String rawQuery,
+                                                                   UUID conversationId, String cursor,
+                                                                   int limit) {
+        String query = rawQuery == null ? "" : rawQuery.strip();
+        if (query.isEmpty()) {
+            throw NexoraException.validation("q", "REQUIRED", "Type something to search for.");
+        }
+        if (query.codePointCount(0, query.length()) > SEARCH_QUERY_MAX) {
+            throw NexoraException.validation("q", "TOO_LONG",
+                    "Searches can be up to %d characters.".formatted(SEARCH_QUERY_MAX));
+        }
+        rateLimiter.consumeOrThrow(RateLimitPolicy.MESSAGE_SEARCH, RateLimiter.userKey(actor.userId()));
+        if (conversationId != null) {
+            membership.require(actor, conversationId);
+        }
+
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(query, conversationId);
+        Optional<com.nexora.platform.pagination.Cursor> after =
+                cursors.decode(cursor, actor.userId(), SEARCH_ENDPOINT, filter);
+
+        List<com.nexora.messaging.infrastructure.MessageSearchStore.Hit> fetched = search.search(actor.userId(),
+                query, conversationId,
+                after.map(c -> com.nexora.platform.pagination.CursorKeys.instant(c.sortKey())).orElse(null),
+                after.map(com.nexora.platform.pagination.Cursor::lastId).orElse(null),
+                capped + 1);
+        boolean more = fetched.size() > capped;
+        List<com.nexora.messaging.infrastructure.MessageSearchStore.Hit> page =
+                more ? fetched.subList(0, capped) : fetched;
+        String next = null;
+        if (more) {
+            var last = page.get(page.size() - 1);
+            next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.sentAt().toString(),
+                    last.messageId(), actor.userId(), SEARCH_ENDPOINT, filter, clock.instant()));
+        }
+        if (page.isEmpty()) {
+            return com.nexora.platform.pagination.Page.of(List.of(), next);
+        }
+
+        // Load and project per conversation — a page touches a handful of conversations, and the projector's
+        // batched reads are per conversation — then restore the hit order.
+        Map<UUID, List<UUID>> idsByConversation = new java.util.LinkedHashMap<>();
+        page.forEach(hit -> idsByConversation.computeIfAbsent(hit.conversationId(), id -> new java.util.ArrayList<>())
+                .add(hit.messageId()));
+        Map<UUID, MessageEntity> loaded = new java.util.HashMap<>();
+        idsByConversation.forEach((conversation, ids) ->
+                messages.findAllInConversation(conversation, ids).forEach(m -> loaded.put(m.getId(), m)));
+
+        Set<UUID> senders = new java.util.LinkedHashSet<>();
+        loaded.values().forEach(message -> senders.add(message.getSenderId()));
+        senders.remove(actor.userId());
+        Set<UUID> blocked = senders.isEmpty() ? Set.of() : socialGraph.blockedAmong(actor.userId(), senders);
+
+        Map<UUID, MessageView> views = new java.util.HashMap<>();
+        idsByConversation.forEach((conversation, ids) -> {
+            List<MessageEntity> visible = ids.stream()
+                    .map(loaded::get)
+                    .filter(java.util.Objects::nonNull)
+                    .filter(message -> !blocked.contains(message.getSenderId()))
+                    .toList();
+            Set<UUID> hiddenIds = hidden.hiddenIn(conversation, actor.userId(),
+                    ConversationProjector.hiddenScanLimit());
+            projector.projectMessages(actor, conversation, visible, hiddenIds)
+                    .forEach(view -> views.put(view.id(), view));
+        });
+        List<MessageView> ordered = page.stream()
+                .map(hit -> views.get(hit.messageId()))
+                .filter(java.util.Objects::nonNull)
+                .toList();
+        return com.nexora.platform.pagination.Page.of(ordered, next);
     }
 
     /**
@@ -369,7 +697,7 @@ public class MessageService {
     public List<MessageView> history(NexoraPrincipal actor, UUID conversationId, Instant before,
                                     int limit) {
         ParticipantEntity self = membership.require(actor, conversationId);
-        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
 
         List<MessageEntity> page = messages.findHistory(conversationId, self.getJoinedAt(), before,
                 Limit.of(capped));
@@ -458,18 +786,32 @@ public class MessageService {
         }
 
         Instant now = clock.instant();
-        if (!message.withinDeleteWindow(now, limits.messageDeleteWindow())) {
+        if (!message.withinDeleteWindow(now, limits().messageDeleteWindow())) {
             throw new NexoraException(ErrorCode.UNPROCESSABLE);
         }
 
         UUID attachedMedia = message.getMediaAssetId();
+        List<UUID> attachedAssets = attachments.byMessages(conversationId, List.of(messageId))
+                .getOrDefault(messageId, attachedMedia == null ? List.of() : List.of(attachedMedia));
         message.deleteForEveryone(now);
         messages.save(message);
+        // The attachment rows go with the body: an unsend that left them would leave the content one query away.
+        attachments.deleteForMessage(conversationId, messageId);
 
-        if (attachedMedia != null) {
-            // Releases the asset so the orphan reaper collects it. Inside this transaction, so a rollback does not
-            // detach media from a message that still references it.
-            media.detachAll(MediaAccess.AttachmentTarget.MESSAGE, messageId);
+        if (!attachedAssets.isEmpty()) {
+            // Releases the assets so the orphan reaper collects them — except any a forward still shows. Detaching
+            // those would let the reaper delete bytes another conversation is displaying, so they stay attached
+            // (to whichever message first claimed them), and nothing about them is readable through this one.
+            //
+            // Released by asset id rather than by this message's id: a forward never claims its assets, so when
+            // the last message showing one is a forward, the asset is still attached to the original — which may
+            // have been unsent already. Releasing by message id would reach nothing and leak the asset for ever.
+            // Inside this transaction, so a rollback does not detach media from a message that still has it.
+            Set<UUID> stillShown = attachments.referencedElsewhere(attachedAssets, messageId);
+            List<UUID> releasable = attachedAssets.stream().filter(id -> !stillShown.contains(id)).toList();
+            if (!releasable.isEmpty()) {
+                media.detachAssets(MediaAccess.AttachmentTarget.MESSAGE, releasable);
+            }
         }
 
         conversations.findById(conversationId).ifPresent(conversation -> {
@@ -520,13 +862,14 @@ public class MessageService {
         if (text == null || text.isBlank()) {
             throw NexoraException.validation("body", "REQUIRED", "Write something first.");
         }
-        if (LinearScanner.codePointLength(text) > limits.messageBodyMaxChars()) {
+        if (LinearScanner.codePointLength(text) > limits().messageBodyMaxChars()) {
             throw NexoraException.validation("body", "TOO_LONG",
-                    "Messages can be up to %d characters.".formatted(limits.messageBodyMaxChars()));
+                    "Messages can be up to %d characters.".formatted(limits().messageBodyMaxChars()));
         }
+        linkGuard.check(text, "message", actor.userId());
 
         Instant now = clock.instant();
-        if (!message.withinDeleteWindow(now, limits.messageDeleteWindow())) {
+        if (!message.withinDeleteWindow(now, limits().messageDeleteWindow())) {
             throw new NexoraException(ErrorCode.UNPROCESSABLE);
         }
 
@@ -569,5 +912,10 @@ public class MessageService {
      * @param requestId   the gating request, when there is one
      */
     public record Sent(MessageView message, boolean delivered, UUID requestId) {
+    }
+
+    /** The limits in effect now, runtime overrides applied ({@code PUT /api/v1/admin/config}). */
+    private NexoraProperties.Limits limits() {
+        return effectiveLimits.current();
     }
 }

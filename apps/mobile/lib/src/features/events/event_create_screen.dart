@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../services/services.dart';
@@ -76,6 +77,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
 
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    final l10n = L10n.of(context);
     setState(() => _saving = true);
     try {
       final event = await NexoraScope.of(context).events.create(
@@ -96,7 +98,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
           );
       if (!mounted) return;
       context.pushReplacement('/e/${event.id}');
-      showMessage(context, 'Event created');
+      showMessage(context, l10n.eventCreateCreated);
     } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -108,6 +110,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    final locale = Localizations.localeOf(context).toLanguageTag();
 
     return Scaffold(
       appBar: AppBar(
@@ -124,7 +127,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : const Text('Create'),
+                  : Text(l10n.communityCreateSubmit),
             ),
           ),
         ],
@@ -139,17 +142,17 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
               maxLength: 120,
               enabled: !_saving,
               textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(labelText: 'Title', counterText: ''),
+              decoration: InputDecoration(labelText: l10n.eventCreateTitleLabel, counterText: ''),
               validator: (value) =>
-                  (value?.trim().isEmpty ?? true) ? 'Give the event a title.' : null,
+                  (value?.trim().isEmpty ?? true) ? l10n.eventCreateTitleRequired : null,
             ),
             const SizedBox(height: Space.x16),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.schedule),
-              title: const Text('Starts'),
+              title: Text(l10n.eventCreateStarts),
               subtitle: Text(
-                _format(_startsAt),
+                _format(_startsAt, locale),
                 style: TextStyle(color: colors.textMuted, fontSize: 12),
               ),
               trailing: const Icon(Icons.edit_outlined, size: 18),
@@ -158,9 +161,9 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.schedule_outlined),
-              title: const Text('Ends'),
+              title: Text(l10n.eventCreateEnds),
               subtitle: Text(
-                _endsAt == null ? 'Not set' : _format(_endsAt!),
+                _endsAt == null ? l10n.communitySettingsNotSet : _format(_endsAt!, locale),
                 style: TextStyle(color: colors.textMuted, fontSize: 12),
               ),
               trailing: _endsAt == null
@@ -168,7 +171,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
                   : IconButton(
                       onPressed: () => setState(() => _endsAt = null),
                       icon: const Icon(Icons.close, size: 18),
-                      tooltip: 'Clear',
+                      tooltip: l10n.eventCreateClear,
                     ),
               onTap: _saving ? null : () => _pickDateTime(isStart: false),
             ),
@@ -176,7 +179,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
             SwitchListTile(
               value: _online,
               onChanged: _saving ? null : (value) => setState(() => _online = value),
-              title: const Text('Online event'),
+              title: Text(l10n.eventCreateOnline),
               contentPadding: EdgeInsets.zero,
             ),
             if (_online)
@@ -184,15 +187,15 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
                 controller: _onlineUrl,
                 enabled: !_saving,
                 keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  labelText: 'Joining link',
-                  helperText: 'Only shown to people who answer Going',
+                decoration: InputDecoration(
+                  labelText: l10n.eventsJoinLink,
+                  helperText: l10n.eventCreateJoinLinkHelper,
                 ),
                 validator: (value) {
                   final text = value?.trim() ?? '';
                   if (text.isEmpty) return null;
                   final uri = Uri.tryParse(text);
-                  if (uri == null || !uri.hasScheme) return 'Start with https://';
+                  if (uri == null || !uri.hasScheme) return l10n.eventCreateLinkInvalid;
                   return null;
                 },
               )
@@ -201,7 +204,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
                 controller: _location,
                 maxLength: 160,
                 enabled: !_saving,
-                decoration: const InputDecoration(labelText: 'Where', counterText: ''),
+                decoration: InputDecoration(labelText: l10n.eventCreateWhere, counterText: ''),
               ),
             const SizedBox(height: Space.x16),
             TextFormField(
@@ -210,14 +213,14 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
               maxLength: 2000,
               enabled: !_saving,
               textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(
-                labelText: 'Details',
+              decoration: InputDecoration(
+                labelText: l10n.eventCreateDetails,
                 alignLabelWithHint: true,
               ),
             ),
             const SizedBox(height: Space.x16),
             Text(
-              'Who can see it',
+              l10n.communitySettingsVisibility,
               style: TextStyle(
                 color: colors.textSubtle,
                 fontSize: 11,
@@ -235,10 +238,10 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
               },
               child: Column(
                 children: [
-                  for (final option in const [
-                    ('PUBLIC', 'Public', 'Anyone can find it'),
-                    ('FOLLOWERS', 'Followers', 'People who follow you'),
-                    ('FRIENDS', 'Friends', 'Your friends only'),
+                  for (final option in [
+                    ('PUBLIC', l10n.communitySettingsVisibilityPublic, l10n.eventCreatePublicBody),
+                    ('FOLLOWERS', l10n.profileFollowers, l10n.eventCreateFollowersBody),
+                    ('FRIENDS', l10n.profileFriends, l10n.eventCreateFriendsBody),
                   ])
                     RadioListTile<String>(
                       value: option.$1,
@@ -252,8 +255,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
             ),
             const SizedBox(height: Space.x24),
             Text(
-              'Times are in your device\u2019s time zone (${DateTime.now().timeZoneName}). Everybody else '
-              'sees them converted to theirs.',
+              l10n.eventCreateTimezoneNote(DateTime.now().timeZoneName),
               style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
             ),
           ],
@@ -262,14 +264,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
     );
   }
 
-  static String _format(DateTime when) {
-    final hour = when.hour % 12 == 0 ? 12 : when.hour % 12;
-    final minute = when.minute.toString().padLeft(2, '0');
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-    ];
-    return '${when.day} ${months[when.month - 1]} ${when.year}, '
-        '$hour:$minute${when.hour < 12 ? 'am' : 'pm'}';
-  }
+  /// Date and time in the viewer's locale, e.g. "31 Aug 2026, 8:00 PM".
+  static String _format(DateTime when, String locale) =>
+      DateFormat.yMMMd(locale).add_jm().format(when);
 }

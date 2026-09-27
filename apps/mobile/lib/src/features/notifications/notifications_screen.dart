@@ -7,7 +7,7 @@ import '../../models/user_summary.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
-import '../../util/format.dart';
+import '../../util/l10n_format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
 
@@ -69,7 +69,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   Future<void> _markAllRead() async {
     try {
-      await NexoraScope.of(context).notifications.markAllRead();
+      final services = NexoraScope.of(context);
+      await services.notifications.markAllRead();
+      // Home's bell shows the same count; clear it now rather than on the next two-minute poll.
+      services.badges.clearActivity();
       await _load();
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -155,26 +158,26 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           if (unread)
             TextButton(
               onPressed: _markAllRead,
-              child: const Text('Mark all read'),
+              child: Text(l10n.notificationsMarkAllRead),
             ),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(44),
           child: Container(
-            alignment: Alignment.centerLeft,
+            alignment: AlignmentDirectional.centerStart,
             padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x6),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  for (final tab in const [
-                    ('ALL', 'All'),
-                    ('MENTIONS', 'Mentions'),
-                    ('REQUESTS', 'Requests'),
-                    ('SECURITY', 'Security'),
+                  for (final tab in [
+                    ('ALL', l10n.reactionsAll),
+                    ('MENTIONS', l10n.notificationsTabMentions),
+                    ('REQUESTS', l10n.notificationsTabRequests),
+                    ('SECURITY', l10n.notificationsTabSecurity),
                   ])
                     Padding(
-                      padding: const EdgeInsets.only(right: Space.x6),
+                      padding: const EdgeInsetsDirectional.only(end: Space.x6),
                       child: ChoiceChip(
                         label: Text(tab.$2, style: const TextStyle(fontSize: 12)),
                         selected: _tab == tab.$1,
@@ -239,8 +242,9 @@ class _NotificationRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final name = actor?.title ?? 'Someone';
-    final (icon, text) = _describe(name);
+    final l10n = L10n.of(context);
+    final name = actor?.title ?? l10n.notificationsSomeone;
+    final (icon, text) = _describe(l10n, name);
 
     return InkWell(
       onTap: onTap,
@@ -272,7 +276,7 @@ class _NotificationRow extends StatelessWidget {
                   Text(text, style: const TextStyle(fontSize: 14, height: 1.35)),
                   const SizedBox(height: 2),
                   Text(
-                    relativeTime(notification.createdAt),
+                    relativeTimeOf(context, notification.createdAt),
                     style: TextStyle(color: colors.textSubtle, fontSize: 11),
                   ),
                 ],
@@ -289,47 +293,47 @@ class _NotificationRow extends StatelessWidget {
   ///
   /// Written from the category rather than fetched as a prepared sentence, because the server sends
   /// structured data and the wording is a client concern — which is also what makes it translatable.
-  (IconData, String) _describe(String name) {
+  (IconData, String) _describe(L10n l10n, String name) {
     switch (notification.category) {
       case 'FOLLOW':
-        return (Icons.person_add_alt, '$name started following you');
+        return (Icons.person_add_alt, l10n.notificationFollow(name));
       case 'FRIEND_REQUEST':
-        return (Icons.person_add_alt_1, '$name sent you a friend request');
+        return (Icons.person_add_alt_1, l10n.notificationFriendRequest(name));
       case 'FRIEND_ACCEPTED':
-        return (Icons.people_alt_outlined, '$name accepted your friend request');
+        return (Icons.people_alt_outlined, l10n.notificationFriendAccepted(name));
       case 'REACTION':
-        return (Icons.thumb_up_alt_outlined, '$name reacted to your post');
+        return (Icons.thumb_up_alt_outlined, l10n.notificationReaction(name));
       case 'COMMENT':
-        return (Icons.mode_comment_outlined, '$name commented on your post');
+        return (Icons.mode_comment_outlined, l10n.notificationComment(name));
       case 'REPLY':
-        return (Icons.reply, '$name replied to your comment');
+        return (Icons.reply, l10n.notificationReply(name));
       case 'MENTION':
-        return (Icons.alternate_email, '$name mentioned you');
+        return (Icons.alternate_email, l10n.notificationMention(name));
       case 'TAG':
-        return (Icons.local_offer_outlined, '$name tagged you');
+        return (Icons.local_offer_outlined, l10n.notificationTag(name));
       case 'REPOST':
-        return (Icons.repeat, '$name reposted your post');
+        return (Icons.repeat, l10n.notificationRepost(name));
       case 'MESSAGE':
-        return (Icons.forum_outlined, '$name sent you a message');
+        return (Icons.forum_outlined, l10n.notificationMessage(name));
       case 'GROUP_INVITE':
       case 'COMMUNITY_INVITE':
-        return (Icons.groups_outlined, '$name invited you to a community');
+        return (Icons.groups_outlined, l10n.notificationCommunityInvite(name));
       case 'EVENT_REMINDER':
-        return (Icons.event_outlined, 'An event you\u2019re going to is starting soon');
+        return (Icons.event_outlined, l10n.notificationEventReminder);
       case 'EVENT_INVITE':
-        return (Icons.event_available_outlined, '$name invited you to an event');
+        return (Icons.event_available_outlined, l10n.notificationEventInvite(name));
       case 'PAGE_ACTIVITY':
-        return (Icons.flag_outlined, 'New activity on a page you follow');
+        return (Icons.flag_outlined, l10n.notificationPageActivity);
       case 'CREATOR_UPDATE':
-        return (Icons.campaign_outlined, '$name posted something new');
+        return (Icons.campaign_outlined, l10n.notificationCreatorUpdate(name));
       case 'SECURITY_ALERT':
-        return (Icons.security, 'A security event on your account');
+        return (Icons.security, l10n.notificationSecurity);
       case 'MODERATION':
-        return (Icons.gavel_outlined, 'An update about your content');
+        return (Icons.gavel_outlined, l10n.notificationModeration);
       default:
         // Unrecognised categories are shown rather than dropped: the server may add one before the app
         // knows about it, and a silently hidden notification is worse than a generic line.
-        return (Icons.notifications_none, 'You have a new notification');
+        return (Icons.notifications_none, l10n.notificationGeneric);
     }
   }
 }

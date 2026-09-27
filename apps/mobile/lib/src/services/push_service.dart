@@ -24,9 +24,12 @@ class PushToken {
 /// Where push tokens and taps come from. Separate from [PushService] so the registration rules can be
 /// tested without a Firebase project.
 abstract class PushPlatform {
-  /// Prepares the platform, asks for permission, and returns the token — or null when push is not
-  /// configured in this build or the person declined.
-  Future<PushToken?> obtainToken();
+  /// Prepares the platform and returns the token — or null when push is not configured in this build, the
+  /// person declined, or [prompt] is false and they have not been asked yet.
+  ///
+  /// [prompt] decides whether the OS permission dialog may appear. It is false for the silent
+  /// re-registration on every sign-in and true only after the app has explained what it will send.
+  Future<PushToken?> obtainToken({required bool prompt});
 
   /// Tokens the platform rotates while the app runs.
   Stream<PushToken> get tokenRefreshes;
@@ -45,7 +48,7 @@ class FirebasePushPlatform implements PushPlatform {
   bool _ready = false;
 
   @override
-  Future<PushToken?> obtainToken() async {
+  Future<PushToken?> obtainToken({required bool prompt}) async {
     if (kIsWeb || !(Platform.isAndroid || Platform.isIOS) || !Environment.pushConfigured) return null;
 
     if (!_ready) {
@@ -70,8 +73,15 @@ class FirebasePushPlatform implements PushPlatform {
     }
 
     final messaging = FirebaseMessaging.instance;
-    final settings = await messaging.requestPermission(alert: true, badge: true, sound: true);
-    if (settings.authorizationStatus == AuthorizationStatus.denied) return null;
+    // Without [prompt], only read the current state. `getNotificationSettings` never shows a dialog, so a
+    // person who has not yet seen the explanation is not asked cold.
+    final settings = prompt
+        ? await messaging.requestPermission(alert: true, badge: true, sound: true)
+        : await messaging.getNotificationSettings();
+    final status = settings.authorizationStatus;
+    if (status != AuthorizationStatus.authorized && status != AuthorizationStatus.provisional) {
+      return null;
+    }
 
     if (Platform.isIOS) {
       // Arrives asynchronously after registration with APNs; usually within a second.
@@ -123,17 +133,22 @@ class PushService {
   PushToken? get registered => _registered;
 
   /// Registers this device. Safe to call on every sign-in; a failure leaves the app without push rather
-  /// than failing anything else.
-  Future<void> register() async {
+  /// than failing anything else. Returns whether a token was registered.
+  ///
+  /// [prompt] is false on sign-in, so an already-allowed device re-registers silently and nobody is asked
+  /// cold. Onboarding's notifications step and Settings pass true, after saying what will be sent.
+  Future<bool> register({bool prompt = false}) async {
     _taps ??= _platform.openedPaths.listen((path) => onOpen?.call(pushTargetRoute(path)));
     try {
-      final token = await _platform.obtainToken();
-      if (token == null) return;
+      final token = await _platform.obtainToken(prompt: prompt);
+      if (token == null) return false;
       await _put(token);
       await _refresh?.cancel();
       _refresh = _platform.tokenRefreshes.listen((next) => _put(next).catchError((_) {}));
+      return true;
     } catch (error) {
       debugPrint('Push registration skipped: $error');
+      return false;
     }
   }
 

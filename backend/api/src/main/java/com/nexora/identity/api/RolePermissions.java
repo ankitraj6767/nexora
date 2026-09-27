@@ -77,6 +77,7 @@ public final class RolePermissions {
                 Permission.USERS_ACCOUNT_DELETE_OWN,
                 Permission.USERS_ACCOUNT_EXPORT_OWN,
                 Permission.USERS_CONTACT_CHANGE_OWN,
+                Permission.USERS_HANDLE_CHANGE_OWN,
                 Permission.USERS_CONTACT_VERIFY_OWN,
                 Permission.USERS_PRIVACY_READ_OWN,
                 Permission.USERS_PRIVACY_WRITE_OWN,

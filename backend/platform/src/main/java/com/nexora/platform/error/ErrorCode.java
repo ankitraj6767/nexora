@@ -172,6 +172,14 @@ public enum ErrorCode {
     PASSWORD_BREACHED(HttpStatus.UNPROCESSABLE_ENTITY,
             "This password has appeared in a known data breach. Please choose another."),
     PASSWORD_REUSED(HttpStatus.UNPROCESSABLE_ENTITY, "That's the same as your current password."),
+    /**
+     * A post, comment or message carried a link to a domain on the BLOCKED reputation list.
+     *
+     * <p>422 rather than 403: the author may write here, the content may not be stored as written. The blocked
+     * domain is in {@code error.meta.domain} so a composer can point at the offending link instead of making the
+     * author guess. Distinct from {@link #LINK_NOT_PERMITTED_YET}, which is about the account, not the link.
+     */
+    LINK_BLOCKED(HttpStatus.UNPROCESSABLE_ENTITY, "That link can't be shared on Nexora."),
 
     // ---------------------------------------------------------------- 426 / 429 / 451
     APP_VERSION_UNSUPPORTED(HttpStatus.UPGRADE_REQUIRED, "Please update Nexora to continue."),

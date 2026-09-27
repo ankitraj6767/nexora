@@ -59,7 +59,18 @@ public record ProfileView(
          * admitted this viewer by the time either is rendered, so they carry no gate of their own.
          */
         com.nexora.media.api.MediaView avatar,
-        com.nexora.media.api.MediaView cover
+        com.nexora.media.api.MediaView cover,
+        /**
+         * Whether this profile may be indexed by search engines — the web client's {@code robots} meta tag.
+         *
+         * <p>True only when all four hold: the profile is visible to a signed-out reader
+         * ({@code privacy.profile.visibility = EVERYONE}), its owner opted in ({@code privacy.search_engine_indexing},
+         * off by default), the account is {@code ACTIVE}, and it is not a minor's — a minor's profile is never
+         * indexable whatever the setting says. The same for every viewer: it is a fact about the viewed profile,
+         * and each input is either already visible to anybody who can see the profile or a yes/no its owner chose
+         * to publish.
+         */
+        boolean indexable
 ) {
 
     /**

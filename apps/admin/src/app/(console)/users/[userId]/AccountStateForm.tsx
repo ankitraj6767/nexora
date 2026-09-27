@@ -1,9 +1,13 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { useState } from 'react';
 import { humanise } from '@/lib/format';
+import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
+import type { ActionResult } from '@/lib/action-result';
 import type { AccountState } from '@/lib/types';
-import { changeAccountState, endAllSessions, type AccountActionState } from './actions';
+import { ConfirmButton, Feedback } from '../../Confirm';
+import { useStepUp } from '../../StepUp';
+import { changeAccountState } from './actions';
 
 /**
  * The states an administrator may set.
@@ -33,39 +37,53 @@ const SETTABLE: { state: AccountState; label: string; note: string }[] = [
 ];
 
 /**
- * Account state and session controls.
+ * Which of {@link SETTABLE} the state machine allows from `current`.
  *
- * <h2>Why these two sit together in a marked danger zone</h2>
- * They are the only controls on this screen that change anything, and both are visible to a role that
- * mostly reads. Putting them in a bordered region with an explicit heading is the difference between a
- * reviewer knowing they are on a page that can ban somebody and finding out by clicking.
+ * Mirrors `NexoraPrincipal.AccountState.canTransitionTo`: nothing leaves `DELETED`, and an unverified
+ * account cannot be *deactivated* (there is nothing yet to hide). Offering a transition the server will
+ * refuse with `409` is a control that exists only to fail, so those are omitted — and the server still
+ * checks, because this list is a courtesy rather than the rule.
+ */
+function allowedFrom(current: AccountState) {
+  if (current === 'DELETED') {
+    return [];
+  }
+  return SETTABLE.filter(
+    (option) =>
+      option.state !== current &&
+      !(current === 'PENDING_VERIFICATION' && option.state === 'DEACTIVATED'),
+  );
+}
+
+/**
+ * Account state control.
  *
- * <h2>Both require a written reason, enforced before the request</h2>
- * The server requires a justification header of at least twenty characters and refuses without it. The
- * same length is checked here so the reviewer is told which field is short, rather than receiving a
- * `400 JUSTIFICATION_REQUIRED` that names no field.
+ * <h2>Why it sits in a marked danger zone</h2>
+ * It changes a real person's access and is visible to roles that mostly read. A bordered region with an
+ * explicit heading is the difference between a reviewer knowing they are on a page that can ban somebody
+ * and finding out by clicking.
+ *
+ * <h2>Confirmed, then possibly stepped up, and never retyped</h2>
+ * The dialogue restates the move and the reason. If the server then wants a fresh factor, the step-up
+ * prompt appears and the *same* request is replayed once the code is accepted — the reviewer does not
+ * re-confirm or re-type the reason, which is where people start pasting "asdfasdfasdfasdfasdf".
  */
 export function AccountStateForm({
   userId,
   handle,
   currentState,
-  liveSessions,
 }: {
   userId: string;
   handle: string;
   currentState: AccountState;
-  liveSessions: number;
 }) {
-  const [stateResult, stateAction, statePending] = useActionState<AccountActionState, FormData>(
-    changeAccountState,
-    {},
-  );
-  const [sessionResult, sessionAction, sessionPending] = useActionState<
-    AccountActionState,
-    FormData
-  >(endAllSessions, {});
-
   const [chosen, setChosen] = useState<AccountState | ''>('');
+  const [reason, setReason] = useState('');
+  const [result, setResult] = useState<ActionResult | null>(null);
+  const { guard, prompt } = useStepUp();
+  const options = allowedFrom(currentState);
+  const reasonReady = reason.trim().length >= JUSTIFICATION_MIN;
+  const target = SETTABLE.find((option) => option.state === chosen);
 
   return (
     <div className="nx-danger-zone space-y-24">
@@ -73,129 +91,91 @@ export function AccountStateForm({
         <h2 className="text-base font-semibold text-text">Account actions</h2>
         <p className="mt-2 text-sm text-text-muted">
           These change a real account. Every one is recorded against your handle and the account is
-          told what happened.
+          told what happened. Needs <code>admin:user:state:write</code> and a fresh second factor.
         </p>
       </div>
 
-      {/* ---- state ---------------------------------------------------------- */}
-      <form action={stateAction} className="space-y-12" noValidate>
-        <input type="hidden" name="userId" value={userId} />
-
-        <Feedback result={stateResult} />
-
-        <fieldset>
-          <legend className="nx-label">
-            Move @{handle} from {humanise(currentState)} to
-          </legend>
-          <div className="space-y-8">
-            {SETTABLE.filter((option) => option.state !== currentState).map((option) => (
-              <label key={option.state} className="flex items-start gap-8 text-sm">
-                <input
-                  type="radio"
-                  name="state"
-                  value={option.state}
-                  className="nx-focusable mt-4"
-                  checked={chosen === option.state}
-                  onChange={() => setChosen(option.state)}
-                  required
-                />
-                <span>
-                  <span className="font-medium text-text">{option.label}</span>
-                  <span className="block text-xs text-text-muted">{option.note}</span>
-                </span>
-              </label>
-            ))}
+      {options.length === 0 ? (
+        <p className="text-sm text-text-muted">
+          A deleted account cannot move to any other state — the data is gone, so reinstating it
+          would produce an empty shell wearing somebody&rsquo;s handle.
+        </p>
+      ) : (
+        <div className="space-y-12">
+          <Feedback result={result} />
+          <fieldset>
+            <legend className="nx-label">
+              Move @{handle} from {humanise(currentState)} to
+            </legend>
+            <div className="space-y-8">
+              {options.map((option) => (
+                <label key={option.state} className="flex items-start gap-8 text-sm">
+                  <input
+                    type="radio"
+                    name="state"
+                    value={option.state}
+                    className="nx-focusable mt-4"
+                    checked={chosen === option.state}
+                    onChange={() => setChosen(option.state)}
+                  />
+                  <span>
+                    <span className="font-medium text-text">{option.label}</span>
+                    <span className="block text-xs text-text-muted">{option.note}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <div>
+            <label htmlFor="state-reason" className="nx-label">
+              Why (at least {JUSTIFICATION_MIN} characters)
+            </label>
+            <textarea
+              id="state-reason"
+              className="nx-input"
+              rows={2}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              minLength={JUSTIFICATION_MIN}
+              maxLength={REASON_MAX}
+              aria-describedby="state-reason-hint"
+            />
+            <p id="state-reason-hint" className="mt-4 text-xs text-text-subtle">
+              Recorded in the audit trail, and this is what the account&rsquo;s appeal is answered
+              against.
+            </p>
           </div>
-        </fieldset>
-
-        <div>
-          <label htmlFor="state-reason" className="nx-label">
-            Why (at least 20 characters)
-          </label>
-          <textarea
-            id="state-reason"
-            name="reason"
-            className="nx-input"
-            rows={2}
-            minLength={20}
-            maxLength={500}
-            required
-          />
-          <p className="mt-4 text-xs text-text-subtle">
-            Recorded in the audit trail, and this is what the account&rsquo;s appeal is answered
-            against.
-          </p>
+          <ConfirmButton
+            label={chosen === '' ? 'Choose a state' : `Apply ${humanise(chosen)}`}
+            title={target ? `${target.label} @${handle}?` : 'Change account state?'}
+            confirmLabel={target ? `${target.label} @${handle}` : 'Apply'}
+            pendingLabel="Applying…"
+            disabled={chosen === '' || !reasonReady}
+            onConfirm={async () => {
+              if (chosen === '') {
+                return;
+              }
+              setResult(null);
+              const outcome = await guard(() => changeAccountState(userId, chosen, reason));
+              setResult(outcome);
+              if (outcome.success) {
+                setReason('');
+                setChosen('');
+              }
+            }}
+          >
+            <p>
+              @{handle} moves from <strong>{humanise(currentState)}</strong> to{' '}
+              <strong>{chosen === '' ? '—' : humanise(chosen)}</strong>.
+            </p>
+            {target ? <p>{target.note}</p> : null}
+            <p className="whitespace-pre-wrap rounded-md bg-surface-sunken p-8 text-xs">
+              {reason.trim()}
+            </p>
+          </ConfirmButton>
+          {prompt}
         </div>
-
-        <button type="submit" className="nx-btn-danger" disabled={statePending || chosen === ''}>
-          {statePending
-            ? 'Applying…'
-            : chosen === ''
-              ? 'Choose a state'
-              : `Apply ${humanise(chosen)}`}
-        </button>
-      </form>
-
-      <hr className="border-danger/30" />
-
-      {/* ---- sessions ------------------------------------------------------- */}
-      <form action={sessionAction} className="space-y-12" noValidate>
-        <input type="hidden" name="userId" value={userId} />
-
-        <Feedback result={sessionResult} />
-
-        <div>
-          <h3 className="text-sm font-semibold text-text">End every session</h3>
-          <p className="mt-2 text-xs text-text-muted">
-            {liveSessions === 0
-              ? 'No live sessions right now.'
-              : `${liveSessions} live session(s). Use this when the account may be compromised — it ends all of them, including the owner's.`}
-          </p>
-        </div>
-
-        <div>
-          <label htmlFor="session-reason" className="nx-label">
-            Why (at least 20 characters)
-          </label>
-          <textarea
-            id="session-reason"
-            name="reason"
-            className="nx-input"
-            rows={2}
-            minLength={20}
-            maxLength={500}
-            required
-          />
-        </div>
-
-        <button type="submit" className="nx-btn-secondary" disabled={sessionPending}>
-          {sessionPending ? 'Ending…' : 'End all sessions'}
-        </button>
-      </form>
+      )}
     </div>
   );
-}
-
-/**
- * Result feedback for either form.
- *
- * `role="alert"` on failure and `role="status"` on success: an alert interrupts, which is right for
- * something that did not happen, and a status does not, which is right for something that did.
- */
-function Feedback({ result }: { result: AccountActionState }) {
-  if (result.success) {
-    return (
-      <p role="status" className="rounded-md bg-success-subtle px-12 py-8 text-sm text-success">
-        {result.success}
-      </p>
-    );
-  }
-  if (result.error) {
-    return (
-      <p role="alert" className="rounded-md bg-surface px-12 py-8 text-sm text-danger">
-        {result.error}
-      </p>
-    );
-  }
-  return null;
 }

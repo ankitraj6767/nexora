@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { EntitySpan } from '@/lib/types';
+import { normaliseTag, tagPath } from '@/lib/hashtags';
 
 /**
  * Renders a post body with its mentions, hashtags and links marked up.
@@ -15,7 +16,19 @@ import type { EntitySpan } from '@/lib/types';
  * A mention the target's privacy settings declined comes back with `resolved: false`. Linking it
  * anyway would hand out exactly the discoverability the setting refused, so it is plain text.
  */
-export function PostBody({ body, entities }: { body: string; entities: EntitySpan[] }) {
+export function PostBody({
+  body,
+  entities,
+  linkTags = true,
+}: {
+  body: string;
+  entities: EntitySpan[];
+  /**
+   * Whether hashtags link to `/tags/[tag]`. False for an anonymous reader: the tag page is a signed-in surface,
+   * so for them a link would only be a detour to the sign-in screen.
+   */
+  linkTags?: boolean;
+}) {
   if (entities.length === 0) {
     return <p className="whitespace-pre-wrap text-base text-text">{body}</p>;
   }
@@ -62,15 +75,27 @@ export function PostBody({ body, entities }: { body: string; entities: EntitySpa
         );
         break;
 
-      case 'HASHTAG':
-        // Search does not exist yet, so this is not a link. A link to a 404 is worse than plain
-        // text — it promises a destination that is not there.
+      case 'HASHTAG': {
+        // The server's normalised tag when it sent one, else the text as written. `/tags/[tag]` exists now, so
+        // this is a link — it used to be plain text because a link to a missing page is worse than none.
+        const tag = normaliseTag(span.hashtag ?? text);
         nodes.push(
-          <span key={key} className="font-medium text-accent-text">
-            {text}
-          </span>,
+          linkTags && tag ? (
+            <Link
+              key={key}
+              href={tagPath(tag)}
+              className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
+            >
+              {text}
+            </Link>
+          ) : (
+            <span key={key} className="font-medium text-accent-text">
+              {text}
+            </span>
+          ),
         );
         break;
+      }
 
       case 'LINK':
         nodes.push(

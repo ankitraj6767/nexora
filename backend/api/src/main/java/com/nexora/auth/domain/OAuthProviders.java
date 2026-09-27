@@ -24,7 +24,6 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -96,7 +95,7 @@ public class OAuthProviders implements com.nexora.auth.api.SignInMethods {
 
     private static DefaultJWTProcessor<SecurityContext> processor(String jwksUri) {
         try {
-            JWKSource<SecurityContext> keys = JWKSourceBuilder.create(new URL(jwksUri))
+            JWKSource<SecurityContext> keys = JWKSourceBuilder.create(java.net.URI.create(jwksUri).toURL())
                     .retrying(true)
                     .build();
             DefaultJWTProcessor<SecurityContext> processor = new DefaultJWTProcessor<>();
@@ -110,7 +109,7 @@ public class OAuthProviders implements com.nexora.auth.api.SignInMethods {
                 }
             });
             return processor;
-        } catch (java.net.MalformedURLException e) {
+        } catch (java.net.MalformedURLException | IllegalArgumentException e) {
             throw new IllegalStateException("The configured JWKS URI is not a URL: " + jwksUri, e);
         }
     }

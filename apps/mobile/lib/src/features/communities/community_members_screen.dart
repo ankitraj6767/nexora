@@ -58,6 +58,7 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
   }
 
   Future<void> _memberMenu(CommunityMember member) async {
+    final l10n = L10n.of(context);
     final services = NexoraScope.of(context);
     final community = _community;
     final canManageRoles = community?.canAdminister ?? false;
@@ -70,39 +71,39 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.person_outline),
-              title: const Text('View profile'),
+              title: Text(l10n.communityMembersViewProfile),
               onTap: () => Navigator.of(context).pop('profile'),
             ),
             if (canManageRoles && _canActOn(member)) ...[
               if (member.role != 'MODERATOR')
                 ListTile(
                   leading: const Icon(Icons.shield_outlined),
-                  title: const Text('Make moderator'),
+                  title: Text(l10n.communityMembersMakeModerator),
                   onTap: () => Navigator.of(context).pop('MODERATOR'),
                 ),
               if (member.role != 'ADMIN')
                 ListTile(
                   leading: const Icon(Icons.admin_panel_settings_outlined),
-                  title: const Text('Make admin'),
+                  title: Text(l10n.communityMembersMakeAdmin),
                   onTap: () => Navigator.of(context).pop('ADMIN'),
                 ),
               if (member.role != 'MEMBER')
                 ListTile(
                   leading: const Icon(Icons.person_outline),
-                  title: const Text('Reduce to member'),
+                  title: Text(l10n.communityMembersMakeMember),
                   onTap: () => Navigator.of(context).pop('MEMBER'),
                 ),
             ],
             if (_canActOn(member)) ...[
               ListTile(
                 leading: const Icon(Icons.person_remove_outlined),
-                title: const Text('Remove from community'),
+                title: Text(l10n.communityMembersRemove),
                 onTap: () => Navigator.of(context).pop('remove'),
               ),
               ListTile(
                 leading: const Icon(Icons.gavel_outlined),
-                title: const Text('Ban'),
-                subtitle: const Text('Removes them and stops them rejoining.'),
+                title: Text(l10n.communityMembersBan),
+                subtitle: Text(l10n.communityMembersBanSubtitle),
                 onTap: () => Navigator.of(context).pop('ban'),
               ),
             ],
@@ -120,18 +121,20 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
         case 'remove':
           final ok = await confirmDestructive(
             context,
-            title: 'Remove ${member.title}?',
-            message: 'They can ask to join again.',
-            confirmLabel: L10n.of(context).actionRemove,
+            title: l10n.communityMembersRemoveTitle(member.title),
+            message: l10n.communityMembersRemoveBody,
+            confirmLabel: l10n.actionRemove,
+            cancelLabel: l10n.actionCancel,
           );
           if (!ok) return;
           await services.communities.removeMember(widget.communityId, member.memberId);
         case 'ban':
           final ok = await confirmDestructive(
             context,
-            title: 'Ban ${member.title}?',
-            message: 'They are removed from the community immediately and cannot rejoin.',
-            confirmLabel: 'Ban',
+            title: l10n.communityMembersBanTitle(member.title),
+            message: l10n.communityMembersBanBody,
+            confirmLabel: l10n.communityMembersBan,
+            cancelLabel: l10n.actionCancel,
           );
           if (!ok) return;
           await services.communities.ban(widget.communityId, member.userId);
@@ -140,7 +143,7 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
       }
       await _listKey.currentState?.refresh();
       if (!mounted) return;
-      showMessage(context, 'Done');
+      showMessage(context, l10n.actionDone);
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
@@ -160,8 +163,8 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
           final page = await services.communities.members(widget.communityId, cursor: cursor as String?);
           return PageResult(page.items, nextCursor: page.nextCursor);
         },
-        emptyTitle: 'No members',
-        emptyMessage: 'Nobody has joined yet.',
+        emptyTitle: l10n.communityMembersEmptyTitle,
+        emptyMessage: l10n.communityMembersEmptyBody,
         emptyIcon: Icons.people_outline,
         itemBuilder: (context, member, index) => ListTile(
           onTap: () => _memberMenu(member),
@@ -177,9 +180,9 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
               ? null
               : Pill(
                   label: switch (member.role) {
-                    'OWNER' => 'Owner',
-                    'ADMIN' => 'Admin',
-                    'MODERATOR' => 'Mod',
+                    'OWNER' => l10n.communityMembersRoleOwner,
+                    'ADMIN' => l10n.communityMembersRoleAdmin,
+                    'MODERATOR' => l10n.communityMembersRoleModerator,
                     _ => member.role,
                   },
                   color: member.role == 'OWNER' ? colors.accent : null,

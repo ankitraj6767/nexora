@@ -26,4 +26,26 @@ public interface SignupAttemptRepository extends JpaRepository<SignupAttemptEnti
             """)
     long countByDeviceSince(@Param("deviceIdHash") byte[] deviceIdHash,
                             @Param("since") Instant since);
+
+    /** Attempts carrying one client fingerprint in a window. Same reasoning as {@link #countByDeviceSince}. */
+    @Query("""
+            SELECT COUNT(a) FROM SignupAttemptEntity a
+             WHERE a.clientFingerprint = :fingerprint
+               AND a.createdAt > :since
+            """)
+    long countByFingerprintSince(@Param("fingerprint") String fingerprint, @Param("since") Instant since);
+
+    /**
+     * Attempts whose address starts with a network prefix ({@code "10.1.2."} for a /24, {@code "2001:db8:1:"} for a
+     * /48 in the servlet container's uncompressed form) in a window.
+     *
+     * <p>A text prefix rather than an {@code inet} cast on purpose: this runs inside the signup transaction, and a
+     * cast that failed on one malformed row would abort the transaction and fail the signup it is observing.
+     */
+    @Query("""
+            SELECT COUNT(a) FROM SignupAttemptEntity a
+             WHERE a.ipAddress LIKE :prefix
+               AND a.createdAt > :since
+            """)
+    long countByNetworkPrefixSince(@Param("prefix") String prefixPattern, @Param("since") Instant since);
 }

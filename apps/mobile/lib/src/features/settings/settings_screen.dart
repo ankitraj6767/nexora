@@ -7,6 +7,7 @@ import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
+import 'standing_screen.dart';
 
 /// The settings hub.
 ///
@@ -61,7 +62,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 leading: const Icon(Icons.person_outline),
                 title: Text(me?.title ?? l10n.settingsAccount),
                 subtitle: Text(
-                  me?.handle != null ? '@${me!.handle}' : 'Edit your profile',
+                  me?.handle != null ? '@${me!.handle}' : l10n.settingsHubEditProfile,
                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                 ),
                 trailing: const Icon(Icons.chevron_right),
@@ -69,24 +70,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
           SettingsSection(
-            title: 'Account',
+            title: l10n.settingsAccount,
             children: [
               _Row(
                 icon: Icons.lock_outline,
                 label: l10n.settingsPrivacy,
-                subtitle: 'Who can see, follow, message and tag you',
+                subtitle: l10n.settingsHubPrivacySubtitle,
                 route: '/settings/privacy',
               ),
               _Row(
                 icon: Icons.security,
                 label: l10n.settingsSecurity,
-                subtitle: 'Password, two-factor, passkeys, sign-in history',
+                subtitle: l10n.settingsHubSecuritySubtitle,
                 route: '/settings/security',
               ),
               _Row(
                 icon: Icons.devices,
                 label: l10n.settingsSessions,
-                subtitle: 'See and end signed-in sessions',
+                subtitle: l10n.settingsHubSessionsSubtitle,
                 route: '/settings/sessions',
               ),
               _Row(
@@ -99,10 +100,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: l10n.settingsBlocked,
                 route: '/settings/blocked',
               ),
+              _Row(
+                icon: Icons.gavel_outlined,
+                label: l10n.standingTitle,
+                subtitle: l10n.standingRowSubtitle,
+                route: '/settings/standing',
+              ),
             ],
           ),
           SettingsSection(
-            title: 'This device',
+            title: l10n.settingsThisDevice,
             children: [
               _Row(
                 icon: Icons.palette_outlined,
@@ -112,23 +119,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _Row(
                 icon: Icons.accessibility_new,
                 label: l10n.settingsAccessibility,
-                subtitle: 'Text size and motion',
+                subtitle: l10n.settingsHubAccessibilitySubtitle,
                 route: '/settings/accessibility',
               ),
             ],
           ),
           SettingsSection(
-            title: 'Your data',
+            title: l10n.settingsData,
             children: [
               _Row(
                 icon: Icons.download_outlined,
                 label: l10n.settingsData,
-                subtitle: 'Download a copy of your data',
+                subtitle: l10n.settingsHubDataSubtitle,
                 route: '/settings/data',
               ),
               _Row(
                 icon: Icons.info_outline,
-                label: 'About',
+                label: l10n.aboutScreenTitle,
                 route: '/settings/about',
               ),
             ],
@@ -139,9 +146,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onTap: () async {
                   final ok = await confirmDestructive(
                     context,
-                    title: 'Sign out?',
-                    message: 'You\u2019ll need your password to sign back in.',
+                    title: l10n.settingsHubSignOutTitle,
+                    message: l10n.settingsHubSignOutBody,
                     confirmLabel: l10n.actionSignOut,
+                    cancelLabel: l10n.actionCancel,
                   );
                   if (ok) await services.session.signOut();
                 },
@@ -152,7 +160,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onTap: () => context.push('/settings/delete'),
                 leading: Icon(Icons.no_accounts_outlined, color: colors.danger),
                 title: Text(
-                  'Deactivate or delete account',
+                  l10n.settingsHubDeactivateOrDelete,
                   style: TextStyle(color: colors.danger),
                 ),
               ),
@@ -188,7 +196,7 @@ class _Row extends StatelessWidget {
   }
 }
 
-/// Live enforcement against the account, with the appeal route.
+/// Live enforcement against the account, with the way into the appeal form.
 class _StandingCard extends StatelessWidget {
   const _StandingCard({required this.status});
 
@@ -196,6 +204,7 @@ class _StandingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     return Container(
       margin: const EdgeInsets.all(Space.x16),
@@ -214,62 +223,41 @@ class _StandingCard extends StatelessWidget {
               const SizedBox(width: Space.x8),
               Expanded(
                 child: Text(
-                  'Your account is limited',
+                  l10n.standingLimited,
                   style: TextStyle(fontWeight: FontWeight.w600, color: colors.warning),
                 ),
               ),
             ],
           ),
           const SizedBox(height: Space.x8),
-          if (status.restrictions.isNotEmpty)
-            for (final restriction in status.restrictions)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Text(
-                  restriction.expiresAt == null
-                      ? '• ${_capabilityLabel(restriction.capability)}'
-                      : '• ${_capabilityLabel(restriction.capability)} until '
-                          '${restriction.expiresAt!.toLocal().toString().split('.').first}',
-                  style: const TextStyle(fontSize: 13, height: 1.4),
-                ),
+          for (final restriction in status.restrictions)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(bottom: 2),
+              child: Text(
+                restriction.expiresAt == null
+                    ? '• ${capabilityLabel(l10n, restriction.capability)}'
+                    : '• ${l10n.standingRestrictionUntil(capabilityLabel(l10n, restriction.capability), formatDay(context, restriction.expiresAt!))}',
+                style: const TextStyle(fontSize: 13, height: 1.4),
               ),
+            ),
           for (final notice in status.notices)
             if (notice.reason != null)
               Padding(
-                padding: const EdgeInsets.only(top: Space.x8),
+                padding: const EdgeInsetsDirectional.only(top: Space.x8),
                 child: Text(notice.reason!, style: const TextStyle(fontSize: 13, height: 1.4)),
               ),
-          if (status.notices.any((notice) => notice.appealable))
-            Padding(
-              padding: const EdgeInsets.only(top: Space.x8),
-              child: TextButton(
-                onPressed: () => showMessage(
-                  context,
-                  // Honest about where the appeal can be filed. The endpoint exists; the mobile form does
-                  // not yet, and inventing a button that goes nowhere would be worse than saying so.
-                  'Appeals can be filed from the web app for now.',
-                ),
-                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                child: const Text('How to appeal'),
-              ),
+          Padding(
+            padding: const EdgeInsetsDirectional.only(top: Space.x8),
+            child: TextButton(
+              onPressed: () => context.push('/settings/standing'),
+              style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+              child: Text(status.notices.any((notice) => notice.appealable)
+                  ? l10n.standingReviewAndAppeal
+                  : l10n.standingDetails),
             ),
+          ),
         ],
       ),
     );
   }
-
-  static String _capabilityLabel(String capability) => switch (capability) {
-        'POST_CREATE' => 'You cannot post',
-        'COMMENT_CREATE' => 'You cannot comment',
-        'MESSAGE_SEND' => 'You cannot send messages',
-        'REACTION_CREATE' => 'You cannot react',
-        'FOLLOW_CREATE' => 'You cannot follow accounts',
-        'MEDIA_UPLOAD' => 'You cannot upload media',
-        _ => capability
-            .split('_')
-            .map((word) => word.isEmpty
-                ? word
-                : '${word[0]}${word.substring(1).toLowerCase()}')
-            .join(' '),
-      };
 }

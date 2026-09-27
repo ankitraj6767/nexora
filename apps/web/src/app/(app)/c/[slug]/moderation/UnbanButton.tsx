@@ -30,7 +30,7 @@ export function UnbanButton({
 
   if (confirming) {
     return (
-      <div className="shrink-0 space-y-4 rounded-md border border-border p-8 text-right">
+      <div className="shrink-0 space-y-4 rounded-md border border-border p-8 text-end">
         <p className="text-2xs text-text">
           Lift the ban on {subjectName}? They will not be added back and will not be told — they
           would have to join again themselves.

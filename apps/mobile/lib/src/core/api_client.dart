@@ -100,6 +100,21 @@ class NexoraApiClient {
   Future<dynamic> delete(String path, {Map<String, Object?>? query}) =>
       _send('DELETE', _withQuery(path, query));
 
+  /// One cheap anonymous request whose only purpose is to update [onReachabilityChanged].
+  ///
+  /// Used when the device reports a network interface again: the interface says a route *may* exist, and
+  /// only a request that reaches the API can say whether Nexora answers. `/meta/status` is anonymous and
+  /// uncached, so it neither needs a session nor spends a refresh.
+  Future<bool> probe() async {
+    try {
+      await _send('GET', '/api/v1/meta/status', anonymous: true);
+      return true;
+    } on ApiException catch (error) {
+      // Any HTTP answer at all — even a 5xx — proves the route; only a transport failure does not.
+      return !error.isNetwork;
+    }
+  }
+
   /// Appends a query string, omitting null values.
   ///
   /// Null-omitting rather than null-sending, because `?before=null` is a string the server would have

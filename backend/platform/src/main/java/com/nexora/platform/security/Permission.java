@@ -38,6 +38,15 @@ public final class Permission {
     public static final String USERS_ACCOUNT_DELETE_OWN = "users:account:delete:own";
     public static final String USERS_ACCOUNT_EXPORT_OWN = "users:account:export:own";
     public static final String USERS_CONTACT_CHANGE_OWN = "users:contact:change:own";
+    /**
+     * Change one's own handle (username), and check a candidate's availability for that purpose.
+     *
+     * <p>Its own permission rather than {@link #USERS_PROFILE_WRITE_OWN}: a handle is an identity other people link
+     * to, find and trust, not a profile field, and a future "handle changes need a verified contact" rule — or a
+     * restriction that freezes the handle of an account under investigation — needs to be expressible as a grant
+     * change. Audited on every change, with a security alert to the account.
+     */
+    public static final String USERS_HANDLE_CHANGE_OWN = "users:handle:change:own";
     public static final String USERS_CONTACT_VERIFY_OWN = "users:contact:verify:own";
     public static final String USERS_PRIVACY_READ_OWN = "users:privacy:read:own";
     public static final String USERS_PRIVACY_WRITE_OWN = "users:privacy:write:own";

@@ -1,0 +1,14 @@
+# Local Prometheus from docker-compose.yml. The fixed uid is what every
+# dashboard in ../../dashboards references, so a re-provision never orphans them.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # Matches scrape_interval in prometheus.yml, so rate() windows line up.
+      timeInterval: 15s

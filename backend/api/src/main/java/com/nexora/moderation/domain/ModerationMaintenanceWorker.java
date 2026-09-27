@@ -66,6 +66,7 @@ public class ModerationMaintenanceWorker {
     private final RestrictionRepository restrictions;
     private final StrikeRepository strikes;
     private final SafetyLabelRepository labels;
+    private final com.nexora.moderation.infrastructure.ReachLimitRepository reachLimits;
     private final TransactionTemplate transaction;
     private final Clock clock;
     private final ObjectProvider<MeterRegistry> meters;
@@ -76,7 +77,9 @@ public class ModerationMaintenanceWorker {
                                        SafetyLabelRepository labels,
                                        PlatformTransactionManager transactions,
                                        Clock clock,
-                                       ObjectProvider<MeterRegistry> meters) {
+                                       ObjectProvider<MeterRegistry> meters,
+                                       com.nexora.moderation.infrastructure.ReachLimitRepository reachLimits) {
+        this.reachLimits = reachLimits;
         this.cases = cases;
         this.restrictions = restrictions;
         this.strikes = strikes;
@@ -153,9 +156,21 @@ public class ModerationMaintenanceWorker {
                 return count;
             });
 
-            if ((lifted != null && lifted > 0) || (expired != null && expired > 0)) {
-                log.info("Enforcement expiry pass: {} restriction(s) lifted, {} strike(s) expired",
-                        lifted, expired);
+            // Reach limits past their end. As with restrictions, the read path already ignores an expired limit
+            // (ReachLimitRepository checks expires_at) — this makes the record say so, with no actor.
+            Integer reachLifted = transaction.execute(status -> {
+                int count = 0;
+                for (ReachLimitEntity limit : reachLimits.findExpired(now, Limit.of(BATCH))) {
+                    limit.lift(null, limit.getExpiresAt());
+                    reachLimits.save(limit);
+                    count++;
+                }
+                return count;
+            });
+            if ((lifted != null && lifted > 0) || (expired != null && expired > 0)
+                    || (reachLifted != null && reachLifted > 0)) {
+                log.info("Enforcement expiry pass: {} restriction(s) lifted, {} strike(s) expired, "
+                                + "{} reach limit(s) ended", lifted, expired, reachLifted);
             }
         } catch (RuntimeException e) {
             log.error("Enforcement expiry pass failed", e);

@@ -1,0 +1,144 @@
+# Nexora web tiers — apps/web, apps/admin and apps/creator-studio, one Dockerfile for all three.
+#
+# Build from the repository root, choosing the app with APP:
+#   docker build -f infrastructure/docker/Dockerfile.next --build-arg APP=web            -t nexora/web:dev .
+#   docker build -f infrastructure/docker/Dockerfile.next --build-arg APP=admin          -t nexora/admin:dev .
+#   docker build -f infrastructure/docker/Dockerfile.next --build-arg APP=creator-studio -t nexora/creator-studio:dev .
+#
+# Run (the read-only root filesystem is how it runs everywhere, so it is how to run it locally too):
+#   docker run --rm -p 3000:3000 --read-only \
+#     --tmpfs /tmp --tmpfs /app/apps/web/.next/cache \
+#     -e NEXORA_API_URL=http://host.docker.internal:8080 nexora/web:dev
+#
+# One file rather than three because the three apps are built identically: same toolchain, same
+# workspace packages, same Next.js version, same runtime. Three copies of this file would drift, and the
+# drift would be a security property (a USER line, a pinned digest) lost in one of them.
+#
+# Build context: this file has its own ignore list, Dockerfile.next.dockerignore, which BuildKit uses
+# instead of the root .dockerignore. The root one excludes apps/ entirely — correct for the JVM images,
+# fatal for these.
+#
+# Digest pinning: see the note at the top of Dockerfile.api. scripts/verify.sh enforces it.
+
+ARG APP=web
+
+# ==============================================================================================
+# Stage 1 — dependencies
+# ==============================================================================================
+# node:22-bookworm-slim — matches .nvmrc (22). Debian rather than alpine so the native binaries Next
+# downloads (@next/swc-linux-*-gnu) are the glibc ones, which is also what the distroless runtime is.
+FROM node:22-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c AS deps
+
+ARG APP
+WORKDIR /repo
+ENV NEXT_TELEMETRY_DISABLED=1 \
+    PNPM_HOME=/pnpm \
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+ENV PATH="${PNPM_HOME}:${PATH}"
+
+# pnpm comes from corepack at the exact version in package.json#packageManager (pnpm@9.15.4), and
+# corepack verifies the tarball's signature against the keys bundled with this Node release. No
+# `npm i -g pnpm@latest`, which would be a second, unpinned toolchain.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN corepack enable && corepack install
+
+# `pnpm fetch` needs only the lockfile, so this layer — the slow one — is invalidated by a dependency
+# change and nothing else.
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm config set store-dir /pnpm/store && \
+    pnpm fetch --frozen-lockfile
+
+# Every workspace manifest, so the install below resolves workspace:* links. Listed explicitly: a glob
+# COPY flattens directories.
+COPY apps/web/package.json apps/web/package.json
+COPY apps/admin/package.json apps/admin/package.json
+COPY apps/creator-studio/package.json apps/creator-studio/package.json
+COPY packages/analytics-events/package.json packages/analytics-events/package.json
+COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/design-tokens/package.json packages/design-tokens/package.json
+COPY packages/eslint-config/package.json packages/eslint-config/package.json
+COPY packages/shared-types/package.json packages/shared-types/package.json
+COPY packages/validation/package.json packages/validation/package.json
+
+# `@nexora/${APP}...` = the app plus every workspace package it depends on, dev dependencies included —
+# the build needs TypeScript, Tailwind and PostCSS. None of those reach the runtime stage: Next's
+# standalone output traces what server.js actually requires and copies only that.
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --offline --frozen-lockfile --filter "@nexora/${APP}..."
+
+# ==============================================================================================
+# Stage 2 — build
+# ==============================================================================================
+FROM deps AS build
+
+ARG APP
+# Inlined into the client bundle by `next build`, so they are build arguments, not runtime env. Empty
+# means "use the app's own fallback" (0.1.0, and http://localhost:3000 for the site URL) — both apps
+# treat an empty string as unset.
+ARG NEXT_PUBLIC_APP_VERSION=
+ARG NEXT_PUBLIC_SITE_URL=
+ENV NEXT_PUBLIC_APP_VERSION=${NEXT_PUBLIC_APP_VERSION} \
+    NEXT_PUBLIC_SITE_URL=${NEXT_PUBLIC_SITE_URL}
+
+COPY packages ./packages
+COPY apps/${APP} ./apps/${APP}
+
+# design-tokens is the one workspace package with a build step (the Tailwind preset and CSS are read
+# from dist/). contracts ships its generated types committed, so it needs none.
+RUN pnpm --filter @nexora/design-tokens build
+
+# `next build` type-checks, so a type error fails the image rather than shipping.
+RUN pnpm --filter "@nexora/${APP}" build
+
+# standalone does not include public/ or .next/static — they are meant for a CDN, and CloudFront
+# serves /_next/static from the ALB origin with a long TTL. They are copied into the image anyway so a
+# cache miss is served by the app rather than 404ing. public/ is optional per app.
+RUN mkdir -p "apps/${APP}/public"
+
+# ==============================================================================================
+# Stage 3 — runtime
+# ==============================================================================================
+# gcr.io/distroless/nodejs22-debian12:nonroot — Node, glibc, CA certificates. No shell, no package
+# manager, no npm. uid 65532. ENTRYPOINT is /nodejs/bin/node.
+FROM gcr.io/distroless/nodejs22-debian12@sha256:13593b7570658e8477de39e2f4a1dd25db2f836d68a0ba771251572d23bb4f8e
+
+ARG APP
+# WORKDIR expands build args; CMD does not. So the app directory is the working directory and the
+# command is relative to it — the only way to keep one Dockerfile without a shell to expand $APP.
+WORKDIR /app/apps/${APP}
+
+# Root-owned, so the process can read its own code and cannot rewrite it. The standalone tree is the
+# monorepo layout (/app/node_modules, /app/packages, /app/apps/<app>) because outputFileTracingRoot is
+# the repository root; server.js lives in apps/<app>.
+COPY --from=build --chown=0:0 /repo/apps/${APP}/.next/standalone/ /app/
+COPY --from=build --chown=0:0 /repo/apps/${APP}/.next/static/ /app/apps/${APP}/.next/static/
+COPY --from=build --chown=0:0 /repo/apps/${APP}/public/ /app/apps/${APP}/public/
+COPY --chown=0:0 infrastructure/docker/next-healthcheck.mjs /healthcheck.mjs
+
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
+
+USER 65532:65532
+
+# ---------------------------------------------------------------------------------------------
+# Read-only root filesystem
+# ---------------------------------------------------------------------------------------------
+# Next writes exactly one place at runtime: .next/cache (the fetch/ISR cache and optimised images).
+# Mount a tmpfs there (Kubernetes: emptyDir; ECS: a task-level volume), plus /tmp. Declared as VOLUME
+# so `docker run --read-only` works without extra flags and the requirement shows in `docker inspect`.
+VOLUME ["/tmp", "/app/apps/${APP}/.next/cache"]
+
+# All three listen on 3000 inside the container. The host ports in dev (3000/3200/3300) are a
+# developer convenience and do not apply here.
+EXPOSE 3000
+
+# Exec form, so no shell is needed: node runs a 20-line script that GETs /favicon.ico (outside every
+# app's middleware matcher, and it never calls the API) and treats any status below 500 as alive. The
+# orchestrator's own probe (ALB target group, Kubernetes readiness) is what decides traffic; this one
+# is for `docker ps` and compose.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["/nodejs/bin/node", "/healthcheck.mjs"]
+
+CMD ["server.js"]

@@ -1,4 +1,5 @@
 import '../core/api_client.dart';
+import '../models/appeal.dart';
 import '../models/app_config.dart';
 import '../models/auth.dart';
 import '../models/settings.dart';
@@ -329,18 +330,31 @@ class ModerationService {
       _api.delete('/api/v1/reports/${Uri.encodeComponent(reportId)}');
 
   /// Appeals a decision. Decided by somebody other than the original decider, which the server enforces.
-  Future<Map<String, dynamic>> appeal({required String decisionId, required String statement}) async {
-    final json = await _api
-        .post('/api/v1/appeals', body: {'decisionId': decisionId, 'statement': statement});
-    return json as Map<String, dynamic>;
+  ///
+  /// [statement] is optional server-side (somebody who simply disagrees should not have to compose an
+  /// argument to be heard) and capped at 2000 characters; an empty one is omitted rather than sent blank.
+  Future<FiledAppeal> appeal({
+    required String decisionId,
+    String? statement,
+    String? structuredReason,
+  }) async {
+    final trimmed = statement?.trim();
+    final json = await _api.post('/api/v1/appeals', body: {
+      'decisionId': decisionId,
+      if (trimmed != null && trimmed.isNotEmpty)
+        'statement': trimmed.length > 2000 ? trimmed.substring(0, 2000) : trimmed,
+      'structuredReason': ?structuredReason,
+    });
+    return FiledAppeal.fromJson(json as Map<String, dynamic>);
   }
 
-  Future<List<Map<String, dynamic>>> myAppeals() async {
-    final json = await _api.get('/api/v1/appeals');
+  /// The caller's own appeals, newest first.
+  Future<List<Appeal>> myAppeals({int limit = 20}) async {
+    final json = await _api.get('/api/v1/appeals', query: {'limit': limit});
     final items = json is List
         ? json
         : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items.whereType<Map<String, dynamic>>().toList(growable: false);
+    return items.whereType<Map<String, dynamic>>().map(Appeal.fromJson).toList(growable: false);
   }
 }
 

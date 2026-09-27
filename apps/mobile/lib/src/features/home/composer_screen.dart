@@ -8,12 +8,15 @@ import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/app_config.dart';
 import '../../models/media.dart';
+import '../../models/search.dart';
 import '../../services/media_service.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
-import '../../util/format.dart';
+import '../../util/compose_tokens.dart';
+import '../../util/l10n_format.dart';
 import '../../util/video_pick.dart';
+import '../../widgets/avatar.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
 
@@ -21,11 +24,13 @@ import '../../widgets/states.dart';
 class _Attachment {
   _Attachment({required this.bytes, required this.contentType, required this.name}) : video = null;
 
+  bool get isGif => contentType == 'image/gif';
+
   /// A video, streamed from disk rather than read into memory.
   _Attachment.video(PickedVideo this.video)
-      : bytes = Uint8List(0),
-        contentType = video.contentType,
-        name = video.name;
+    : bytes = Uint8List(0),
+      contentType = video.contentType,
+      name = video.name;
 
   final Uint8List bytes;
   final PickedVideo? video;
@@ -98,18 +103,30 @@ class _ComposerScreenState extends State<ComposerScreen> {
   bool _pollEnabled = false;
   Timer? _draftTimer;
 
+  /// The `@name` or `#tag` under the cursor, and what the server suggests for it.
+  ComposeToken? _token;
+  List<SearchResult> _suggestions = const [];
+  Timer? _suggestTimer;
+
+  /// Bumped per request so a slow answer for "@ra" cannot overwrite the answer for "@rah".
+  int _suggestSeq = 0;
+
   AppConfig get _config => NexoraScope.of(context).config.config;
+
+  bool get _gifAllowed => _config.allowedImageTypes.contains('image/gif');
 
   @override
   void initState() {
     super.initState();
     _body.addListener(_scheduleDraftSave);
+    _body.addListener(_onBodyChanged);
     _restoreDraft();
   }
 
   @override
   void dispose() {
     _draftTimer?.cancel();
+    _suggestTimer?.cancel();
     for (final attachment in _attachments) {
       attachment.subscription?.cancel();
     }
@@ -155,15 +172,119 @@ class _ComposerScreenState extends State<ComposerScreen> {
     setState(() {});
   }
 
+  // ------------------------------------------------------------- suggestions
+
+  /// Watches the cursor for a mention or hashtag being typed.
+  ///
+  /// Debounced at 250 ms: `GET /search/users/suggest` is rate limited, and a request per keystroke would
+  /// spend the budget before a name is finished. Nothing is fetched for a bare trigger character.
+  void _onBodyChanged() {
+    final token = activeComposeToken(_body.value);
+    if (token == _token) return;
+    _token = token;
+    _suggestTimer?.cancel();
+    if (token == null) {
+      if (_suggestions.isNotEmpty) setState(() => _suggestions = const []);
+      return;
+    }
+    _suggestTimer = Timer(const Duration(milliseconds: 250), () => _fetchSuggestions(token));
+  }
+
+  Future<void> _fetchSuggestions(ComposeToken token) async {
+    final seq = ++_suggestSeq;
+    final discovery = NexoraScope.of(context).discovery;
+    try {
+      final results = token.kind == ComposeTokenKind.mention
+          ? await discovery.suggestUsers(token.query, limit: 6)
+          : await discovery.searchHashtags(token.query, limit: 6);
+      if (!mounted || seq != _suggestSeq || _token != token) return;
+      setState(() => _suggestions = results);
+    } catch (_) {
+      // Suggestions are a convenience. A failure leaves the person typing the handle by hand, which is
+      // exactly what they would do without this, so it is not worth an error.
+      if (mounted && seq == _suggestSeq) setState(() => _suggestions = const []);
+    }
+  }
+
+  /// Completes the token with a suggestion: `@handle` for a person, `#tag` for a hashtag.
+  void _complete(SearchResult result) {
+    final token = _token;
+    if (token == null) return;
+    final String value;
+    if (token.kind == ComposeTokenKind.mention) {
+      final handle = result.handle;
+      if (handle == null || handle.isEmpty) return;
+      value = '@$handle';
+    } else {
+      final tag = result.title.replaceFirst(RegExp(r'^#'), '');
+      if (tag.isEmpty) return;
+      value = '#$tag';
+    }
+    _suggestTimer?.cancel();
+    _suggestSeq++;
+    setState(() => _suggestions = const []);
+    _body.value = applyComposeCompletion(_body.value, token, value);
+  }
+
   // -------------------------------------------------------------- attachments
 
-  Future<void> _pickImages() async {
+  /// One animated GIF from the gallery, offered only when the server lists `image/gif` as accepted.
+  ///
+  /// Picked without resizing or re-encoding: any `maxWidth`/`imageQuality` makes the plugin re-encode to a
+  /// still JPEG, which would upload the first frame of the GIF and call it done.
+  Future<void> _pickGif() async {
+    final l10n = L10n.of(context);
     if (_attachments.any((a) => a.isVideo)) {
-      showMessage(context, 'A video post carries one video and nothing else.', isError: true);
+      showMessage(context, l10n.composerVideoAlone, isError: true);
       return;
     }
     if (_attachments.length >= _config.mediaPerPostMax) {
-      showMessage(context, 'You can attach up to ${_config.mediaPerPostMax} photos.', isError: true);
+      showMessage(context, l10n.composerTooManyPhotos(_config.mediaPerPostMax), isError: true);
+      return;
+    }
+    final XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.gallery, requestFullMetadata: false);
+    } catch (_) {
+      if (mounted) showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      return;
+    }
+    if (file == null || !mounted) return;
+    final bytes = await file.readAsBytes();
+    if (!mounted) return;
+    final contentType = _contentTypeFor(file.name, file.mimeType);
+    if (contentType != 'image/gif' || !_isGifBytes(bytes)) {
+      showMessage(context, l10n.composerNotAGif, isError: true);
+      return;
+    }
+    if (bytes.length > _config.maxImageBytes) {
+      showMessage(
+        context,
+        l10n.composerImageTooLarge((_config.maxImageBytes / (1024 * 1024)).round()),
+        isError: true,
+      );
+      return;
+    }
+    final attachment = _Attachment(bytes: bytes, contentType: contentType, name: file.name);
+    setState(() => _attachments.add(attachment));
+    _startUpload(attachment);
+  }
+
+  /// The file's own magic number, because a picker's mime type is sometimes just the extension.
+  static bool _isGifBytes(Uint8List bytes) =>
+      bytes.length >= 6 &&
+      bytes[0] == 0x47 && // G
+      bytes[1] == 0x49 && // I
+      bytes[2] == 0x46; // F
+
+  Future<void> _pickImages() async {
+    final l10n = L10n.of(context);
+    if (_attachments.any((a) => a.isVideo)) {
+      showMessage(context, l10n.composerVideoAlone, isError: true);
+      return;
+    }
+    if (_attachments.length >= _config.mediaPerPostMax) {
+      showMessage(context, l10n.composerTooManyPhotos(_config.mediaPerPostMax), isError: true);
       return;
     }
 
@@ -172,7 +293,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
     try {
       picked = await picker.pickMultiImage(limit: _config.mediaPerPostMax - _attachments.length);
     } catch (error) {
-      if (mounted) showMessage(context, 'Could not open your photos.', isError: true);
+      if (mounted) showMessage(context, l10n.composerCantOpenPhotos, isError: true);
       return;
     }
     if (picked.isEmpty || !mounted) return;
@@ -183,13 +304,17 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
       final contentType = _contentTypeFor(file.name, file.mimeType);
       if (!_config.allowedImageTypes.contains(contentType)) {
-        showMessage(context, 'That file type isn\u2019t supported.', isError: true);
+        showMessage(
+          context,
+          contentType == 'image/gif' ? l10n.composerGifNotAccepted : l10n.composerUnsupportedType,
+          isError: true,
+        );
         continue;
       }
       if (bytes.length > _config.maxImageBytes) {
         showMessage(
           context,
-          'That image is larger than ${(_config.maxImageBytes / (1024 * 1024)).round()} MB.',
+          l10n.composerImageTooLarge((_config.maxImageBytes / (1024 * 1024)).round()),
           isError: true,
         );
         continue;
@@ -204,9 +329,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
   /// One video, on its own. A video post gives the reader a player rather than a gallery, so the server
   /// treats a single video as the post's kind — mixing it with photos is refused here before it starts.
   Future<void> _pickVideo() async {
+    final l10n = L10n.of(context);
     if (_attachments.isNotEmpty) {
-      showMessage(context, 'A video has to be the only attachment. Remove the photos first.',
-          isError: true);
+      showMessage(context, l10n.composerVideoOnlyAttachment, isError: true);
       return;
     }
     final PickedVideo? video;
@@ -216,7 +341,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (mounted) showMessage(context, refused.message, isError: true);
       return;
     } catch (_) {
-      if (mounted) showMessage(context, 'Could not open your videos.', isError: true);
+      if (mounted) showMessage(context, l10n.composerCantOpenVideos, isError: true);
       return;
     }
     if (video == null || !mounted) return;
@@ -318,10 +443,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
     setState(() => _submitting = true);
 
     final services = NexoraScope.of(context);
-    final mediaIds = _attachments
-        .where((a) => a.isUsable)
-        .map((a) => a.assetId!)
-        .toList(growable: false);
+    final mediaIds = _attachments.where((a) => a.isUsable).map((a) => a.assetId!).toList(growable: false);
 
     Map<String, Object?>? poll;
     if (_pollEnabled) {
@@ -343,21 +465,22 @@ class _ComposerScreenState extends State<ComposerScreen> {
         poll: poll,
       );
       await services.store.writeDraft(null);
-      services.analytics.record('post_created', properties: {
-        'postId': created.id,
-        'hasMedia': mediaIds.isNotEmpty,
-        // The page post's audience is PUBLIC whatever the picker last held, and recording the picker's
-        // value would put a number in the analytics that never reached the server.
-        'audience': widget.authorPageId == null ? _audience.wire : 'PUBLIC',
-        'asPage': widget.authorPageId != null,
-      });
+      services.analytics.record(
+        'post_created',
+        properties: {
+          'postId': created.id,
+          'hasMedia': mediaIds.isNotEmpty,
+          // The page post's audience is PUBLIC whatever the picker last held, and recording the picker's
+          // value would put a number in the analytics that never reached the server.
+          'audience': widget.authorPageId == null ? _audience.wire : 'PUBLIC',
+          'asPage': widget.authorPageId != null,
+        },
+      );
       if (!mounted) return;
       Navigator.of(context).pop(created.id);
       showMessage(
         context,
-        created.pendingApproval
-            ? 'Sent for approval by the community\u2019s moderators.'
-            : L10n.of(context).composerPosted,
+        created.pendingApproval ? L10n.of(context).composerSentForApproval : L10n.of(context).composerPosted,
       );
     } on ApiException catch (error) {
       // A transport failure means the request never reached the server, so nothing was created and the
@@ -409,11 +532,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
       setState(() => _submitting = false);
       // The queue itself failed to persist, which is the one case where the text really could be lost. Say
       // so plainly rather than claiming it was saved.
-      showMessage(
-        context,
-        'We couldn\u2019t save this to send later. Keep this screen open and try again.',
-        isError: true,
-      );
+      showMessage(context, L10n.of(context).composerQueueFailed, isError: true);
     }
   }
 
@@ -422,6 +541,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
     // Resolved before the await, so the store is not read off a context that may be gone by the time the
     // sheet closes.
     final store = NexoraScope.of(context).store;
+    final l10n = L10n.of(context);
     // The draft is already saved, so this is genuinely a choice between keeping and discarding rather
     // than a warning about loss.
     final action = await showModalBottomSheet<String>(
@@ -432,12 +552,12 @@ class _ComposerScreenState extends State<ComposerScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.save_outlined),
-              title: const Text('Keep as draft'),
+              title: Text(l10n.composerKeepDraft),
               onTap: () => Navigator.of(context).pop('keep'),
             ),
             ListTile(
               leading: const Icon(Icons.delete_outline),
-              title: const Text('Discard'),
+              title: Text(l10n.composerDiscard),
               onTap: () => Navigator.of(context).pop('discard'),
             ),
           ],
@@ -466,13 +586,16 @@ class _ComposerScreenState extends State<ComposerScreen> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(widget.communityName != null
-              ? 'Post to ${widget.communityName}'
-              : widget.quotePostId != null
-                  ? 'Quote post'
-                  : l10n.actionPost),
+          title: Text(
+            widget.communityName != null
+                ? l10n.composerPostTo(widget.communityName!)
+                : widget.quotePostId != null
+                ? l10n.composerQuoteTitle
+                : l10n.actionPost,
+          ),
           leading: IconButton(
             icon: const Icon(Icons.close),
+            tooltip: l10n.actionClose,
             onPressed: () async {
               final discard = await _confirmDiscard();
               if (discard && context.mounted) Navigator.of(context).pop();
@@ -517,11 +640,13 @@ class _ComposerScreenState extends State<ComposerScreen> {
               ),
               style: const TextStyle(fontSize: 17, height: 1.45),
             ),
+            if (_suggestions.isNotEmpty && _token != null)
+              _SuggestionList(kind: _token!.kind, results: _suggestions, onSelected: _complete),
             if (_attachments.isNotEmpty) ...[
               const SizedBox(height: Space.x8),
               for (final attachment in _attachments)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: Space.x8),
+                  padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
                   child: _AttachmentRow(
                     attachment: attachment,
                     onRemove: () => _removeAttachment(attachment),
@@ -530,10 +655,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
                   ),
                 ),
             ],
-            if (_pollEnabled) ...[
-              const SizedBox(height: Space.x8),
-              _pollEditor(context),
-            ],
+            if (_pollEnabled) ...[const SizedBox(height: Space.x8), _pollEditor(context)],
             const SizedBox(height: Space.x16),
             Divider(color: colors.border),
             Row(
@@ -543,23 +665,29 @@ class _ComposerScreenState extends State<ComposerScreen> {
                   icon: const Icon(Icons.image_outlined),
                   tooltip: l10n.composerAddPhoto,
                 ),
+                if (_gifAllowed)
+                  IconButton(
+                    onPressed: _submitting ? null : _pickGif,
+                    icon: const Icon(Icons.gif_box_outlined),
+                    tooltip: l10n.composerAddGif,
+                  ),
                 if (_config.videoUploadAvailable)
                   IconButton(
                     onPressed: _submitting ? null : _pickVideo,
                     icon: const Icon(Icons.videocam_outlined),
-                    tooltip: 'Add video',
+                    tooltip: l10n.composerAddVideo,
                   ),
                 IconButton(
                   onPressed: _submitting
                       ? null
                       : () => setState(() {
-                            _pollEnabled = !_pollEnabled;
-                            if (_pollEnabled && _pollOptions.isEmpty) {
-                              _pollOptions.addAll([TextEditingController(), TextEditingController()]);
-                            }
-                          }),
+                          _pollEnabled = !_pollEnabled;
+                          if (_pollEnabled && _pollOptions.isEmpty) {
+                            _pollOptions.addAll([TextEditingController(), TextEditingController()]);
+                          }
+                        }),
                   icon: Icon(_pollEnabled ? Icons.poll : Icons.poll_outlined),
-                  tooltip: 'Poll',
+                  tooltip: l10n.composerPoll,
                   color: _pollEnabled ? colors.accent : null,
                 ),
                 const Spacer(),
@@ -569,8 +697,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
                     color: remaining < 0
                         ? colors.danger
                         : remaining < 100
-                            ? colors.warning
-                            : colors.textSubtle,
+                        ? colors.warning
+                        : colors.textSubtle,
                     fontSize: 13,
                   ),
                 ),
@@ -578,11 +706,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
             ),
             if (!_config.videoUploadAvailable)
               Padding(
-                padding: const EdgeInsets.only(top: Space.x8),
+                padding: const EdgeInsetsDirectional.only(top: Space.x8),
                 child: Text(
                   // Stated rather than hidden. A missing button with no explanation reads as a bug; this
                   // is a server capability the user cannot change and should not be left guessing about.
-                  'Video posting isn\u2019t available on this server yet.',
+                  l10n.composerVideoUnavailable,
                   style: TextStyle(color: colors.textSubtle, fontSize: 12),
                 ),
               ),
@@ -596,6 +724,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   Widget _audienceRow(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
 
     // A page post is public and cannot be anything else — the server refuses a narrower audience rather
     // than reconciling it, because every value below PUBLIC is defined by the *operator's* relationship
@@ -608,7 +737,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
           const SizedBox(width: Space.x6),
           Expanded(
             child: Text(
-              'Posting as ${widget.authorPageName ?? 'your page'} · public',
+              l10n.composerPostingAsPage(widget.authorPageName ?? l10n.composerYourPage),
               style: TextStyle(color: colors.textMuted, fontSize: 13),
             ),
           ),
@@ -626,7 +755,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
           const SizedBox(width: Space.x6),
           Expanded(
             child: Text(
-              'Visible to members of ${widget.communityName ?? 'this community'}',
+              l10n.composerVisibleToMembers(widget.communityName ?? l10n.composerThisCommunity),
               style: TextStyle(color: colors.textMuted, fontSize: 13),
             ),
           ),
@@ -635,7 +764,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
     }
 
     return Align(
-      alignment: Alignment.centerLeft,
+      alignment: AlignmentDirectional.centerStart,
       child: OutlinedButton.icon(
         onPressed: _submitting
             ? null
@@ -648,8 +777,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
                       children: [
                         for (final value in Audience.values)
                           ListTile(
-                            title: Text(value.label),
-                            subtitle: Text(value.description),
+                            title: Text(audienceLabelOf(l10n, value.wire)),
+                            subtitle: Text(audienceDescriptionOf(l10n, value)),
                             trailing: _audience == value ? const Icon(Icons.check) : null,
                             onTap: () => Navigator.of(context).pop(value),
                           ),
@@ -663,7 +792,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
                 }
               },
         icon: const Icon(Icons.public, size: 16),
-        label: Text(audienceLabel(_audience.wire)),
+        label: Text(audienceLabelOf(l10n, _audience.wire)),
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(0, 34),
           padding: const EdgeInsets.symmetric(horizontal: Space.x12),
@@ -675,12 +804,13 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   Widget _replySettingsRow(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     return Row(
       children: [
         Icon(Icons.mode_comment_outlined, size: 16, color: colors.textMuted),
         const SizedBox(width: Space.x8),
         Expanded(
-          child: Text('Who can reply', style: TextStyle(color: colors.textMuted, fontSize: 13)),
+          child: Text(l10n.composerWhoCanReply, style: TextStyle(color: colors.textMuted, fontSize: 13)),
         ),
         DropdownButton<ReplySettings>(
           value: _replySettings,
@@ -689,7 +819,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
           style: TextStyle(fontSize: 13, color: colors.text),
           items: [
             for (final value in ReplySettings.values)
-              DropdownMenuItem(value: value, child: Text(value.label)),
+              DropdownMenuItem(value: value, child: Text(replySettingsLabelOf(l10n, value))),
           ],
           onChanged: _submitting
               ? null
@@ -701,6 +831,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   Widget _pollEditor(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     return Container(
       padding: const EdgeInsets.all(Space.x12),
       decoration: BoxDecoration(
@@ -711,7 +842,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
         children: [
           for (var index = 0; index < _pollOptions.length; index++)
             Padding(
-              padding: const EdgeInsets.only(bottom: Space.x8),
+              padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
               child: Row(
                 children: [
                   Expanded(
@@ -719,7 +850,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
                       controller: _pollOptions[index],
                       maxLength: 80,
                       decoration: InputDecoration(
-                        labelText: 'Option ${index + 1}',
+                        labelText: l10n.composerPollOption(index + 1),
                         counterText: '',
                         isDense: true,
                       ),
@@ -733,18 +864,18 @@ class _ComposerScreenState extends State<ComposerScreen> {
                       }),
                       icon: const Icon(Icons.remove_circle_outline),
                       iconSize: 18,
-                      tooltip: 'Remove option',
+                      tooltip: l10n.composerPollRemoveOption,
                     ),
                 ],
               ),
             ),
           if (_pollOptions.length < _config.pollOptionsMax)
             Align(
-              alignment: Alignment.centerLeft,
+              alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(
                 onPressed: () => setState(() => _pollOptions.add(TextEditingController())),
                 icon: const Icon(Icons.add, size: 16),
-                label: const Text('Add option'),
+                label: Text(l10n.composerPollAddOption),
               ),
             ),
         ],
@@ -787,7 +918,7 @@ class _AttachmentRow extends StatelessWidget {
       UploadPhase.processing => l10n.composerProcessing,
       UploadPhase.ready => attachment.name,
       UploadPhase.failed => l10n.composerUploadFailed,
-      UploadPhase.cancelled => 'Cancelled',
+      UploadPhase.cancelled => l10n.composerUploadCancelled,
     };
 
     return Column(
@@ -802,7 +933,11 @@ class _AttachmentRow extends StatelessWidget {
                       width: 44,
                       height: 44,
                       color: colors.surfaceSunken,
-                      child: Icon(Icons.movie_outlined, color: colors.textMuted, semanticLabel: 'Video'),
+                      child: Icon(
+                        Icons.movie_outlined,
+                        color: colors.textMuted,
+                        semanticLabel: l10n.composerVideoLabel,
+                      ),
                     )
                   : Image.memory(
                       attachment.bytes,
@@ -814,6 +949,11 @@ class _AttachmentRow extends StatelessWidget {
                       gaplessPlayback: true,
                     ),
             ),
+            if (attachment.isGif)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(start: Space.x6),
+                child: Pill(label: l10n.composerGifBadge),
+              ),
             const SizedBox(width: Space.x8),
             Expanded(
               child: UploadProgressRow(
@@ -828,15 +968,12 @@ class _AttachmentRow extends StatelessWidget {
         ),
         if (attachment.isDone)
           Padding(
-            padding: const EdgeInsets.only(left: 52, top: Space.x4),
+            padding: const EdgeInsetsDirectional.only(start: 52, top: Space.x4),
             child: TextButton.icon(
               onPressed: onAltText,
-              icon: Icon(
-                attachment.altText.isEmpty ? Icons.add_comment_outlined : Icons.check,
-                size: 14,
-              ),
+              icon: Icon(attachment.altText.isEmpty ? Icons.add_comment_outlined : Icons.check, size: 14),
               label: Text(
-                attachment.altText.isEmpty ? 'Add alt text' : 'Alt text added',
+                attachment.altText.isEmpty ? l10n.composerAddAltText : l10n.composerAltTextAdded,
                 style: const TextStyle(fontSize: 12),
               ),
               style: TextButton.styleFrom(
@@ -847,6 +984,65 @@ class _AttachmentRow extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// Suggestions for the `@name` or `#tag` under the cursor, directly beneath the text.
+///
+/// A list inside the scroll view rather than an overlay: an overlay has to be positioned against the
+/// caret, which moves with the keyboard and the text, and gets clipped by the app bar at exactly the
+/// moment it is needed. A list the keyboard pushes along with the field is always where the eye is.
+class _SuggestionList extends StatelessWidget {
+  const _SuggestionList({required this.kind, required this.results, required this.onSelected});
+
+  final ComposeTokenKind kind;
+  final List<SearchResult> results;
+  final ValueChanged<SearchResult> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    final mention = kind == ComposeTokenKind.mention;
+    return Semantics(
+      container: true,
+      label: mention ? l10n.composerMentionSuggestions : l10n.composerHashtagSuggestions,
+      child: Padding(
+        key: const Key('composer-suggestions'),
+        padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
+        // A Material rather than a decorated box, so the tiles' ink splashes are visible on it.
+        child: Material(
+          color: colors.surfaceRaised,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            side: BorderSide(color: colors.border),
+            borderRadius: BorderRadius.circular(Radii.lg),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final result in results)
+                if (!mention || (result.handle?.isNotEmpty ?? false))
+                  ListTile(
+                    dense: true,
+                    minTileHeight: 48,
+                    leading: mention
+                        ? Avatar(label: result.title, seed: result.id, size: 32)
+                        : Icon(Icons.tag, color: colors.textMuted),
+                    title: Text(
+                      mention ? result.title : '#${result.title.replaceFirst(RegExp(r'^#'), '')}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: mention
+                        ? Text('@${result.handle}')
+                        : (result.subtitle == null ? null : Text(result.subtitle!)),
+                    onTap: () => onSelected(result),
+                  ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

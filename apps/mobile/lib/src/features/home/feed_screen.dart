@@ -12,6 +12,7 @@ import '../../theme/tokens.dart';
 import '../../widgets/paged_list.dart';
 import '../../widgets/states.dart';
 import '../stories/story_tray.dart';
+import 'home_shell.dart';
 import 'post_card.dart';
 
 /// The home surface: three feeds behind a tab bar.
@@ -49,8 +50,11 @@ class _FeedScreenState extends State<FeedScreen> {
             IconButton(
               onPressed: () => context.push('/saved'),
               icon: const Icon(Icons.bookmark_border),
-              tooltip: l10n.emptySavedTitle,
+              tooltip: l10n.savedScreenTitle,
             ),
+            // Notifications live here since they left the tab bar (brief §41); the badge is shared with
+            // the shell through Services.badges.
+            const NotificationBell(),
           ],
           bottom: TabBar(
             tabs: [
@@ -92,6 +96,7 @@ class OutboxBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final outbox = NexoraScope.of(context).outbox;
+    final l10n = L10n.of(context);
 
     return ListenableBuilder(
       listenable: outbox,
@@ -103,23 +108,19 @@ class OutboxBanner extends StatelessWidget {
         if (outbox.failed.isNotEmpty) {
           return NoticeBanner(
             message: outbox.failed.length == 1
-                ? 'A post couldn\u2019t be sent: ${outbox.failed.first.lastError}'
-                : '${outbox.failed.length} posts couldn\u2019t be sent',
+                ? l10n.outboxFailedOne(outbox.failed.first.lastError ?? l10n.stateErrorGeneric)
+                : l10n.outboxFailedMany(outbox.failed.length),
             icon: Icons.error_outline,
             tone: NoticeTone.danger,
-            actionLabel: 'Dismiss',
+            actionLabel: l10n.outboxDismiss,
             onAction: () => outbox.failed.clear(),
           );
         }
 
         return NoticeBanner(
-          message: outbox.isDraining
-              ? 'Sending…'
-              : outbox.pendingCount == 1
-                  ? '1 post waiting to send'
-                  : '${outbox.pendingCount} posts waiting to send',
+          message: outbox.isDraining ? l10n.outboxSending : l10n.outboxWaiting(outbox.pendingCount),
           icon: outbox.isDraining ? Icons.sync : Icons.schedule_send_outlined,
-          actionLabel: outbox.isDraining ? null : 'Send now',
+          actionLabel: outbox.isDraining ? null : l10n.outboxSendNow,
           onAction: outbox.isDraining ? null : outbox.drain,
         );
       },
@@ -217,15 +218,15 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
       emptyTitle: l10n.emptyFeedTitle,
       emptyMessage: switch (widget.kind) {
         _FeedKind.home => l10n.emptyFeedBody,
-        _FeedKind.following => 'Posts from people you follow will appear here.',
-        _FeedKind.friends => 'Posts from your friends will appear here.',
+        _FeedKind.following => l10n.feedFollowingEmpty,
+        _FeedKind.friends => l10n.feedFriendsEmpty,
       },
       emptyIcon: Icons.dynamic_feed_outlined,
       emptyAction: FilledButton(
         onPressed: () => context.push('/discover'),
         child: Text(l10n.navDiscover),
       ),
-      endLabel: 'You\u2019re all caught up',
+      endLabel: l10n.feedCaughtUp,
       onLoaded: (items, isFirstPage) {
         if (!isFirstPage) return;
         // Cache the first page only, and only what fits a cold start. The cache exists so a launch with
@@ -237,6 +238,8 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
         post: post,
         onChanged: () {},
         onRemoved: () => _listKey.currentState?.removeWhere((item) => item.id == post.id),
+        onEdited: (updated) =>
+            _listKey.currentState?.replaceWhere((item) => item.id == updated.id, updated),
       ),
     );
   }
@@ -293,7 +296,7 @@ class _Shortcut extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     return Padding(
-      padding: const EdgeInsets.only(right: Space.x8),
+      padding: const EdgeInsetsDirectional.only(end: Space.x8),
       child: ActionChip(
         avatar: Icon(icon, size: 16, color: colors.accentText),
         label: Text(label),

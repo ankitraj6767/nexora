@@ -86,6 +86,37 @@ public class FeedController {
     }
 
     /**
+     * Posts from communities the viewer is an active member of, newest first. Never ranked.
+     *
+     * <p>Memberships are resolved on every request, so leaving a community removes its posts from this feed
+     * immediately; every post is still gated for the viewer (each community's container rule, each author's
+     * audience and blocks). {@code followedSharePercent} is {@code 0} — this feed is made of rooms, not follows.
+     */
+    @GetMapping("/communities")
+    @RequiresPermission(Permission.FEED_READ_OWN)
+    public FeedResponse communities(@RequestParam(name = "before", required = false) Instant before,
+                                    @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return FeedResponse.of(feed.read(CurrentPrincipal.require(), FeedKind.COMMUNITIES, before, limit));
+    }
+
+    /**
+     * Recommended public posts from accounts the viewer does not follow, ranked by engagement velocity with a
+     * boost for the viewer's followed hashtags and interests.
+     *
+     * <p>Excludes the viewer's own posts, followed and befriended authors, blocked (either way) and muted authors,
+     * hidden posts and authors, authors the viewer marked "not interested" in the last 90 days, and anything
+     * carrying a moderation label or a reach limit. Pages are successive
+     * time windows: pass {@code nextCursor} as {@code before}. {@code followedSharePercent} is always {@code 0} and
+     * {@code rankingVersion} identifies the discover formula, not the home feed's weights.
+     */
+    @GetMapping("/discover")
+    @RequiresPermission(Permission.FEED_READ_OWN)
+    public FeedResponse discover(@RequestParam(name = "before", required = false) Instant before,
+                                 @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return FeedResponse.of(feed.read(CurrentPrincipal.require(), FeedKind.DISCOVER, before, limit));
+    }
+
+    /**
      * Records that the viewer did not want something.
      *
      * <p>Has real effect: {@code HIDE_POST} and {@code HIDE_AUTHOR} are hard filters applied before ranking,

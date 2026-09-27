@@ -103,6 +103,8 @@ public class BookmarkService {
         // The gate first. Saving is a read of somebody else's content, so it has to pass the same check the
         // post's own page does — and PostVisibility is the one place that decision is made.
         PostEntity post = posts.findLive(postId)
+                // Not while scheduled: there is nothing published to save yet.
+                .filter(candidate -> !candidate.isScheduled())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         visibility.enforce(actor, post);
 

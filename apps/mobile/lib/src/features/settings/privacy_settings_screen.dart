@@ -59,6 +59,7 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
 
   Future<void> _change(PrivacySetting setting, String value) async {
     if (value == setting.value) return;
+    final l10n = L10n.of(context);
     setState(() => _saving.add(setting.key));
     try {
       final updated =
@@ -72,8 +73,7 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
       if (resulting != null && resulting.value != value) {
         showMessage(
           context,
-          'Your account settings don\u2019t allow that, so this was set to '
-          '${_valueLabel(resulting.value)} instead.',
+          l10n.privacyScreenFloored(PrivacySettingsScreenLabels.value(l10n, resulting.value)),
         );
       }
     } catch (error) {
@@ -95,24 +95,23 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : settings == null
-                  ? const EmptyStateView(
-                      title: 'Unavailable',
-                      message: 'Privacy settings could not be loaded.',
+                  ? EmptyStateView(
+                      title: l10n.privacyScreenUnavailableTitle,
+                      message: l10n.privacyScreenUnavailableBody,
                     )
                   : RefreshIndicator(
                       onRefresh: _load,
                       child: ListView(
                         children: [
                           if (settings.minor)
-                            const NoticeBanner(
-                              message: 'Some settings are limited because this account is registered '
-                                  'to someone under 18.',
+                            NoticeBanner(
+                              message: l10n.privacyScreenMinorNotice,
                               icon: Icons.shield_outlined,
                               tone: NoticeTone.warning,
                             ),
                           for (final group in settings.grouped.entries)
                             SettingsSection(
-                              title: _groupLabel(group.key),
+                              title: _groupLabel(l10n, group.key),
                               children: [
                                 for (final setting in group.value)
                                   _SettingRow(
@@ -129,32 +128,21 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
     );
   }
 
-  static String _groupLabel(String group) => switch (group) {
-        'profile' => 'Profile',
-        'posts' => 'Posts',
-        'graph' => 'Followers and friends',
-        'messaging' => 'Messages',
-        'tagging' => 'Tags and mentions',
-        'discovery' => 'Discovery and search',
-        'presence' => 'Activity status',
-        'events' => 'Events',
-        'comments' => 'Comments',
+  static String _groupLabel(L10n l10n, String group) => switch (group) {
+        'profile' => l10n.navProfile,
+        'posts' => l10n.profilePosts,
+        'graph' => l10n.privacyScreenGroupGraph,
+        'messaging' => l10n.navMessages,
+        'tagging' => l10n.privacyScreenGroupTagging,
+        'discovery' => l10n.privacyScreenGroupDiscovery,
+        'presence' => l10n.privacyScreenGroupPresence,
+        'events' => l10n.eventsTitle,
+        'comments' => l10n.postCommentsTitle,
         _ => group.isEmpty
-            ? 'General'
+            ? l10n.privacyScreenGroupGeneral
             : '${group[0].toUpperCase()}${group.substring(1)}',
       };
 
-  static String _valueLabel(String value) => switch (value) {
-        'EVERYONE' => 'Everyone',
-        'FOLLOWERS' => 'Followers',
-        'FRIENDS' => 'Friends',
-        'CLOSE_FRIENDS' => 'Close friends',
-        'NO_ONE' => 'No one',
-        'ONLY_ME' => 'Only me',
-        'YES' => 'On',
-        'NO' => 'Off',
-        _ => value,
-      };
 }
 
 class _SettingRow extends StatelessWidget {
@@ -166,8 +154,9 @@ class _SettingRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
-    final label = _label(setting.key);
+    final label = _label(l10n, setting.key);
     final options = setting.options;
 
     if (busy) {
@@ -185,7 +174,7 @@ class _SettingRow extends StatelessWidget {
         onChanged: (value) => onChanged(value ? 'YES' : 'NO'),
         title: Text(label, style: const TextStyle(fontSize: 14)),
         subtitle: setting.isDefault
-            ? Text('Default', style: TextStyle(color: colors.textSubtle, fontSize: 11))
+            ? Text(l10n.privacyScreenDefault, style: TextStyle(color: colors.textSubtle, fontSize: 11))
             : null,
       );
     }
@@ -196,11 +185,11 @@ class _SettingRow extends StatelessWidget {
       return ListTile(
         title: Text(label, style: const TextStyle(fontSize: 14)),
         subtitle: Text(
-          'Managed on the web app',
+          l10n.privacyScreenManagedOnWeb,
           style: TextStyle(color: colors.textSubtle, fontSize: 11),
         ),
         trailing: Text(
-          PrivacySettingsScreenLabels.value(setting.value),
+          PrivacySettingsScreenLabels.value(l10n, setting.value),
           style: TextStyle(color: colors.textMuted, fontSize: 13),
         ),
       );
@@ -209,11 +198,11 @@ class _SettingRow extends StatelessWidget {
     return ListTile(
       title: Text(label, style: const TextStyle(fontSize: 14)),
       subtitle: setting.isDefault
-          ? Text('Default', style: TextStyle(color: colors.textSubtle, fontSize: 11))
+          ? Text(l10n.privacyScreenDefault, style: TextStyle(color: colors.textSubtle, fontSize: 11))
           : null,
       trailing: DropdownButton<String>(
         value: options.contains(setting.value) ? setting.value : null,
-        hint: Text(PrivacySettingsScreenLabels.value(setting.value)),
+        hint: Text(PrivacySettingsScreenLabels.value(l10n, setting.value)),
         underline: const SizedBox.shrink(),
         isDense: true,
         style: TextStyle(fontSize: 13, color: colors.text),
@@ -221,7 +210,7 @@ class _SettingRow extends StatelessWidget {
           for (final option in options)
             DropdownMenuItem(
               value: option,
-              child: Text(PrivacySettingsScreenLabels.value(option)),
+              child: Text(PrivacySettingsScreenLabels.value(l10n, option)),
             ),
         ],
         onChanged: (value) {
@@ -235,31 +224,31 @@ class _SettingRow extends StatelessWidget {
   ///
   /// Falls back to a de-dotted, sentence-cased version of the key. An unrecognised setting is therefore
   /// still usable rather than hidden — the server owns the catalogue, so this list will always lag it.
-  static String _label(String key) => switch (key) {
-        'privacy.profile.visibility' => 'Who can see your profile',
-        'privacy.profile.searchability' => 'Who can find you in search',
-        'privacy.profile.birthday_visibility' => 'Who can see your birthday',
-        'privacy.profile.indexable' => 'Allow search engines to link to your profile',
-        'privacy.posts.default_audience' => 'Default audience for new posts',
-        'privacy.posts.max_audience' => 'Widest audience any post may have',
-        'privacy.graph.who_can_follow' => 'Who can follow you',
-        'privacy.graph.follow_approval' => 'Approve followers manually',
-        'privacy.graph.who_can_friend' => 'Who can send friend requests',
-        'privacy.graph.friends_visibility' => 'Who can see your friends',
-        'privacy.graph.following_visibility' => 'Who can see who you follow',
-        'privacy.messaging.who_can_message' => 'Who can message you',
-        'privacy.messaging.read_receipts' => 'Send read receipts',
-        'privacy.messaging.typing_indicators' => 'Show when you\u2019re typing',
-        'privacy.tagging.who_can_tag' => 'Who can tag you',
-        'privacy.tagging.who_can_mention' => 'Who can mention you',
-        'privacy.tagging.tag_review' => 'Review tags before they appear',
-        'privacy.comments.who_can_comment' => 'Who can comment on your posts',
-        'privacy.discovery.find_by_email' => 'Let people find you by email',
-        'privacy.discovery.find_by_phone' => 'Let people find you by phone number',
-        'privacy.discovery.suggest_account' => 'Suggest your account to others',
-        'privacy.presence.show_online_status' => 'Show when you\u2019re online',
-        'privacy.presence.show_last_active' => 'Show when you were last active',
-        'privacy.events.who_can_invite' => 'Who can invite you to events',
+  static String _label(L10n l10n, String key) => switch (key) {
+        'privacy.profile.visibility' => l10n.privacyScreenProfileVisibility,
+        'privacy.profile.searchability' => l10n.privacyScreenProfileSearchability,
+        'privacy.profile.birthday_visibility' => l10n.privacyScreenBirthdayVisibility,
+        'privacy.profile.indexable' => l10n.privacyScreenIndexable,
+        'privacy.posts.default_audience' => l10n.privacyScreenDefaultAudience,
+        'privacy.posts.max_audience' => l10n.privacyScreenMaxAudience,
+        'privacy.graph.who_can_follow' => l10n.privacyScreenWhoCanFollow,
+        'privacy.graph.follow_approval' => l10n.privacyScreenFollowApproval,
+        'privacy.graph.who_can_friend' => l10n.privacyScreenWhoCanFriend,
+        'privacy.graph.friends_visibility' => l10n.privacyScreenFriendsVisibility,
+        'privacy.graph.following_visibility' => l10n.privacyScreenFollowingVisibility,
+        'privacy.messaging.who_can_message' => l10n.privacyScreenWhoCanMessage,
+        'privacy.messaging.read_receipts' => l10n.privacyScreenReadReceipts,
+        'privacy.messaging.typing_indicators' => l10n.privacyScreenTypingIndicators,
+        'privacy.tagging.who_can_tag' => l10n.privacyScreenWhoCanTag,
+        'privacy.tagging.who_can_mention' => l10n.privacyScreenWhoCanMention,
+        'privacy.tagging.tag_review' => l10n.privacyScreenTagReview,
+        'privacy.comments.who_can_comment' => l10n.privacyScreenWhoCanComment,
+        'privacy.discovery.find_by_email' => l10n.privacyScreenFindByEmail,
+        'privacy.discovery.find_by_phone' => l10n.privacyScreenFindByPhone,
+        'privacy.discovery.suggest_account' => l10n.privacyScreenSuggestAccount,
+        'privacy.presence.show_online_status' => l10n.privacyScreenShowOnline,
+        'privacy.presence.show_last_active' => l10n.privacyScreenShowLastActive,
+        'privacy.events.who_can_invite' => l10n.privacyScreenWhoCanInvite,
         _ => PrivacySettingsScreenLabels.fromKey(key),
       };
 }
@@ -268,15 +257,15 @@ class _SettingRow extends StatelessWidget {
 class PrivacySettingsScreenLabels {
   const PrivacySettingsScreenLabels._();
 
-  static String value(String raw) => switch (raw) {
-        'EVERYONE' => 'Everyone',
-        'FOLLOWERS' => 'Followers',
-        'FRIENDS' => 'Friends',
-        'CLOSE_FRIENDS' => 'Close friends',
-        'NO_ONE' => 'No one',
-        'ONLY_ME' => 'Only me',
-        'YES' => 'On',
-        'NO' => 'Off',
+  static String value(L10n l10n, String raw) => switch (raw) {
+        'EVERYONE' => l10n.privacyScreenValueEveryone,
+        'FOLLOWERS' => l10n.profileFollowers,
+        'FRIENDS' => l10n.profileFriends,
+        'CLOSE_FRIENDS' => l10n.privacyScreenValueCloseFriends,
+        'NO_ONE' => l10n.privacyScreenValueNoOne,
+        'ONLY_ME' => l10n.privacyScreenValueOnlyMe,
+        'YES' => l10n.privacyScreenValueOn,
+        'NO' => l10n.privacyScreenValueOff,
         _ => raw,
       };
 

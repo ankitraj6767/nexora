@@ -267,7 +267,7 @@ export default async function ModerationPage({
                   <time
                     dateTime={post.createdAt}
                     title={absoluteTime(post.createdAt)}
-                    className="ml-auto shrink-0 text-2xs text-text-subtle"
+                    className="ms-auto shrink-0 text-2xs text-text-subtle"
                   >
                     {relativeTime(post.createdAt)}
                   </time>

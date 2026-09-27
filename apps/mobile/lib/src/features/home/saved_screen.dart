@@ -27,7 +27,7 @@ class _SavedScreenState extends State<SavedScreen> {
     final services = NexoraScope.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.emptySavedTitle)),
+      appBar: AppBar(title: Text(l10n.savedScreenTitle)),
       body: PagedListView<Post>(
         key: _listKey,
         loader: (cursor) async {

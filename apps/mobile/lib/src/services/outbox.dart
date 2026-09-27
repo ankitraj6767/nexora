@@ -5,9 +5,26 @@ import 'package:flutter/foundation.dart';
 
 import '../core/api_exception.dart';
 import '../core/local_store.dart';
+import 'comment_service.dart';
 import 'post_service.dart';
 
-/// One post waiting to be sent.
+/// What an [OutboxEntry] will do when it drains.
+///
+/// Persisted by [wire]. An entry written by a build that predates this enum has no `kind` and is read as
+/// [post], which is the only kind that build could have queued.
+enum OutboxKind {
+  post('post'),
+  comment('comment'),
+  reaction('reaction');
+
+  const OutboxKind(this.wire);
+  final String wire;
+
+  static OutboxKind fromWire(String? value) =>
+      OutboxKind.values.firstWhere((kind) => kind.wire == value, orElse: () => OutboxKind.post);
+}
+
+/// One mutation waiting to be sent: a post, a comment, or a reaction.
 @immutable
 class OutboxEntry {
   const OutboxEntry({
@@ -15,46 +32,73 @@ class OutboxEntry {
     required this.body,
     required this.audience,
     required this.createdAt,
+    this.kind = OutboxKind.post,
     this.replySettings,
     this.communityId,
     this.communityName,
+    this.targetType,
+    this.targetId,
+    this.parentCommentId,
+    this.reactionType,
     this.attempts = 0,
     this.lastError,
   });
 
-  /// The idempotency key. Generated once, when the post is queued, and **never regenerated** — that is
+  /// The idempotency key. Generated once, when the entry is queued, and **never regenerated** — that is
   /// what makes a retry safe rather than a duplicate.
   final String key;
 
+  final OutboxKind kind;
+
+  /// The post or comment text. Empty for a reaction.
   final String body;
   final String audience;
   final DateTime createdAt;
   final String? replySettings;
   final String? communityId;
   final String? communityName;
+
+  /// For a comment: `POST`, with [targetId] the post id. For a reaction: the reaction target type.
+  final String? targetType;
+  final String? targetId;
+  final String? parentCommentId;
+
+  /// The reaction to set, or null to remove the viewer's reaction.
+  final String? reactionType;
+
   final int attempts;
   final String? lastError;
 
   OutboxEntry withAttempt({String? error}) => OutboxEntry(
         key: key,
+        kind: kind,
         body: body,
         audience: audience,
         createdAt: createdAt,
         replySettings: replySettings,
         communityId: communityId,
         communityName: communityName,
+        targetType: targetType,
+        targetId: targetId,
+        parentCommentId: parentCommentId,
+        reactionType: reactionType,
         attempts: attempts + 1,
         lastError: error,
       );
 
   Map<String, Object?> toJson() => {
         'key': key,
+        'kind': kind.wire,
         'body': body,
         'audience': audience,
         'createdAt': createdAt.toIso8601String(),
         if (replySettings != null) 'replySettings': replySettings,
         if (communityId != null) 'communityId': communityId,
         if (communityName != null) 'communityName': communityName,
+        if (targetType != null) 'targetType': targetType,
+        if (targetId != null) 'targetId': targetId,
+        if (parentCommentId != null) 'parentCommentId': parentCommentId,
+        if (reactionType != null) 'reactionType': reactionType,
         'attempts': attempts,
         if (lastError != null) 'lastError': lastError,
       };
@@ -63,30 +107,44 @@ class OutboxEntry {
     final key = json['key'] as String?;
     final body = json['body'] as String?;
     if (key == null || key.isEmpty || body == null) return null;
+    final kind = OutboxKind.fromWire(json['kind'] as String?);
+    final targetId = json['targetId'] as String?;
+    // A comment or reaction with no target cannot be sent anywhere; dropping it on read is better than
+    // carrying an entry that fails every drain.
+    if (kind != OutboxKind.post && (targetId == null || targetId.isEmpty)) return null;
     return OutboxEntry(
       key: key,
+      kind: kind,
       body: body,
       audience: json['audience'] as String? ?? 'PUBLIC',
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ?? DateTime.now(),
       replySettings: json['replySettings'] as String?,
       communityId: json['communityId'] as String?,
       communityName: json['communityName'] as String?,
+      targetType: json['targetType'] as String?,
+      targetId: targetId,
+      parentCommentId: json['parentCommentId'] as String?,
+      reactionType: json['reactionType'] as String?,
       attempts: (json['attempts'] as num?)?.toInt() ?? 0,
       lastError: json['lastError'] as String?,
     );
   }
 }
 
-/// A durable outbox for posts composed without a connection.
+/// A durable outbox for posts, comments and reactions made without a connection.
 ///
 /// Brief §45: *nothing a user typed is lost.* A composer that shows "couldn't post" and keeps the text on
 /// screen loses it the moment the app is killed, which on a phone is whenever the OS decides.
 ///
-/// **The retry is safe because the server deduplicates it.** Each entry carries an `Idempotency-Key`
-/// generated once at enqueue time; the server scopes it to `{actor, route, key}`, fingerprints the body,
-/// and replays the original response rather than executing again. Without that this class could not exist
-/// honestly — the case an outbox must handle is precisely the ambiguous one where the request may have
-/// arrived and the response was lost, and a blind retry there creates a second post.
+/// **Posts and comments retry safely because the server deduplicates them.** Each entry carries an
+/// `Idempotency-Key` generated once at enqueue time; the server scopes it to `{actor, route, key}`,
+/// fingerprints the body, and replays the original response rather than executing again. The interceptor
+/// that does this has no route allow-list — any authenticated POST/PUT/PATCH/DELETE carrying a key gets the
+/// guarantee — so a comment gets the same protection as a post.
+///
+/// **Reactions need no key, because they are a state rather than an event.** `PUT /reactions/…` sets the
+/// viewer's reaction and `DELETE` clears it; sending either twice converges. So a newer reaction on the same
+/// target *replaces* the queued one instead of queueing behind it — only the final state is worth sending.
 ///
 /// ## What is deliberately not queued
 ///
@@ -102,21 +160,45 @@ class Outbox extends ChangeNotifier {
   // Fields are private but the constructor parameters are public, so an initializing formal cannot be
   // used without exposing the private names as parameter names. Same trade-off as NexoraApiClient.
   // ignore_for_file: prefer_initializing_formals
-  Outbox({required LocalStore store, required PostService posts})
-      : _store = store,
-        _posts = posts;
+  Outbox({
+    required LocalStore store,
+    required PostService posts,
+    CommentService? comments,
+    ReactionService? reactions,
+  })  : _store = store,
+        _posts = posts,
+        _comments = comments,
+        _reactions = reactions;
 
   final LocalStore _store;
   final PostService _posts;
+  final CommentService? _comments;
+  final ReactionService? _reactions;
   final _random = Random();
 
   List<OutboxEntry> _entries = const [];
   bool _draining = false;
 
-  /// Posts waiting to be sent, oldest first.
+  /// Everything waiting to be sent, oldest first.
   List<OutboxEntry> get entries => List.unmodifiable(_entries);
 
   int get pendingCount => _entries.length;
+
+  /// Queued posts only — what the feed's "waiting to send" notice counts.
+  int get pendingPostCount => _entries.where((entry) => entry.kind == OutboxKind.post).length;
+
+  /// Comments queued against one post, so the thread can show them as pending rather than missing.
+  List<OutboxEntry> pendingCommentsFor(String postId) => _entries
+      .where((entry) => entry.kind == OutboxKind.comment && entry.targetId == postId)
+      .toList(growable: false);
+
+  /// The reaction queued for a target, if any. `reactionType == null` on the result means "remove".
+  OutboxEntry? pendingReactionFor(String targetType, String targetId) => _entries
+      .where((entry) =>
+          entry.kind == OutboxKind.reaction &&
+          entry.targetType == targetType &&
+          entry.targetId == targetId)
+      .firstOrNull;
 
   bool get isDraining => _draining;
 
@@ -133,13 +215,13 @@ class Outbox extends ChangeNotifier {
 
   /// Generates a key that satisfies the server's grammar: 8–128 chars of `[A-Za-z0-9-_:.]`.
   ///
-  /// Time-ordered so the queue sorts naturally, with randomness so two posts composed in the same
-  /// millisecond cannot collide — a collision would make the second post replay the first one's response
-  /// and silently vanish.
-  String _newKey() {
+  /// Time-ordered so the queue sorts naturally, with randomness so two entries made in the same
+  /// millisecond cannot collide — a collision would make the second replay the first one's response and
+  /// silently vanish.
+  String _newKey(String prefix) {
     final stamp = DateTime.now().toUtc().microsecondsSinceEpoch.toRadixString(36);
     final nonce = _random.nextInt(1 << 32).toRadixString(36);
-    return 'post-$stamp-$nonce';
+    return '$prefix-$stamp-$nonce';
   }
 
   /// Queues a post. Returns the entry, whose [OutboxEntry.key] identifies it for the life of the queue.
@@ -149,16 +231,62 @@ class Outbox extends ChangeNotifier {
     String? replySettings,
     String? communityId,
     String? communityName,
+  }) =>
+      _add(OutboxEntry(
+        key: _newKey('post'),
+        body: body,
+        audience: audience,
+        createdAt: DateTime.now().toUtc(),
+        replySettings: replySettings,
+        communityId: communityId,
+        communityName: communityName,
+      ));
+
+  /// Queues a comment on [postId].
+  Future<OutboxEntry> enqueueComment({
+    required String postId,
+    required String body,
+    String? parentCommentId,
+  }) =>
+      _add(OutboxEntry(
+        key: _newKey('comment'),
+        kind: OutboxKind.comment,
+        body: body,
+        audience: 'PUBLIC',
+        createdAt: DateTime.now().toUtc(),
+        targetType: 'POST',
+        targetId: postId,
+        parentCommentId: parentCommentId,
+      ));
+
+  /// Queues the viewer's reaction on a target, replacing any reaction already queued for it.
+  ///
+  /// [reactionType] null means "remove my reaction". Replacing rather than appending is correct because the
+  /// server call is a state set: `LIKE` then `LOVE` then nothing, sent in order, ends exactly where sending
+  /// only "nothing" does — and costs three requests on a connection that has only just come back.
+  Future<OutboxEntry> enqueueReaction({
+    required String targetType,
+    required String targetId,
+    String? reactionType,
   }) async {
-    final entry = OutboxEntry(
-      key: _newKey(),
-      body: body,
-      audience: audience,
+    _entries = _entries
+        .where((entry) => !(entry.kind == OutboxKind.reaction &&
+            entry.targetType == targetType &&
+            entry.targetId == targetId))
+        .toList(growable: false);
+    return _add(OutboxEntry(
+      key: _newKey('reaction'),
+      kind: OutboxKind.reaction,
+      body: '',
+      audience: 'PUBLIC',
       createdAt: DateTime.now().toUtc(),
-      replySettings: replySettings,
-      communityId: communityId,
-      communityName: communityName,
-    );
+      targetType: targetType,
+      targetId: targetId,
+      reactionType: reactionType,
+    ));
+  }
+
+  Future<OutboxEntry> _add(OutboxEntry entry) async {
     _entries = [..._entries, entry];
     await _persist();
     notifyListeners();
@@ -185,13 +313,11 @@ class Outbox extends ChangeNotifier {
       // Iterated over a snapshot: `_entries` is replaced as sends succeed.
       for (final entry in List<OutboxEntry>.from(_entries)) {
         try {
-          await _posts.create(
-            body: entry.body,
-            audience: entry.audience,
-            replySettings: entry.replySettings,
-            communityId: entry.communityId,
-            idempotencyKey: entry.key,
-          );
+          final sent = await _send(entry);
+          if (!sent) {
+            // No service wired for this kind (a unit test's partial outbox). Left queued, not dropped.
+            continue;
+          }
           await remove(entry.key);
         } on ApiException catch (e) {
           if (e.isNetwork) {
@@ -201,9 +327,15 @@ class Outbox extends ChangeNotifier {
           }
           if (e.status == 503 && e.code == 'IDEMPOTENCY_UNAVAILABLE') {
             // Either the store is down or an earlier attempt is still in flight. Both are "try again
-            // shortly" rather than "this post is bad", so the entry stays.
+            // shortly" rather than "this entry is bad", so it stays.
             _bump(entry, error: null);
             break;
+          }
+          if (entry.kind == OutboxKind.reaction) {
+            // A refused reaction (the post was deleted, the author blocked the viewer) has no text to
+            // recover, so it is dropped rather than parked in [failed] where it would only be noise.
+            await remove(entry.key);
+            continue;
           }
           // The server answered and refused on the merits. Retrying is futile, so the entry is dropped
           // from the send queue and the reason is kept for the UI to show.
@@ -217,6 +349,42 @@ class Outbox extends ChangeNotifier {
     } finally {
       _draining = false;
       notifyListeners();
+    }
+  }
+
+  /// Sends one entry. Returns false when this outbox has no service for its kind.
+  Future<bool> _send(OutboxEntry entry) async {
+    switch (entry.kind) {
+      case OutboxKind.post:
+        await _posts.create(
+          body: entry.body,
+          audience: entry.audience,
+          replySettings: entry.replySettings,
+          communityId: entry.communityId,
+          idempotencyKey: entry.key,
+        );
+        return true;
+      case OutboxKind.comment:
+        final comments = _comments;
+        if (comments == null) return false;
+        await comments.create(
+          entry.targetId!,
+          body: entry.body,
+          parentCommentId: entry.parentCommentId,
+          idempotencyKey: entry.key,
+        );
+        return true;
+      case OutboxKind.reaction:
+        final reactions = _reactions;
+        if (reactions == null) return false;
+        final type = entry.reactionType;
+        if (type == null) {
+          await reactions.unreact(targetType: entry.targetType!, targetId: entry.targetId!);
+        } else {
+          await reactions.react(
+              targetType: entry.targetType!, targetId: entry.targetId!, reactionType: type);
+        }
+        return true;
     }
   }
 

@@ -11,6 +11,9 @@
 #   * no classifier on the jar, as with realtime
 #   * EXPOSES only the actuator port, and serves no product traffic
 #   * needs /var/export, because DataExportWorker assembles an archive on disk
+#
+# Shared with Dockerfile.api: the `ffmpeg` stage. VideoProcessingWorker runs here, so this is the image
+# where the binaries matter most. Keep the two stages byte-identical when refreshing the pin.
 
 # eclipse-temurin:21-jdk-jammy
 FROM eclipse-temurin@sha256:ce5767b7222312d42395f5bab033cd91f09e44032a2f21bdfd7b5b912dbe1e77 AS build
@@ -52,8 +55,49 @@ WORKDIR /build/workers/target
 RUN set -eux; \
     java -Djarmode=layertools -jar nexora-workers-*.jar extract --destination /layers
 
+# ==============================================================================================
+# Stage — ffmpeg (identical to the one in Dockerfile.api; the reasoning lives there)
+# ==============================================================================================
+# debian:bookworm-slim
+FROM --platform=$BUILDPLATFORM debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS ffmpeg
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl ca-certificates xz-utils; \
+    rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+ARG FFMPEG_RELEASE=autobuild-2026-08-31-13-27
+ARG FFMPEG_BUILD=ffmpeg-n8.1.2-50-g1a748fe2cd
+ARG FFMPEG_SERIES=8.1
+ARG FFMPEG_SHA256_AMD64=c733b4b2951e5957e15505f788b2c65a7a41b6da4b289e295852cc38079b4d2b
+ARG FFMPEG_SHA256_ARM64=ae5da4f51b9052390f414005f8ab26c1eed1268f327cce7cb79aa076b29bd66e
+
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) asset=linux64;    sum="${FFMPEG_SHA256_AMD64}" ;; \
+      arm64) asset=linuxarm64; sum="${FFMPEG_SHA256_ARM64}" ;; \
+      *) echo "no pinned ffmpeg build for TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    name="${FFMPEG_BUILD}-${asset}-gpl-${FFMPEG_SERIES}"; \
+    curl -fsSL -o /tmp/ffmpeg.tar.xz \
+      "https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_RELEASE}/${name}.tar.xz"; \
+    echo "${sum}  /tmp/ffmpeg.tar.xz" | sha256sum -c -; \
+    mkdir -p /out; \
+    tar -xJf /tmp/ffmpeg.tar.xz -C /out --strip-components=2 "${name}/bin/ffmpeg" "${name}/bin/ffprobe"; \
+    tar -xJf /tmp/ffmpeg.tar.xz -C /out --strip-components=1 "${name}/LICENSE.txt"; \
+    rm /tmp/ffmpeg.tar.xz; \
+    chmod 0555 /out/ffmpeg /out/ffprobe; \
+    chmod 0444 /out/LICENSE.txt
+
 # gcr.io/distroless/java21-debian12:nonroot
 FROM gcr.io/distroless/java21-debian12@sha256:7e37784d94dccbf5ccb195c73b295f5ad00cd266512dfbac12eb9c3c28f8077d
+
+# ffmpeg first: it changes far less often than the application layers below.
+COPY --from=ffmpeg --chown=0:0 /out/ffmpeg /out/ffprobe /usr/local/bin/
+COPY --from=ffmpeg --chown=0:0 /out/LICENSE.txt /usr/local/share/doc/ffmpeg/LICENSE.txt
+ENV NEXORA_FFMPEG_PATH=/usr/local/bin/ffmpeg \
+    NEXORA_FFPROBE_PATH=/usr/local/bin/ffprobe
 
 COPY --from=build /layers/dependencies/ ./
 COPY --from=build /layers/spring-boot-loader/ ./

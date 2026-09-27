@@ -106,3 +106,35 @@ export async function createMediaStory(input: {
   revalidatePath('/stories');
   redirect('/stories');
 }
+
+export interface StoryViewerRow {
+  userId: string;
+  handle?: string;
+  displayName?: string;
+  viewedAt: string;
+  completed: boolean;
+}
+
+/**
+ * Who viewed one of the viewer's own stories — `GET /stories/{id}/viewers`, the same endpoint the mobile app's
+ * viewer sheet uses. Author-only on the server (anyone else gets a 404), so this is only offered on frames
+ * that carry a `viewCount`, which the server sends only to the author.
+ */
+export async function storyViewers(
+  storyId: string,
+  cursor?: string,
+): Promise<{ ok: boolean; error?: string; items?: StoryViewerRow[]; nextCursor?: string }> {
+  try {
+    const page = await api<{ items: StoryViewerRow[]; nextCursor?: string | null }>(
+      `/api/v1/stories/${encodeURIComponent(storyId)}/viewers?limit=50${
+        cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
+      }`,
+    );
+    return { ok: true, items: page.items, nextCursor: page.nextCursor ?? undefined };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: false, error: 'We could not load who viewed this story.' };
+  }
+}

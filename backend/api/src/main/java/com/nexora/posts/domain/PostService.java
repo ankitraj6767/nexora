@@ -54,6 +54,7 @@ import java.util.UUID;
  * public". Doing only the second would show the author a wider audience than the post really has.
  */
 @Service
+@org.springframework.boot.context.properties.EnableConfigurationProperties(PostSchedulingProperties.class)
 public class PostService implements com.nexora.posts.api.PostComposition,
         com.nexora.posts.api.PagePerformance {
 
@@ -124,7 +125,18 @@ public class PostService implements com.nexora.posts.api.PostComposition,
      */
     private final com.nexora.pages.api.PageAccess pages;
     private final Clock clock;
-    private final NexoraProperties.Limits limits;
+    /** Limits with runtime overrides applied; read through {@link #limits()} at the point of use. */
+    private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
+    /** The hashtag registry, written at each publication so trending and follows have rows to join. */
+    private final com.nexora.posts.infrastructure.HashtagStore hashtags;
+    /** Blocks between a profile's owner and the authors on their tagged tab. */
+    private final com.nexora.socialgraph.api.SocialGraph socialGraph;
+    private final com.nexora.platform.pagination.SignedCursor cursors;
+    private final PostSchedulingProperties scheduling;
+    /** Write-time link reputation: BLOCKED refuses, SUSPICIOUS is allowed, flagged and demoted. */
+    private final com.nexora.platform.security.LinkGuard linkGuard;
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.nexora.platform.security.signal.SecuritySignals> signals;
 
     public PostService(PostRepository posts,
                        PostEntityRefRepository entities,
@@ -145,7 +157,21 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                        com.nexora.communities.api.CommunityAccess communities,
                        com.nexora.pages.api.PageAccess pages,
                        Clock clock,
-                       NexoraProperties properties) {
+                       NexoraProperties properties,
+                          com.nexora.platform.config.EffectiveLimits effectiveLimits,
+                       com.nexora.posts.infrastructure.HashtagStore hashtags,
+                       com.nexora.socialgraph.api.SocialGraph socialGraph,
+                       com.nexora.platform.pagination.SignedCursor cursors,
+                       PostSchedulingProperties scheduling,
+                       com.nexora.platform.security.LinkGuard linkGuard,
+                       org.springframework.beans.factory.ObjectProvider<
+                               com.nexora.platform.security.signal.SecuritySignals> signals) {
+        this.linkGuard = linkGuard;
+        this.signals = signals;
+        this.hashtags = hashtags;
+        this.socialGraph = socialGraph;
+        this.cursors = cursors;
+        this.scheduling = scheduling;
         this.posts = posts;
         this.entities = entities;
         this.customAudience = customAudience;
@@ -165,7 +191,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         this.communities = communities;
         this.pages = pages;
         this.clock = clock;
-        this.limits = properties.limits();
+        this.effectiveLimits = effectiveLimits;
     }
 
     // ------------------------------------------------------------------ create
@@ -207,11 +233,25 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                     "A poll and a photo are two different posts. Post them separately.");
         }
         if (body != null
-                && com.nexora.platform.text.LinearScanner.codePointLength(body) > limits.postBodyMaxChars()) {
+                && com.nexora.platform.text.LinearScanner.codePointLength(body) > limits().postBodyMaxChars()) {
             // Counted in code points, not chars. A body of 5000 emoji is 5000 characters to a user and
             // 10000 to String.length(), and refusing it as "too long" would be wrong.
             throw NexoraException.validation("body", "TOO_LONG",
-                    "Posts can be up to %d characters.".formatted(limits.postBodyMaxChars()));
+                    "Posts can be up to %d characters.".formatted(limits().postBodyMaxChars()));
+        }
+        // Before anything is claimed or written: a BLOCKED domain refuses the post with LINK_BLOCKED.
+        boolean linkSuspicious = body != null && linkGuard.check(body, "post", author.userId()).suspicious();
+
+        // Feeling and location are validated before anything is claimed or written, so a bad value costs the
+        // author nothing but the error. Both are refused rather than dropped: a client that sent them meant them.
+        String feeling = feelingOrThrow(command.feeling());
+        validateLocation(command.location());
+
+        // Scheduling is decided up front for the same reason, and because it changes what happens at the end:
+        // a scheduled post raises no event, so nothing is fanned out, indexed or notified until it goes live.
+        Instant publishAt = command.scheduledFor();
+        if (publishAt != null) {
+            requireSchedulable(author, command, publishAt);
         }
 
         /*
@@ -336,6 +376,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 log.info("Near-duplicate body: {} other account(s) posted the same text in {}h "
                                 + "(author={}). Recorded as a signal; the post is not refused.",
                         duplicateAuthors, DUPLICATE_WINDOW.toHours(), author.userId());
+                reportDuplicate(author.userId(), simhash, duplicateAuthors);
             }
         }
 
@@ -383,6 +424,18 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         // Media is claimed before the post row is written so the kind reflects what was actually attached
         // rather than what was requested. A client sending three asset ids of which one is stale publishes a
         // two-image post, and calling that a GALLERY when only one image survived would be wrong.
+        if (hasMedia) {
+            for (String assetKind : mediaAccess.kindsOf(command.mediaAssetIds()).values()) {
+                if (!VISUAL_ASSET_KINDS.contains(assetKind)) {
+                    // Voice notes and documents are message attachments. A post renders media in a gallery, and a
+                    // PDF in a photo grid is a broken post. Refused rather than dropped — the author chose it —
+                    // and before anything is claimed. MediaAccess.attach refuses them for any non-message target
+                    // as well, so this is the friendly error and that is the guarantee.
+                    throw NexoraException.validation("mediaAssetIds", "UNSUPPORTED_ATTACHMENT",
+                            "Posts can carry photos, videos and GIFs. Send audio and documents in a message.");
+                }
+            }
+        }
         List<UUID> attachedMedia = hasMedia
                 ? mediaAccess.attach(author.userId(), com.nexora.media.api.MediaAccess.AttachmentTarget.POST,
                         postId, command.mediaAssetIds())
@@ -397,11 +450,18 @@ public class PostService implements com.nexora.posts.api.PostComposition,
          * asset, and a short video's companion post is not an image post — every read path that branches on
          * `kind` would render it as a photo.
          */
+        Map<UUID, String> attachedKinds = attachedMedia.isEmpty() ? Map.of() : mediaAccess.kindsOf(attachedMedia);
         PostEntity.Kind kind = hasPoll ? PostEntity.Kind.POLL : kindFor(attachedMedia.size());
-        if (kind == PostEntity.Kind.IMAGE
-                && "VIDEO".equals(mediaAccess.kindsOf(attachedMedia).get(attachedMedia.getFirst()))) {
-            // One attachment and it is a video: a video post, which every reader renders with a player.
-            kind = PostEntity.Kind.VIDEO;
+        if (kind == PostEntity.Kind.IMAGE) {
+            String only = attachedKinds.get(attachedMedia.getFirst());
+            if ("VIDEO".equals(only)) {
+                // One attachment and it is a video: a video post, which every reader renders with a player.
+                kind = PostEntity.Kind.VIDEO;
+            } else if ("GIF".equals(only)) {
+                // One attachment and it is a GIF asset — typed from its verified content type by the media
+                // pipeline, never from anything the client said. Readers autoplay and loop it.
+                kind = PostEntity.Kind.GIF;
+            }
         }
         if (!hasPoll && command.kindOverride() != null) {
             kind = command.kindOverride();
@@ -425,6 +485,13 @@ public class PostService implements com.nexora.posts.api.PostComposition,
             post = PostEntity.publishToCommunity(postId, author.userId(), kind, body, effective,
                     replySettings, command.allowReshare(), command.language(), simhash,
                     communityId, heldForApproval, now);
+        }
+
+        applyLocation(post, command.location());
+        post.setFeeling(feeling);
+        post.setLinkSuspicious(linkSuspicious);
+        if (publishAt != null) {
+            post.holdUntil(publishAt);
         }
 
         posts.save(post);
@@ -455,7 +522,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
 
         log.info("{} post {} by {}{} with audience {}{} ({} entit(ies), {} mention(s) to notify, "
                         + "{} media asset(s))",
-                heldForApproval ? "Held for approval:" : "Published",
+                publishAt != null ? "Scheduled for " + publishAt + ":"
+                        : heldForApproval ? "Held for approval:" : "Published",
                 postId, author.userId(),
                 // Logged, unlike in the projection, and deliberately both: the operator is what an incident
                 // review needs and the page is what makes the log line legible. Neither is user content.
@@ -475,7 +543,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
          * timeline, index it, and notify everybody it mentioned — all before a moderator had seen it. The
          * approval raises the event instead, so "awaiting review" genuinely means nothing has happened yet.
          */
-        if (!heldForApproval) {
+        if (!heldForApproval && publishAt == null) {
+            hashtags.registerUsage(postId, now);
             events.publish(new PostCreated(
                     Uuid7.generate(), postId, author.userId(), effective, extraction.notifiable(),
                     communityId, authorPageId, post.getCreatedAt(), clock.instant()));
@@ -518,7 +587,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         if (pages.summary(pageId).isEmpty()) {
             throw NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND);
         }
-        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        int size = Math.min(Math.max(limit, 1), limits().pageSizeMax());
         return project(viewer, posts.findPageTimeline(pageId, before, Limit.of(size)));
     }
 
@@ -546,7 +615,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         if (!communities.canReadContent(communityId, viewerId)) {
             throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
         }
-        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        int size = Math.min(Math.max(limit, 1), limits().pageSizeMax());
         return project(viewer, posts.findCommunityTimeline(communityId, before, Limit.of(size)));
     }
 
@@ -582,7 +651,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     @Transactional(readOnly = true)
     public List<PostView> communityApprovalQueue(NexoraPrincipal viewer, UUID communityId, int limit) {
         requireCommunityModerator(viewer, communityId);
-        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        int size = Math.min(Math.max(limit, 1), limits().pageSizeMax());
         return project(viewer, posts.findCommunityPending(communityId, Limit.of(size)), true);
     }
 
@@ -631,6 +700,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
 
         // No page on an approved community post: posts_post_page_not_in_community means a page post can never be
         // held for approval, so there is no page id for this path to carry.
+        hashtags.registerUsage(postId, clock.instant());
         events.publish(new PostCreated(
                 Uuid7.generate(), postId, post.getAuthorId(), post.getAudience(), notifiable,
                 communityId, null, post.getCreatedAt(), clock.instant()));
@@ -680,7 +750,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
      */
     @Transactional(readOnly = true)
     public List<PostView> myPendingPosts(NexoraPrincipal author, int limit) {
-        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        int size = Math.min(Math.max(limit, 1), limits().pageSizeMax());
         return project(author, posts.findAuthorPending(author.userId(), Limit.of(size)));
     }
 
@@ -748,6 +818,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 com.nexora.moderation.api.RestrictionCheck.Capability.POST);
 
         PostEntity target = posts.findLive(targetPostId)
+                .filter(post -> !post.isScheduled())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         gateOrThrow(author, target);
 
@@ -761,10 +832,11 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         boolean isQuote = quoteBody != null && !quoteBody.isBlank();
         if (isQuote
                 && com.nexora.platform.text.LinearScanner.codePointLength(quoteBody)
-                        > limits.postBodyMaxChars()) {
+                        > limits().postBodyMaxChars()) {
             throw NexoraException.validation("body", "TOO_LONG",
-                    "Posts can be up to %d characters.".formatted(limits.postBodyMaxChars()));
+                    "Posts can be up to %d characters.".formatted(limits().postBodyMaxChars()));
         }
+        boolean quoteLinkSuspicious = isQuote && linkGuard.check(quoteBody, "post", author.userId()).suspicious();
 
         // Collapse a repost of a repost to the root. A quote keeps its immediate parent.
         UUID originalId = target.getId();
@@ -809,6 +881,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 null,
                 isQuote ? com.nexora.platform.text.SimHash.of(quoteBody) : null,
                 now);
+        share.setLinkSuspicious(quoteLinkSuspicious);
         posts.save(share);
 
         // The counter lands on whatever was actually shared, which for a collapsed repost chain is the root
@@ -917,7 +990,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     @Transactional(readOnly = true)
     public List<PostView> authorTimeline(NexoraPrincipal viewer, UUID authorId, Instant before,
                                         int limit) {
-        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
 
         // The profile gate first: an invisible profile has no visible timeline, and checking each post
         // individually would leak the existence of public posts by an otherwise-hidden account.
@@ -938,7 +1011,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     /** Recent public posts. The signed-out discover surface. */
     @Transactional(readOnly = true)
     public List<PostView> publicRecent(NexoraPrincipal viewer, Instant before, int limit) {
-        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
 
         rateLimiter.consumeOrThrow(RateLimitPolicy.READ_BUDGET_POST_LISTS,
                 viewer == null || viewer.isAnonymous()
@@ -947,6 +1020,469 @@ public class PostService implements com.nexora.posts.api.PostComposition,
 
         return project(viewer, posts.findPublicRecent(before, Limit.of(capped)));
     }
+
+    // ------------------------------------------------------------------ profile tabs
+
+    /**
+     * An author's posts that carry photos, videos or GIFs, as this viewer may see them — the media tab.
+     *
+     * <p>Gated exactly like {@link #authorTimeline}: the profile gate first, so an invisible account has no
+     * visible media either, then every post individually. Denied posts are dropped, not replaced, so a page can
+     * be short; {@code nextCursor} is the only end signal.
+     *
+     * @throws NexoraException {@code USER_NOT_FOUND} when the profile is not visible, {@code INVALID_CURSOR}
+     */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<PostView> authorMedia(NexoraPrincipal viewer, UUID authorId,
+                                                                     String cursor, int limit) {
+        PrivacyDecision profileGate = privacy.canViewProfile(viewer, authorId);
+        if (profileGate.isDenied()) {
+            profileGate.enforce();
+        }
+        consumeListBudget(viewer);
+
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        UUID viewerId = viewerIdOf(viewer);
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(authorId);
+        Optional<com.nexora.platform.pagination.Cursor> after =
+                cursors.decode(cursor, viewerId, MEDIA_TAB_ENDPOINT, filter);
+
+        List<PostEntity> fetched = after.isEmpty()
+                ? posts.findAuthorMediaFirstPage(authorId, Limit.of(capped + 1))
+                : posts.findAuthorMediaAfter(authorId,
+                        com.nexora.platform.pagination.CursorKeys.instant(after.get().sortKey()),
+                        after.get().lastId(), Limit.of(capped + 1));
+        return pageOf(viewer, fetched, capped, MEDIA_TAB_ENDPOINT, filter);
+    }
+
+    /**
+     * Posts that mention an account, as this viewer may see them — the tagged tab.
+     *
+     * <h2>Three gates, all of them</h2>
+     * <ol>
+     *   <li><b>The mentioned account's profile.</b> An account invisible to this viewer — private, blocked in
+     *       either direction, deactivated — has no visible tagged tab: {@code USER_NOT_FOUND}, the same answer the
+     *       profile gives.</li>
+     *   <li><b>Blocks between the mentioned account and each author.</b> A post by somebody the profile's owner
+     *       has blocked, or who has blocked them, is not shown on their profile even to third parties who could
+     *       read it elsewhere. The tab is a surface the owner is presented through, and a blocked harasser's
+     *       mentions are the one thing it must never collect.</li>
+     *   <li><b>Every post, per viewer.</b> The ordinary gate: audience, blocks with the viewer, the container,
+     *       labels. A friends-only post mentioning somebody is visible here only to the author's friends.</li>
+     * </ol>
+     *
+     * @throws NexoraException {@code USER_NOT_FOUND}, {@code INVALID_CURSOR}
+     */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<PostView> tagged(NexoraPrincipal viewer, UUID userId,
+                                                                String cursor, int limit) {
+        PrivacyDecision profileGate = privacy.canViewProfile(viewer, userId);
+        if (profileGate.isDenied()) {
+            profileGate.enforce();
+        }
+        consumeListBudget(viewer);
+
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        UUID viewerId = viewerIdOf(viewer);
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(userId);
+        Optional<com.nexora.platform.pagination.Cursor> after =
+                cursors.decode(cursor, viewerId, TAGGED_TAB_ENDPOINT, filter);
+
+        List<PostEntity> fetched = after.isEmpty()
+                ? posts.findMentioningFirstPage(userId, Limit.of(capped + 1))
+                : posts.findMentioningAfter(userId,
+                        com.nexora.platform.pagination.CursorKeys.instant(after.get().sortKey()),
+                        after.get().lastId(), Limit.of(capped + 1));
+
+        // Gate 2, in one query for every author on the page. Applied to the fetched rows before the cursor is
+        // taken from them, so a withheld post still advances the cursor and is never served on the next page.
+        Set<UUID> authors = new LinkedHashSet<>();
+        fetched.forEach(post -> authors.add(post.getAuthorId()));
+        Set<UUID> blockedWithOwner = authors.isEmpty() ? Set.of() : socialGraph.blockedAmong(userId, authors);
+        return pageOf(viewer, fetched, capped, TAGGED_TAB_ENDPOINT, filter,
+                post -> !blockedWithOwner.contains(post.getAuthorId()));
+    }
+
+    // ------------------------------------------------------------------ scheduled posts
+
+    /**
+     * The caller's own scheduled posts, soonest first.
+     *
+     * <p>Readable with the ordinary post-read permission rather than the scheduling one, deliberately: an account
+     * that has lost the creator role since scheduling must still be able to see what is queued under its name —
+     * and delete it — rather than have it publish unseen.
+     */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<PostView> scheduled(NexoraPrincipal author, String cursor,
+                                                                   int limit) {
+        consumeListBudget(author);
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        String filter = SCHEDULED_ENDPOINT;
+        Optional<com.nexora.platform.pagination.Cursor> after =
+                cursors.decode(cursor, author.userId(), SCHEDULED_ENDPOINT, filter);
+        List<PostEntity> fetched = after.isEmpty()
+                ? posts.findAuthorScheduledFirstPage(author.userId(), Limit.of(capped + 1))
+                : posts.findAuthorScheduledAfter(author.userId(),
+                        com.nexora.platform.pagination.CursorKeys.instant(after.get().sortKey()),
+                        after.get().lastId(), Limit.of(capped + 1));
+
+        boolean more = fetched.size() > capped;
+        List<PostEntity> page = more ? fetched.subList(0, capped) : fetched;
+        String next = null;
+        if (more) {
+            PostEntity last = page.get(page.size() - 1);
+            next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.getScheduledFor().toString(),
+                    last.getId(), author.userId(), SCHEDULED_ENDPOINT, filter, clock.instant()));
+        }
+        return com.nexora.platform.pagination.Page.of(project(author, page), next);
+    }
+
+    /**
+     * Moves a scheduled post to a new time, under the same bounds as scheduling it.
+     *
+     * @throws NexoraException {@code POST_NOT_FOUND} when the post is not the caller's or is no longer
+     *         scheduled — including because the publisher got there first, which is indistinguishable to the
+     *         author from having published it themselves
+     */
+    @Transactional
+    public PostView reschedule(NexoraPrincipal author, UUID postId, Instant publishAt) {
+        PostEntity post = lockedScheduledOwnedBy(author, postId);
+        requireScheduleWindow(publishAt);
+        post.reschedule(publishAt);
+        posts.save(post);
+        log.info("Post {} rescheduled by {} for {}", postId, author.userId(), publishAt);
+        return viewOf(author, post, entities.findByPostId(postId), null);
+    }
+
+    /**
+     * Publishes a scheduled post immediately. Idempotent in effect: a post the publisher already released answers
+     * {@code POST_NOT_FOUND} here — it is no longer scheduled — and is not published twice.
+     */
+    @Transactional
+    public PostView publishNow(NexoraPrincipal author, UUID postId) {
+        lockedScheduledOwnedBy(author, postId);
+        if (restrictions.isRestricted(author.userId(),
+                com.nexora.moderation.api.RestrictionCheck.Capability.POST)) {
+            // The same refusal create gives, with the reason and the end time.
+            restrictions.requireNotRestricted(author.userId(),
+                    com.nexora.moderation.api.RestrictionCheck.Capability.POST);
+        }
+        // No media wait here: "publish now" is the author's explicit instruction, and a post published now shows
+        // its processing slots like any other post published now. Waiting would turn the author's own request into
+        // a refusal they cannot act on.
+        if (!publishLocked(postId, clock.instant(), false)) {
+            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
+        }
+        PostEntity published = posts.findLive(postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        return viewOf(author, published, entities.findByPostId(postId), null);
+    }
+
+    /**
+     * Claims and publishes one batch of due scheduled posts. Called by {@link ScheduledPostPublisher}, through
+     * the proxy, so this is the transaction the {@code SKIP LOCKED} claim lives in.
+     */
+    @Transactional
+    public PublishOutcome publishDueScheduled(int batchSize) {
+        Instant now = clock.instant();
+        List<UUID> due = posts.claimDueScheduled(now, batchSize);
+        int published = 0;
+        for (UUID postId : due) {
+            if (publishLocked(postId, now, true)) {
+                published++;
+            }
+        }
+        return new PublishOutcome(due.size(), published);
+    }
+
+    /**
+     * Ids of due scheduled posts, without locking them. The publisher's isolation path after a batch failed: each
+     * id is then published in its own transaction by {@link #publishDueOne}, so one post that cannot be published
+     * no longer rolls back — and so blocks — every post claimed alongside it.
+     */
+    @Transactional(readOnly = true)
+    public List<UUID> dueScheduledIds(int limit) {
+        return posts.findDueScheduledIds(clock.instant(), Math.min(Math.max(limit, 1), 500));
+    }
+
+    /**
+     * Claims and publishes one due scheduled post in its own transaction. {@code SKIP LOCKED}, so a post another
+     * publisher holds is skipped rather than waited for.
+     *
+     * @return true when this call published it
+     */
+    @Transactional
+    public boolean publishDueOne(UUID postId) {
+        Instant now = clock.instant();
+        if (posts.claimDueScheduledOne(postId, now).isEmpty()) {
+            return false;
+        }
+        return publishLocked(postId, now, true);
+    }
+
+    /**
+     * Moves a post that failed to publish out of the head of the queue, by the restriction retry interval, so the
+     * publisher's next pass reaches every post behind it. The failure itself is logged by the caller.
+     */
+    @Transactional
+    public void deferAfterFailure(UUID postId) {
+        posts.deferScheduled(postId, clock.instant().plus(scheduling.restrictionRetry()));
+    }
+
+    /** @param claimed rows locked this pass; fewer than the batch means the queue is drained */
+    public record PublishOutcome(int claimed, int published) {
+    }
+
+    /**
+     * The publication itself, on a row the caller has already locked.
+     *
+     * <p>Order matters. The restriction check comes first, so an account restricted since scheduling does not
+     * publish through the scheduler what it could not publish by hand — the post waits
+     * {@link PostSchedulingProperties#restrictionRetry} and is looked at again, which also keeps a restricted
+     * account's queue from blocking everybody else's at the head of the claim order. Then the guarded flip, whose
+     * row count is what makes this idempotent. Only a flip that happened raises the event.
+     *
+     * @return true when this call published the post
+     */
+    private boolean publishLocked(UUID postId, Instant now, boolean waitForMedia) {
+        Optional<PostEntity> found = posts.findLive(postId).filter(PostEntity::isScheduled);
+        if (found.isEmpty()) {
+            return false;
+        }
+        PostEntity post = found.get();
+        UUID authorId = post.getAuthorId();
+        Audience audience = post.getAudience();
+
+        if (restrictions.isRestricted(authorId, com.nexora.moderation.api.RestrictionCheck.Capability.POST)) {
+            posts.deferScheduled(postId, now.plus(scheduling.restrictionRetry()));
+            log.info("Scheduled post {} deferred: author {} is restricted from posting", postId, authorId);
+            return false;
+        }
+        // The account itself, not only moderation's capability restrictions: a deactivated, suspended, banned or
+        // deletion-pending account cannot post by hand, so its queue does not publish either. Deferred rather than
+        // dropped, so a reactivated account's queue resumes; erasure deletes the rows outright.
+        boolean authorCanWrite = accounts.findById(authorId)
+                .map(account -> account.state() != null && account.state().canWrite())
+                .orElse(false);
+        if (!authorCanWrite) {
+            posts.deferScheduled(postId, now.plus(scheduling.restrictionRetry()));
+            log.info("Scheduled post {} deferred: author {} cannot currently post", postId, authorId);
+            return false;
+        }
+
+        // Media must be ready before a scheduled post goes live. Unlike a post published now — which shows its
+        // author a "processing" slot for a few seconds — a scheduled post is published to followers at a moment
+        // nobody is watching, and going live with a spinner in place of the video is the one thing scheduling
+        // it was meant to avoid. So a post whose media is still processing waits, re-checked every
+        // MEDIA_WAIT_RETRY, bounded by MEDIA_WAIT_MAX; after that it publishes as a post published now would, with
+        // whatever slots are ready. Media that failed or was rejected does not hold it up — no amount of waiting
+        // fixes that, and the post renders without the missing slot.
+        if (waitForMedia && awaitingMedia(post, now)) {
+            posts.deferScheduled(postId, now.plus(MEDIA_WAIT_RETRY));
+            log.info("Scheduled post {} deferred: media still processing", postId);
+            return false;
+        }
+
+        List<UUID> notifiable = entities.findByPostIdIn(List.of(postId)).stream()
+                .filter(span -> span.getKind() == PostEntityRef.Kind.MENTION && span.isResolved())
+                .map(PostEntityRef::getTargetUserId)
+                .filter(java.util.Objects::nonNull)
+                .filter(target -> !target.equals(authorId))
+                .distinct()
+                .toList();
+
+        if (posts.publishScheduled(postId, now) == 0) {
+            return false;
+        }
+        hashtags.registerUsage(postId, now);
+        // Community and page posts cannot be scheduled (requireSchedulable), so both ids are null here and there
+        // is no container counter to move.
+        events.publish(new PostCreated(
+                Uuid7.generate(), postId, authorId, audience, notifiable, null, null, now, now));
+        log.info("Scheduled post {} by {} published", postId, authorId);
+        return true;
+    }
+
+    /** How often a due scheduled post re-checks media that is still processing. */
+    private static final Duration MEDIA_WAIT_RETRY = Duration.ofMinutes(1);
+    /** How long a scheduled post may wait for processing media, beyond the longest lead it could have had. */
+    private static final Duration MEDIA_WAIT_MAX = Duration.ofHours(2);
+
+    private boolean awaitingMedia(PostEntity post, Instant now) {
+        if (post.getKind() == PostEntity.Kind.TEXT || post.getKind() == PostEntity.Kind.POLL) {
+            return false;
+        }
+        // The moment the post first fell due is not recorded, so the wait is bounded from creation: at most
+        // MEDIA_WAIT_MAX past the latest time it could ever have been scheduled for. Generous, never unbounded.
+        Instant createdAt = post.getCreatedAt();
+        if (createdAt != null && now.isAfter(createdAt.plus(scheduling.maxLead()).plus(MEDIA_WAIT_MAX))) {
+            return false;
+        }
+        List<UUID> assetIds = postMedia.findByPostIdIn(List.of(post.getId())).stream()
+                .map(PostMediaEntity::getMediaAssetId)
+                .toList();
+        if (assetIds.isEmpty()) {
+            return false;
+        }
+        return mediaAccess.statusesOf(assetIds).values().stream()
+                .anyMatch(status -> "PENDING".equals(status) || "UPLOADED".equals(status)
+                        || "PROCESSING".equals(status));
+    }
+
+    private PostEntity lockedScheduledOwnedBy(NexoraPrincipal author, UUID postId) {
+        if (posts.lockScheduled(postId).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
+        }
+        PostEntity post = posts.findLive(postId)
+                .filter(PostEntity::isScheduled)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        requireAuthor(author, post);
+        return post;
+    }
+
+    /**
+     * Whether this post may be scheduled at all, and for this time.
+     *
+     * <h2>What cannot be scheduled, and why</h2>
+     * <ul>
+     *   <li><b>Page posts.</b> A page's operators change, and a post queued by somebody who has since lost their
+     *       role would publish under the brand's name with nobody left who chose to. Deciding who may still
+     *       release it is a page-permissions feature, not a scheduler feature.</li>
+     *   <li><b>Community posts.</b> Membership, bans and the approval setting can all change between scheduling
+     *       and publication, and the approval queue has no notion of "held until". Rather than re-derive every
+     *       community rule at publish time and publish into a community the author may have been banned from,
+     *       community posts are published now or not at all.</li>
+     *   <li><b>Polls.</b> A poll's closing time is fixed when it is attached; a scheduled poll would open already
+     *       part-way through its voting window.</li>
+     * </ul>
+     *
+     * <p>The permission is {@code posts:schedule:write:own}, held by {@code CREATOR} and {@code BUSINESS} —
+     * {@code RBAC_MATRIX.md} §4.3 and the reasoning on the constant.
+     */
+    private void requireSchedulable(NexoraPrincipal author, CreatePostCommand command, Instant publishAt) {
+        if (!author.hasPermission(com.nexora.platform.security.Permission.POSTS_SCHEDULE_WRITE_OWN)) {
+            throw new NexoraException(ErrorCode.FORBIDDEN, "Scheduling posts is available to creator accounts.");
+        }
+        if (command.authorPageId() != null) {
+            throw NexoraException.validation("scheduledFor", "NOT_SCHEDULABLE",
+                    "Posts from a page can't be scheduled yet.");
+        }
+        if (command.communityId() != null) {
+            throw NexoraException.validation("scheduledFor", "NOT_SCHEDULABLE",
+                    "Posts in a community can't be scheduled.");
+        }
+        if (command.poll() != null) {
+            throw NexoraException.validation("scheduledFor", "NOT_SCHEDULABLE",
+                    "A poll can't be scheduled — it would open part-way through its voting time.");
+        }
+        requireScheduleWindow(publishAt);
+        if (posts.countAuthorScheduled(author.userId()) >= scheduling.maxPerAccount()) {
+            throw new NexoraException(ErrorCode.UNPROCESSABLE,
+                    "You have the most scheduled posts you can. Publish or delete one first.");
+        }
+    }
+
+    private void requireScheduleWindow(Instant publishAt) {
+        Instant now = clock.instant();
+        if (publishAt == null) {
+            throw NexoraException.validation("scheduledFor", "REQUIRED", "Choose when to publish.");
+        }
+        if (publishAt.isBefore(now.plus(scheduling.minLead()))) {
+            throw NexoraException.validation("scheduledFor", "TOO_SOON",
+                    "Schedule at least %d minutes ahead, or post now.".formatted(scheduling.minLead().toMinutes()));
+        }
+        if (publishAt.isAfter(now.plus(scheduling.maxLead()))) {
+            throw NexoraException.validation("scheduledFor", "TOO_FAR",
+                    "Posts can be scheduled up to %d days ahead.".formatted(scheduling.maxLead().toDays()));
+        }
+    }
+
+    /** Validates a feeling key against the catalogue. Null stays null. */
+    private static String feelingOrThrow(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        return com.nexora.posts.api.Feeling.parse(raw)
+                .map(Enum::name)
+                .orElseThrow(() -> NexoraException.validation("feeling", "UNKNOWN_FEELING",
+                        "Choose a feeling from the list."));
+    }
+
+    /** Field-shaped validation for a location, before anything is written. */
+    private static void validateLocation(LocationInput location) {
+        if (location == null) {
+            return;
+        }
+        String name = location.name() == null ? null : location.name().strip();
+        boolean hasName = name != null && !name.isEmpty();
+        if (hasName && name.codePointCount(0, name.length()) > PostEntity.LOCATION_NAME_MAX) {
+            throw NexoraException.validation("location.name", "TOO_LONG",
+                    "Place names can be up to %d characters.".formatted(PostEntity.LOCATION_NAME_MAX));
+        }
+        if ((location.lat() == null) != (location.lon() == null)) {
+            throw NexoraException.validation("location", "INCOMPLETE_COORDINATES",
+                    "Send both latitude and longitude, or neither.");
+        }
+        if (location.lat() != null
+                && (!Double.isFinite(location.lat()) || location.lat() < -90 || location.lat() > 90)) {
+            throw NexoraException.validation("location.lat", "OUT_OF_RANGE", "Latitude is between -90 and 90.");
+        }
+        if (location.lon() != null
+                && (!Double.isFinite(location.lon()) || location.lon() < -180 || location.lon() > 180)) {
+            throw NexoraException.validation("location.lon", "OUT_OF_RANGE", "Longitude is between -180 and 180.");
+        }
+        if (!hasName && location.lat() == null) {
+            throw NexoraException.validation("location", "REQUIRED", "A location needs a name or coordinates.");
+        }
+    }
+
+    private static void applyLocation(PostEntity post, LocationInput location) {
+        if (location != null) {
+            post.setLocation(location.name(), location.lat(), location.lon());
+        }
+    }
+
+    private void consumeListBudget(NexoraPrincipal viewer) {
+        rateLimiter.consumeOrThrow(RateLimitPolicy.READ_BUDGET_POST_LISTS,
+                viewer == null || viewer.isAnonymous()
+                        ? RateLimiter.accountKey("anonymous")
+                        : RateLimiter.userKey(viewer.userId()));
+    }
+
+    private static UUID viewerIdOf(NexoraPrincipal viewer) {
+        return viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+    }
+
+    private com.nexora.platform.pagination.Page<PostView> pageOf(NexoraPrincipal viewer, List<PostEntity> fetched,
+                                                                 int capped, String endpoint, String filter) {
+        return pageOf(viewer, fetched, capped, endpoint, filter, post -> true);
+    }
+
+    /**
+     * A keyset page over {@code (createdAt, id)} newest first, with the cursor taken from the last row
+     * <em>fetched</em> rather than the last row shown — so rows the gate withholds still advance it.
+     */
+    private com.nexora.platform.pagination.Page<PostView> pageOf(NexoraPrincipal viewer, List<PostEntity> fetched,
+                                                                 int capped, String endpoint, String filter,
+                                                                 java.util.function.Predicate<PostEntity> keep) {
+        boolean more = fetched.size() > capped;
+        List<PostEntity> page = more ? fetched.subList(0, capped) : fetched;
+        String next = null;
+        if (more) {
+            PostEntity last = page.get(page.size() - 1);
+            next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.getCreatedAt().toString(),
+                    last.getId(), viewerIdOf(viewer), endpoint, filter, clock.instant()));
+        }
+        List<PostEntity> kept = page.stream().filter(keep).toList();
+        return com.nexora.platform.pagination.Page.of(project(viewer, kept), next);
+    }
+
+    private static final String MEDIA_TAB_ENDPOINT = "posts.author.media";
+    private static final String TAGGED_TAB_ENDPOINT = "posts.tagged";
+    private static final String SCHEDULED_ENDPOINT = "posts.scheduled";
+
+    /** Media kinds a post may carry. Audio and documents are message attachments only. */
+    private static final Set<String> VISUAL_ASSET_KINDS = Set.of("IMAGE", "VIDEO", "GIF");
 
     /**
      * Hydrates specific posts, in a caller-supplied order, through the ordinary privacy gate.
@@ -988,46 +1524,129 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     // ------------------------------------------------------------------ edit / delete
 
     /**
-     * Edits the body, within the configured window.
+     * Edits the body, within the configured window. The original single-field form, kept for callers that
+     * predate location and feeling.
+     */
+    @Transactional
+    public PostView edit(NexoraPrincipal author, UUID postId, String newBody) {
+        return edit(author, postId, new EditPostCommand(newBody, null, false, null, false));
+    }
+
+    /**
+     * Edits a post's body, location and/or feeling, within the configured window.
      *
      * <p>The window exists because an unlimited edit turns a widely-shared post into a bait-and-switch: a
      * benign post collects reach, then becomes something else. 24 hours is long enough to fix a typo and
      * short enough that the reach a post has already earned still belongs to what it said.
+     *
+     * <p>A location or feeling change is an edit like a body change and marks the post edited: "I'm at the
+     * stadium" is part of what a post says, and moving it after the reach is earned is the same bait-and-switch.
+     * A post that is still scheduled has no readers yet, so it may be edited at any time before it publishes and
+     * is not marked edited — see {@link PostEntity#markEdited}.
+     *
+     * @throws NexoraException {@code POST_NOT_FOUND} for somebody else's post, {@code GONE} past the window,
+     *         {@code VALIDATION_FAILED} for an empty edit or a bad value
      */
     @Transactional
-    public PostView edit(NexoraPrincipal author, UUID postId, String newBody) {
+    public PostView edit(NexoraPrincipal author, UUID postId, EditPostCommand command) {
         PostEntity post = posts.findLive(postId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
 
         requireAuthor(author, post);
 
         Instant now = clock.instant();
-        if (!post.withinEditWindow(now, limits.postEditWindow())) {
+        if (!post.isScheduled() && !post.withinEditWindow(now, limits().postEditWindow())) {
             throw new NexoraException(ErrorCode.GONE,
                     "This post can no longer be edited.");
         }
 
-        String body = normaliseBody(newBody);
-        if (body == null || body.isBlank()) {
-            throw NexoraException.validation("body", "REQUIRED", "A post can't be empty.");
+        boolean bodyChange = command.body() != null;
+        boolean locationChange = command.location() != null || command.clearLocation();
+        boolean feelingChange = command.feeling() != null || command.clearFeeling();
+        if (!bodyChange && !locationChange && !feelingChange) {
+            throw NexoraException.validation("body", "REQUIRED", "Change something first.");
         }
-        if (com.nexora.platform.text.LinearScanner.codePointLength(body) > limits.postBodyMaxChars()) {
-            throw NexoraException.validation("body", "TOO_LONG",
-                    "Posts can be up to %d characters.".formatted(limits.postBodyMaxChars()));
+        if (command.location() != null && command.clearLocation()) {
+            throw NexoraException.validation("location", "CONFLICT",
+                    "Either set a location or remove it, not both.");
+        }
+        if (command.feeling() != null && command.clearFeeling()) {
+            throw NexoraException.validation("feeling", "CONFLICT",
+                    "Either set a feeling or remove it, not both.");
         }
 
-        post.edit(body, post.getSimhash(), now);
+        String body = post.getBody();
+        if (bodyChange) {
+            body = normaliseBody(command.body());
+            if (body == null || body.isBlank()) {
+                throw NexoraException.validation("body", "REQUIRED", "A post can't be empty.");
+            }
+            if (com.nexora.platform.text.LinearScanner.codePointLength(body) > limits().postBodyMaxChars()) {
+                throw NexoraException.validation("body", "TOO_LONG",
+                        "Posts can be up to %d characters.".formatted(limits().postBodyMaxChars()));
+            }
+            post.setLinkSuspicious(linkGuard.check(body, "post", author.userId()).suspicious());
+        }
+        String feeling = feelingChange && !command.clearFeeling() ? feelingOrThrow(command.feeling()) : null;
+        validateLocation(command.location());
+
+        if (bodyChange) {
+            // The hash follows the text. Keeping the old one let an edit launder a duplicate past the signal.
+            post.edit(body, com.nexora.platform.text.SimHash.of(body), now);
+        } else {
+            post.markEdited(now);
+        }
+        if (command.clearLocation()) {
+            post.clearLocation();
+        } else if (command.location() != null) {
+            applyLocation(post, command.location());
+        }
+        if (feelingChange) {
+            post.setFeeling(feeling);
+        }
         posts.save(post);
 
-        // Offsets move with the text, so the spans are rebuilt rather than diffed.
-        entities.deleteByPostId(postId);
-        PostEntityExtractor.Extraction extraction = extractor.extract(postId, body, author);
-        if (!extraction.spans().isEmpty()) {
-            entities.saveAll(extraction.spans());
+        List<PostEntityRef> spans;
+        if (bodyChange) {
+            // Offsets move with the text, so the spans are rebuilt rather than diffed.
+            entities.deleteByPostId(postId);
+            PostEntityExtractor.Extraction extraction = extractor.extract(postId, body, author);
+            if (!extraction.spans().isEmpty()) {
+                entities.saveAll(extraction.spans());
+            }
+            spans = extraction.spans();
+        } else {
+            spans = entities.findByPostId(postId);
         }
 
-        log.info("Post {} edited by {}", postId, author.userId());
-        return viewOf(author, post, extraction.spans(), null);
+        log.info("Post {} edited by {} (body={}, location={}, feeling={})",
+                postId, author.userId(), bodyChange, locationChange, feelingChange);
+        return viewOf(author, post, spans, null);
+    }
+
+    /**
+     * @param body          the new text, or null to leave it unchanged
+     * @param location      a new location, or null to leave it unchanged
+     * @param clearLocation removes the location; mutually exclusive with {@code location}
+     * @param feeling       a key from {@link com.nexora.posts.api.Feeling}, or null to leave it unchanged
+     * @param clearFeeling  removes the feeling; mutually exclusive with {@code feeling}
+     */
+    public record EditPostCommand(String body, LocationInput location, boolean clearLocation,
+                                  String feeling, boolean clearFeeling) {
+        /** Never prints the body. */
+        @Override
+        public String toString() {
+            return "EditPostCommand[bodyLength=%d, location=%s, clearLocation=%s, feeling=%s, clearFeeling=%s]"
+                    .formatted(body == null ? 0 : body.length(), location != null, clearLocation, feeling,
+                            clearFeeling);
+        }
+    }
+
+    /**
+     * A location as the composer sends it. Coordinates are rounded to three decimals by {@link PostEntity}, never
+     * stored as sent.
+     */
+    public record LocationInput(String name, Double lat, Double lon) {
     }
 
     /**
@@ -1559,7 +2178,19 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 poll,
                 originalPost,
                 post.getCommunityId(),
-                post.isPendingApproval());
+                post.isPendingApproval(),
+                locationOf(post),
+                post.getState().name(),
+                post.getScheduledFor());
+    }
+
+    private static PostView.Location locationOf(PostEntity post) {
+        if (post.getLocationName() == null && post.getLocationLat() == null) {
+            return null;
+        }
+        return new PostView.Location(post.getLocationName(),
+                post.getLocationLat() == null ? null : post.getLocationLat().doubleValue(),
+                post.getLocationLon() == null ? null : post.getLocationLon().doubleValue());
     }
 
     /**
@@ -1718,8 +2349,20 @@ public class PostService implements com.nexora.posts.api.PostComposition,
             PollService.CreatePollCommand poll,
             UUID communityId,
             UUID authorPageId,
-            PostEntity.Kind kindOverride
+            PostEntity.Kind kindOverride,
+            LocationInput location,
+            String feeling,
+            Instant scheduledFor
     ) {
+        /** The shape before location, feeling and scheduling existed; all three absent. */
+        public CreatePostCommand(String body, Audience audience, PostEntity.ReplySettings replySettings,
+                                 boolean allowReshare, String language, List<UUID> customAudienceUserIds,
+                                 List<UUID> mediaAssetIds, PollService.CreatePollCommand poll, UUID communityId,
+                                 UUID authorPageId, PostEntity.Kind kindOverride) {
+            this(body, audience, replySettings, allowReshare, language, customAudienceUserIds, mediaAssetIds, poll,
+                    communityId, authorPageId, kindOverride, null, null, null);
+        }
+
         /**
          * An ordinary post, outside any community and by an account rather than a page.
          *
@@ -1740,10 +2383,11 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         @Override
         public String toString() {
             return "CreatePostCommand[audience=%s, replySettings=%s, media=%d, poll=%s, community=%s, "
-                    + "page=%s, kindOverride=%s]"
+                    + "page=%s, kindOverride=%s, location=%s, feeling=%s, scheduledFor=%s]"
                     .formatted(audience, replySettings,
                             mediaAssetIds == null ? 0 : mediaAssetIds.size(),
-                            poll != null, communityId, authorPageId, kindOverride);
+                            poll != null, communityId, authorPageId, kindOverride, location != null, feeling,
+                            scheduledFor);
         }
     }
 
@@ -1807,5 +2451,27 @@ public class PostService implements com.nexora.posts.api.PostComposition,
             // the expected outcome of a retry rather than an error worth surfacing.
             log.debug("Companion post {} was already absent", postId);
         }
+    }
+
+    /**
+     * Reports a near-duplicate body to the security signal sink: about the author, aggregated per author per hash
+     * per day. Counts only; never the text.
+     */
+    private void reportDuplicate(UUID authorId, long simhash, long otherAuthors) {
+        com.nexora.platform.security.signal.SecuritySignals sink = signals.getIfAvailable();
+        if (sink == null) {
+            return;
+        }
+        String day = clock.instant().toString().substring(0, 10);
+        sink.record(com.nexora.platform.security.signal.SecuritySignals.Signal.about(
+                com.nexora.platform.security.signal.SignalType.DUPLICATE_CONTENT, authorId,
+                Math.min(1.0, 0.2 + 0.1 * otherAuthors), "post-simhash",
+                java.util.Map.of("surface", "post", "otherAuthors", Long.toString(otherAuthors)),
+                "DUPLICATE_POST:" + authorId + ":" + simhash + ":" + day));
+    }
+
+    /** The limits in effect now, runtime overrides applied ({@code PUT /api/v1/admin/config}). */
+    private NexoraProperties.Limits limits() {
+        return effectiveLimits.current();
     }
 }

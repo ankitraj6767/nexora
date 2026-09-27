@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/generated/app_localizations.dart';
 import '../services/services.dart';
 import '../theme/brand.dart';
 import '../theme/theme.dart';
@@ -59,6 +60,7 @@ class _UnreachableScreenState extends State<UnreachableScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -70,14 +72,13 @@ class _UnreachableScreenState extends State<UnreachableScreen> {
                 Icon(Icons.wifi_off_outlined, size: 44, color: colors.textSubtle),
                 const SizedBox(height: Space.x20),
                 Text(
-                  'Can\u2019t reach ${Brand.name}',
+                  l10n.splashUnreachableTitle(Brand.name),
                   style: Theme.of(context).textTheme.titleLarge,
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: Space.x8),
                 Text(
-                  'You\u2019re still signed in. We just couldn\u2019t check your session — '
-                  'usually that means no connection.',
+                  l10n.splashUnreachableBody,
                   textAlign: TextAlign.center,
                   style: TextStyle(color: colors.textMuted, height: 1.45),
                 ),
@@ -92,7 +93,7 @@ class _UnreachableScreenState extends State<UnreachableScreen> {
                             height: 18,
                             child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                           )
-                        : const Text('Try again'),
+                        : Text(l10n.actionRetry),
                   ),
                 ),
                 const SizedBox(height: Space.x8),
@@ -100,7 +101,7 @@ class _UnreachableScreenState extends State<UnreachableScreen> {
                   onPressed: _retrying
                       ? null
                       : () => NexoraScope.of(context).session.signOut(),
-                  child: const Text('Sign out instead'),
+                  child: Text(l10n.splashSignOutInstead),
                 ),
               ],
             ),
@@ -121,8 +122,9 @@ class RouteNotFoundScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Not found')),
+      appBar: AppBar(title: Text(l10n.splashNotFoundTitle)),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(Space.x32),
@@ -131,7 +133,7 @@ class RouteNotFoundScreen extends StatelessWidget {
             children: [
               Icon(Icons.explore_off_outlined, size: 40, color: colors.textSubtle),
               const SizedBox(height: Space.x16),
-              Text('We couldn\u2019t open that', style: Theme.of(context).textTheme.titleMedium),
+              Text(l10n.splashNotFoundBody, style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: Space.x8),
               Text(
                 location,
@@ -158,6 +160,7 @@ class UpdateRequiredScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -169,13 +172,12 @@ class UpdateRequiredScreen extends StatelessWidget {
                 Icon(Icons.system_update, size: 44, color: colors.accent),
                 const SizedBox(height: Space.x20),
                 Text(
-                  'Update ${Brand.name}',
+                  l10n.splashUpdateTitle(Brand.name),
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: Space.x8),
                 Text(
-                  'This version is no longer supported. Update from the App Store or Play Store to '
-                  'keep using ${Brand.name}.',
+                  l10n.splashUpdateBody(Brand.name),
                   textAlign: TextAlign.center,
                   style: TextStyle(color: colors.textMuted, height: 1.45),
                 ),

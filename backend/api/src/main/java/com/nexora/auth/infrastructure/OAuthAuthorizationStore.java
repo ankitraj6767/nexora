@@ -53,7 +53,7 @@ public class OAuthAuthorizationStore {
                          WHERE nonce_hash = ? AND provider = ? AND purpose = ?
                            AND consumed_at IS NULL AND expires_at > ?
                      RETURNING user_id
-                        """,
+                     """,
                 (rs, row) -> Optional.ofNullable(rs.getObject("user_id", UUID.class)),
                 Timestamp.from(now), nonceHash, provider.name(), purpose.name(), Timestamp.from(now))
                 .stream().findFirst();

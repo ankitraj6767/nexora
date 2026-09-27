@@ -1,0 +1,320 @@
+name: Deploy
+
+# Build once, deploy staging, promote to production.
+# ---------------------------------------------------
+#
+#   build        six images (api, realtime, workers, web, admin, creator-studio),
+#                linux/arm64 to match the Fargate task definitions, each scanned
+#                with Trivy BEFORE it is pushed, then pushed to the staging ECR
+#                repositories tagged with the commit SHA. Tags are immutable
+#                (modules/registry), so a re-run skips an image that already
+#                exists instead of failing on it.
+#   staging      new task definition revisions carrying the new image, api first
+#                (it runs Flyway), then the other five; waits until every service
+#                has actually converged on the new revision; smoke-tests the API's
+#                readiness and the web app's health; rolls every touched service
+#                back to its previous revision if anything fails.
+#   production   gated by the `production` GitHub environment (configure required
+#                reviewers there). Copies the exact staging manifests (by digest)
+#                into production's repositories, then the same deploy, smoke and
+#                rollback as staging.
+#
+# Credentials are GitHub OIDC → an IAM role; no long-lived AWS keys exist anywhere
+# in this repository or its secrets. docs/operations/DEPLOYMENT.md lists the role's
+# permissions and every variable read here.
+#
+# Every job is skipped while vars.AWS_DEPLOY_ROLE_ARN is unset, which is the state
+# of a repository whose infrastructure has never been applied — so merging to main
+# is a clean no-op rather than a red workflow, until someone wires an account.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time, and never cancelled mid-flight: a cancelled rollout leaves
+# services half on the new revision with nobody watching them converge.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  # OIDC: lets aws-actions/configure-aws-credentials exchange the job's token for
+  # role credentials.
+  id-token: write
+
+env:
+  IMAGE_TAG: ${{ github.sha }}
+  # The order matters for deploy, not for build: api goes first because it applies
+  # migrations, and nothing else should start against a schema it has not seen.
+  FOLLOWER_SERVICES: realtime workers web admin creator-studio
+
+jobs:
+  # --------------------------------------------------------------------------
+  build:
+    name: Build and push ${{ matrix.deployable }}
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    # Native arm64 by default: the JVM images compile with Maven inside the build
+    # stage, which under QEMU emulation takes several times as long. Set
+    # vars.DEPLOY_BUILD_RUNNER to an amd64 runner to fall back to emulation.
+    runs-on: ${{ vars.DEPLOY_BUILD_RUNNER || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 60
+
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { deployable: api, dockerfile: Dockerfile.api, family: jvm }
+          - { deployable: realtime, dockerfile: Dockerfile.realtime, family: jvm }
+          - { deployable: workers, dockerfile: Dockerfile.workers, family: jvm }
+          - { deployable: web, dockerfile: Dockerfile.next, family: next }
+          - { deployable: admin, dockerfile: Dockerfile.next, family: next }
+          - { deployable: creator-studio, dockerfile: Dockerfile.next, family: next }
+
+    outputs:
+      registry: ${{ steps.ecr.outputs.registry }}
+
+    env:
+      NAMESPACE: ${{ vars.STAGING_NAME_PREFIX || 'nexora-staging' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: AWS credentials (staging)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: nexora-build-${{ matrix.deployable }}-${{ github.run_id }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+        with:
+          mask-password: 'true'
+
+      - name: Already pushed?
+        # Immutable tags: pushing the same SHA twice fails. A re-run of this workflow
+        # (a flaky smoke test, an approval that timed out) must not rebuild what exists.
+        id: exists
+        env:
+          REPOSITORY: ${{ env.NAMESPACE }}/${{ matrix.deployable }}
+        run: |
+          if aws ecr describe-images --repository-name "$REPOSITORY" \
+              --image-ids imageTag="$IMAGE_TAG" > /dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::${REPOSITORY}:${IMAGE_TAG} already exists; not rebuilding"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up QEMU
+        # Only when the runner is not arm64 already.
+        if: steps.exists.outputs.present == 'false' && runner.arch != 'ARM64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Set up Buildx
+        if: steps.exists.outputs.present == 'false'
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build ${{ matrix.deployable }}
+        if: steps.exists.outputs.present == 'false'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: infrastructure/docker/${{ matrix.dockerfile }}
+          platforms: linux/arm64
+          # NEXT_PUBLIC_* are inlined into the client bundle at build time, so the one
+          # image promoted to production carries production's public site URL in
+          # staging too. That is the cost of building once; the alternative — a
+          # separate build per environment — would mean production runs an image
+          # staging never tested.
+          build-args: |
+            ${{ matrix.family == 'next' && format('APP={0}', matrix.deployable) || '' }}
+            ${{ matrix.family == 'next' && format('NEXT_PUBLIC_APP_VERSION={0}', github.sha) || '' }}
+            ${{ matrix.family == 'next' && format('NEXT_PUBLIC_SITE_URL={0}', vars.PUBLIC_SITE_URL) || '' }}
+          # Loaded locally first so it can be scanned before anything is pushed.
+          load: true
+          push: false
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.NAMESPACE }}/${{ matrix.deployable }}:${{ env.IMAGE_TAG }}
+          cache-from: type=gha,scope=deploy-${{ matrix.deployable }}
+          cache-to: type=gha,scope=deploy-${{ matrix.deployable }},mode=max
+
+      - name: Scan before pushing
+        # The same gate as CI's containers job: fixable CRITICAL/HIGH fails. Repeated
+        # here because a push to main can land between a PR's scan and this build,
+        # and because the base image may have gained a fixable CVE since.
+        if: steps.exists.outputs.present == 'false'
+        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
+        with:
+          image-ref: ${{ steps.ecr.outputs.registry }}/${{ env.NAMESPACE }}/${{ matrix.deployable }}:${{ env.IMAGE_TAG }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Push
+        if: steps.exists.outputs.present == 'false'
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.NAMESPACE }}/${{ matrix.deployable }}:${{ env.IMAGE_TAG }}
+        run: docker push "$IMAGE"
+
+  # --------------------------------------------------------------------------
+  staging:
+    name: Deploy staging
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: staging
+      url: ${{ vars.WEB_BASE_URL }}
+
+    env:
+      # The Terraform name_prefix: cluster name, ECR namespace and task family
+      # prefix at once. API_BASE_URL and WEB_BASE_URL are environment-scoped
+      # (Settings → Environments → staging), so the same names differ per environment.
+      NAME_PREFIX: ${{ vars.STAGING_NAME_PREFIX || 'nexora-staging' }}
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+      WEB_BASE_URL: ${{ vars.WEB_BASE_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: AWS credentials (staging)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: nexora-deploy-staging-${{ github.run_id }}
+
+      - name: Deploy api
+        # Alone and first: it runs the migrations. If it does not converge, nothing
+        # else is touched and only api needs rolling back.
+        id: deploy_api
+        env:
+          REGISTRY: ${{ needs.build.outputs.registry }}
+        run: |
+          rm -f "$RUNNER_TEMP/ecs-previous.txt"
+          scripts/deploy/ecs-deploy.sh deploy --cluster "$NAME_PREFIX" --registry "$REGISTRY" \
+            --namespace "$NAME_PREFIX" --tag "$IMAGE_TAG" --services api --state "$RUNNER_TEMP/ecs-previous.txt"
+
+      - name: Deploy the other services
+        id: deploy_rest
+        env:
+          REGISTRY: ${{ needs.build.outputs.registry }}
+        run: |
+          scripts/deploy/ecs-deploy.sh deploy --cluster "$NAME_PREFIX" --registry "$REGISTRY" \
+            --namespace "$NAME_PREFIX" --tag "$IMAGE_TAG" --services "$FOLLOWER_SERVICES" --state "$RUNNER_TEMP/ecs-previous.txt"
+
+      - name: Smoke test
+        run: bash scripts/deploy/smoke.sh "$API_BASE_URL" "$WEB_BASE_URL"
+
+      - name: Roll back
+        # Any failure after the first service changed — a service that did not
+        # converge, or one that converged and then failed the smoke test.
+        if: failure() && steps.deploy_api.outcome != 'skipped'
+        run: scripts/deploy/ecs-deploy.sh rollback --cluster "$NAME_PREFIX" --state "$RUNNER_TEMP/ecs-previous.txt"
+
+  # --------------------------------------------------------------------------
+  production:
+    name: Deploy production
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    needs: [build, staging]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # The approval gate. Required reviewers, wait timers and branch restrictions
+    # are configured on the environment, not here — a workflow edit cannot remove them.
+    environment:
+      name: production
+      url: ${{ vars.WEB_BASE_URL }}
+
+    env:
+      NAME_PREFIX: ${{ vars.PRODUCTION_NAME_PREFIX || 'nexora-production' }}
+      SOURCE_NAMESPACE: ${{ vars.STAGING_NAME_PREFIX || 'nexora-staging' }}
+      SOURCE_REGISTRY: ${{ needs.build.outputs.registry }}
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+      WEB_BASE_URL: ${{ vars.WEB_BASE_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: AWS credentials (production)
+        # vars.AWS_DEPLOY_ROLE_ARN resolves to the production environment's value when
+        # one is set there, so production can be a separate account and role.
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: nexora-deploy-production-${{ github.run_id }}
+
+      - name: Registries
+        id: registries
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          source_account="${SOURCE_REGISTRY%%.*}"
+          echo "target=${account}.dkr.ecr.${AWS_REGION}.amazonaws.com" >> "$GITHUB_OUTPUT"
+          if [[ "$account" == "$source_account" ]]; then
+            echo "accounts=${account}" >> "$GITHUB_OUTPUT"
+          else
+            echo "accounts=${source_account},${account}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to ECR
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+        with:
+          # The staging account too, when it is a different one: the promotion reads
+          # from its repositories (modules/registry pull_principal_arns).
+          registries: ${{ steps.registries.outputs.accounts }}
+          mask-password: 'true'
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Promote the staging images
+        # By digest, so production runs byte-for-byte what staging ran. imagetools
+        # copies the manifest and its layers registry-to-registry; nothing is rebuilt.
+        env:
+          TARGET_REGISTRY: ${{ steps.registries.outputs.target }}
+        run: |
+          set -euo pipefail
+          for svc in api $FOLLOWER_SERVICES; do
+            src="${SOURCE_REGISTRY}/${SOURCE_NAMESPACE}/${svc}:${IMAGE_TAG}"
+            dst="${TARGET_REGISTRY}/${NAME_PREFIX}/${svc}:${IMAGE_TAG}"
+            if aws ecr describe-images --repository-name "${NAME_PREFIX}/${svc}" \
+                --image-ids imageTag="$IMAGE_TAG" > /dev/null 2>&1; then
+              echo "${dst} already present"
+              continue
+            fi
+            digest="$(docker buildx imagetools inspect "$src" --format '{{json .Manifest}}' | jq -r .digest)"
+            echo "${svc}: ${src}@${digest} -> ${dst}"
+            docker buildx imagetools create --tag "$dst" "${SOURCE_REGISTRY}/${SOURCE_NAMESPACE}/${svc}@${digest}"
+          done
+
+      - name: Deploy api
+        id: deploy_api
+        env:
+          REGISTRY: ${{ steps.registries.outputs.target }}
+        run: |
+          rm -f "$RUNNER_TEMP/ecs-previous.txt"
+          scripts/deploy/ecs-deploy.sh deploy --cluster "$NAME_PREFIX" --registry "$REGISTRY" \
+            --namespace "$NAME_PREFIX" --tag "$IMAGE_TAG" --services api --state "$RUNNER_TEMP/ecs-previous.txt"
+
+      - name: Deploy the other services
+        id: deploy_rest
+        env:
+          REGISTRY: ${{ steps.registries.outputs.target }}
+        run: |
+          scripts/deploy/ecs-deploy.sh deploy --cluster "$NAME_PREFIX" --registry "$REGISTRY" \
+            --namespace "$NAME_PREFIX" --tag "$IMAGE_TAG" --services "$FOLLOWER_SERVICES" --state "$RUNNER_TEMP/ecs-previous.txt"
+
+      - name: Smoke test
+        run: bash scripts/deploy/smoke.sh "$API_BASE_URL" "$WEB_BASE_URL"
+
+      - name: Roll back
+        if: failure() && steps.deploy_api.outcome != 'skipped'
+        run: scripts/deploy/ecs-deploy.sh rollback --cluster "$NAME_PREFIX" --state "$RUNNER_TEMP/ecs-previous.txt"

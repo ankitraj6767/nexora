@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../config/environment.dart';
+import '../../l10n/generated/app_localizations.dart';
 import '../../services/services.dart';
 import '../../theme/brand.dart';
 import '../../theme/theme.dart';
@@ -18,12 +19,13 @@ class AboutScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final services = NexoraScope.of(context);
     final config = services.config.config;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('About')),
+      appBar: AppBar(title: Text(l10n.aboutScreenTitle)),
       body: ListView(
         children: [
           Padding(
@@ -47,43 +49,42 @@ class AboutScreen extends StatelessWidget {
             ),
           ),
           SettingsSection(
-            title: 'This build',
+            title: l10n.aboutScreenThisBuild,
             children: [
-              _InfoRow(label: 'App version', value: Environment.appVersion),
-              _InfoRow(label: 'Platform', value: Environment.platform),
-              _InfoRow(label: 'Server', value: Environment.apiBaseUrl),
-              _InfoRow(label: 'Product name from server', value: config.productName),
+              _InfoRow(label: l10n.aboutScreenAppVersion, value: Environment.appVersion),
+              _InfoRow(label: l10n.aboutScreenPlatform, value: Environment.platform),
+              _InfoRow(label: l10n.aboutScreenServer, value: Environment.apiBaseUrl),
+              _InfoRow(label: l10n.aboutScreenProductName, value: config.productName),
             ],
           ),
           SettingsSection(
-            title: 'What this server supports',
-            footnote: 'Read from the server at startup. If something is off here, it is a server '
-                'capability rather than a missing screen.',
+            title: l10n.aboutScreenSupports,
+            footnote: l10n.aboutScreenSupportsFootnote,
             children: [
               _CapabilityRow(
-                label: 'Photo posts',
+                label: l10n.aboutScreenPhotoPosts,
                 available: config.allowedImageTypes.isNotEmpty,
               ),
               _CapabilityRow(
-                label: 'Video posts and reels',
+                label: l10n.aboutScreenVideoPosts,
                 available: config.videoUploadAvailable,
-                note: 'Needs a transcoder on the server',
+                note: l10n.aboutScreenVideoNote,
               ),
               _CapabilityRow(
-                label: 'Passkeys',
+                label: l10n.settingsPasskeys,
                 available: config.capability('webauthn'),
               ),
               _CapabilityRow(
-                label: 'Push notifications',
+                label: l10n.aboutScreenPush,
                 // No provider and no device-token endpoint exist in this backend, so this is off by
                 // construction rather than by configuration. Saying so beats a silent gap.
                 available: false,
-                note: 'Not built yet — in-app notifications work',
+                note: l10n.aboutScreenPushNote,
               ),
               _CapabilityRow(
-                label: 'End-to-end encrypted messages',
+                label: l10n.aboutScreenE2ee,
                 available: false,
-                note: 'Messages use transport encryption; Nexora can read them',
+                note: l10n.aboutScreenE2eeNote,
               ),
             ],
           ),
@@ -110,7 +111,7 @@ class _InfoRow extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 200),
         child: Text(
           value,
-          textAlign: TextAlign.right,
+          textAlign: TextAlign.end,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(color: colors.textMuted, fontSize: 12),
         ),

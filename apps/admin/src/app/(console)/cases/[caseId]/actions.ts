@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { formInteger, formString } from '@/lib/form';
+import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { DURATION_REQUIRED, type DecisionAction, type DecisionOutcome } from '@/lib/types';
 
 export interface DecisionState {
@@ -111,20 +112,34 @@ export async function decide(_previous: DecisionState, formData: FormData): Prom
  * Escalates a case to a more senior queue.
  *
  * Returns it to the queue rather than keeping it assigned, matching the server: the point of escalating
- * is different eyes, and staying assigned to the escalator means it never reaches them.
+ * is different eyes, and staying assigned to the escalator means it never reaches them. The server only
+ * lets the reviewer who holds the case escalate it.
+ *
+ * <h2>No note is sent</h2>
+ * `EscalateRequest` accepts a `note`, but `CaseService.escalate` only logs whether one was present — it is
+ * not stored on the case, the audit row, or anywhere the next reviewer could read it. A note field here
+ * would ask a reviewer to write guidance that nobody will ever see, so it is omitted until the server
+ * keeps it.
  */
-export async function escalate(caseId: string, note: string): Promise<DecisionState> {
+export async function escalateCase(caseId: string): Promise<ActionResult> {
+  if (!/^[0-9a-f-]{36}$/i.test(caseId)) {
+    return { error: 'That is not a valid case id.' };
+  }
   try {
     await api<void>(`/api/v1/moderation/cases/${encodeURIComponent(caseId)}/escalate`, {
       method: 'POST',
-      body: note ? { note } : undefined,
     });
-    revalidatePath('/queues');
-    return {};
   } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.message };
-    }
-    return { error: 'We could not reach the API. Try again.' };
+    return describeFailure(error, 'moderation:case:escalate');
   }
+  /*
+   * No revalidatePath. Revalidating from a Server Action re-renders the current page, and once escalated
+   * the case is no longer assigned to this reviewer — so the Escalate panel, and the confirmation it is
+   * showing, would unmount mid-sentence. Every console page is dynamic and uncached, so the queue and
+   * the escalations screen read fresh on the next navigation.
+   */
+  return {
+    success:
+      'Escalated. The case has left your hands and gone to a more senior queue — or stayed where it is, if it was already at the top.',
+  };
 }

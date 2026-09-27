@@ -24,14 +24,17 @@ function coverUrl(cover: ImageLike | null | undefined): string | undefined {
  * attached to the profile once complete. The previous image is replaced only after the new one has uploaded,
  * so a failed upload never leaves somebody with no avatar.
  */
-function Slot({
+export function ProfileImageSlot({
   slot,
   current,
   displayName,
+  onAttached,
 }: {
   slot: 'avatar' | 'cover';
   current: ImageLike | null | undefined;
   displayName: string;
+  /** Called once the new image is attached to the profile (onboarding advances on it). */
+  onAttached?: () => void;
 }) {
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
@@ -61,8 +64,9 @@ function Slot({
         `Your ${label} was updated. It can take a few seconds to appear while it’s processed.`,
       );
       router.refresh();
+      onAttached?.();
     });
-  }, [item, slot, label, clear, router]);
+  }, [item, slot, label, clear, router, onAttached]);
 
   const remove = () => {
     setError(null);
@@ -193,8 +197,8 @@ export function ProfileImages({
       aria-label="Profile images"
       className="nx-card grid gap-24 p-16 sm:grid-cols-[auto_1fr]"
     >
-      <Slot slot="avatar" current={avatar} displayName={displayName} />
-      <Slot slot="cover" current={cover} displayName={displayName} />
+      <ProfileImageSlot slot="avatar" current={avatar} displayName={displayName} />
+      <ProfileImageSlot slot="cover" current={cover} displayName={displayName} />
       <p className="text-xs text-text-muted sm:col-span-2">
         JPEG or PNG, up to 25 MB. Anyone who can see your profile can see these.
       </p>

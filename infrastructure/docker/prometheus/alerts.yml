@@ -1,0 +1,256 @@
+# Nexora alert rules. Loaded by ../prometheus.yml (rule_files).
+#
+# Every expression uses a metric the backend actually exposes: names were taken
+# from a live /actuator/prometheus scrape or from the Micrometer registration in
+# backend/**/src/main/java. Requested alerts with no backing metric are listed in
+# docs/operations/OBSERVABILITY.md as "not alertable yet" rather than invented here.
+#
+# Labels: severity=page wakes someone, severity=ticket waits for business hours.
+# `job` (nexora-api / nexora-realtime / nexora-workers) is the process identity.
+# The apps also export their own `service` tag, which collides with the scrape
+# target label and arrives as `exported_service` - so rules group by `job`.
+#
+# Validate: promtool check rules, and promtool test rules alerts.test.yml.
+groups:
+  # ---------------------------------------------------------------------------
+  # Availability
+  # ---------------------------------------------------------------------------
+  - name: nexora-availability
+    rules:
+      - alert: NexoraTargetDown
+        expr: up{job=~"nexora-.*"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: '{{ $labels.job }} scrape target {{ $labels.instance }} is down'
+          description: >-
+            Prometheus has failed to scrape {{ $labels.instance }} for 2 minutes. Either the
+            process is down or /actuator/prometheus is unreachable. Every other alert for this
+            job is blind while this fires.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-02--api-health-checks-failing-on-the-majority-of-targets
+
+  # ---------------------------------------------------------------------------
+  # HTTP (http.server.requests has server-side histogram buckets, enabled in
+  # ObservabilityConfiguration.latencyHistograms and application.yml)
+  # ---------------------------------------------------------------------------
+  - name: nexora-http
+    rules:
+      - alert: NexoraApiHighErrorRatio
+        # 501 is excluded: the API returns it deliberately for providers that are
+        # not configured (SMS, OAuth, WebAuthn), and it says nothing about health.
+        # The request-rate floor stops a single 5xx on an idle service paging.
+        expr: |
+          (
+            sum by (job) (rate(http_server_requests_seconds_count{job="nexora-api", status=~"5..", status!="501", uri!~"/actuator.*"}[5m]))
+          /
+            sum by (job) (rate(http_server_requests_seconds_count{job="nexora-api", uri!~"/actuator.*"}[5m]))
+          ) > 0.01
+          and
+          sum by (job) (rate(http_server_requests_seconds_count{job="nexora-api", uri!~"/actuator.*"}[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: 'API 5xx ratio {{ $value | humanizePercentage }} over 5 minutes'
+          description: >-
+            More than 1 % of API requests (excluding 501 and actuator) returned 5xx for 5 minutes.
+            Break down by uri and exception on the API overview dashboard.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-01--api-5xx-rate-above-1-
+
+      - alert: NexoraApiHighLatencyP99
+        # 2 s is an explicit bucket boundary (ObservabilityConfiguration), so the
+        # alert fires at the latency that was chosen, not at an interpolation.
+        expr: |
+          histogram_quantile(0.99,
+            sum by (job, le) (rate(http_server_requests_seconds_bucket{job="nexora-api", uri!~"/actuator.*"}[5m]))
+          ) > 2
+          and
+          sum by (job) (rate(http_server_requests_seconds_count{job="nexora-api", uri!~"/actuator.*"}[5m])) > 0.5
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'API p99 latency {{ $value | humanizeDuration }} for 10 minutes'
+          description: >-
+            p99 of all API routes has been above 2 s for 10 minutes. Check DB pool wait and
+            slow routes on the API overview and JVM/DB dashboards.
+          # No dedicated latency runbook entry yet (OBSERVABILITY.md, gaps).
+          runbook_url: docs/operations/RUNBOOKS.md#before-anything-the-first-five-minutes
+
+  # ---------------------------------------------------------------------------
+  # Outbox. The gauges are refreshed every 30 s by OutboxHealthMetrics from the
+  # shared database, so every process reports the same values: max() collapses
+  # them into one alert instead of one per process.
+  # ---------------------------------------------------------------------------
+  - name: nexora-outbox
+    rules:
+      - alert: NexoraOutboxStalled
+        # Oldest undelivered event age is also the consumer lag: there is no broker,
+        # consumers are the outbox drain handlers.
+        expr: max(nexora_outbox_oldest_age) > 300
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: 'Oldest outbox event is {{ $value | humanizeDuration }} old'
+          description: >-
+            The drain runs every second, so an event older than 5 minutes is stuck, not slow.
+            Feed fan-out, notifications and realtime delivery are all behind.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-15--outbox-stalled-lag-above-5-minutes
+
+      - alert: NexoraOutboxBacklogHigh
+        expr: max(nexora_outbox_depth) > 5000
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Outbox depth {{ $value }} for 15 minutes'
+          description: >-
+            More than 5000 undelivered outbox rows for 15 minutes. If the oldest age is still
+            low this is throughput, not a stall - check drain handler failures.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-15--outbox-stalled-lag-above-5-minutes
+
+      - alert: NexoraOutboxDeadLetters
+        expr: max(nexora_outbox_dead_letter_unresolved) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: '{{ $value }} unresolved dead-lettered outbox events'
+          description: >-
+            Events exhausted their retries and were dead-lettered. Each one is a side effect
+            (fan-out, notification, index update) that did not happen.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-15--outbox-stalled-lag-above-5-minutes
+
+  # ---------------------------------------------------------------------------
+  # Database pool (HikariCP)
+  # ---------------------------------------------------------------------------
+  - name: nexora-database
+    rules:
+      - alert: NexoraDbPoolSaturated
+        expr: |
+          (
+            max by (job, instance, pool) (hikaricp_connections_active)
+          /
+            max by (job, instance, pool) (hikaricp_connections_max)
+          ) >= 0.9
+          and on (job, instance, pool)
+          max by (job, instance, pool) (hikaricp_connections_pending) > 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: '{{ $labels.job }} pool {{ $labels.pool }} saturated with threads waiting'
+          description: >-
+            At least 90 % of connections are in use and threads are queued for one, for 5 minutes.
+            Requests are waiting on the pool rather than on the database.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-04--connection-pool-exhausted
+
+      - alert: NexoraDbConnectionTimeouts
+        expr: sum by (job, pool) (increase(hikaricp_connections_timeout_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: '{{ $labels.job }} pool {{ $labels.pool }} is timing out connection acquires'
+          description: >-
+            Callers gave up waiting for a pooled connection. Each timeout is a failed request
+            or job run.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-04--connection-pool-exhausted
+
+  # ---------------------------------------------------------------------------
+  # Redis. Lettuce's command timers carry no error tag, so failures are counted
+  # at the callers that degrade on a Redis error. These counters are registered
+  # lazily on the first failure, hence the __name__ regex rather than one metric.
+  # ---------------------------------------------------------------------------
+  - name: nexora-redis
+    rules:
+      - alert: NexoraRedisDegraded
+        expr: |
+          sum by (job) (rate({__name__=~"nexora_(cache_degraded|ratelimit_fail_mode|featureflag_degraded|session_revocation_check_degraded|realtime_notice_failed)_total"}[5m])) > 0.2
+        for: 3m
+        labels:
+          severity: page
+        annotations:
+          summary: '{{ $labels.job }} is falling back on Redis failures ({{ $value | humanize }}/s)'
+          description: >-
+            Cache, rate limiter, feature flags, session revocation or realtime pub/sub are failing
+            against Redis. Rate limits on auth/OTP/signup fail CLOSED, so users are being rejected.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-06--redis-unreachable
+
+  # ---------------------------------------------------------------------------
+  # Media pipeline
+  # ---------------------------------------------------------------------------
+  - name: nexora-media
+    rules:
+      - alert: NexoraMediaProcessingFailures
+        # outcome=failed only: "rejected" is a policy verdict on the file (type,
+        # size, malware), not a pipeline fault.
+        expr: |
+          sum by (job) (increase({__name__=~"nexora_media_(processed|video_processed)_total", outcome="failed"}[30m])) > 5
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: '{{ $labels.job }} media processing failed {{ $value | humanize }} times in 30 minutes'
+          description: >-
+            Image or video processing jobs are failing (not rejecting). Uploads stay unready
+            until the job succeeds.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-27--media-backlog-above-5-minutes
+
+  # ---------------------------------------------------------------------------
+  # Realtime gateway
+  # ---------------------------------------------------------------------------
+  - name: nexora-realtime
+    rules:
+      - alert: NexoraRealtimeConnectionCollapse
+        # Summed across instances so one pod restarting (clients reconnect
+        # elsewhere) does not fire. The floor keeps small deployments quiet.
+        expr: |
+          sum by (job) (nexora_realtime_connections{job="nexora-realtime"})
+            < 0.4 * sum by (job) (nexora_realtime_connections{job="nexora-realtime"} offset 5m)
+          and
+          sum by (job) (nexora_realtime_connections{job="nexora-realtime"} offset 5m) > 100
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: 'Realtime connections fell more than 60 % in 5 minutes (now {{ $value }})'
+          description: >-
+            Active WebSocket connections dropped by over 60 % against 5 minutes ago. Clients
+            reconnect with backoff, so expect a reconnect storm when the cause clears.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-16--realtime-connection-collapse
+
+  # ---------------------------------------------------------------------------
+  # Audit chain (AuditChainVerificationWorker, daily by default)
+  # intact: 1 = verified, 0 = broken, -1 = not yet run in this process.
+  # ---------------------------------------------------------------------------
+  - name: nexora-audit
+    rules:
+      - alert: NexoraAuditChainBroken
+        expr: min by (job) (nexora_security_audit_chain_intact) == 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: 'Audit chain verification FAILED on {{ $labels.job }}'
+          description: >-
+            The last verification pass found the audit hash chain broken. SEV1 candidate by
+            definition: treat as possible tampering until proven otherwise.
+          runbook_url: docs/operations/RUNBOOKS.md#rb-07--audit-chain-verification-failure
+
+      - alert: NexoraAuditChainVerificationStale
+        # min across every process: one healthy verifier anywhere is enough. A
+        # never-run process reports ~10 years, so it cannot mask a stale fleet.
+        # 26 h = the 24 h default interval plus slack for a slow pass.
+        expr: min(nexora_security_audit_chain_last_success_age_seconds) > 93600
+        for: 30m
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'No successful audit chain verification for {{ $value | humanizeDuration }}'
+          description: >-
+            Nothing has verified the audit log for tampering in over 26 hours. Check worker logs
+            for "audit chain verification could not complete".
+          runbook_url: docs/operations/RUNBOOKS.md#rb-07--audit-chain-verification-failure

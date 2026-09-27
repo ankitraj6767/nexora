@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/api_exception.dart';
+import '../../l10n/generated/app_localizations.dart';
 import '../../models/auth.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
@@ -47,6 +48,7 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
   }
 
   Future<void> _run(Future<void> Function() action) async {
+    final l10n = L10n.of(context);
     setState(() {
       _busy = true;
       _error = null;
@@ -56,7 +58,7 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.fieldMessage('phone') ?? e.fieldMessage('code') ?? e.message);
     } catch (_) {
-      if (mounted) setState(() => _error = 'Something went wrong. Please try again.');
+      if (mounted) setState(() => _error = l10n.stateErrorGeneric);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -65,7 +67,7 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
   Future<void> _sendCode() async {
     final phone = _phone.text.trim();
     if (!phone.startsWith('+') || phone.replaceAll(RegExp(r'[^0-9]'), '').length < 8) {
-      setState(() => _error = 'Enter your full number, starting with + and the country code.');
+      setState(() => _error = L10n.of(context).phoneSignInNumberInvalid);
       return;
     }
     await _run(() async {
@@ -82,7 +84,7 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
   Future<void> _verify() async {
     final code = _code.text.trim();
     if (!RegExp(r'^[0-9]{6}$').hasMatch(code)) {
-      setState(() => _error = 'Enter the six-digit code from the text.');
+      setState(() => _error = L10n.of(context).phoneSignInCodeInvalid);
       return;
     }
     final services = NexoraScope.of(context);
@@ -97,7 +99,7 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
     final code = _mfaCode.text.trim();
     if (ticket == null) return;
     if (code.isEmpty) {
-      setState(() => _error = 'Enter the code from your authenticator.');
+      setState(() => _error = L10n.of(context).loginScreenMfaCodeRequired);
       return;
     }
     final services = NexoraScope.of(context);
@@ -117,7 +119,7 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
     }
     final tokens = result.tokens;
     if (tokens == null) {
-      setState(() => _error = 'Sign-in did not return a usable session. Try again.');
+      setState(() => _error = L10n.of(context).loginScreenNoSession);
       return;
     }
     // The router leaves the auth routes as soon as the session flips to signed in.
@@ -127,8 +129,9 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Sign in with a text')),
+      appBar: AppBar(title: Text(l10n.phoneSignInTitle)),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -152,9 +155,9 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
                       ),
                     ),
                   ...switch (_step) {
-                    _Step.number => _numberStep(colors),
-                    _Step.code => _codeStep(colors),
-                    _Step.mfa => _mfaStep(colors),
+                    _Step.number => _numberStep(colors, l10n),
+                    _Step.code => _codeStep(colors, l10n),
+                    _Step.mfa => _mfaStep(colors, l10n),
                   },
                 ],
               ),
@@ -165,15 +168,15 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
     );
   }
 
-  List<Widget> _numberStep(NexoraColors colors) => [
+  List<Widget> _numberStep(NexoraColors colors, L10n l10n) => [
         Text(
-          'We\u2019ll text a six-digit code to the number on your account.',
+          l10n.phoneSignInIntro,
           style: TextStyle(color: colors.textMuted),
         ),
         const SizedBox(height: Space.x16),
         TextField(
           controller: _phone,
-          decoration: const InputDecoration(labelText: 'Mobile number', hintText: '+91 98765 43210'),
+          decoration: InputDecoration(labelText: l10n.phoneSignInNumberLabel, hintText: '+91 98765 43210'),
           keyboardType: TextInputType.phone,
           autofillHints: const [AutofillHints.telephoneNumber],
           inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9+ \-]'))],
@@ -184,23 +187,23 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
         const SizedBox(height: Space.x20),
         FilledButton(
           onPressed: _busy ? null : _sendCode,
-          child: Text(_busy ? 'Sending…' : 'Send code'),
+          child: Text(_busy ? l10n.phoneSignInSending : l10n.phoneSignInSendCode),
         ),
         TextButton(
           onPressed: _busy ? null : () => context.pop(),
-          child: const Text('Use email and password instead'),
+          child: Text(l10n.phoneSignInUseEmail),
         ),
       ];
 
-  List<Widget> _codeStep(NexoraColors colors) => [
+  List<Widget> _codeStep(NexoraColors colors, L10n l10n) => [
         Text(
-          _notice ?? 'If that number is on an account, a code is on its way.',
+          _notice ?? l10n.phoneSignInCodeSent,
           style: TextStyle(color: colors.textMuted),
         ),
         const SizedBox(height: Space.x16),
         TextField(
           controller: _code,
-          decoration: const InputDecoration(labelText: 'Code from the text'),
+          decoration: InputDecoration(labelText: l10n.phoneSignInCodeLabel),
           keyboardType: TextInputType.number,
           autofillHints: const [AutofillHints.oneTimeCode],
           maxLength: 6,
@@ -213,11 +216,11 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
         const SizedBox(height: Space.x12),
         FilledButton(
           onPressed: _busy ? null : _verify,
-          child: Text(_busy ? 'Checking…' : 'Sign in'),
+          child: Text(_busy ? l10n.phoneSignInChecking : l10n.authSignIn),
         ),
         TextButton(
           onPressed: _busy ? null : _sendCode,
-          child: const Text('Send a new code'),
+          child: Text(l10n.phoneSignInResend),
         ),
         TextButton(
           onPressed: _busy
@@ -226,21 +229,21 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
                     _step = _Step.number;
                     _error = null;
                   }),
-          child: const Text('Use a different number'),
+          child: Text(l10n.phoneSignInDifferentNumber),
         ),
       ];
 
-  List<Widget> _mfaStep(NexoraColors colors) => [
-        Text('Confirm it\u2019s you', style: Theme.of(context).textTheme.titleLarge),
+  List<Widget> _mfaStep(NexoraColors colors, L10n l10n) => [
+        Text(l10n.loginScreenConfirmItsYou, style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: Space.x8),
         Text(
-          'This account has a second factor. Enter the code from your authenticator app, or a recovery code.',
+          l10n.phoneSignInMfaBody,
           style: TextStyle(color: colors.textMuted),
         ),
         const SizedBox(height: Space.x16),
         TextField(
           controller: _mfaCode,
-          decoration: const InputDecoration(labelText: 'Authentication code'),
+          decoration: InputDecoration(labelText: l10n.loginScreenAuthCode),
           keyboardType: TextInputType.visiblePassword,
           autocorrect: false,
           autofocus: true,
@@ -250,7 +253,7 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
         const SizedBox(height: Space.x20),
         FilledButton(
           onPressed: _busy ? null : _completeMfa,
-          child: Text(_busy ? 'Checking…' : 'Verify'),
+          child: Text(_busy ? l10n.phoneSignInChecking : l10n.loginScreenVerify),
         ),
       ];
 }

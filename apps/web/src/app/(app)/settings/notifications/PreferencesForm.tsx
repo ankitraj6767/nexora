@@ -118,10 +118,10 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
       {[...groups.entries()].map(([group, items]) => (
         <section key={group} aria-label={group} className="nx-card overflow-hidden">
           <table className="w-full text-sm">
-            <caption className="px-16 pt-16 text-left text-base font-semibold">{group}</caption>
+            <caption className="px-16 pt-16 text-start text-base font-semibold">{group}</caption>
             <thead>
               <tr className="text-xs text-text-muted">
-                <th scope="col" className="px-16 py-8 text-left font-normal">
+                <th scope="col" className="px-16 py-8 text-start font-normal">
                   <span className="sr-only">Notification</span>
                 </th>
                 {channels.map((channel) => (
@@ -136,7 +136,7 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
                 const { label } = describe(row.category);
                 return (
                   <tr key={row.category}>
-                    <th scope="row" className="px-16 py-12 text-left font-normal text-text">
+                    <th scope="row" className="px-16 py-12 text-start font-normal text-text">
                       {label}
                     </th>
                     {channels.map((channel) => (

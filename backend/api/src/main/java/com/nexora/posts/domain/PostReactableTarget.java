@@ -40,7 +40,9 @@ public class PostReactableTarget implements ReactableTarget {
     @Override
     @Transactional(readOnly = true)
     public Optional<Resolved> resolveForActor(NexoraPrincipal actor, UUID targetId) {
+        // Not while scheduled: it has not been posted, so there is nothing to react to yet.
         return posts.findLive(targetId)
+                .filter(post -> !post.isScheduled())
                 .filter(post -> visibility.decide(actor, post).isAllowed())
                 .map(post -> new Resolved(post.getId(), post.getAuthorId()));
     }

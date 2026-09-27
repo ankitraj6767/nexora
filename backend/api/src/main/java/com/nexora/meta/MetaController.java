@@ -50,13 +50,21 @@ public class MetaController {
     private final org.springframework.beans.factory.ObjectProvider<com.nexora.auth.api.SignInMethods> signIn;
     private final org.springframework.beans.factory.ObjectProvider<com.nexora.media.domain.VideoTranscoder> video;
 
-    public MetaController(NexoraProperties properties,
+    private final com.nexora.media.api.AttachmentLimits attachments;
+
+    private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
+
+    public MetaController(com.nexora.platform.config.EffectiveLimits effectiveLimits,
+                          NexoraProperties properties,
                           JdbcTemplate jdbc,
                           StringRedisTemplate redis,
                           Clock clock,
                           org.springframework.beans.factory.ObjectProvider<com.nexora.platform.outbound.SmsSender> sms,
                           org.springframework.beans.factory.ObjectProvider<com.nexora.auth.api.SignInMethods> signIn,
-                          org.springframework.beans.factory.ObjectProvider<com.nexora.media.domain.VideoTranscoder> video) {
+                          org.springframework.beans.factory.ObjectProvider<com.nexora.media.domain.VideoTranscoder> video,
+                          com.nexora.media.api.AttachmentLimits attachments) {
+        this.effectiveLimits = effectiveLimits;
+        this.attachments = attachments;
         this.properties = properties;
         this.jdbc = jdbc;
         this.redis = redis;
@@ -144,7 +152,8 @@ public class MetaController {
     @PermitAnonymous(reason = "Product limits are needed to render the composer before sign-in "
             + "completes, and none of them are sensitive")
     public ResponseEntity<ClientConfig> config() {
-        NexoraProperties.Limits limits = properties.limits();
+        // With runtime overrides applied, so what a client is told is what the server enforces.
+        NexoraProperties.Limits limits = effectiveLimits.current();
         return ResponseEntity.ok(new ClientConfig(
                 properties.branding().productName(),
                 limits.postBodyMaxChars(),
@@ -173,7 +182,14 @@ public class MetaController {
                 new Capabilities(false, false, false, phoneSignIn(),
                         signInWith(com.nexora.auth.api.SignInMethods::googleSignIn),
                         signInWith(com.nexora.auth.api.SignInMethods::appleSignIn),
-                        videoUpload())));
+                        videoUpload()),
+                new AttachmentConfig(
+                        attachments.maxPerMessage(),
+                        attachments.allowedAudioTypes(),
+                        attachments.allowedDocumentTypes(),
+                        attachments.maxAudioBytes(),
+                        attachments.maxDocumentBytes(),
+                        attachments.maxAudioSeconds())));
     }
 
     private boolean phoneSignIn() {
@@ -207,7 +223,35 @@ public class MetaController {
         return ResponseEntity.ok(types);
     }
 
+    /**
+     * The feeling catalogue a post may carry, in picker order.
+     *
+     * <p>Served from {@link com.nexora.posts.api.Feeling}, which is also what {@code POST /posts} validates
+     * against, so the two cannot disagree. Clients render their own localised label per key; {@code emoji} is a
+     * default glyph for clients without their own artwork.
+     */
+    @GetMapping("/feelings")
+    @PermitAnonymous(reason = "A static product catalogue needed to render any post that carries a feeling; "
+            + "it contains no user data")
+    public ResponseEntity<List<FeelingOption>> feelings() {
+        com.nexora.posts.api.Feeling[] all = com.nexora.posts.api.Feeling.values();
+        List<FeelingOption> options = new java.util.ArrayList<>(all.length);
+        for (int index = 0; index < all.length; index++) {
+            options.add(new FeelingOption(all[index].name(), all[index].emoji(), all[index].group().name(),
+                    (index + 1) * 10));
+        }
+        return ResponseEntity.ok(List.copyOf(options));
+    }
+
     // ------------------------------------------------------------------ responses
+
+    /**
+     * @param key       what {@code POST /posts} accepts as {@code feeling}, and what {@code PostView.feeling} holds
+     * @param group     {@code POSITIVE} | {@code CALM} | {@code LOW}, for a grouped picker
+     * @param sortOrder ascending display order
+     */
+    public record FeelingOption(String key, String emoji, String group, int sortOrder) {
+    }
 
     public record StatusResponse(boolean readOnly,
                                  List<String> degraded,
@@ -242,7 +286,25 @@ public class MetaController {
                                long messageDeleteWindowSeconds,
                                long storyDurationSeconds,
                                List<String> supportedLocales,
-                               Capabilities capabilities) {
+                               Capabilities capabilities,
+                               AttachmentConfig attachments) {
+    }
+
+    /**
+     * Message attachments beyond photos and video.
+     *
+     * @param maxPerMessage       most photos/videos/GIFs one message may carry; a voice note or a document always
+     *                            travels alone
+     * @param allowedAudioTypes   voice notes, e.g. {@code audio/webm} from a browser recorder
+     * @param allowedDocumentTypes documents a message may carry
+     * @param maxAudioSeconds     enforced when the server can measure the file; a longer note is rejected
+     */
+    public record AttachmentConfig(int maxPerMessage,
+                                   List<String> allowedAudioTypes,
+                                   List<String> allowedDocumentTypes,
+                                   long maxAudioBytes,
+                                   long maxDocumentBytes,
+                                   int maxAudioSeconds) {
     }
 
     /**

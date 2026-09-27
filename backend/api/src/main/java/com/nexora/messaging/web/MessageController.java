@@ -86,8 +86,43 @@ public class MessageController {
     @ResponseStatus(HttpStatus.CREATED)
     public MessageService.Sent send(@PathVariable UUID conversationId,
                                     @Valid @RequestBody SendMessageRequest request) {
-        return messages.send(CurrentPrincipal.require(), conversationId, request.body(),
-                request.replyToMessageId(), request.mediaAssetId(), request.clientId());
+        return messages.send(CurrentPrincipal.require(), conversationId, new MessageService.Outgoing(
+                request.body(), request.replyToMessageId(), request.assetIds(), request.clientId()));
+    }
+
+    /**
+     * Forwards a message into up to five conversations.
+     *
+     * <p>The source must be a message the caller can read in {@code conversationId} — not unsent, not hidden by
+     * them, not a system line, not from before they joined. Each target is then an ordinary send: membership,
+     * blocks, message requests and declines, the per-conversation brake and the message rate limit all apply per
+     * target, and each target consumes one send. The response reports every target separately; a refused target
+     * carries the error code a send there would have produced.
+     */
+    @PostMapping("/conversations/{conversationId}/messages/{messageId}/forward")
+    @RequiresPermission(Permission.MESSAGING_MESSAGE_SEND_MEMBER)
+    public MessageService.ForwardResult forward(@PathVariable UUID conversationId,
+                                                @PathVariable UUID messageId,
+                                                @Valid @RequestBody ForwardRequest request) {
+        return messages.forward(CurrentPrincipal.require(), conversationId, messageId, request.conversationIds());
+    }
+
+    /**
+     * Searches the caller's own messages, newest first, as a cursor page.
+     *
+     * <p>Only conversations the caller is currently in, only messages from after they joined, never anything unsent,
+     * hidden by them, from an account in a block with them, or in a message request they have not accepted.
+     * Queries of three or more characters are full-text (whole words, any language); shorter ones match as a
+     * substring. Rate limited: 300 searches an hour.
+     */
+    @GetMapping("/messages/search")
+    @RequiresPermission(Permission.MESSAGING_MESSAGE_READ_MEMBER)
+    public com.nexora.platform.pagination.Page<MessageView> search(
+            @RequestParam(name = "q") String query,
+            @RequestParam(name = "conversationId", required = false) UUID conversationId,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return messages.search(CurrentPrincipal.require(), query, conversationId, cursor, limit);
     }
 
     /**
@@ -242,15 +277,39 @@ public class MessageController {
     public record SendMessageRequest(
             @Size(max = 4000) String body,
             UUID replyToMessageId,
+            /* One attachment — the original field, still accepted for clients that have not upgraded. */
             UUID mediaAssetId,
-            @Size(max = 64) String clientId
+            @Size(max = 64) String clientId,
+            /*
+             * Attachments in display order: up to ten photos, videos and GIFs, or exactly one voice note or
+             * document. The message's kind is derived from what the assets verifiably are, never from the client.
+             * May be combined with mediaAssetId, which is then placed first.
+             */
+            @Size(max = 10) List<UUID> mediaAssetIds
     ) {
+        /** Both fields, legacy first, without duplicates. */
+        List<UUID> assetIds() {
+            java.util.LinkedHashSet<UUID> ids = new java.util.LinkedHashSet<>();
+            if (mediaAssetId != null) {
+                ids.add(mediaAssetId);
+            }
+            if (mediaAssetIds != null) {
+                mediaAssetIds.stream().filter(java.util.Objects::nonNull).forEach(ids::add);
+            }
+            return List.copyOf(ids);
+        }
+
         /** Never prints the body. */
         @Override
         public String toString() {
-            return "SendMessageRequest[bodyLength=%d, replyTo=%s, media=%s]"
-                    .formatted(body == null ? 0 : body.length(), replyToMessageId, mediaAssetId);
+            return "SendMessageRequest[bodyLength=%d, replyTo=%s, media=%s, mediaCount=%d]"
+                    .formatted(body == null ? 0 : body.length(), replyToMessageId, mediaAssetId,
+                            mediaAssetIds == null ? 0 : mediaAssetIds.size());
         }
+    }
+
+    /** @param conversationIds one to five conversations the caller is in */
+    public record ForwardRequest(@NotNull @Size(min = 1, max = 5) List<UUID> conversationIds) {
     }
 
     public record EditMessageRequest(@NotNull @Size(min = 1, max = 4000) String body) {

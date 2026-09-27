@@ -43,7 +43,7 @@ class AppearanceScreen extends StatelessWidget {
                       RadioListTile<ThemeMode>(
                         value: ThemeMode.system,
                         title: Text(l10n.settingsAppearanceSystem),
-                        subtitle: const Text('Follows your phone\u2019s light or dark setting'),
+                        subtitle: Text(l10n.appearanceScreenSystemSubtitle),
                       ),
                       RadioListTile<ThemeMode>(
                         value: ThemeMode.light,
@@ -62,7 +62,7 @@ class AppearanceScreen extends StatelessWidget {
               title: l10n.settingsLanguage,
               // Two languages today. The architecture takes any number — adding one is an ARB file and a
               // line in supportedLocales — so this list is a content gap rather than a design limit.
-              footnote: 'More languages are on the way.',
+              footnote: l10n.appearanceScreenMoreLanguages,
               children: [
                 RadioGroup<String>(
                   // The sentinel stands in for "follow the device", because a RadioGroup cannot
@@ -116,15 +116,15 @@ class AccessibilityScreenBody extends StatelessWidget {
         children: [
           SettingsSection(
             title: l10n.settingsTextSize,
-            footnote: 'This adds to your phone\u2019s own text size setting rather than replacing it.',
+            footnote: l10n.accessibilityScreenTextSizeFootnote,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(Space.x16, Space.x8, Space.x16, 0),
+                padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x8, Space.x16, 0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'The quick brown fox jumps over the lazy dog.',
+                      l10n.accessibilityScreenSample,
                       style: TextStyle(fontSize: 15 * settings.textScale, height: 1.4),
                     ),
                     const SizedBox(height: Space.x8),
@@ -142,7 +142,7 @@ class AccessibilityScreenBody extends StatelessWidget {
             ],
           ),
           SettingsSection(
-            title: 'Motion',
+            title: l10n.accessibilityScreenMotion,
             children: [
               SwitchListTile(
                 value: settings.reduceMotion,
@@ -155,11 +155,11 @@ class AccessibilityScreenBody extends StatelessWidget {
               ),
               if (MediaQuery.maybeOf(context)?.disableAnimations == true)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(Space.x16, 0, Space.x16, Space.x12),
+                  padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, 0, Space.x16, Space.x12),
                   child: Text(
                     // Worth stating: the OS setting already covers this, so the switch above looks
                     // ineffective. The app honours the union of the two.
-                    'Your phone already asks apps to reduce motion, so this is on regardless.',
+                    l10n.accessibilityScreenOsReduceMotion,
                     style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
                   ),
                 ),

@@ -1,0 +1,2 @@
+{{code}} confirms a {{productName}} sign-in from a new device. It expires in {{validForMinutes}} min. Not you? Change your password. We will never ask you for this code.
+@{{webHost}} #{{code}}

@@ -1,4 +1,6 @@
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
+import '../core/local_store.dart';
 import '../models/settings.dart';
 import '../models/user_summary.dart';
 
@@ -175,9 +177,13 @@ class SocialService {
 
 /// Profiles: reading one, editing your own, and batch-hydrating ids into names.
 class ProfileService {
-  ProfileService(this._api);
+  ProfileService(this._api, [this._store]);
 
   final NexoraApiClient _api;
+
+  /// Where recently viewed profiles are kept for offline reading. Optional so a unit test can build the
+  /// service without a store.
+  final LocalStore? _store;
 
   /// A profile by handle. The route also accepts a user id, which is what deep links from
   /// notifications use.
@@ -186,7 +192,39 @@ class ProfileService {
     return json as Map<String, dynamic>;
   }
 
+  /// [byHandle], falling back to the small on-device LRU when the network is unreachable.
+  ///
+  /// Only a *transport* failure falls back. A 404 or 403 means the server answered — the account is gone,
+  /// or now blocks the viewer — and showing yesterday's copy would contradict it, so that entry is evicted
+  /// instead. `fromCache` lets the screen say it is showing a saved copy rather than pass it off as live.
+  Future<({Map<String, dynamic> json, bool fromCache})> byHandleCached(String handle) async {
+    final store = _store;
+    try {
+      final json = await byHandle(handle);
+      if (store != null && json['isSelf'] != true) {
+        // Written under the key it was opened with *and* the user id, so a deep link by id and a tap on a
+        // handle both find it.
+        store.writeCachedProfile(handle, json).ignore();
+        final id = json['userId'];
+        if (id is String && id != handle) store.writeCachedProfile(id, json).ignore();
+      }
+      return (json: json, fromCache: false);
+    } on ApiException catch (error) {
+      if (store != null && error.isNetwork) {
+        final cached = await store.readCachedProfile(handle);
+        if (cached != null) return (json: cached, fromCache: true);
+      }
+      if (store != null && (error.status == 404 || error.status == 403)) {
+        await store.forgetCachedProfile(handle);
+      }
+      rethrow;
+    }
+  }
+
+  /// Writes the caller's own profile. [avatarMediaId] is an asset uploaded through the media pipeline;
+  /// the server checks it is the caller's own image before adopting it.
   Future<Map<String, dynamic>> updateOwn({
+    String? avatarMediaId,
     String? bio,
     String? pronouns,
     String? locationText,
@@ -195,6 +233,7 @@ class ProfileService {
     String? education,
   }) async {
     final json = await _api.patch('/api/v1/users/me/profile', body: {
+      'avatarMediaId': ?avatarMediaId,
       'bio': ?bio,
       'pronouns': ?pronouns,
       'locationText': ?locationText,

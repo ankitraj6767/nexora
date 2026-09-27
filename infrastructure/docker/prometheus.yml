@@ -7,6 +7,11 @@ global:
   external_labels:
     env: local
 
+# Relative to this file. Compose mounts ./prometheus at /etc/prometheus/prometheus,
+# so the path resolves identically in the container and under promtool.
+rule_files:
+  - prometheus/alerts.yml
+
 scrape_configs:
   - job_name: nexora-api
     metrics_path: /actuator/prometheus

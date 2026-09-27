@@ -226,6 +226,24 @@ public class DataRequestEntity {
     }
 
     /**
+     * Ends the grace period now, so the deletion worker takes the request on its next pass. Staff use only, at the
+     * account holder's request; the legal-hold checks in the saga still apply.
+     */
+    public void expedite(Instant now) {
+        this.graceEndsAt = now;
+    }
+
+    /**
+     * Puts a stalled or failed request back in the due queue: {@code VERIFIED}, with the start time and failure
+     * cleared. The workers' queries ({@code findDueExports}, {@code findDueDeletions}) pick it up from there.
+     */
+    public void resetForRerun() {
+        this.status = Status.VERIFIED.name();
+        this.startedAt = null;
+        this.failureReason = null;
+    }
+
+    /**
      * Records that an attempt failed, <b>without</b> moving the request to a terminal state.
      *
      * <p>Distinct from {@link #markFailed} and the distinction is the whole point. {@code markFailed} sets

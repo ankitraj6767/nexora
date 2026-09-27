@@ -339,6 +339,119 @@ check "an unknown key is 400" 400 "$code" "$(body)"
 code="$(request GET /api/v1/privacy/settings)"
 check "settings require authentication" 401 "$code" "$(body)"
 
+# --- ProfileView.indexable --------------------------------------------------
+# Whether a crawler may index this profile. True only for an ACTIVE adult account that opted in to
+# search-engine indexing and whose profile is visible to EVERYONE.
+
+echo
+echo "profile indexable flag"
+psql_value() { nexora_psql_raw -tAq -c "$1" 2>/dev/null | tr -d '[:space:]'; }
+request GET "/api/v1/users/$HANDLE_B" >/dev/null
+check "indexable is false by default (indexing is opt-in)" False "$(json indexable <<<"$(body)")" "$(body)"
+code="$(request PATCH /api/v1/privacy/settings '{"changes":{"privacy.search_engine_indexing":true}}' "$TOKEN_B")"
+check "B opts in to search-engine indexing" 200 "$code" "$(body)"
+request GET "/api/v1/users/$HANDLE_B" >/dev/null
+check "  indexable is now true" True "$(json indexable <<<"$(body)")" "$(body)"
+request PATCH /api/v1/privacy/settings '{"changes":{"privacy.profile.visibility":"FOLLOWERS"}}' "$TOKEN_B" >/dev/null
+request GET "/api/v1/users/$HANDLE_B" "" "$TOKEN_B" >/dev/null
+check "  a profile not visible to everyone is never indexable" False "$(json indexable <<<"$(body)")" "$(body)"
+request PATCH /api/v1/privacy/settings \
+    '{"changes":{"privacy.profile.visibility":"EVERYONE","privacy.search_engine_indexing":false}}' "$TOKEN_B" >/dev/null
+request GET "/api/v1/users/$HANDLE_B" >/dev/null
+check "  and opting out again clears it" False "$(json indexable <<<"$(body)")" "$(body)"
+
+# --- handle change -------------------------------------------------------------
+
+echo
+echo "handle change"
+H_OLD="renamer_${SUFFIX}"; H_NEW="renamed_${SUFFIX}"
+TOKEN_C="$(register_account "$H_OLD" "renamer_${SUFFIX}@nexora.test")"
+TOKEN_D="$(register_account "bystander_${SUFFIX}" "bystander_${SUFFIX}@nexora.test")"
+request GET /api/v1/users/me "" "$TOKEN_C" >/dev/null; ID_C="$(json userId <<<"$(body)")"
+[[ -n "$TOKEN_C" && -n "$TOKEN_D" && -n "$ID_C" ]] && { echo "  ok    two more accounts"; pass=$((pass + 1)); } \
+    || { echo "  FAIL  could not register the handle-change accounts"; fail=$((fail + 1)); }
+clear_rate_limits
+
+code="$(request GET "/api/v1/users/handles/$H_NEW/availability")"
+check "the availability check requires a token" 401 "$code" "$(body)"
+code="$(request GET "/api/v1/users/handles/$H_NEW/availability" "" "$TOKEN_C")"
+check "a free handle is available" 200 "$code" "$(body)"
+check "  available is true" True "$(json available <<<"$(body)")" "$(body)"
+check "  and the account may change now" "" "$(json nextChangeAt <<<"$(body)")" "$(body)"
+request GET "/api/v1/users/handles/$HANDLE_A/availability" "" "$TOKEN_C" >/dev/null
+check "another account's handle is TAKEN" TAKEN "$(json reason <<<"$(body)")" "$(body)"
+request GET "/api/v1/users/handles/$H_OLD/availability" "" "$TOKEN_C" >/dev/null
+check "one's own handle is CURRENT" CURRENT "$(json reason <<<"$(body)")" "$(body)"
+request GET "/api/v1/users/handles/ab/availability" "" "$TOKEN_C" >/dev/null
+check "a malformed handle is INVALID" INVALID "$(json reason <<<"$(body)")" "$(body)"
+request GET "/api/v1/users/handles/admin/availability" "" "$TOKEN_C" >/dev/null
+check "a reserved handle reads as TAKEN, not as reserved" TAKEN "$(json reason <<<"$(body)")" "$(body)"
+
+code="$(request PATCH /api/v1/users/me/handle "{\"handle\":\"$HANDLE_A\"}" "$TOKEN_C")"
+check "changing to a taken handle is 409" 409 "$code" "$(body)"
+check "  as HANDLE_TAKEN" HANDLE_TAKEN "$(json error.code <<<"$(body)")" "$(body)"
+code="$(request PATCH /api/v1/users/me/handle '{"handle":"a..b"}' "$TOKEN_C")"
+check "a malformed handle is 400" 400 "$code" "$(body)"
+code="$(request PATCH /api/v1/users/me/handle "{\"handle\":\"$H_OLD\"}" "$TOKEN_C")"
+check "the current handle is 400 (unchanged)" 400 "$code" "$(body)"
+code="$(request PATCH /api/v1/users/me/handle '{}' "$TOKEN_C")"
+check "a missing handle is 400" 400 "$code" "$(body)"
+code="$(request PATCH /api/v1/users/me/handle "{\"handle\":\"$H_NEW\"}")"
+check "changing a handle requires a token" 401 "$code" "$(body)"
+
+H_NEW_UPPER="$(tr '[:lower:]' '[:upper:]' <<<"$H_NEW")"
+code="$(request PATCH /api/v1/users/me/handle "{\"handle\":\"$H_NEW_UPPER\"}" "$TOKEN_C")"
+check "the account changes its handle" 200 "$code" "$(body)"
+check "  normalised to lower case" "$H_NEW" "$(json handle <<<"$(body)")" "$(body)"
+check "  reports the previous one" "$H_OLD" "$(json previousHandle <<<"$(body)")" "$(body)"
+[[ -n "$(json nextChangeAt <<<"$(body)")" ]] && { echo "  ok      and when the next change is possible"; pass=$((pass + 1)); } \
+    || { echo "  FAIL    nextChangeAt missing"; fail=$((fail + 1)); }
+code="$(request GET "/api/v1/users/$H_NEW")"
+check "  the profile answers at the new handle" 200 "$code" "$(body)"
+code="$(request GET "/api/v1/users/$H_OLD")"
+check "  and no longer at the old one" 404 "$code" "$(body)"
+request GET /api/v1/users/me "" "$TOKEN_C" >/dev/null
+check "  /users/me carries it" "$H_NEW" "$(json handle <<<"$(body)")" "$(body)"
+sleep 3
+alerts="$(psql_value "SELECT count(*) FROM notifications_notification WHERE recipient_id='$ID_C' AND category='SECURITY_ALERT'")"
+[[ "${alerts:-0}" -ge 1 ]] && { echo "  ok      the owner receives a security alert"; pass=$((pass + 1)); } \
+    || { echo "  FAIL    no security alert for the handle change"; fail=$((fail + 1)); }
+audited="$(psql_value "SELECT count(*) FROM security_audit_event WHERE actor_id='$ID_C' AND action LIKE 'users.handle.change%'")"
+[[ "${audited:-0}" -ge 1 ]] && { echo "  ok      the change is audited"; pass=$((pass + 1)); } \
+    || { echo "  FAIL    no audit row for the handle change"; fail=$((fail + 1)); }
+history="$(psql_value "SELECT count(*) FROM identity_handle_history WHERE user_id='$ID_C' AND previous_handle='$H_OLD' AND new_handle='$H_NEW' AND previous_handle_skeleton IS NOT NULL")"
+check "  identity_handle_history records it, with the skeleton" 1 "$history"
+
+code="$(request PATCH /api/v1/users/me/handle "{\"handle\":\"again_${SUFFIX}\"}" "$TOKEN_C")"
+check "a second change inside the cooldown is 422" 422 "$code" "$(body)"
+check "  as CONTACT_CHANGE_TOO_SOON" CONTACT_CHANGE_TOO_SOON "$(json error.code <<<"$(body)")" "$(body)"
+request GET "/api/v1/users/handles/again_${SUFFIX}/availability" "" "$TOKEN_C" >/dev/null
+[[ -n "$(json nextChangeAt <<<"$(body)")" ]] && { echo "  ok      availability reports the cooldown"; pass=$((pass + 1)); } \
+    || { echo "  FAIL    availability omits the cooldown"; fail=$((fail + 1)); }
+
+# The release hold: the old handle, and its look-alikes, stay unavailable to everybody else.
+request GET "/api/v1/users/handles/$H_OLD/availability" "" "$TOKEN_D" >/dev/null
+check "the released handle is held from other accounts" TAKEN "$(json reason <<<"$(body)")" "$(body)"
+H_LOOKALIKE="renamer.${SUFFIX}"
+request GET "/api/v1/users/handles/$H_LOOKALIKE/availability" "" "$TOKEN_D" >/dev/null
+check "  and so is a confusable look-alike of it" TAKEN "$(json reason <<<"$(body)")" "$(body)"
+code="$(request PATCH /api/v1/users/me/handle "{\"handle\":\"$H_OLD\"}" "$TOKEN_D")"
+check "  another account cannot take it" 409 "$code" "$(body)"
+code="$(request PATCH /api/v1/users/me/handle "{\"handle\":\"$H_LOOKALIKE\"}" "$TOKEN_D")"
+check "  nor its look-alike" 409 "$code" "$(body)"
+code="$(request GET "/api/v1/auth/handle-available?handle=$H_OLD")"
+check "  and signup reports it unavailable" False "$(json available <<<"$(body)")" "$(body)"
+
+# Every attempt is metered, successful or not.
+limited=""
+for _ in $(seq 1 12); do
+  code="$(request PATCH /api/v1/users/me/handle "{\"handle\":\"$HANDLE_A\"}" "$TOKEN_D")"
+  if [[ "$code" == "429" ]]; then limited=yes; break; fi
+done
+[[ -n "$limited" ]] && { echo "  ok    repeated attempts are rate limited (429)"; pass=$((pass + 1)); } \
+    || { echo "  FAIL  twelve failed attempts were never rate limited"; fail=$((fail + 1)); }
+clear_rate_limits
+
 # --- summary ---------------------------------------------------------------
 
 echo

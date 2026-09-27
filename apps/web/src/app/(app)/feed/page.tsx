@@ -1,19 +1,23 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { FeedResponse } from '@/lib/types';
+import type { FeedResponse, MetaConfig } from '@/lib/types';
+import { getT } from '@/i18n/server';
+import type { MessageKey } from '@/i18n/translate';
 import { Composer } from '../Composer';
 import { videoUploadAvailable } from '@/lib/capabilities';
 import { PostCard } from '../PostCard';
 
-export const metadata: Metadata = { title: 'Home' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('feed.title') };
+}
 
 /** Which feed, and the label for each tab. `HOME` is ranked; the others never are. */
 const TABS = [
-  { key: 'home', label: 'For you', path: '/api/v1/feed' },
-  { key: 'following', label: 'Following', path: '/api/v1/feed/following' },
-  { key: 'friends', label: 'Friends', path: '/api/v1/feed/friends' },
-] as const;
+  { key: 'home', label: 'feed.forYou', path: '/api/v1/feed' },
+  { key: 'following', label: 'feed.following', path: '/api/v1/feed/following' },
+  { key: 'friends', label: 'feed.friends', path: '/api/v1/feed/friends' },
+] as const satisfies readonly { key: string; label: MessageKey; path: string }[];
 
 export default async function FeedPage({
   searchParams,
@@ -21,6 +25,7 @@ export default async function FeedPage({
   searchParams: Promise<{ tab?: string; before?: string }>;
 }) {
   const { tab, before } = await searchParams;
+  const t = await getT();
   const active = TABS.find((candidate) => candidate.key === tab) ?? TABS[0];
 
   let feed: FeedResponse | null = null;
@@ -32,14 +37,21 @@ export default async function FeedPage({
   } catch (caught) {
     // Rendered as an error state with a retry rather than thrown. Brief §44 requires a real error
     // state on every screen; throwing here would give Next's generic boundary instead.
-    error = caught instanceof ApiError ? caught.message : 'We could not load your feed.';
+    error = caught instanceof ApiError ? caught.message : t('feed.loadError');
   }
+  // The poll option ceiling is configuration; a failure falls back to today's value.
+  const meta = await api<MetaConfig>('/api/v1/meta/config', { cache: 'force-cache' }).catch(
+    () => null,
+  );
 
   return (
     <div className="space-y-16">
-      <Composer allowVideo={await videoUploadAvailable()} />
+      <Composer
+        allowVideo={await videoUploadAvailable()}
+        pollOptionsMax={meta?.pollOptionsMax ?? 4}
+      />
 
-      <nav aria-label="Feed" className="flex gap-4 border-b border-border">
+      <nav aria-label={t('feed.tabs')} className="flex gap-4 border-b border-border">
         {TABS.map((candidate) => {
           const isActive = candidate.key === active.key;
           return (
@@ -53,7 +65,7 @@ export default async function FeedPage({
                   : 'border-transparent text-text-muted hover:text-text'
               }`}
             >
-              {candidate.label}
+              {t(candidate.label)}
             </Link>
           );
         })}
@@ -63,7 +75,7 @@ export default async function FeedPage({
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
           <Link href="/feed" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       ) : null}
@@ -72,17 +84,17 @@ export default async function FeedPage({
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">
             {active.key === 'friends'
-              ? 'No posts from friends yet'
+              ? t('feed.emptyFriends')
               : active.key === 'following'
-                ? 'Nothing from the people you follow'
-                : 'Your feed is empty'}
+                ? t('feed.emptyFollowing')
+                : t('feed.emptyHome')}
           </h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
             {active.key === 'home'
-              ? 'Post something, or follow a few accounts. New posts appear here within a second or two of being published.'
+              ? t('feed.emptyHomeBody')
               : active.key === 'friends'
-                ? 'Send a friend request, and posts shared with friends will show up here.'
-                : 'Follow someone and their posts will appear here in the order they were written.'}
+                ? t('feed.emptyFriendsBody')
+                : t('feed.emptyFollowingBody')}
           </p>
         </div>
       ) : null}
@@ -116,11 +128,11 @@ export default async function FeedPage({
                 }
                 className="nx-btn-secondary"
               >
-                Show older posts
+                {t('common.showOlder')}
               </Link>
             </div>
           ) : (
-            <p className="pb-32 text-center text-sm text-text-muted">You are all caught up.</p>
+            <p className="pb-32 text-center text-sm text-text-muted">{t('feed.caughtUp')}</p>
           )}
         </>
       ) : null}

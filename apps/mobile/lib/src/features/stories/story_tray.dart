@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../l10n/generated/app_localizations.dart';
 import '../../models/story.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
@@ -79,12 +80,13 @@ class _AddStoryButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     return Padding(
-      padding: const EdgeInsets.only(right: Space.x12),
+      padding: const EdgeInsetsDirectional.only(end: Space.x12),
       child: Semantics(
         button: true,
-        label: 'Add to your story',
+        label: l10n.storyTrayAddLabel,
         child: InkWell(
           onTap: () => context.push('/stories/new'),
           borderRadius: BorderRadius.circular(Radii.md),
@@ -104,7 +106,7 @@ class _AddStoryButton extends StatelessWidget {
                 ),
                 const SizedBox(height: Space.x6),
                 Text(
-                  'Your story',
+                  l10n.storiesYourStory,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: colors.textMuted),
@@ -125,13 +127,14 @@ class _TrayEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     return Padding(
-      padding: const EdgeInsets.only(right: Space.x12),
+      padding: const EdgeInsetsDirectional.only(end: Space.x12),
       child: Semantics(
         button: true,
         label: entry.hasUnwatched
-            ? '${entry.title}, ${entry.unwatchedCount} new'
+            ? l10n.storyTrayUnwatchedLabel(entry.title, entry.unwatchedCount)
             : entry.title,
         child: InkWell(
           onTap: () => context.push('/stories/${entry.authorId}'),

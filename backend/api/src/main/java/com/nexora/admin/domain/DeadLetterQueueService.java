@@ -52,12 +52,154 @@ public class DeadLetterQueueService {
      */
     private static final int MAX_PAGE = 100;
 
+    private static final String ENDPOINT = "admin.dead-letters.list";
+
     private final DeadLetterEventRepository deadLetters;
     private final Clock clock;
+    private final com.nexora.admin.infrastructure.DeadLetterAdminStore adminStore;
+    private final com.nexora.platform.security.audit.AuditRecorder audit;
+    private final com.nexora.platform.pagination.SignedCursor cursors;
+    private final com.fasterxml.jackson.databind.ObjectMapper json;
 
-    public DeadLetterQueueService(DeadLetterEventRepository deadLetters, Clock clock) {
+    public DeadLetterQueueService(DeadLetterEventRepository deadLetters, Clock clock,
+                                  com.nexora.admin.infrastructure.DeadLetterAdminStore adminStore,
+                                  com.nexora.platform.security.audit.AuditRecorder audit,
+                                  com.nexora.platform.pagination.SignedCursor cursors,
+                                  com.fasterxml.jackson.databind.ObjectMapper json) {
         this.deadLetters = deadLetters;
         this.clock = clock;
+        this.adminStore = adminStore;
+        this.audit = audit;
+        this.cursors = cursors;
+        this.json = json;
+    }
+
+    /**
+     * Every entry, newest first, with a keyset cursor.
+     *
+     * @param status UNRESOLVED (default), RESOLVED or ALL
+     */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<Entry> list(NexoraPrincipal viewer, String status, String eventType,
+                                                           String consumerName, String cursor, int limit) {
+        String normalised = status == null || status.isBlank() ? "UNRESOLVED"
+                : status.strip().toUpperCase(java.util.Locale.ROOT);
+        Boolean resolved = switch (normalised) {
+            case "UNRESOLVED" -> Boolean.FALSE;
+            case "RESOLVED" -> Boolean.TRUE;
+            case "ALL" -> null;
+            default -> throw NexoraException.validation("status", "UNKNOWN", "Status is UNRESOLVED, RESOLVED or ALL.");
+        };
+        int bounded = Math.clamp(limit, 1, MAX_PAGE);
+        String type = blankToNull(eventType);
+        String consumer = blankToNull(consumerName);
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(normalised, type, consumer);
+        java.util.Optional<com.nexora.platform.pagination.Cursor> decoded =
+                cursors.decode(cursor, viewer.userId(), ENDPOINT, filter);
+        List<com.nexora.admin.infrastructure.DeadLetterAdminStore.Row> rows = adminStore.list(resolved, type, consumer,
+                decoded.map(com.nexora.platform.pagination.Cursor::sortKeyAsInstant).orElse(null),
+                decoded.map(com.nexora.platform.pagination.Cursor::lastId).orElse(null), bounded + 1);
+        String next = null;
+        if (rows.size() > bounded) {
+            rows = rows.subList(0, bounded);
+            var last = rows.getLast();
+            next = cursors.encode(com.nexora.platform.pagination.Cursor.ofInstant(last.createdAt(), last.id(),
+                    viewer.userId(), ENDPOINT, filter, clock.instant()));
+        }
+        return com.nexora.platform.pagination.Page.of(rows.stream().map(DeadLetterQueueService::toEntry).toList(),
+                next);
+    }
+
+    /**
+     * One entry with its payload and the state of the outbox row it came from.
+     *
+     * <p>The payload is included on this single read and nowhere else. Event payloads are held to identifiers and
+     * immutable facts by {@code EventPayloadPiiTest}, and deciding whether a replay is safe needs them.
+     */
+    @Transactional(readOnly = true)
+    public Detail read(UUID id) {
+        DeadLetterEvent entry = deadLetters.findById(id)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        com.fasterxml.jackson.databind.JsonNode payload = null;
+        try {
+            String raw = adminStore.payload(id).orElse(null);
+            payload = raw == null ? null : json.readTree(raw);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException unparseable) {
+            payload = null;
+        }
+        var outbox = adminStore.outboxState(entry.getOriginalEventId());
+        boolean replayable = !entry.isResolved() && outbox.isPresent() && outbox.get().publishedAt() == null;
+        return new Detail(toEntry(entry), payload, outbox.isPresent(),
+                outbox.map(o -> o.publishedAt() != null).orElse(false),
+                outbox.map(com.nexora.admin.infrastructure.DeadLetterAdminStore.OutboxState::attempts).orElse(null),
+                replayable);
+    }
+
+    /**
+     * Replays an entry: resets its unpublished outbox row so every handler for the event runs again (they are
+     * idempotent by contract), and resolves the entry as {@code REPLAYED}. If the replay fails again, the recorder
+     * reopens this entry rather than staying silent.
+     *
+     * <p>Do this after the failing handler is fixed and deployed — see the class comment. {@code 409} when the entry
+     * is already resolved or its outbox row is gone or published.
+     */
+    @Transactional
+    public Entry replay(NexoraPrincipal operator, UUID id, String note) {
+        DeadLetterEvent entry = deadLetters.findById(id)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        if (entry.isResolved()) {
+            throw new NexoraException(ErrorCode.CONFLICT, "This entry was already resolved.");
+        }
+        if (!adminStore.resetOutbox(entry.getOriginalEventId())) {
+            throw new NexoraException(ErrorCode.CONFLICT,
+                    "This event can't be replayed: its outbox row is gone or was already published.");
+        }
+        entry.resolve(operator.userId(), truncateNote("REPLAYED: " + note), clock.instant());
+        audit.record(com.nexora.platform.security.audit.AuditRecorder.Entry.write(operator,
+                "admin.dead-letter.replayed", "DEAD_LETTER", id, null, note,
+                java.util.Map.of("resolved", false),
+                java.util.Map.of("resolved", true, "outcome", "REPLAYED", "eventType", entry.getEventType(),
+                        "consumer", entry.getConsumerName() == null ? "" : entry.getConsumerName())));
+        log.warn("Dead letter {} ({}) replayed by {}", id, entry.getEventType(), operator.userId());
+        return toEntry(entry);
+    }
+
+    /** Discards an entry: records that a person decided the event should not be delivered. */
+    @Transactional
+    public Entry discard(NexoraPrincipal operator, UUID id, String note) {
+        DeadLetterEvent entry = deadLetters.findById(id)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        try {
+            entry.resolve(operator.userId(), truncateNote("DISCARDED: " + note), clock.instant());
+        } catch (IllegalStateException alreadyResolved) {
+            throw new NexoraException(ErrorCode.CONFLICT, "This entry was already resolved by somebody else.");
+        }
+        audit.record(com.nexora.platform.security.audit.AuditRecorder.Entry.write(operator,
+                "admin.dead-letter.discarded", "DEAD_LETTER", id, null, note,
+                java.util.Map.of("resolved", false),
+                java.util.Map.of("resolved", true, "outcome", "DISCARDED", "eventType", entry.getEventType())));
+        return toEntry(entry);
+    }
+
+    private static String truncateNote(String note) {
+        return note.length() > 1000 ? note.substring(0, 1000) : note;
+    }
+
+    private static Entry toEntry(com.nexora.admin.infrastructure.DeadLetterAdminStore.Row row) {
+        return new Entry(row.id(), row.originalEventId(), row.eventType(), row.aggregateType(), row.aggregateId(),
+                row.consumerName(), row.error(), row.attempts(), row.createdAt(), row.resolvedAt(), row.resolvedBy(),
+                row.resolutionNote());
+    }
+
+    /**
+     * @param payload          the event payload (identifiers and facts only)
+     * @param outboxRowExists  whether the original outbox row is still there
+     * @param outboxPublished  whether it has since been published (then a replay would re-run succeeded handlers)
+     * @param outboxAttempts   its attempt counter
+     * @param replayable       unresolved, and the outbox row exists unpublished
+     */
+    public record Detail(Entry entry, com.fasterxml.jackson.databind.JsonNode payload, boolean outboxRowExists,
+                         boolean outboxPublished, Integer outboxAttempts, boolean replayable) {
     }
 
     /**

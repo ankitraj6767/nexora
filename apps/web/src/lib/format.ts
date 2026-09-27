@@ -102,3 +102,26 @@ export function audienceLabel(audience: string): string {
       return 'Limited';
   }
 }
+
+/**
+ * `audienceLabel`, in the reader's language. Same fallback rule: an unrecognised value is "Limited", never
+ * the raw enum.
+ */
+export function audienceText(
+  t: (
+    key: `post.audience.${'PUBLIC' | 'FOLLOWERS' | 'FRIENDS' | 'CLOSE_FRIENDS' | 'PRIVATE' | 'CUSTOM' | 'LIMITED'}`,
+  ) => string,
+  audience: string,
+): string {
+  switch (audience) {
+    case 'PUBLIC':
+    case 'FOLLOWERS':
+    case 'FRIENDS':
+    case 'CLOSE_FRIENDS':
+    case 'PRIVATE':
+    case 'CUSTOM':
+      return t(`post.audience.${audience}`);
+    default:
+      return t('post.audience.LIMITED');
+  }
+}

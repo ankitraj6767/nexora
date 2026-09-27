@@ -117,6 +117,7 @@ class Message {
     required String senderId,
     required String body,
     String? replyToMessageId,
+    String kind = 'TEXT',
   }) =>
       Message(
         // The client id doubles as the local key. It is not a server id and must never be sent
@@ -128,7 +129,7 @@ class Message {
         senderDisplayName: '',
         body: body,
         sentAt: DateTime.now().toUtc(),
-        kind: 'TEXT',
+        kind: kind,
         clientId: clientId,
         replyToMessageId: replyToMessageId,
         replyPreview: null,

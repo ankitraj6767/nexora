@@ -35,6 +35,38 @@ variable "tasks_security_group_id" {
   description = "From the network module. Enumerated egress."
 }
 
+variable "web_tasks_security_group_id" {
+  type        = string
+  description = "From the network module. The Next.js tier: inbound from the ALB on 3000, outbound to the API tier only."
+}
+
+# ---------------------------------------------------------------------------- names
+
+variable "domain_name" {
+  description = <<-EOT
+    The environment's apex domain. The listener routes <domain> and www.<domain> to web, studio.<domain>
+    to creator-studio, admin.<domain> to admin, and everything else (api.<domain>) to the API.
+  EOT
+  type        = string
+}
+
+variable "admin_allowed_cidrs" {
+  description = <<-EOT
+    IPv4 CIDRs allowed to reach admin.<domain>, enforced by the ALB's WAF before the request reaches the
+    console. Empty blocks the console entirely, which is the default on purpose: the staff console
+    exposes moderation, account and audit tooling, and "reachable from anywhere until someone
+    remembers" is not an acceptable starting state. The console still requires staff sign-in with TOTP;
+    this is the layer in front of it.
+  EOT
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.admin_allowed_cidrs : can(cidrnetmask(c)) && c != "0.0.0.0/0"])
+    error_message = "admin_allowed_cidrs must be IPv4 CIDRs, and 0.0.0.0/0 defeats the point."
+  }
+}
+
 # ---------------------------------------------------------------------------- image
 
 variable "image_repository" {
@@ -122,6 +154,34 @@ variable "workers_desired_count" {
   default     = 2
 }
 
+variable "web_sizing" {
+  description = <<-EOT
+    Fargate sizing per Next.js app. The standalone server is small — well under 512 MiB resident — so
+    the defaults are the smallest Fargate shape that leaves headroom for the fetch cache.
+  EOT
+  type = map(object({
+    cpu           = number
+    memory        = number
+    desired_count = number
+  }))
+  default = {
+    web              = { cpu = 512, memory = 1024, desired_count = 2 }
+    admin            = { cpu = 256, memory = 512, desired_count = 2 }
+    "creator-studio" = { cpu = 256, memory = 512, desired_count = 2 }
+  }
+
+  validation {
+    condition     = length(setsubtract(["web", "admin", "creator-studio"], keys(var.web_sizing))) == 0
+    error_message = "web_sizing must have entries for web, admin and creator-studio."
+  }
+
+  validation {
+    # Same reason as api_desired_count: one task cannot be deployed without a gap.
+    condition     = alltrue([for s in values(var.web_sizing) : s.desired_count >= 2])
+    error_message = "Every web app needs at least two tasks."
+  }
+}
+
 variable "max_scale_factor" {
   description = "Autoscaling ceiling as a multiple of desired_count."
   type        = number
@@ -154,7 +214,10 @@ variable "baseline_on_demand_tasks" {
 # ---------------------------------------------------------------------------- wiring
 
 variable "certificate_arn" {
-  description = "ACM certificate for the HTTPS listener. Account-specific; TODO(infra) until a hosted zone exists."
+  description = <<-EOT
+    Validated regional ACM certificate for the HTTPS listener, covering <domain>, www, api, studio and
+    admin. The edge module issues it; pass its alb_certificate_arn output, which waits for validation.
+  EOT
   type        = string
 }
 
@@ -169,7 +232,12 @@ variable "cache_secret_arn" {
 }
 
 variable "application_secret_arn" {
-  description = "Secret holding the JWT secret, cursor signing key, data encryption key and peppers."
+  description = <<-EOT
+    Secret holding the JWT secret, cursor signing key, data encryption key and peppers, plus the web
+    tier's keys: edge_bff_shared_secret (api and all three web apps), web_session_secret and
+    admin_session_secret. A key missing from the secret fails the task at launch with
+    ResourceInitializationError, not at runtime.
+  EOT
   type        = string
 }
 

@@ -1,3 +1,5 @@
+import { UI_LOCALES } from '@/i18n/config';
+
 /**
  * Choices for country, language and timezone, with names from the runtime's own ICU data.
  *
@@ -17,11 +19,16 @@ const COUNTRY_CODES = (
 ).split(' ');
 
 /**
- * Languages offered in settings. English and Hindi have written copy; the rest are offered because dates,
- * numbers and times format correctly in every one of them, and the copy falls back to English until a
- * translation exists — which the settings screen says rather than implying otherwise.
+ * Languages offered in settings.
+ *
+ * English and Hindi have screens: `src/i18n/messages/{en,hi}.json`, chosen per request from the account's
+ * saved locale (then the `nx_locale` cookie, then `Accept-Language`) by `i18n/server.ts`. Every other entry is
+ * offered because dates, numbers and times format correctly in it, the page direction follows it (Arabic and
+ * Urdu render right-to-left), and the server's emails and notifications use it where it has copy — while the
+ * screens' words fall back to English until a catalogue exists. The settings screen says exactly that rather
+ * than implying more. `TRANSLATED_LOCALES` is `i18n/config.ts`'s list, so the two cannot disagree.
  */
-export const TRANSLATED_LOCALES = ['en', 'hi'] as const;
+export const TRANSLATED_LOCALES = UI_LOCALES;
 
 const LOCALES = [
   'en-IN',

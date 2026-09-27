@@ -31,6 +31,66 @@
   body {
     overflow-wrap: break-word;
   }
+
+  /*
+   * The skip link, made direction-aware.
+   *
+   * tokens.css parks it at `left: -9999px`. In a right-to-left document the scrollable overflow is on the
+   * *left*, so that would hand every RTL page a 9999px horizontal scrollbar. The logical property parks it
+   * off the inline-start edge instead, which is off-screen and unscrollable in both directions.
+   */
+  .nx-skip-link {
+    left: auto;
+    inset-inline-start: -9999px;
+  }
+
+  .nx-skip-link:focus {
+    left: auto;
+    inset-inline-start: theme('spacing.16');
+  }
+
+  /*
+   * Accessibility preferences, set as attributes on <html> by the root layout (lib/accessibility.ts).
+   *
+   * "Always reduce motion" applies the same rule tokens.css applies under prefers-reduced-motion, so the two
+   * paths cannot drift: the OS setting still works on its own with no attribute present.
+   */
+  [data-motion='reduce'] *,
+  [data-motion='reduce'] *::before,
+  [data-motion='reduce'] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  [data-motion='reduce'] .nx-skeleton::after {
+    display: none;
+  }
+
+  /*
+   * Increased contrast: muted and subtle text take the full text colour's weight, hairlines become the strong
+   * border, and the focus ring thickens. Expressed as token overrides rather than per-component rules, so
+   * light, dark and "system" themes all get it from one block — each theme's own values are what the
+   * `var()`s resolve to. `:root` raises specificity above the tokens' `:root:not([data-theme])` dark rule.
+   */
+  :root[data-contrast='more'] {
+    --nx-text-muted: var(--nx-text);
+    --nx-text-subtle: var(--nx-text);
+    --nx-border: var(--nx-border-strong);
+  }
+
+  [data-contrast='more'] :focus-visible {
+    outline-width: 3px;
+  }
+
+  @media (prefers-contrast: more) {
+    /* `:not(...)` only to match the specificity of the tokens' dark-theme media rule. */
+    :root:not([data-contrast='none']) {
+      --nx-text-subtle: var(--nx-text-muted);
+      --nx-border: var(--nx-border-strong);
+    }
+  }
 }
 
 @layer components {
@@ -56,9 +116,7 @@
   }
 
   .nx-btn {
-    @apply nx-focusable inline-flex min-h-tap items-center justify-center gap-8 rounded-md
-      px-16 text-sm font-medium transition-colors duration-fast ease-standard
-      disabled:cursor-not-allowed disabled:opacity-50;
+    @apply nx-focusable inline-flex min-h-tap items-center justify-center gap-8 rounded-md px-16 text-sm font-medium transition-colors duration-fast ease-standard disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .nx-btn-primary {
@@ -78,9 +136,7 @@
   }
 
   .nx-input {
-    @apply nx-focusable w-full rounded-md border border-border bg-surface px-12 py-8
-      text-base text-text placeholder:text-text-subtle
-      focus-visible:border-border-strong;
+    @apply nx-focusable w-full rounded-md border border-border bg-surface px-12 py-8 text-base text-text placeholder:text-text-subtle focus-visible:border-border-strong;
   }
 
   .nx-label {

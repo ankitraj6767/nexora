@@ -14,6 +14,7 @@ import type { CaseDetail } from '@/lib/types';
 import { Panel, Empty, ErrorState } from '../../Panel';
 import { DecisionForm } from './DecisionForm';
 import { ReleaseButton } from './ReleaseButton';
+import { EscalateButton } from './EscalateButton';
 
 export const metadata: Metadata = { title: 'Case' };
 
@@ -24,9 +25,14 @@ export const metadata: Metadata = { title: 'Case' };
  * The reports (without reporter identities — the server never sends them), the subject's standing, and
  * prior decisions. It does **not** show the reported content, because there is no endpoint that returns
  * it for a case: `POSTS_POST_READ_CASE` and `MEDIA_ASSET_READ_CASE` are catalogued and reachable by no
- * route. That is a real gap and it is named on the page rather than hidden, because a reviewer who
- * cannot see what was reported cannot decide, and a console that implied otherwise would be worse than
- * one that admits it.
+ * route, and `CaseDetail` carries no content snapshot (checked against `CaseService.CaseDetail`: summary,
+ * policy version, minimum role, reports, subject, assignment, prior decisions — nothing else). That is a
+ * real gap and it is named on the page rather than hidden, because a reviewer who cannot see what was
+ * reported cannot decide, and a console that implied otherwise would be worse than one that admits it.
+ *
+ * Private messages are a stricter version of the same rule: `moderation:message:read:case` exists and no
+ * route returns message content for a case, so nothing here attempts to fetch it. When one does, it
+ * belongs in its own panel behind that permission, not folded into this one.
  *
  * <h2>The reporter identities are absent by design, not by omission</h2>
  * `ReportedDetail` carries a reason, the reporter's own words and a timestamp. Deliberately no reporter
@@ -139,6 +145,17 @@ export default async function CasePage({
           >
             <DecisionForm caseId={summary.caseId} lockToken={lock} lockExpiresAt={undefined} />
           </Panel>
+
+          {detail.assignedToYou ? (
+            <Panel
+              title="Escalate"
+              description="Not yours to decide? Send it to more senior reviewers."
+            >
+              <div className="p-16">
+                <EscalateButton caseId={summary.caseId} />
+              </div>
+            </Panel>
+          ) : null}
         </div>
 
         <div className="min-w-0">

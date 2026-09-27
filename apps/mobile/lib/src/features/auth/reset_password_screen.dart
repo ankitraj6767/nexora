@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../l10n/generated/app_localizations.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -47,7 +48,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
           );
       if (!mounted) return;
       context.go('/login');
-      showMessage(context, 'Password changed. Sign in with your new password.');
+      showMessage(context, L10n.of(context).resetPasswordChanged);
     } catch (error) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -58,9 +59,10 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('New password')),
+      appBar: AppBar(title: Text(l10n.resetPasswordTitle)),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(Space.x24),
@@ -70,22 +72,21 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Signing you out everywhere',
+                  l10n.resetPasswordSignOutHeading,
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: Space.x8),
                 Text(
-                  'Changing your password ends every signed-in session, including on your other '
-                  'devices.',
+                  l10n.resetPasswordSignOutBody,
                   style: TextStyle(color: colors.textMuted, height: 1.45),
                 ),
                 const SizedBox(height: Space.x24),
                 TextFormField(
                   controller: _token,
                   enabled: !_busy,
-                  decoration: const InputDecoration(labelText: 'Reset code'),
+                  decoration: InputDecoration(labelText: l10n.resetPasswordCodeLabel),
                   validator: (value) =>
-                      (value?.trim().isEmpty ?? true) ? 'Enter the code from your email.' : null,
+                      (value?.trim().isEmpty ?? true) ? l10n.resetPasswordCodeRequired : null,
                 ),
                 const SizedBox(height: Space.x16),
                 TextFormField(
@@ -94,11 +95,11 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                   enabled: !_busy,
                   autofillHints: const [AutofillHints.newPassword],
                   decoration: InputDecoration(
-                    labelText: 'New password',
+                    labelText: l10n.resetPasswordTitle,
                     suffixIcon: IconButton(
                       onPressed: () => setState(() => _obscure = !_obscure),
                       icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                      tooltip: _obscure ? 'Show password' : 'Hide password',
+                      tooltip: _obscure ? l10n.resetPasswordShow : l10n.resetPasswordHide,
                     ),
                   ),
                   validator: (value) {
@@ -106,7 +107,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                     // A length floor only. The server applies the real policy, including its own
                     // folding rules and breach checks, and duplicating those here would eventually
                     // disagree with it — refusing a password the server would have accepted.
-                    if (text.length < 10) return 'Use at least 10 characters.';
+                    if (text.length < 10) return l10n.resetPasswordTooShort;
                     return null;
                   },
                 ),
@@ -115,9 +116,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                   controller: _confirm,
                   obscureText: _obscure,
                   enabled: !_busy,
-                  decoration: const InputDecoration(labelText: 'Confirm new password'),
+                  decoration: InputDecoration(labelText: l10n.resetPasswordConfirmLabel),
                   validator: (value) =>
-                      value == _password.text ? null : 'These don\u2019t match.',
+                      value == _password.text ? null : l10n.resetPasswordMismatch,
                 ),
                 const SizedBox(height: Space.x24),
                 FilledButton(
@@ -128,12 +129,12 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
-                      : const Text('Change password'),
+                      : Text(l10n.settingsChangePassword),
                 ),
                 const SizedBox(height: Space.x8),
                 TextButton(
                   onPressed: _busy ? null : () => context.go('/login'),
-                  child: const Text('Back to sign in'),
+                  child: Text(l10n.oauthSignupBackToSignIn),
                 ),
               ],
             ),

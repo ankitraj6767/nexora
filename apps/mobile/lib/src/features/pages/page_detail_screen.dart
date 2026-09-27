@@ -133,11 +133,12 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
   Future<void> _publish() async {
     final page = _page;
     if (page == null) return;
+    final l10n = L10n.of(context);
     setState(() => _busy = true);
     try {
       await NexoraScope.of(context).pages.setState(page.id, 'PUBLISHED');
       await _load();
-      if (mounted) showMessage(context, 'Page published');
+      if (mounted) showMessage(context, l10n.pageDetailPublished);
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     } finally {
@@ -146,37 +147,37 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
   }
 
   Future<void> _requestVerification() async {
+    final l10n = L10n.of(context);
     final controller = TextEditingController();
     final submitted = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Request verification'),
+        title: Text(l10n.pageDetailRequestVerification),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Link to something that shows this page represents who it says it does — an official '
-              'site, a press page, a public profile.',
-              style: TextStyle(fontSize: 13, height: 1.4),
+            Text(
+              l10n.pageDetailVerificationBody,
+              style: const TextStyle(fontSize: 13, height: 1.4),
             ),
             const SizedBox(height: Space.x12),
             TextField(
               controller: controller,
               autofocus: true,
               keyboardType: TextInputType.url,
-              decoration: const InputDecoration(labelText: 'Link'),
+              decoration: InputDecoration(labelText: l10n.pageDetailVerificationLink),
             ),
           ],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(l10n.actionCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Send'),
+            child: Text(l10n.actionSend),
           ),
         ],
       ),
@@ -192,7 +193,7 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
       if (mounted) {
         // Honest about what happens next: verification is decided by Trust & Safety on a permission no
         // product role holds, so this only ever asks.
-        showMessage(context, 'Request sent. Our team reviews these manually.');
+        showMessage(context, l10n.pageDetailVerificationSent);
       }
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -215,6 +216,12 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
               icon: const Icon(Icons.insights_outlined),
               tooltip: l10n.pagesInsights,
             ),
+          if (page != null && page.isAdmin)
+            IconButton(
+              onPressed: () => context.push('/pages/${page.id}/roles'),
+              icon: const Icon(Icons.admin_panel_settings_outlined),
+              tooltip: l10n.pageRolesTitle,
+            ),
         ],
       ),
       body: _loading
@@ -222,9 +229,9 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : page == null
-                  ? const EmptyStateView(
-                      title: 'Page unavailable',
-                      message: 'It may not exist, or it may not be published yet.',
+                  ? EmptyStateView(
+                      title: l10n.pageDetailUnavailableTitle,
+                      message: l10n.pageDetailUnavailableBody,
                       icon: Icons.flag_outlined,
                     )
                   : RefreshIndicator(
@@ -233,11 +240,11 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                         children: [
                           if (page.isDraft)
                             NoticeBanner(
-                              message: 'This page is a draft. Only people with a role on it can see it.',
+                              message: l10n.pageDetailDraftNotice,
                               icon: Icons.edit_note,
                               tone: NoticeTone.warning,
                               onAction: page.canEdit && !_busy ? _publish : null,
-                              actionLabel: page.canEdit ? 'Publish' : null,
+                              actionLabel: page.canEdit ? l10n.pageDetailPublish : null,
                             ),
                           Padding(
                             padding: const EdgeInsets.all(Space.x16),
@@ -281,7 +288,9 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                           ),
                                           Text(
                                             [
-                                              '${compactCount(page.followerCount)} followers',
+                                              l10n.pageDetailFollowerCount(
+                                                  page.followerCount,
+                                                  compactCount(page.followerCount)),
                                               if (page.category != null) page.category!,
                                             ].join(' · '),
                                             style: TextStyle(
@@ -319,7 +328,7 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                             await Clipboard.setData(
                                                 ClipboardData(text: page.ctaUrl!));
                                             if (context.mounted) {
-                                              showMessage(context, 'Link copied');
+                                              showMessage(context, l10n.pageDetailLinkCopied);
                                             }
                                           },
                                           child: Text(page.ctaLabel!),
@@ -335,7 +344,7 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                               page.contactPhone != null ||
                               page.websiteUrl != null)
                             SettingsSection(
-                              title: 'Contact',
+                              title: l10n.pageDetailContact,
                               children: [
                                 if (page.websiteUrl != null)
                                   _ContactRow(icon: Icons.link, value: page.websiteUrl!),
@@ -351,9 +360,9 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                 ListTile(
                                   onTap: _requestVerification,
                                   leading: const Icon(Icons.verified_outlined),
-                                  title: const Text('Request verification'),
+                                  title: Text(l10n.pageDetailRequestVerification),
                                   subtitle: Text(
-                                    'Reviewed manually by our team',
+                                    l10n.pageDetailVerificationSubtitle,
                                     style: TextStyle(color: colors.textMuted, fontSize: 12),
                                   ),
                                 ),
@@ -365,9 +374,9 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                 ListTile(
                                   onTap: _busy ? null : _composeAsPage,
                                   leading: const Icon(Icons.edit_outlined),
-                                  title: const Text('Post as this page'),
+                                  title: Text(l10n.pageDetailPostAsPage),
                                   subtitle: Text(
-                                    'Published publicly, under the page\u2019s name',
+                                    l10n.pageDetailPostAsPageSubtitle,
                                     style: TextStyle(color: colors.textMuted, fontSize: 12),
                                   ),
                                 ),
@@ -413,12 +422,13 @@ class _PostsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
 
     if (loading) {
-      return const SettingsSection(
-        title: 'Posts',
-        children: [
+      return SettingsSection(
+        title: l10n.profilePosts,
+        children: const [
           Padding(
             padding: EdgeInsets.symmetric(vertical: Space.x24),
             child: Center(child: CircularProgressIndicator.adaptive()),
@@ -429,12 +439,12 @@ class _PostsSection extends StatelessWidget {
 
     if (error != null) {
       return SettingsSection(
-        title: 'Posts',
+        title: l10n.profilePosts,
         children: [
           ListTile(
             leading: Icon(Icons.cloud_off_outlined, color: colors.textMuted),
             title: Text(describeError(error!)),
-            trailing: TextButton(onPressed: onRetry, child: const Text('Retry')),
+            trailing: TextButton(onPressed: onRetry, child: Text(l10n.actionRetry)),
           ),
         ],
       );
@@ -442,15 +452,15 @@ class _PostsSection extends StatelessWidget {
 
     if (posts.isEmpty) {
       return SettingsSection(
-        title: 'Posts',
+        title: l10n.profilePosts,
         children: [
           ListTile(
             leading: Icon(Icons.article_outlined, color: colors.textMuted),
-            title: const Text('Nothing posted yet'),
+            title: Text(l10n.pageDetailNoPostsTitle),
             subtitle: Text(
               canPublish
-                  ? 'Anything you post as this page appears here.'
-                  : 'When this page posts, it will show up here.',
+                  ? l10n.pageDetailNoPostsEditor
+                  : l10n.pageDetailNoPostsVisitor,
               style: TextStyle(color: colors.textMuted, fontSize: 12),
             ),
           ),
@@ -464,7 +474,7 @@ class _PostsSection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SizedBox(height: Space.x8),
-          Text('Posts',
+          Text(l10n.profilePosts,
               style: TextStyle(
                   color: colors.textMuted, fontSize: 12, fontWeight: FontWeight.w600)),
           const SizedBox(height: Space.x8),
@@ -490,6 +500,7 @@ class _ContactRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     return ListTile(
       dense: true,
       leading: Icon(icon, size: 18),
@@ -497,10 +508,10 @@ class _ContactRow extends StatelessWidget {
       trailing: IconButton(
         onPressed: () async {
           await Clipboard.setData(ClipboardData(text: value));
-          if (context.mounted) showMessage(context, 'Copied');
+          if (context.mounted) showMessage(context, l10n.pageDetailCopied);
         },
         icon: const Icon(Icons.copy, size: 16),
-        tooltip: 'Copy',
+        tooltip: l10n.pageDetailCopy,
       ),
     );
   }

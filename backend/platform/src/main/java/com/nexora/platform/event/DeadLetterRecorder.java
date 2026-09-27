@@ -57,6 +57,12 @@ public class DeadLetterRecorder {
     public boolean record(OutboxEvent event, String consumerName, String error) {
         try {
             if (deadLetters.existsByOriginalEventIdAndConsumerName(event.getId(), consumerName)) {
+                if (deadLetters.reopenResolved(event.getId(), consumerName, error, event.getAttempts()) > 0) {
+                    log.error("Event {} ({}) failed again after it was resolved or replayed; dead letter reopened "
+                            + "(consumer={}). See RUNBOOKS.md RB-15.", event.getId(), event.getEventType(),
+                            consumerName);
+                    return true;
+                }
                 // Normal, not exceptional: a crash between this insert and the batch commit brings the same
                 // event back here. Debug rather than warn, because warning on an expected retry teaches
                 // people that warnings are noise.

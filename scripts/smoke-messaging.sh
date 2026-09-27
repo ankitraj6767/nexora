@@ -718,6 +718,258 @@ else
   bad "A's inbox looks wrong: $INBOX_LEN"
 fi
 
+# ===========================================================================
+# Forwarding, multi-attachment kinds and message search
+# ===========================================================================
+
+has_id() {
+  python3 -c "
+import json,sys
+try: d = json.load(sys.stdin)
+except Exception: print('no'); sys.exit(0)
+items = d.get('items') if isinstance(d, dict) else d
+print('yes' if any(isinstance(m, dict) and m.get('id') == sys.argv[1] for m in (items or [])) else 'no')" "$1"
+}
+mediabody() { cat /tmp/nexora-msg-media.json 2>/dev/null; }
+# upload <token> <file> <content-type>  -> echoes the READY asset id, or nothing
+upload() {
+  local token="$1" file="$2" ctype="$3" size code asset url status
+  size="$(wc -c < "$file" | tr -d ' ')"
+  code="$(curl -s -m 20 -o /tmp/nexora-msg-media.json -w '%{http_code}' -X POST "$BASE/api/v1/media/tickets" \
+      -H 'Content-Type: application/json' -H 'X-Nexora-Platform: web' -H 'X-Nexora-App-Version: 0.1.0' \
+      -H "Authorization: Bearer $token" --data "{\"contentType\":\"$ctype\",\"byteSize\":$size}")"
+  [[ "$code" == "201" ]] || { echo "    ticket($ctype) $code $(mediabody)" >&2; return 1; }
+  asset="$(json assetId <<<"$(mediabody)")"; url="$(json url <<<"$(mediabody)")"
+  code="$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X PUT "$url" -H "Content-Type: $ctype" --data-binary "@$file")"
+  [[ "$code" == "200" ]] || { echo "    put $code" >&2; return 1; }
+  curl -s -m 20 -o /tmp/nexora-msg-media.json -X POST "$BASE/api/v1/media/$asset/complete" \
+      -H 'X-Nexora-Platform: web' -H 'X-Nexora-App-Version: 0.1.0' -H "Authorization: Bearer $token" >/dev/null
+  for _ in $(seq 1 60); do
+    curl -s -m 10 -o /tmp/nexora-msg-media.json "$BASE/api/v1/media/$asset" \
+        -H 'X-Nexora-Platform: web' -H 'X-Nexora-App-Version: 0.1.0' -H "Authorization: Bearer $token"
+    status="$(json status <<<"$(mediabody)")"
+    [[ "$status" == "READY" ]] && { echo "$asset"; return 0; }
+    [[ "$status" == "REJECTED" ]] && { echo "    $ctype rejected: $(json failureCode <<<"$(mediabody)")" >&2; return 1; }
+    sleep 1
+  done
+  echo "    $ctype never became READY" >&2; return 1
+}
+# make_png_file <path> <seed> — a small valid RGB PNG; the seed varies the pixels so two files differ.
+make_png_file() {
+  python3 - "$1" "${2:-1}" <<'PY'
+import struct, sys, zlib
+def chunk(k, d): return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xFFFFFFFF)
+w = h = 24
+seed = int(sys.argv[2])
+raw = b"".join(b"\x00" + b"".join(bytes(((x * 10 + seed) % 256, (y * 10) % 256, 90)) for x in range(w))
+               for y in range(h))
+out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+out += chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+open(sys.argv[1], "wb").write(out)
+PY
+}
+
+echo
+echo "forwarding"
+clear_rate_limits
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages" '{"body":"forward me, the word is kiwifruit"}' "$TOKEN_A")"
+check "A sends a message to B" 201 "$code" "$(body)"
+FWD_SRC="$(json message.id <<<"$(body)")"
+code="$(request POST /api/v1/conversations/direct "{\"userId\":\"$ID_D\"}" "$TOKEN_A")"
+CONV_AD="$(json id <<<"$(body)")"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages/$FWD_SRC/forward" \
+    "{\"conversationIds\":[\"$CONV_AC\",\"$CONV_AD\"]}" "$TOKEN_A")"
+check "A forwards it to two conversations" 200 "$code" "$(body)"
+check "  the first target received it" True "$(jsonlist items.0.sent <<<"$(body)")" "$(body)"
+FWD_NEW="$(jsonlist items.0.message.id <<<"$(body)")"
+check "  and it is marked forwarded" True "$(jsonlist items.0.message.forwarded <<<"$(body)")" "$(body)"
+check "  with the same body" "forward me, the word is kiwifruit" "$(jsonlist items.0.message.body <<<"$(body)")"
+fwd_col="$(nexora_psql_raw -tAq -c "SELECT forwarded_from_message_id FROM messaging_message WHERE id='$FWD_NEW'" 2>/dev/null | tr -d '[:space:]')"
+check "  forwarded_from_message_id points at the source" "$FWD_SRC" "$fwd_col"
+code="$(request GET "/api/v1/conversations/$CONV_AC/messages" "" "$TOKEN_C")"
+check "  the recipient reads it in their thread" yes "$(has_id "$FWD_NEW" <<<"$(body)")"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages/$FWD_SRC/forward" \
+    "{\"conversationIds\":[\"$CONV_AC\"]}" "$TOKEN_C")"
+check "somebody outside the source conversation cannot forward from it" 404 "$code" "$(body)"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages/$FWD_SRC/forward" \
+    "{\"conversationIds\":[\"$GROUP\"]}" "$TOKEN_B")"
+check "B forwards into a group B was removed from" 200 "$code" "$(body)"
+check "  that target is refused, not written" False "$(jsonlist items.0.sent <<<"$(body)")" "$(body)"
+check "  with the same code a send there gets" CONVERSATION_NOT_FOUND "$(jsonlist items.0.errorCode <<<"$(body)")"
+six="$(python3 -c "import json,uuid; print(json.dumps({'conversationIds':[str(uuid.uuid4()) for _ in range(6)]}))")"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages/$FWD_SRC/forward" "$six" "$TOKEN_A")"
+check "more than five targets is 400" 400 "$code" "$(body)"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages" '{"body":"hide then forward"}' "$TOKEN_A")"
+HIDDEN_SRC="$(json message.id <<<"$(body)")"
+request POST "/api/v1/conversations/$CONV_AB/messages/$HIDDEN_SRC/hide" "" "$TOKEN_A" >/dev/null
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages/$HIDDEN_SRC/forward" \
+    "{\"conversationIds\":[\"$CONV_AC\"]}" "$TOKEN_A")"
+check "a message hidden for oneself cannot be forwarded" 404 "$code" "$(body)"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages" '{"body":"unsend then forward"}' "$TOKEN_A")"
+UNSENT_SRC="$(json message.id <<<"$(body)")"
+request DELETE "/api/v1/conversations/$CONV_AB/messages/$UNSENT_SRC" "" "$TOKEN_A" >/dev/null
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages/$UNSENT_SRC/forward" \
+    "{\"conversationIds\":[\"$CONV_AC\"]}" "$TOKEN_A")"
+check "an unsent message cannot be forwarded" 404 "$code" "$(body)"
+code="$(request POST "/api/v1/graph/blocks/$ID_A" "" "$TOKEN_D")"
+check "D blocks A" 204 "$code" "$(body)"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages/$FWD_SRC/forward" \
+    "{\"conversationIds\":[\"$CONV_AD\",\"$CONV_AC\"]}" "$TOKEN_A")"
+check "a forward with one blocked target still answers" 200 "$code" "$(body)"
+check "  the blocked target is refused" MESSAGE_NOT_PERMITTED "$(jsonlist items.0.errorCode <<<"$(body)")" "$(body)"
+check "  and the other still receives it" True "$(jsonlist items.1.sent <<<"$(body)")" "$(body)"
+request DELETE "/api/v1/graph/blocks/$ID_A" "" "$TOKEN_D" >/dev/null
+
+echo
+echo "attachments: several per message, kinds from the verified asset"
+PNG1=/tmp/nexora-msg-1.png; PNG2=/tmp/nexora-msg-2.png
+make_png_file "$PNG1" 1; make_png_file "$PNG2" 7
+ASSET_1="$(upload "$TOKEN_A" "$PNG1" image/png)"
+ASSET_2="$(upload "$TOKEN_A" "$PNG2" image/png)"
+[[ -n "$ASSET_1" && -n "$ASSET_2" ]] && ok "A uploads two images" || bad "image uploads failed"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages" \
+    "{\"body\":\"two photos\",\"mediaAssetIds\":[\"$ASSET_1\",\"$ASSET_2\"]}" "$TOKEN_A")"
+check "a message with two images is sent" 201 "$code" "$(body)"
+ALBUM="$(json message.id <<<"$(body)")"
+check "  kind IMAGE" IMAGE "$(json message.kind <<<"$(body)")"
+check "  attachments carries both, in order" "$ASSET_1,$ASSET_2" \
+    "$(python3 -c "import json,sys; print(','.join(a['id'] for a in json.load(sys.stdin)['message']['attachments']))" <<<"$(body)")"
+check "  the legacy media field carries the first" "$ASSET_1" \
+    "$(python3 -c "import json,sys; m=json.load(sys.stdin)['message']['media']; print(m[0]['id'] if len(m)==1 else len(m))" <<<"$(body)")"
+code="$(request GET "/api/v1/conversations/$CONV_AB/messages" "" "$TOKEN_B")"
+album_count="$(python3 -c "
+import json,sys
+for m in json.load(sys.stdin):
+    if m['id']==sys.argv[1]: print(len(m['attachments'])); break
+else: print(-1)" "$ALBUM" <<<"$(body)")"
+check "  the recipient sees both attachments" 2 "$album_count"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages" \
+    "{\"body\":\"stolen\",\"mediaAssetIds\":[\"$ASSET_1\"]}" "$TOKEN_B")"
+check "another account's asset cannot be attached" 403 "$code" "$(body)"
+
+printf '%%PDF-1.4\n%%smoke\n1 0 obj << >> endobj\ntrailer << >>\n%%%%EOF\n' > /tmp/nexora-msg.pdf
+DOC="$(upload "$TOKEN_A" /tmp/nexora-msg.pdf application/pdf)"
+[[ -n "$DOC" ]] && ok "A uploads a PDF, verified from its bytes" || bad "PDF upload failed"
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages" "{\"mediaAssetIds\":[\"$DOC\"]}" "$TOKEN_A")"
+check "a document message is sent" 201 "$code" "$(body)"
+check "  kind DOCUMENT, derived server-side" DOCUMENT "$(json message.kind <<<"$(body)")"
+echo "<html><script>alert(1)</script></html>" > /tmp/nexora-msg-fake.pdf
+FAKE="$(upload "$TOKEN_A" /tmp/nexora-msg-fake.pdf application/pdf 2>/tmp/nexora-msg-fake.err)"
+[[ -z "$FAKE" ]] && grep -q CONTENT_MISMATCH /tmp/nexora-msg-fake.err \
+    && ok "an HTML file declared as a PDF is rejected (CONTENT_MISMATCH)" \
+    || bad "a fake PDF was accepted: $(cat /tmp/nexora-msg-fake.err)"
+if command -v ffmpeg >/dev/null 2>&1; then
+  ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=440:duration=2" -c:a aac -b:a 64k /tmp/nexora-msg.m4a
+  VOICE="$(upload "$TOKEN_A" /tmp/nexora-msg.m4a audio/mp4)"
+  [[ -n "$VOICE" ]] && ok "A uploads a two-second voice note" || bad "voice note upload failed"
+  dur="$(json durationMs <<<"$(mediabody)")"
+  if grep -q 'Voice-note duration probing enabled' "$APP_LOG"; then
+    [[ -n "$dur" && "$dur" -ge 1800 && "$dur" -le 2300 ]] && ok "  its duration was measured ($dur ms)" \
+        || bad "  unexpected duration: $dur"
+  else
+    ok "  ffprobe unavailable to the API; duration is null ($dur)"
+  fi
+  code="$(request POST "/api/v1/conversations/$CONV_AB/messages" "{\"mediaAssetIds\":[\"$VOICE\"]}" "$TOKEN_A")"
+  check "a voice note is sent" 201 "$code" "$(body)"
+  check "  kind AUDIO" AUDIO "$(json message.kind <<<"$(body)")"
+  VOICE2="$(upload "$TOKEN_A" /tmp/nexora-msg.m4a audio/mp4)"
+  code="$(request POST "/api/v1/conversations/$CONV_AB/messages" \
+      "{\"mediaAssetIds\":[\"$VOICE2\",\"$ASSET_2\"]}" "$TOKEN_A")"
+  check "a voice note with a photo is refused — it travels alone" 400 "$code" "$(body)"
+  code="$(request POST /api/v1/posts "{\"body\":\"voice\",\"audience\":\"PUBLIC\",\"mediaAssetIds\":[\"$VOICE2\"]}" "$TOKEN_A")"
+  check "a voice note cannot be attached to a post" 400 "$code" "$(body)"
+else
+  ok "ffmpeg not installed here; voice-note upload not exercised"
+fi
+code="$(request POST "/api/v1/conversations/$CONV_AB/messages/$ALBUM/forward" \
+    "{\"conversationIds\":[\"$CONV_AC\"]}" "$TOKEN_A")"
+check "an album is forwarded with its attachments" 2 \
+    "$(python3 -c "import json,sys; print(len(json.load(sys.stdin)['items'][0]['message']['attachments']))" <<<"$(body)")"
+FWD_ALBUM="$(jsonlist items.0.message.id <<<"$(body)")"
+code="$(request DELETE "/api/v1/conversations/$CONV_AB/messages/$ALBUM" "" "$TOKEN_A")"
+check "A unsends the original album" 204 "$code" "$(body)"
+att_rows="$(nexora_psql_raw -tAq -c "SELECT count(*) FROM messaging_message_attachment WHERE message_id='$ALBUM'" 2>/dev/null | tr -d '[:space:]')"
+check "  its attachment rows are gone" 0 "$att_rows"
+still="$(nexora_psql_raw -tAq -c "SELECT count(*) FROM media_asset WHERE id='$ASSET_1' AND attached_to_id IS NOT NULL AND deleted_at IS NULL" 2>/dev/null | tr -d '[:space:]')"
+check "  but the asset the forward still shows is not released to the reaper" 1 "$still"
+code="$(request DELETE "/api/v1/conversations/$CONV_AC/messages/$FWD_ALBUM" "" "$TOKEN_A")"
+check "A then unsends the forward as well" 204 "$code" "$(body)"
+released="$(nexora_psql_raw -tAq -c "SELECT count(*) FROM media_asset WHERE id IN ('$ASSET_1','$ASSET_2') AND attached_to_id IS NULL" 2>/dev/null | tr -d '[:space:]')"
+check "  now nothing shows either asset, so both are released to the reaper" 2 "$released"
+
+echo
+echo "message search"
+clear_rate_limits
+code="$(request GET "/api/v1/messages/search?q=kiwifruit")"
+check "search requires a token" 401 "$code" "$(body)"
+code="$(request GET "/api/v1/messages/search?q=kiwifruit" "" "$TOKEN_B")"
+check "B searches their messages" 200 "$code" "$(body)"
+check "  and finds A's message" yes "$(has_id "$FWD_SRC" <<<"$(body)")"
+code="$(request GET "/api/v1/messages/search?q=kiwifruit" "" "$TOKEN_C")"
+c_ids="$(python3 -c "import json,sys; print(' '.join(m['id'] for m in json.load(sys.stdin)['items']))" <<<"$(body)")"
+[[ " $c_ids " != *" $FWD_SRC "* ]] && ok "  C, not in that conversation, does not find the original" \
+    || bad "  C found a message from a conversation they are not in"
+[[ " $c_ids " == *" $FWD_NEW "* ]] && ok "  but finds the copy forwarded to them" || bad "  C cannot find the forward"
+code="$(request GET "/api/v1/messages/search?q=ki&conversationId=$CONV_AB" "" "$TOKEN_B")"
+check "a short query uses substring matching" yes "$(has_id "$FWD_SRC" <<<"$(body)")"
+code="$(request GET "/api/v1/messages/search?q=kiwifruit&conversationId=$CONV_AB" "" "$TOKEN_C")"
+check "searching a conversation one is not in is 404" 404 "$code" "$(body)"
+code="$(request GET "/api/v1/messages/search?q=unsend" "" "$TOKEN_B")"
+[[ " $(python3 -c "import json,sys; print(' '.join(m['id'] for m in json.load(sys.stdin)['items']))" <<<"$(body)") " != *" $UNSENT_SRC "* ]] \
+    && ok "an unsent message is never a search result" || bad "an unsent message was found"
+code="$(request GET "/api/v1/messages/search?q=hide%20then%20forward" "" "$TOKEN_A")"
+[[ " $(python3 -c "import json,sys; print(' '.join(m['id'] for m in json.load(sys.stdin)['items']))" <<<"$(body)") " != *" $HIDDEN_SRC "* ]] \
+    && ok "a message hidden for oneself is not found by oneself" || bad "a hidden message was found"
+code="$(request GET "/api/v1/messages/search?q=hide%20then%20forward" "" "$TOKEN_B")"
+check "  but the other participant still finds it" yes "$(has_id "$HIDDEN_SRC" <<<"$(body)")"
+code="$(request GET "/api/v1/messages/search?q=" "" "$TOKEN_B")"
+check "an empty query is 400" 400 "$code" "$(body)"
+code="$(request GET "/api/v1/messages/search?q=%20%20%20" "" "$TOKEN_B")"
+check "a whitespace-only query is 400" 400 "$code" "$(body)"
+long_q="$(python3 -c "print('q' * 201)")"
+code="$(request GET "/api/v1/messages/search?q=$long_q" "" "$TOKEN_B")"
+check "a 201-character query is 400" 400 "$code" "$(body)"
+check "  as VALIDATION_FAILED" VALIDATION_FAILED "$(json error.code <<<"$(body)")" "$(body)"
+
+# History before somebody joined is not theirs to search or to forward.
+code="$(request POST /api/v1/conversations/group \
+  "{\"title\":\"Search join probe\",\"memberIds\":[\"$ID_B\"]}" "$TOKEN_A")"
+check "A creates a group with B for the join-boundary checks" 201 "$code" "$(body)"
+JOIN_GROUP="$(json conversation.id <<<"$(body)")"
+code="$(request POST "/api/v1/conversations/$JOIN_GROUP/messages" '{"body":"before you came, pomegranate"}' "$TOKEN_A")"
+PREJOIN_MSG="$(json message.id <<<"$(body)")"
+code="$(request POST "/api/v1/conversations/$JOIN_GROUP/members" "{\"memberIds\":[\"$ID_C\"]}" "$TOKEN_A")"
+check "  A adds C afterwards" 200 "$code" "$(body)"
+code="$(request GET "/api/v1/messages/search?q=pomegranate" "" "$TOKEN_B")"
+check "  B, there from the start, finds the message" yes "$(has_id "$PREJOIN_MSG" <<<"$(body)")"
+code="$(request GET "/api/v1/messages/search?q=pomegranate" "" "$TOKEN_C")"
+check "  C, added later, does not" no "$(has_id "$PREJOIN_MSG" <<<"$(body)")"
+code="$(request GET "/api/v1/messages/search?q=pomegranate&conversationId=$JOIN_GROUP" "" "$TOKEN_C")"
+check "  not even scoped to that conversation" no "$(has_id "$PREJOIN_MSG" <<<"$(body)")"
+code="$(request POST "/api/v1/conversations/$JOIN_GROUP/messages/$PREJOIN_MSG/forward" \
+    "{\"conversationIds\":[\"$CONV_BC\"]}" "$TOKEN_C")"
+check "  and C cannot forward a message from before they joined" 404 "$code" "$(body)"
+check "  as MESSAGE_NOT_FOUND" MESSAGE_NOT_FOUND "$(json error.code <<<"$(body)")" "$(body)"
+code="$(request POST "/api/v1/conversations/$JOIN_GROUP/messages/$PREJOIN_MSG/forward" \
+    "{\"conversationIds\":[]}" "$TOKEN_B")"
+check "an empty target list is 400" 400 "$code" "$(body)"
+code="$(request POST "/api/v1/graph/blocks/$ID_A" "" "$TOKEN_B")"
+check "B blocks A" 204 "$code" "$(body)"
+code="$(request GET "/api/v1/messages/search?q=kiwifruit" "" "$TOKEN_B")"
+[[ " $(python3 -c "import json,sys; print(' '.join(m['id'] for m in json.load(sys.stdin)['items']))" <<<"$(body)") " != *" $FWD_SRC "* ]] \
+    && ok "  a blocked account's messages drop out of search" || bad "  blocked account's messages still searchable"
+request DELETE "/api/v1/graph/blocks/$ID_A" "" "$TOKEN_B" >/dev/null
+for _ in 1 2 3; do request POST "/api/v1/conversations/$CONV_AB/messages" '{"body":"paging probe zebra"}' "$TOKEN_A" >/dev/null; done
+code="$(request GET "/api/v1/messages/search?q=zebra&limit=2" "" "$TOKEN_B")"
+SCUR="$(json nextCursor <<<"$(body)")"
+[[ -n "$SCUR" ]] && ok "search pages with a cursor" || bad "no search cursor"
+code="$(request GET "/api/v1/messages/search?q=zebra&limit=2&cursor=$SCUR" "" "$TOKEN_B")"
+check "  page two has the third match" 1 "$(python3 -c "import json,sys; print(len(json.load(sys.stdin)['items']))" <<<"$(body)")"
+code="$(request GET "/api/v1/messages/search?q=zebra&limit=2&cursor=$SCUR" "" "$TOKEN_A")"
+check "  another account cannot use that cursor" 400 "$code" "$(body)"
+code="$(request GET "/api/v1/messages/search?q=giraffe&limit=2&cursor=$SCUR" "" "$TOKEN_B")"
+check "  nor can a different query" 400 "$code" "$(body)"
+
 # --- summary ---------------------------------------------------------------
 
 echo

@@ -61,6 +61,7 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
 
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    final l10n = L10n.of(context);
     setState(() => _saving = true);
     try {
       final community = await NexoraScope.of(context).communities.create(
@@ -74,7 +75,7 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
           );
       if (!mounted) return;
       context.pushReplacement('/c/${community.id}');
-      showMessage(context, 'Community created');
+      showMessage(context, l10n.communityCreateCreated);
     } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -102,7 +103,7 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : const Text('Create'),
+                  : Text(l10n.communityCreateSubmit),
             ),
           ),
         ],
@@ -117,9 +118,9 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
               maxLength: 80,
               enabled: !_saving,
               textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Name', counterText: ''),
+              decoration: InputDecoration(labelText: l10n.communitySettingsName, counterText: ''),
               validator: (value) =>
-                  (value?.trim().isEmpty ?? true) ? 'Give the community a name.' : null,
+                  (value?.trim().isEmpty ?? true) ? l10n.communityCreateNameRequired : null,
             ),
             const SizedBox(height: Space.x16),
             TextFormField(
@@ -127,16 +128,16 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
               maxLength: 60,
               enabled: !_saving,
               onChanged: (_) => _slugEdited = true,
-              decoration: const InputDecoration(
-                labelText: 'Address',
+              decoration: InputDecoration(
+                labelText: l10n.communitySettingsAddress,
                 prefixText: 'nexora.app/c/',
                 counterText: '',
               ),
               validator: (value) {
                 final text = value?.trim() ?? '';
-                if (text.isEmpty) return 'Pick an address.';
+                if (text.isEmpty) return l10n.communityCreateAddressRequired;
                 if (!RegExp(r'^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$').hasMatch(text)) {
-                  return 'Use lowercase letters, numbers and hyphens.';
+                  return l10n.communityCreateAddressInvalid;
                 }
                 return null;
               },
@@ -148,14 +149,14 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
               maxLength: 500,
               enabled: !_saving,
               textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(
-                labelText: 'What is it about?',
+              decoration: InputDecoration(
+                labelText: l10n.communityCreateDescriptionLabel,
                 alignLabelWithHint: true,
               ),
             ),
             const SizedBox(height: Space.x20),
             Text(
-              'Who can see it',
+              l10n.communitySettingsVisibility,
               style: TextStyle(
                 color: colors.textSubtle,
                 fontSize: 11,
@@ -178,17 +179,21 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
               },
               child: Column(
                 children: [
-                  for (final option in const [
-                    ('PUBLIC', 'Public', 'Anyone can find it, read it and join.'),
+                  for (final option in [
+                    (
+                      'PUBLIC',
+                      l10n.communitySettingsVisibilityPublic,
+                      l10n.communityCreatePublicBody,
+                    ),
                     (
                       'RESTRICTED',
-                      'Restricted',
-                      'Anyone can find it and see what it is about. Only members can read posts and see who is in it.'
+                      l10n.communitySettingsVisibilityRestricted,
+                      l10n.communityCreateRestrictedBody,
                     ),
                     (
                       'PRIVATE',
-                      'Private',
-                      'Hidden. People who are not members cannot tell it exists, even from its address.'
+                      l10n.communitySettingsVisibilityPrivate,
+                      l10n.communityCreatePrivateBody,
                     ),
                   ])
                     RadioListTile<String>(
@@ -206,11 +211,11 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
               onChanged: _saving || _visibility != 'PUBLIC'
                   ? null
                   : (value) => setState(() => _approvalRequired = value),
-              title: const Text('Review join requests'),
+              title: Text(l10n.communitySettingsReviewJoins),
               subtitle: Text(
                 _visibility == 'PUBLIC'
-                    ? 'People ask to join and a moderator approves.'
-                    : 'Always on for restricted and private communities.',
+                    ? l10n.communityCreateReviewJoinsBody
+                    : l10n.communityCreateReviewJoinsForced,
                 style: TextStyle(color: colors.textMuted, fontSize: 12),
               ),
               contentPadding: EdgeInsets.zero,
@@ -218,9 +223,9 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
             SwitchListTile(
               value: _postApprovalRequired,
               onChanged: _saving ? null : (value) => setState(() => _postApprovalRequired = value),
-              title: const Text('Review posts before they appear'),
+              title: Text(l10n.communitySettingsReviewPosts),
               subtitle: Text(
-                'Authors still see their own held posts, labelled.',
+                l10n.communityCreateReviewPostsBody,
                 style: TextStyle(color: colors.textMuted, fontSize: 12),
               ),
               contentPadding: EdgeInsets.zero,
@@ -228,13 +233,12 @@ class _CommunityCreateScreenState extends State<CommunityCreateScreen> {
             SwitchListTile(
               value: _memberInviteEnabled,
               onChanged: _saving ? null : (value) => setState(() => _memberInviteEnabled = value),
-              title: const Text('Members can invite people'),
+              title: Text(l10n.communitySettingsMemberInvites),
               contentPadding: EdgeInsets.zero,
             ),
             const SizedBox(height: Space.x24),
             Text(
-              'You will be the owner. Visibility and these settings can be changed later, but the address '
-              'cannot.',
+              l10n.communityCreateOwnerNote,
               style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
             ),
           ],

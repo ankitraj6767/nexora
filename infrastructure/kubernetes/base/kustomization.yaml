@@ -10,6 +10,9 @@ resources:
   - api.yaml
   - realtime.yaml
   - workers.yaml
+  - web.yaml
+  - admin.yaml
+  - creator-studio.yaml
 
 commonLabels:
   app.kubernetes.io/part-of: nexora
@@ -34,3 +37,17 @@ configMapGenerator:
       - NEXORA_CACHE_PROVIDER=redis
       - NEXORA_IDEMPOTENCY_PROVIDER=redis
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.monitoring:4318
+  # The web tier's own configuration, separate from nexora-config so the Next.js pods
+  # receive no Spring settings and the JVM pods no web settings. Secrets are not here:
+  # they arrive as `nexora-web-secrets` (edge_bff_shared_secret, web_session_secret,
+  # admin_session_secret), created by External Secrets Operator from the same
+  # application secret the ECS task definitions read.
+  - name: nexora-web-config
+    literals:
+      # Server-side only (adr/0012). In-cluster, never back out through the ingress.
+      - NEXORA_API_URL=http://api.nexora.svc.cluster.local
+      # Read by apps/web's /api/realtime relay; the browser never reaches the gateway.
+      - NEXORA_REALTIME_URL=ws://realtime.nexora.svc.cluster.local/ws
+      - NEXORA_WEB_ORIGIN=https://nexora.app
+      # The ingress controller appends exactly one X-Forwarded-For entry.
+      - NEXORA_CLIENT_IP_HOPS=1

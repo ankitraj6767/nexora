@@ -364,6 +364,11 @@ public class CaseEntity {
         return targetId;
     }
 
+    /** For a conversation report: the conversation the reported message is in. */
+    public UUID getReportedConversationId() {
+        return reportedConversationId;
+    }
+
     public UUID getCommunityId() {
         return communityId;
     }

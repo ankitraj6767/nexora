@@ -13,6 +13,7 @@
 #   * thirty days of backups instead of seven
 #   * larger instances, more tasks, PriceClass_200 for the CDN
 #   * ECS Exec refused
+#   * thirty release images kept per ECR repository instead of fifteen
 #   * ALB deletion protection on
 #
 # Everything security-bearing is identical. Where staging is more permissive it is
@@ -53,6 +54,16 @@ provider "aws" {
 provider "aws" {
   alias  = "us_east_1"
   region = "us-east-1"
+
+  default_tags {
+    tags = local.tags
+  }
+}
+
+# AWS Backup's cross-region copies. See staging for the reasoning.
+provider "aws" {
+  alias  = "dr"
+  region = var.dr_region
 
   default_tags {
     tags = local.tags
@@ -262,6 +273,21 @@ resource "random_bytes" "analytics_salt" {
   length = 32
 }
 
+# Web tier secrets. See staging: edge_bff_shared_secret is shared by the api and
+# the three web apps, and unlike the keys above it can be rotated at any time as
+# long as both sides are redeployed together.
+resource "random_bytes" "edge_bff_shared_secret" {
+  length = 48
+}
+
+resource "random_bytes" "web_session_secret" {
+  length = 32
+}
+
+resource "random_bytes" "admin_session_secret" {
+  length = 32
+}
+
 resource "aws_secretsmanager_secret" "application" {
   name        = "${local.name_prefix}/application"
   description = "Nexora application secrets for ${local.environment}."
@@ -283,6 +309,10 @@ resource "aws_secretsmanager_secret_version" "application" {
     contact_lookup_pepper = random_bytes.contact_lookup_pepper.base64
     pseudonymisation_key  = random_bytes.pseudonymisation_key.base64
     analytics_salt        = random_bytes.analytics_salt.base64
+
+    edge_bff_shared_secret = random_bytes.edge_bff_shared_secret.base64
+    web_session_secret     = random_bytes.web_session_secret.base64
+    admin_session_secret   = random_bytes.admin_session_secret.base64
   })
 
   lifecycle {
@@ -352,10 +382,42 @@ module "storage" {
   # and would put every Indian request across an ocean.
   cloudfront_price_class = "PriceClass_200"
 
-  # TODO(infra): a CLOUDFRONT-scope WAF ACL in us-east-1, built with the
-  # aws.us_east_1 provider alias declared above. Null until it exists — passing the
-  # compute module's regional ACL would fail at apply.
-  web_acl_arn = null
+  # media.<domain>, its us-east-1 certificate and the CLOUDFRONT-scope ACL, all
+  # from the edge module.
+  media_domain_name     = module.edge.hostnames.media
+  media_certificate_arn = module.edge.media_certificate_arn
+  web_acl_arn           = module.edge.cloudfront_web_acl_arn
+
+  tags = local.tags
+}
+
+module "registry" {
+  source = "../../modules/registry"
+
+  namespace     = local.name_prefix
+  kms_key_arn   = aws_kms_key.main.arn
+  keep_releases = 30
+
+  tags = local.tags
+}
+
+module "edge" {
+  source = "../../modules/edge"
+
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+
+  name_prefix        = local.name_prefix
+  domain_name        = var.domain_name
+  create_hosted_zone = var.create_hosted_zone
+  hosted_zone_id     = var.hosted_zone_id
+
+  alb_dns_name                   = module.compute.alb_dns_name
+  alb_zone_id                    = module.compute.alb_zone_id
+  media_distribution_domain_name = module.storage.media_cdn_distribution_domain_name
+  media_distribution_zone_id     = module.storage.media_cdn_hosted_zone_id
 
   tags = local.tags
 }
@@ -366,16 +428,19 @@ module "compute" {
   name_prefix = local.name_prefix
   account_id  = data.aws_caller_identity.current.account_id
 
-  vpc_id                  = module.network.vpc_id
-  public_subnet_ids       = module.network.public_subnet_ids
-  private_subnet_ids      = module.network.private_subnet_ids
-  alb_security_group_id   = module.network.alb_security_group_id
-  tasks_security_group_id = module.network.tasks_security_group_id
+  vpc_id                      = module.network.vpc_id
+  public_subnet_ids           = module.network.public_subnet_ids
+  private_subnet_ids          = module.network.private_subnet_ids
+  alb_security_group_id       = module.network.alb_security_group_id
+  tasks_security_group_id     = module.network.tasks_security_group_id
+  web_tasks_security_group_id = module.network.web_tasks_security_group_id
 
-  image_repository = var.image_repository
+  image_repository = module.registry.image_repository
   image_tag        = var.image_tag
 
-  certificate_arn = var.certificate_arn
+  domain_name         = var.domain_name
+  certificate_arn     = module.edge.alb_certificate_arn
+  admin_allowed_cidrs = var.admin_allowed_cidrs
 
   database_secret_arn    = module.data.database_secret_arn
   cache_secret_arn       = module.data.cache_secret_arn
@@ -404,12 +469,64 @@ module "compute" {
   workers_memory         = 4096
   workers_desired_count  = 2
 
+  web_sizing = {
+    web              = { cpu = 512, memory = 1024, desired_count = 3 }
+    admin            = { cpu = 256, memory = 512, desired_count = 2 }
+    "creator-studio" = { cpu = 256, memory = 512, desired_count = 2 }
+  }
+
   log_retention_days  = 90
   deletion_protection = true
 
   # Refused. The images are distroless so it could not work anyway; false records
   # that debugging production happens through logs, metrics and traces.
   enable_execute_command = false
+
+  tags = local.tags
+}
+
+module "backup" {
+  source = "../../modules/backup"
+
+  providers = {
+    aws    = aws
+    aws.dr = aws.dr
+  }
+
+  name_prefix    = local.name_prefix
+  kms_key_arn    = aws_kms_key.main.arn
+  retention_days = 35
+
+  resource_arns = [
+    module.data.database_arn,
+    module.storage.media_bucket_arn,
+    module.storage.exports_bucket_arn,
+  ]
+
+  tags = local.tags
+}
+
+module "alarms" {
+  source = "../../modules/alarms"
+
+  name_prefix           = local.name_prefix
+  alarm_email_addresses = var.alarm_email_addresses
+
+  alb_arn_suffix = module.compute.alb_arn_suffix
+  latency_target_groups = {
+    for k, v in module.compute.target_group_arn_suffixes : k => v if k != "realtime"
+  }
+
+  rds_instance_identifier = module.data.database_identifier
+  # ~80% of max_connections on db.m7g.large (DBInstanceClassMemory / 9531392,
+  # about 850). Restate when instance_class changes.
+  rds_max_connections = 680
+
+  cache_replication_group_id = module.data.cache_replication_group_id
+  cache_node_count           = module.data.cache_node_count
+
+  ecs_cluster_name  = module.compute.cluster_name
+  ecs_service_names = module.compute.service_names
 
   tags = local.tags
 }

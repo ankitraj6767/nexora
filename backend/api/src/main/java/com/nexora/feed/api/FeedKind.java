@@ -24,5 +24,18 @@ public enum FeedKind {
     FOLLOWING,
 
     /** Strictly reverse-chronological, accepted friends only. */
-    FRIENDS
+    FRIENDS,
+
+    /**
+     * Reverse-chronological posts from communities the viewer is an active member of. Never ranked, like the two
+     * above: it is a list of rooms the viewer chose to be in, read in order.
+     */
+    COMMUNITIES,
+
+    /**
+     * Recommended public posts from accounts the viewer does not follow, ranked by engagement velocity and
+     * interest. The one feed made entirely of content the viewer did not choose, so it excludes anything under a
+     * moderation label or a reach limit rather than demoting it.
+     */
+    DISCOVER
 }

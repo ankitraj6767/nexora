@@ -285,7 +285,7 @@ public class VideoTranscoder {
     /**
      * Runs a command (argv, no shell) and returns stdout. stderr is merged into a bounded tail kept for the error.
      */
-    private static String run(List<String> command, Duration timeout) {
+    static String run(List<String> command, Duration timeout) {
         Path stdout = null;
         try {
             stdout = Files.createTempFile("nexora-ff-", ".out");

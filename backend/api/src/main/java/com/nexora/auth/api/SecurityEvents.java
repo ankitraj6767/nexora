@@ -95,7 +95,12 @@ public final class SecurityEvents {
         CONNECTED_ACCOUNT_CHANGED,
 
         /** Sessions other than the caller's were signed out. */
-        OTHER_SESSIONS_SIGNED_OUT
+        OTHER_SESSIONS_SIGNED_OUT,
+        /**
+         * The account's handle (username) was changed. How other people find and trust the account, and one of the
+         * first things a hijacker changes, so its owner is told.
+         */
+        HANDLE_CHANGED
     }
 
     /**

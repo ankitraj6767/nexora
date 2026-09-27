@@ -6,7 +6,12 @@ export const metadata: Metadata = { title: 'All set' };
 
 export default function OnboardingDone() {
   return (
-    <OnboardingShell step={3} title="You’re all set" description="Your account is ready to go.">
+    <OnboardingShell
+      step="done"
+      skip={false}
+      title="You’re all set"
+      description="Your account is ready to go."
+    >
       <div className="nx-card space-y-16 p-24">
         <p className="text-sm text-text">
           You can fine-tune who sees your posts and how you’re contacted any time in Settings —

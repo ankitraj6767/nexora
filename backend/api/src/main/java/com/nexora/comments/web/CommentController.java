@@ -53,8 +53,24 @@ public class CommentController {
     /**
      * A post's comments with their replies.
      *
-     * <p>Oldest first, unlike most lists here: replies must not appear before what they reply to. Two queries
-     * for the whole page — the roots, then every reply for those roots at once.
+     * <h2>Order</h2>
+     * {@code sort} orders the top-level comments: {@code OLDEST} (the default, and the only order this endpoint
+     * had before the parameter existed), {@code NEWEST}, {@code MOST_LIKED} or {@code RELEVANT}. Every order puts
+     * the pinned comment first on the first page. Replies always stay grouped under their root, oldest first.
+     *
+     * <h2>Paging</h2>
+     * The body stays a bare JSON array, because clients already in the field parse it as one. The next page's
+     * opaque cursor is therefore returned in the {@code X-Next-Cursor} response header and sent back as
+     * {@code ?cursor=}. An absent header is the end of the thread — a page can be shorter than {@code limit}
+     * without being the last, because withheld comments are dropped rather than replaced with placeholders.
+     *
+     * <p>{@code after} (a timestamp) is the legacy pager and still works exactly as it did, for the oldest-first
+     * order only. It cannot be combined with {@code sort} or {@code cursor}; a request that sends it gets the
+     * legacy behaviour and no cursor header.
+     *
+     * <p>Two queries for the whole page — the roots, then every reply for those roots at once — plus one for
+     * blocks and one for moderation labels. Comments by an account the viewer has blocked, or that has blocked
+     * the viewer, are withheld along with their replies.
      */
     @GetMapping("/posts/{postId}/comments")
     @PermitAnonymous(reason = "Comments on a post the viewer can already see are part of that post. The "
@@ -62,9 +78,27 @@ public class CommentController {
             enrichedWhenAuthenticated = true)
     public List<CommentView> thread(@PathVariable UUID postId,
                                     @RequestParam(name = "after", required = false) Instant after,
-                                    @RequestParam(name = "limit", defaultValue = "20") int limit) {
-        return comments.thread(CurrentPrincipal.get(), postId, after, limit);
+                                    @RequestParam(name = "sort", required = false)
+                                    com.nexora.comments.api.CommentSort sort,
+                                    @RequestParam(name = "cursor", required = false) String cursor,
+                                    @RequestParam(name = "limit", defaultValue = "20") int limit,
+                                    jakarta.servlet.http.HttpServletResponse response) {
+        if (after != null) {
+            if (sort != null || cursor != null) {
+                throw com.nexora.platform.error.NexoraException.validation("after", "CONFLICTING_PAGER",
+                        "Page with either after or sort/cursor, not both.");
+            }
+            return comments.thread(CurrentPrincipal.get(), postId, after, limit);
+        }
+        CommentService.ThreadPage page = comments.thread(CurrentPrincipal.get(), postId, sort, cursor, limit);
+        if (page.nextCursor() != null) {
+            response.setHeader(NEXT_CURSOR_HEADER, page.nextCursor());
+        }
+        return page.items();
     }
+
+    /** Carries the next page's cursor for list responses whose body must remain a bare array. */
+    static final String NEXT_CURSOR_HEADER = "X-Next-Cursor";
 
     /** The post author's approval queue. Only the post author. */
     @GetMapping("/posts/{postId}/comments/held")

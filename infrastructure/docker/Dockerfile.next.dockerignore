@@ -1,0 +1,32 @@
+# Build context for Dockerfile.next only. BuildKit reads <Dockerfile>.dockerignore beside the
+# Dockerfile in preference to the root .dockerignore, which excludes apps/ for the JVM images.
+#
+# Allow-list: everything is excluded, then exactly what the web builds read is let back in. A new
+# top-level directory is therefore invisible to these builds until somebody decides it should not be,
+# which is the safe default for a context that can be COPYed into a public layer.
+*
+
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!apps/web
+!apps/admin
+!apps/creator-studio
+!packages
+!infrastructure/docker/next-healthcheck.mjs
+
+# Re-excluded inside the allowed trees: local build output, local dependencies, test artefacts, and
+# anything that could hold a secret.
+**/node_modules
+**/.next
+**/dist
+**/*.tsbuildinfo
+**/e2e
+**/playwright-report
+**/test-results
+**/coverage
+**/playwright.config.ts
+**/.env
+**/.env.*
+**/*.pem
+**/*.key

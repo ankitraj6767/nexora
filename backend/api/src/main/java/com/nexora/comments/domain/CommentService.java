@@ -68,6 +68,12 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     private static final Logger log = LoggerFactory.getLogger(CommentService.class);
 
     private static final int THREAD_PAGE = 100;
+
+    /** Signed-cursor endpoint binding for a thread read. */
+    private static final String THREAD_ENDPOINT = "comments.thread";
+
+    /** How many newest, and how many most-liked, roots the {@code RELEVANT} order ranks. */
+    static final int RELEVANT_CANDIDATES = 300;
     /** Per-actor, per-post brake. Distinct from the global comment limiter; this is the pile-on brake. */
     private static final Duration PILE_ON_WINDOW = Duration.ofHours(1);
     private static final long PILE_ON_LIMIT = 20;
@@ -89,7 +95,16 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
     private final Clock clock;
-    private final NexoraProperties.Limits limits;
+    /** Limits with runtime overrides applied; read through {@link #limits()} at the point of use. */
+    private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
+    private final com.nexora.platform.security.LinkGuard linkGuard;
+    /**
+     * The block filter for thread reads. A thread is a list of other people's words, and a block has to remove
+     * the blocked person's comments from it in both directions — otherwise blocking somebody leaves them talking
+     * to you under every post you both read.
+     */
+    private final com.nexora.socialgraph.api.SocialGraph socialGraph;
+    private final com.nexora.platform.pagination.SignedCursor cursors;
 
     public CommentService(CommentRepository comments,
                           CommentControlRepository controls,
@@ -101,7 +116,14 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                           RateLimiter rateLimiter,
                           DomainEventPublisher events,
                           Clock clock,
-                          NexoraProperties properties) {
+                          NexoraProperties properties,
+                          com.nexora.platform.config.EffectiveLimits effectiveLimits,
+                          com.nexora.socialgraph.api.SocialGraph socialGraph,
+                          com.nexora.platform.pagination.SignedCursor cursors,
+                          com.nexora.platform.security.LinkGuard linkGuard) {
+        this.linkGuard = linkGuard;
+        this.socialGraph = socialGraph;
+        this.cursors = cursors;
         this.comments = comments;
         this.controls = controls;
         this.postAccess = postAccess;
@@ -112,7 +134,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         this.rateLimiter = rateLimiter;
         this.events = events;
         this.clock = clock;
-        this.limits = properties.limits();
+        this.effectiveLimits = effectiveLimits;
     }
 
     // ------------------------------------------------------------------ create
@@ -132,10 +154,12 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         if (text == null || text.isBlank()) {
             throw NexoraException.validation("body", "REQUIRED", "Write something first.");
         }
-        if (LinearScanner.codePointLength(text) > limits.commentBodyMaxChars()) {
+        if (LinearScanner.codePointLength(text) > limits().commentBodyMaxChars()) {
             throw NexoraException.validation("body", "TOO_LONG",
-                    "Comments can be up to %d characters.".formatted(limits.commentBodyMaxChars()));
+                    "Comments can be up to %d characters.".formatted(limits().commentBodyMaxChars()));
         }
+        // BLOCKED domains refuse the write (LINK_BLOCKED); SUSPICIOUS ones are recorded as a signal and allowed.
+        linkGuard.check(text, "comment", actor.userId());
 
         // Gate 1: the post itself.
         PostAccess.PostFacts post = postAccess.resolveForActor(actor, postId)
@@ -173,7 +197,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                     .filter(candidate -> candidate.isVisibleTo(actor.userId()))
                     .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
 
-            if (parent.getDepth() + 1 > Math.min(CommentEntity.MAX_DEPTH, limits.commentMaxDepth())) {
+            if (parent.getDepth() + 1 > Math.min(CommentEntity.MAX_DEPTH, limits().commentMaxDepth())) {
                 // Replying at max depth attaches to the same level rather than failing, because to a user
                 // there is no meaningful difference and a refusal here is baffling.
                 parent = parent.getParentCommentId() == null
@@ -227,21 +251,220 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     // ------------------------------------------------------------------ read
 
     /**
-     * Top-level comments with their replies.
+     * Top-level comments with their replies, paged by the legacy {@code after} timestamp.
      *
-     * <p>Two queries for the whole page regardless of thread count: the roots, then every reply for those
-     * roots at once. Loading replies per root is the N+1 that makes a comment section slow on exactly the
-     * posts where it matters most.
+     * <p>Kept exactly as it was for clients already in the field that page with {@code ?after=}: pinned first on
+     * the first page, then oldest first. New clients page with {@link #thread(NexoraPrincipal, UUID,
+     * com.nexora.comments.api.CommentSort, String, int)} and its opaque cursor, which is the form that can express
+     * the other orders.
      */
     @Transactional(readOnly = true)
     public List<CommentView> thread(NexoraPrincipal viewer, UUID postId, Instant after, int limit) {
         PostAccess.PostFacts post = postAccess.resolveForActor(viewer, postId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        consumeThreadBudget(viewer);
 
-        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        return render(viewer, post, comments.findTopLevel(postId, after, Limit.of(capped)));
+    }
+
+    /**
+     * A page of a thread in the requested order, with an opaque cursor for the next page.
+     *
+     * <h2>Pinned first, once</h2>
+     * The first page of every order leads with the pinned comment, and no later page repeats it: every keyset
+     * query excludes pinned roots. A pin is the author's explicit instruction, so it is not something a score or a
+     * timestamp can outrank.
+     *
+     * <h2>The cursor</h2>
+     * Signed and bound to this viewer, this post and this order ({@link com.nexora.platform.pagination.SignedCursor}),
+     * so a cursor for {@code NEWEST} cannot be replayed against {@code MOST_LIKED} and silently return an
+     * inconsistent page. It is derived from the last row <em>fetched</em>, not the last row shown: rows withheld
+     * from this viewer (another person's held comment, a removed one, a blocked author's) still advance the
+     * cursor, so a page can be short and is never re-served.
+     *
+     * <h2>{@code RELEVANT} is a bounded ranking</h2>
+     * It scores the {@link #RELEVANT_CANDIDATES} newest and the same number of most-liked roots — the union, so a
+     * thread's stars and its fresh arrivals are both in play — and pages through that ranked set. The reference
+     * time is fixed when the first page is served and travels in the cursor, so the recency half of the score does
+     * not drift as the reader scrolls. The engagement half is re-read on every page: a root whose reactions or
+     * replies change between two page loads can move across the cursor and be served twice or not at all, and a
+     * root that enters or leaves the candidate window between pages likewise. That is accepted for a ranked view —
+     * the alternative is freezing the whole ranked set server-side per reader. {@code MOST_LIKED} has the same
+     * property for the same reason (its key is a live count). A thread larger than the candidate set is fully and
+     * stably reachable through {@code NEWEST} or {@code OLDEST}; relevance past the top few hundred roots is not a
+     * meaningful distinction.
+     *
+     * @param cursor null for the first page
+     * @throws NexoraException {@code POST_NOT_FOUND}, {@code INVALID_CURSOR}
+     */
+    @Transactional(readOnly = true)
+    public ThreadPage thread(NexoraPrincipal viewer, UUID postId, com.nexora.comments.api.CommentSort sort,
+                             String cursor, int limit) {
+        PostAccess.PostFacts post = postAccess.resolveForActor(viewer, postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        consumeThreadBudget(viewer);
+
+        com.nexora.comments.api.CommentSort order = sort == null
+                ? com.nexora.comments.api.CommentSort.OLDEST
+                : sort;
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(postId, order.name());
+
+        Optional<com.nexora.platform.pagination.Cursor> after =
+                cursors.decode(cursor, viewerId, THREAD_ENDPOINT, filter);
+
+        List<CommentEntity> roots = new ArrayList<>(capped + 2);
+        if (after.isEmpty()) {
+            comments.findPinned(postId).stream()
+                    .filter(comment -> comment.getDepth() == 0)
+                    .forEach(roots::add);
+        }
+
+        String nextKey;
+        UUID nextId;
+        if (order == com.nexora.comments.api.CommentSort.RELEVANT) {
+            Instant reference = after
+                    .map(c -> com.nexora.platform.pagination.CursorKeys.instant(
+                            com.nexora.platform.pagination.CursorKeys.split(c.sortKey(), 2)[0]))
+                    .orElseGet(clock::instant);
+            List<Scored> ranked = rankRelevant(postId, post.authorId(), reference);
+            if (after.isPresent()) {
+                String[] key = com.nexora.platform.pagination.CursorKeys.split(after.get().sortKey(), 2);
+                double lastScore = com.nexora.platform.pagination.CursorKeys.decimal(key[1]);
+                UUID lastId = after.get().lastId();
+                ranked = ranked.stream()
+                        .filter(scored -> scored.score() < lastScore
+                                || (scored.score() == lastScore
+                                && scored.comment().getId().compareTo(lastId) < 0))
+                        .toList();
+            }
+            boolean more = ranked.size() > capped;
+            List<Scored> page = more ? ranked.subList(0, capped) : ranked;
+            page.forEach(scored -> roots.add(scored.comment()));
+            Scored last = more ? page.get(page.size() - 1) : null;
+            nextKey = last == null ? null : com.nexora.platform.pagination.CursorKeys.join(
+                    reference.toString(), Double.toString(last.score()));
+            nextId = last == null ? null : last.comment().getId();
+        } else {
+            List<CommentEntity> fetched = keysetPage(postId, order, after, capped + 1);
+            boolean more = fetched.size() > capped;
+            List<CommentEntity> page = more ? fetched.subList(0, capped) : fetched;
+            roots.addAll(page);
+            CommentEntity last = more ? page.get(page.size() - 1) : null;
+            nextKey = last == null ? null : keyOf(order, last);
+            nextId = last == null ? null : last.getId();
+        }
+
+        String next = nextKey == null ? null : cursors.encode(new com.nexora.platform.pagination.Cursor(
+                nextKey, nextId, viewerId, THREAD_ENDPOINT, filter, clock.instant()));
+        return new ThreadPage(render(viewer, post, roots), next);
+    }
+
+    /**
+     * The per-reader thread budget ({@link RateLimitPolicy#READ_BUDGET_COMMENT_THREADS}). Charged after the post
+     * gate, so a probe of an invisible post costs nothing and learns nothing more than the 404 already says.
+     */
+    private void consumeThreadBudget(NexoraPrincipal viewer) {
+        rateLimiter.consumeOrThrow(RateLimitPolicy.READ_BUDGET_COMMENT_THREADS,
+                viewer == null || viewer.isAnonymous()
+                        ? RateLimiter.accountKey("anonymous")
+                        : RateLimiter.userKey(viewer.userId()));
+    }
+
+    /** One page of roots for the three orders a database index can serve directly. */
+    private List<CommentEntity> keysetPage(UUID postId, com.nexora.comments.api.CommentSort order,
+                                           Optional<com.nexora.platform.pagination.Cursor> after, int fetch) {
+        Limit limit = Limit.of(fetch);
+        if (after.isEmpty()) {
+            return switch (order) {
+                case NEWEST -> comments.findRootsNewestFirst(postId, limit);
+                case MOST_LIKED -> comments.findRootsMostLikedFirst(postId, limit);
+                default -> comments.findRootsOldestFirst(postId, limit);
+            };
+        }
+        com.nexora.platform.pagination.Cursor cursor = after.get();
+        return switch (order) {
+            case NEWEST -> comments.findRootsNewestAfter(postId,
+                    com.nexora.platform.pagination.CursorKeys.instant(cursor.sortKey()), cursor.lastId(), limit);
+            case MOST_LIKED -> {
+                String[] key = com.nexora.platform.pagination.CursorKeys.split(cursor.sortKey(), 2);
+                yield comments.findRootsMostLikedAfter(postId,
+                        (int) com.nexora.platform.pagination.CursorKeys.number(key[0]),
+                        com.nexora.platform.pagination.CursorKeys.instant(key[1]), cursor.lastId(), limit);
+            }
+            default -> comments.findRootsOldestAfter(postId,
+                    com.nexora.platform.pagination.CursorKeys.instant(cursor.sortKey()), cursor.lastId(), limit);
+        };
+    }
+
+    private static String keyOf(com.nexora.comments.api.CommentSort order, CommentEntity last) {
+        return order == com.nexora.comments.api.CommentSort.MOST_LIKED
+                ? com.nexora.platform.pagination.CursorKeys.join(
+                        last.getReactionCount(), last.getCreatedAt().toString())
+                : last.getCreatedAt().toString();
+    }
+
+    /**
+     * The {@code RELEVANT} ranking over the bounded candidate set, highest first.
+     *
+     * <p>Three queries whatever the thread size: newest candidates, most-liked candidates, and which of them the
+     * post author replied under. Ties break on id, descending, so the order is total and a cursor can resume it.
+     */
+    private List<Scored> rankRelevant(UUID postId, UUID postAuthorId, Instant reference) {
+        Map<UUID, CommentEntity> candidates = new java.util.LinkedHashMap<>();
+        comments.findRootsNewestFirst(postId, Limit.of(RELEVANT_CANDIDATES))
+                .forEach(comment -> candidates.putIfAbsent(comment.getId(), comment));
+        comments.findRootsMostLikedFirst(postId, Limit.of(RELEVANT_CANDIDATES))
+                .forEach(comment -> candidates.putIfAbsent(comment.getId(), comment));
+        if (candidates.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> repliedTo = new java.util.HashSet<>(
+                comments.findRootsRepliedToBy(candidates.keySet(), postAuthorId));
+
+        List<Scored> scored = new ArrayList<>(candidates.size());
+        for (CommentEntity comment : candidates.values()) {
+            scored.add(new Scored(comment, CommentRelevance.score(
+                    comment.getReactionCount(),
+                    comment.getReplyCount(),
+                    comment.getCreatedAt(),
+                    reference,
+                    comment.getAuthorId().equals(postAuthorId),
+                    repliedTo.contains(comment.getId()))));
+        }
+        scored.sort((a, b) -> {
+            int byScore = Double.compare(b.score(), a.score());
+            return byScore != 0 ? byScore : b.comment().getId().compareTo(a.comment().getId());
+        });
+        return scored;
+    }
+
+    private record Scored(CommentEntity comment, double score) {
+    }
+
+    /**
+     * One page of a thread.
+     *
+     * @param nextCursor opaque; pass back as {@code cursor}. Null at the end of the thread — the only end signal,
+     *                   because a page can be shorter than asked when rows are withheld from this viewer
+     */
+    public record ThreadPage(List<CommentView> items, String nextCursor) {
+    }
+
+    /**
+     * Renders candidate roots with their replies.
+     *
+     * <p>Two queries for the whole page regardless of thread count: the roots (already fetched by the caller),
+     * then every reply for those roots at once. Loading replies per root is the N+1 that makes a comment section
+     * slow on exactly the posts where it matters most.
+     */
+    private List<CommentView> render(NexoraPrincipal viewer, PostAccess.PostFacts post,
+                                     List<CommentEntity> fetchedRoots) {
         UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
 
-        List<CommentEntity> candidateRoots = comments.findTopLevel(postId, after, Limit.of(capped)).stream()
+        List<CommentEntity> candidateRoots = fetchedRoots.stream()
                 .filter(comment -> comment.isVisibleTo(viewerId))
                 .toList();
         if (candidateRoots.isEmpty()) {
@@ -260,11 +483,28 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         // root takes its replies with it: the thread would otherwise render orphaned replies to content that is
         // no longer there, which reads as a rendering bug and re-exposes the removed comment through the
         // quotes and @-mentions in the replies that answered it.
-        Set<UUID> withheld = safety.withheldAmong(
+        Set<UUID> withheld = new java.util.HashSet<>(safety.withheldAmong(
                 java.util.stream.Stream.concat(
                                 candidateRoots.stream().map(CommentEntity::getId),
                                 candidateReplies.stream().map(CommentEntity::getId))
-                        .toList());
+                        .toList()));
+
+        // Blocks, in either direction, in one query for every author on the page. A blocked author's root takes
+        // its replies with it for the same reason a removed root does — the replies are answers to words this
+        // viewer has chosen not to see. The viewer's own comments are never withheld from them.
+        if (viewerId != null) {
+            Set<UUID> authorIds = new LinkedHashSet<>();
+            candidateRoots.forEach(comment -> authorIds.add(comment.getAuthorId()));
+            candidateReplies.forEach(comment -> authorIds.add(comment.getAuthorId()));
+            authorIds.remove(viewerId);
+            Set<UUID> blocked = authorIds.isEmpty() ? Set.of() : socialGraph.blockedAmong(viewerId, authorIds);
+            if (!blocked.isEmpty()) {
+                candidateRoots.stream().filter(comment -> blocked.contains(comment.getAuthorId()))
+                        .forEach(comment -> withheld.add(comment.getId()));
+                candidateReplies.stream().filter(comment -> blocked.contains(comment.getAuthorId()))
+                        .forEach(comment -> withheld.add(comment.getId()));
+            }
+        }
 
         List<CommentEntity> roots = withheld.isEmpty()
                 ? candidateRoots
@@ -450,7 +690,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         }
 
         Instant now = clock.instant();
-        if (!comment.withinEditWindow(now, limits.commentEditWindow())) {
+        if (!comment.withinEditWindow(now, limits().commentEditWindow())) {
             throw new NexoraException(ErrorCode.COMMENT_EDIT_WINDOW_PASSED);
         }
 
@@ -466,10 +706,12 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         if (text == null || text.isBlank()) {
             throw NexoraException.validation("body", "REQUIRED", "Write something first.");
         }
-        if (LinearScanner.codePointLength(text) > limits.commentBodyMaxChars()) {
+        if (LinearScanner.codePointLength(text) > limits().commentBodyMaxChars()) {
             throw NexoraException.validation("body", "TOO_LONG",
-                    "Comments can be up to %d characters.".formatted(limits.commentBodyMaxChars()));
+                    "Comments can be up to %d characters.".formatted(limits().commentBodyMaxChars()));
         }
+        // BLOCKED domains refuse the write (LINK_BLOCKED); SUSPICIOUS ones are recorded as a signal and allowed.
+        linkGuard.check(text, "comment", actor.userId());
 
         // Resolved through the ordinary gate, so an edit is refused once the post becomes invisible to its own
         // commenter — a post whose audience narrowed, or whose author blocked them since. Without this, a comment
@@ -707,7 +949,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                 ? cachedAuthor
                 : accounts.findById(comment.getAuthorId()).orElse(null);
 
-        int maxDepth = Math.min(CommentEntity.MAX_DEPTH, limits.commentMaxDepth());
+        int maxDepth = Math.min(CommentEntity.MAX_DEPTH, limits().commentMaxDepth());
 
         return new CommentView(
                 comment.getId(),
@@ -740,5 +982,10 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      */
     private static String normalise(String body) {
         return body == null ? null : body.strip().replaceAll("\n{3,}", "\n\n");
+    }
+
+    /** The limits in effect now, runtime overrides applied ({@code PUT /api/v1/admin/config}). */
+    private NexoraProperties.Limits limits() {
+        return effectiveLimits.current();
     }
 }

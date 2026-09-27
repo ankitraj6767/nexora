@@ -21,7 +21,7 @@ export function OnboardingProfileForm({ handle }: { handle?: string }) {
 
   useEffect(() => {
     if (state.ok) {
-      router.push('/onboarding/people');
+      router.push('/onboarding/photo');
     }
   }, [state.ok, router]);
 
@@ -66,7 +66,7 @@ export function OnboardingProfileForm({ handle }: { handle?: string }) {
       <div className="flex items-center justify-between gap-8">
         <button
           type="button"
-          onClick={() => router.push('/onboarding/people')}
+          onClick={() => router.push('/onboarding/photo')}
           className="nx-btn-ghost px-12"
         >
           Skip

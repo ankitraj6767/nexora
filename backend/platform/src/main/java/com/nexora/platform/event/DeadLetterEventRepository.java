@@ -76,4 +76,24 @@ public interface DeadLetterEventRepository extends JpaRepository<DeadLetterEvent
     List<Object[]> countUnresolvedByTypeAndConsumer();
 
     Optional<DeadLetterEvent> findByOriginalEventIdAndConsumerName(UUID originalEventId, String consumerName);
+
+    /**
+     * Reopens a resolved entry for this event and consumer, when the event failed again after a replay.
+     *
+     * <p>Without this the unique index (V1023) would make a failed replay silent: the recorder finds the old,
+     * resolved row, declines to insert, and the queue reads as empty while the event is abandoned for a second
+     * time. The previous resolution note is kept at the front of the new one.
+     */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query(value = """
+            UPDATE platform_dead_letter_event
+               SET resolved_at = NULL, resolved_by = NULL,
+                   resolution_note = left('Reopened: failed again. Previously: ' || coalesce(resolution_note, ''), 1000),
+                   error = :error, attempts = :attempts
+             WHERE original_event_id = :eventId
+               AND consumer_name IS NOT DISTINCT FROM :consumer
+               AND resolved_at IS NOT NULL
+            """, nativeQuery = true)
+    int reopenResolved(@Param("eventId") UUID eventId, @Param("consumer") String consumer,
+                       @Param("error") String error, @Param("attempts") short attempts);
 }

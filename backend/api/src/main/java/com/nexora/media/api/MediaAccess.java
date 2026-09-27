@@ -44,6 +44,16 @@ public interface MediaAccess {
     void detachAll(AttachmentTarget target, UUID targetId);
 
     /**
+     * Releases specific assets, whichever target of this type they are attached to.
+     *
+     * <p>For content that references assets it does not own the attachment of — a forwarded message points at the
+     * original message's assets. When the last message showing an asset is unsent, the asset is still attached to
+     * the original, which may itself have been unsent long ago; releasing by target id would never reach it and the
+     * reaper would never collect it. Assets attached to a different target type are left alone.
+     */
+    void detachAssets(AttachmentTarget target, java.util.Collection<UUID> assetIds);
+
+    /**
      * Renders assets for a viewer, in one query per page rather than one per asset.
      *
      * <p>The caller has already decided the viewer may see the surrounding content; this method mints signed
@@ -63,6 +73,17 @@ public interface MediaAccess {
         Map<UUID, String> kinds = new java.util.HashMap<>();
         renderAll(assetIds).forEach((id, view) -> kinds.put(id, view.kind()));
         return kinds;
+    }
+
+    /**
+     * The processing status ({@code PENDING}, {@code UPLOADED}, {@code PROCESSING}, {@code READY}, {@code FAILED},
+     * {@code REJECTED}) of each live asset, without minting URLs. For content that must not go live before its
+     * media can be shown — a scheduled post publishing while its video is still transcoding.
+     */
+    default Map<UUID, String> statusesOf(Collection<UUID> assetIds) {
+        Map<UUID, String> statuses = new java.util.HashMap<>();
+        renderAll(assetIds).forEach((id, view) -> statuses.put(id, view.status()));
+        return statuses;
     }
 
     /** Where an asset can be attached. Mirrors the values the schema's check constraint permits. */

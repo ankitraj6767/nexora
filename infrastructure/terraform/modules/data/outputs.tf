@@ -57,3 +57,32 @@ output "secret_arns" {
     aws_secretsmanager_secret.redis.arn,
   ]
 }
+
+# ---- for the backup and alarms modules
+
+output "database_arn" {
+  description = "RDS instance ARN, for the AWS Backup selection."
+  value       = aws_db_instance.main.arn
+}
+
+output "database_identifier" {
+  description = "RDS instance identifier, the DBInstanceIdentifier dimension of its CloudWatch metrics."
+  value       = aws_db_instance.main.identifier
+}
+
+output "cache_member_clusters" {
+  description = "ElastiCache node ids, the CacheClusterId dimension of the per-node CloudWatch metrics. Unknown until apply."
+  value       = aws_elasticache_replication_group.main.member_clusters
+}
+
+# The two values the alarms module derives node ids from. Both are known at plan time, unlike
+# member_clusters, so a for_each over the result plans on an environment that does not exist yet.
+output "cache_replication_group_id" {
+  description = "Replication group id. Its nodes are <id>-001, <id>-002, …"
+  value       = aws_elasticache_replication_group.main.replication_group_id
+}
+
+output "cache_node_count" {
+  description = "Nodes in the replication group: the primary plus cache_replica_count."
+  value       = var.cache_replica_count + 1
+}

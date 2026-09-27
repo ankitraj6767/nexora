@@ -143,14 +143,23 @@ section '4. Base images pinned by digest'
 # diff. See the long note at the top of Dockerfile.api.
 if compgen -G "infrastructure/docker/Dockerfile.*" > /dev/null; then
   unpinned=0
+  # Stage names declared with `AS <name>` anywhere in these files. `FROM deps AS build` builds on an earlier
+  # stage of the same file, which is not a registry pull and has nothing to pin.
+  stages="$(grep -ahoiE '^FROM +.+ +AS +[A-Za-z0-9_.-]+' infrastructure/docker/Dockerfile.* \
+    | sed -E 's/.* [Aa][Ss] +//' | sort -u)"
   while IFS= read -r ref; do
+    [[ -z "$ref" ]] && continue
     # Multi-stage internal references (AS build / --from=build) are not registry pulls.
     [[ "$ref" =~ ^(build|runtime)$ ]] && continue
+    grep -qxF "$ref" <<< "$stages" && continue
     if [[ ! "$ref" =~ @sha256:[0-9a-f]{64} ]]; then
       fail "unpinned base image: $ref"
       unpinned=1
     fi
-  done < <(grep -ahoE '^FROM +[^ ]+' infrastructure/docker/Dockerfile.* | sed -E 's/^FROM +//')
+    # Flags such as --platform=$BUILDPLATFORM precede the image and are skipped by the sed below, so the
+    # reference checked is always the image itself.
+  done < <(grep -ahE '^FROM +' infrastructure/docker/Dockerfile.* \
+    | sed -E 's/^FROM +//; s/^(--[a-z-]+=[^ ]+ +)*//; s/ .*//')
   [[ $unpinned -eq 0 ]] && pass 'every FROM is pinned by digest'
 else
   note 'no Dockerfiles found; skipped'
@@ -233,15 +242,31 @@ if [[ -d database/migrations ]]; then
   # Contiguity is a convention rather than a Flyway requirement, and it is worth keeping: a gap
   # usually means a migration was renamed or dropped on a branch that had already been applied
   # somewhere.
+  #
+  # Versions that were deliberately never used. Each entry is a number that no environment has ever applied
+  # and that must never be created later (a late V1030 would sort before migrations already applied and
+  # Flyway would refuse it as out of order). Add to this list only with that guarantee.
+  #   1030, 1031  reserved on a feature branch that landed its schema as V1032/V1033; never applied anywhere.
+  SKIPPED_VERSIONS=" 1030 1031 "
   gaps=0
   prev=""
   while IFS= read -r v; do
-    if [[ -n "$prev" ]] && (( v != prev + 1 )); then
-      note "gap between V$prev and V$v"
-      gaps=1
+    if [[ -n "$prev" ]]; then
+      expected=$((prev + 1))
+      while [[ "$SKIPPED_VERSIONS" == *" $expected "* ]]; do expected=$((expected + 1)); done
+      if (( v != expected )); then
+        note "gap between V$prev and V$v"
+        gaps=1
+      fi
     fi
     prev="$v"
   done <<< "$versions"
+  for skipped in $SKIPPED_VERSIONS; do
+    if printf '%s\n' "$versions" | grep -qx "$skipped"; then
+      note "V$skipped is listed as deliberately skipped but now exists"
+      gaps=1
+    fi
+  done
   [[ $gaps -eq 0 ]] && pass 'migration versions are contiguous' \
     || fail 'migration versions have gaps' 'Usually a migration renamed after being applied.'
 fi

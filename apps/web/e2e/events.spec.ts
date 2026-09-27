@@ -349,14 +349,17 @@ test.describe('events', () => {
     await signIn(page, account);
 
     /*
-     * Scoped to a single landmark. Only one nav is named "Main" at any width — the header one is hidden below
-     * `lg` and the bottom one above it — but the desktop rail is named "Sections" and also carries every
-     * destination, so an unscoped link locator matches twice at desktop width.
+     * Scoped to the single "Main" landmark — the desktop rail at `lg` and up, the bottom bar below it; only one
+     * is in the accessibility tree at any width. Events is a secondary destination since the navigation IA
+     * pass, so it sits behind "More" at every width: open the disclosure, then follow the link.
      */
-    await page
-      .getByRole('navigation', { name: 'Main' })
-      .getByRole('link', { name: 'Events' })
-      .click();
+    const main = page.getByRole('navigation', { name: 'Main' });
+    await main.getByRole('button', { name: 'More' }).click();
+    await expect(main.getByRole('button', { name: 'More' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    await main.getByRole('link', { name: 'Events' }).click();
 
     await expect(page).toHaveURL(/\/events$/);
     await expect(page.getByRole('heading', { name: 'Events', level: 1 })).toBeVisible();

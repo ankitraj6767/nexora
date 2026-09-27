@@ -32,6 +32,13 @@ public interface LoginEventRecorder {
     List<Signin> recentSignins(UUID userId, int limit);
 
     /**
+     * Whether this device has ever completed a sign-in for this account. Successes only, for the reason
+     * {@code deviceSeenBefore} gives: a device that only ever failed is not one the owner has used. False for a null
+     * hash.
+     */
+    boolean deviceKnown(UUID userId, byte[] deviceIdHash);
+
+    /**
      * @param userId        null when the attempt targeted an address with no account
      * @param outcome       what happened
      * @param failureReason short stable token, e.g. {@code BAD_PASSWORD}; never a message

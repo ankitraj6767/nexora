@@ -1,0 +1,182 @@
+import { test, expect } from '@playwright/test';
+import { createVerifiedAccount, signIn } from './helpers/account';
+import { befriend, tokenFor } from './helpers/graph';
+import { apiAs } from './helpers/api';
+import { gradientPng } from './helpers/png';
+
+/**
+ * Accessibility settings, onboarding, story viewers, the image viewer and the inbox filter.
+ */
+test.describe('accessibility settings', () => {
+  test('reduce motion, text size and contrast are applied server-side and survive a reload', async ({
+    page,
+  }) => {
+    const account = await createVerifiedAccount('e2ea11y');
+    await signIn(page, account);
+    await page.goto('/settings');
+    await page.getByRole('link', { name: /^Accessibility/ }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Accessibility' })).toBeVisible();
+
+    const html = page.locator('html');
+    // Retried as a unit, as the appearance test does: a click before hydration toggles only the native radio.
+    await expect(async () => {
+      await page.getByLabel(/^Always reduce motion/).check();
+      await expect(html).toHaveAttribute('data-motion', 'reduce', { timeout: 2_000 });
+    }).toPass({ timeout: 15_000 });
+    await page.getByLabel(/^Larger/).check();
+    await expect(html).toHaveAttribute('data-text-size', 'larger');
+    await page.getByLabel(/^Increase contrast/).check();
+    await expect(html).toHaveAttribute('data-contrast', 'more');
+    await expect
+      .poll(
+        async () => (await page.context().cookies()).find((c) => c.name === 'nx_contrast')?.value,
+      )
+      .toBe('more');
+
+    // Server-rendered: the attributes are in the first byte of HTML after a reload.
+    await page.reload();
+    await expect(html).toHaveAttribute('data-motion', 'reduce');
+    await expect(html).toHaveAttribute('data-text-size', 'larger');
+    await expect(html).toHaveAttribute('data-contrast', 'more');
+    const size = await page
+      .getByRole('heading', { level: 1 })
+      .evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+    expect(size).toBeGreaterThan(20);
+
+    // Back to the device default removes the attribute rather than storing "system".
+    await page
+      .getByLabel(/^Match my device/)
+      .first()
+      .check();
+    await expect(html).not.toHaveAttribute('data-motion', /./);
+  });
+});
+
+test.describe('onboarding', () => {
+  test('every step shows progress and can be skipped through to the end', async ({ page }) => {
+    test.slow();
+    const account = await createVerifiedAccount('e2eonb');
+    await signIn(page, account);
+    await page.goto('/onboarding/photo');
+    await expect(page.getByText('Step 3 of 8')).toBeVisible();
+    await expect(page.getByRole('button', { name: /add profile photo/i })).toBeVisible();
+    await page.getByRole('link', { name: 'Skip for now' }).click();
+    await expect(page).toHaveURL(/\/onboarding\/people$/);
+    await page.getByRole('link', { name: 'Skip', exact: true }).click();
+    await expect(page).toHaveURL(/\/onboarding\/communities$/);
+    await expect(page.getByText('Step 5 of 8')).toBeVisible();
+    await page.getByRole('link', { name: 'Skip for now' }).click();
+    await expect(page).toHaveURL(/\/onboarding\/privacy$/);
+
+    // The privacy step writes only what changes, through the real endpoint.
+    await page.getByLabel(/^Private/).check();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page).toHaveURL(/\/onboarding\/notifications$/);
+    const token = await tokenFor(account);
+    const settings = await apiAs<{ settings: { key: string; value: string }[] }>(
+      token,
+      'GET',
+      '/api/v1/privacy/settings',
+    );
+    expect(settings.settings.find((s) => s.key === 'privacy.profile.visibility')?.value).toBe(
+      'FRIENDS',
+    );
+
+    await expect(page.getByText('Step 7 of 8')).toBeVisible();
+    await page.getByRole('link', { name: 'Continue' }).click();
+    await expect(page).toHaveURL(/\/onboarding\/done$/);
+  });
+});
+
+test.describe('stories, media and messages', () => {
+  test("a story's author can see who viewed it", async ({ browser }) => {
+    test.slow();
+    const author = await createVerifiedAccount('e2estva');
+    const viewer = await createVerifiedAccount('e2estvb');
+    await befriend(author, viewer);
+    const authorToken = await tokenFor(author);
+    const viewerToken = await tokenFor(viewer);
+    const story = await apiAs<{ id: string; authorId: string }>(
+      authorToken,
+      'POST',
+      '/api/v1/stories',
+      {
+        kind: 'TEXT',
+        textBody: `Story ${Date.now()}`,
+        audience: 'FRIENDS',
+      },
+    );
+    await apiAs(viewerToken, 'POST', `/api/v1/stories/${story.id}/views`, { completed: true });
+
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      await signIn(page, author);
+      await page.goto(`/stories/${story.authorId}`);
+      await page.getByRole('button', { name: /1 view/ }).click();
+      const dialog = page.getByRole('dialog', { name: 'Who viewed this story' });
+      await expect(
+        dialog.getByRole('link', { name: new RegExp(viewer.displayName) }),
+      ).toBeVisible();
+      await expect(dialog.getByText(/Watched to the end/)).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('a post photo opens in a keyboard-operable viewer that closes on Escape', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const account = await createVerifiedAccount('e2elbx');
+    await signIn(page, account);
+    await page.locator('#composer-photos').setInputFiles([
+      { name: 'a.png', mimeType: 'image/png', buffer: gradientPng(640, 480) },
+      { name: 'b.png', mimeType: 'image/png', buffer: gradientPng(480, 640) },
+    ]);
+    await expect(page.getByRole('button', { name: 'Post', exact: true })).toBeEnabled({
+      timeout: 30_000,
+    });
+    await page.getByLabel('Description of photo 1', { exact: true }).fill('First gradient');
+    await page.getByLabel('Description of photo 2', { exact: true }).fill('Second gradient');
+    await page.getByPlaceholder("What's happening?").fill(`Two photos ${Date.now()}`);
+    await page.getByRole('button', { name: 'Post', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'Attached photos' })).toHaveCount(0, {
+      timeout: 15_000,
+    });
+
+    const opener = page.getByRole('button', { name: 'Open image 1 of 2' });
+    await expect(async () => {
+      await page.reload();
+      await expect(opener.first()).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 60_000 });
+    await opener.first().click();
+    const viewer = page.getByRole('dialog', { name: 'Image viewer' });
+    await expect(viewer.getByRole('img', { name: 'First gradient' })).toBeVisible();
+    await expect(viewer.getByRole('button', { name: 'Close image viewer' })).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(viewer.getByRole('img', { name: 'Second gradient' })).toBeVisible();
+    await expect(viewer.getByText('2 of 2')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(viewer).toBeHidden();
+    await expect(opener.first()).toBeFocused();
+  });
+
+  test('the inbox filters conversations by name on the client', async ({ page }) => {
+    test.slow();
+    const alice = await createVerifiedAccount('e2efla');
+    const bob = await createVerifiedAccount('e2eflb');
+    await befriend(alice, bob);
+    const aliceToken = await tokenFor(alice);
+    const bobMe = await apiAs<{ userId: string }>(await tokenFor(bob), 'GET', '/api/v1/users/me');
+    await apiAs(aliceToken, 'POST', '/api/v1/conversations/direct', { userId: bobMe.userId });
+
+    await signIn(page, alice);
+    await page.goto('/messages');
+    const filter = page.getByLabel('Filter conversations');
+    await filter.fill(bob.handle);
+    await expect(page.getByRole('link', { name: new RegExp(bob.displayName) })).toHaveCount(1);
+    await filter.fill('zzzz-no-such-person');
+    await expect(page.getByText(/No conversations match/)).toBeVisible();
+  });
+});

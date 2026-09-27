@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../l10n/generated/app_localizations.dart';
 import '../../models/community.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
@@ -68,11 +69,12 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
   }
 
   Future<void> _editDescription() async {
+    final l10n = L10n.of(context);
     final controller = TextEditingController(text: _community?.description ?? '');
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Description'),
+        title: Text(l10n.communitySettingsDescription),
         content: TextField(
           controller: controller,
           maxLines: 4,
@@ -83,11 +85,11 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
+            child: Text(l10n.actionCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(controller.text.trim()),
-            child: const Text('Save'),
+            child: Text(l10n.actionSave),
           ),
         ],
       ),
@@ -98,12 +100,13 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
   }
 
   Future<void> _addRule() async {
+    final l10n = L10n.of(context);
     final title = TextEditingController();
     final detail = TextEditingController();
     final saved = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Add a rule'),
+        title: Text(l10n.communitySettingsAddRule),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -111,25 +114,25 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
               controller: title,
               autofocus: true,
               maxLength: 120,
-              decoration: const InputDecoration(labelText: 'Rule', counterText: ''),
+              decoration: InputDecoration(labelText: l10n.communitySettingsRuleLabel, counterText: ''),
             ),
             const SizedBox(height: Space.x12),
             TextField(
               controller: detail,
               maxLines: 3,
               maxLength: 300,
-              decoration: const InputDecoration(labelText: 'Detail (optional)'),
+              decoration: InputDecoration(labelText: l10n.communitySettingsRuleDetailLabel),
             ),
           ],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(l10n.actionCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Add'),
+            child: Text(l10n.communitySettingsAdd),
           ),
         ],
       ),
@@ -153,12 +156,13 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
   }
 
   Future<void> _removeRule(CommunityRule rule) async {
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Remove this rule?',
-      message: 'The other rules keep their numbers, because past moderation decisions refer to them by '
-          'position.',
-      confirmLabel: 'Remove',
+      title: l10n.communitySettingsRemoveRuleTitle,
+      message: l10n.communitySettingsRemoveRuleBody,
+      confirmLabel: l10n.actionRemove,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok || !mounted) return;
     try {
@@ -170,11 +174,12 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
   }
 
   Future<void> _postAnnouncement() async {
+    final l10n = L10n.of(context);
     final controller = TextEditingController();
     final saved = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('New announcement'),
+        title: Text(l10n.communitySettingsNewAnnouncement),
         content: TextField(
           controller: controller,
           maxLines: 4,
@@ -185,11 +190,11 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(l10n.actionCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Post'),
+            child: Text(l10n.actionPost),
           ),
         ],
       ),
@@ -200,25 +205,27 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
 
     try {
       await NexoraScope.of(context).communities.postAnnouncement(widget.communityId, body);
-      if (mounted) showMessage(context, 'Announcement posted');
+      if (mounted) showMessage(context, l10n.communitySettingsAnnouncementPosted);
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
   }
 
   Future<void> _delete() async {
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Delete this community?',
-      message: 'Its posts, members and rules all go. This cannot be undone.',
-      confirmLabel: 'Delete',
+      title: l10n.communitySettingsDeleteTitle,
+      message: l10n.communitySettingsDeleteBody,
+      confirmLabel: l10n.actionDelete,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok || !mounted) return;
     try {
       await NexoraScope.of(context).communities.delete(widget.communityId);
       if (!mounted) return;
       context.go('/communities');
-      showMessage(context, 'Community deleted');
+      showMessage(context, l10n.communitySettingsDeleted);
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
@@ -226,39 +233,43 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final community = _community;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Community settings')),
+      appBar: AppBar(title: Text(l10n.communitySettingsTitle)),
       body: _loading
           ? const LoadingState()
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : community == null
-                  ? const EmptyStateView(title: 'Unavailable', message: 'Could not load this community.')
+                  ? EmptyStateView(
+                      title: l10n.communitySettingsUnavailableTitle,
+                      message: l10n.communitySettingsUnavailableBody,
+                    )
                   : ListView(
                       children: [
                         SettingsSection(
-                          title: 'About',
+                          title: l10n.communitySettingsAbout,
                           children: [
                             ListTile(
-                              title: const Text('Name'),
+                              title: Text(l10n.communitySettingsName),
                               subtitle: Text(community.name,
                                   style: TextStyle(color: colors.textMuted, fontSize: 12)),
                             ),
                             ListTile(
-                              title: const Text('Address'),
+                              title: Text(l10n.communitySettingsAddress),
                               subtitle: Text('nexora.app/c/${community.slug}',
                                   style: TextStyle(color: colors.textMuted, fontSize: 12)),
                             ),
                             ListTile(
                               onTap: _busy ? null : _editDescription,
-                              title: const Text('Description'),
+                              title: Text(l10n.communitySettingsDescription),
                               subtitle: Text(
                                 community.description?.isNotEmpty == true
                                     ? community.description!
-                                    : 'Not set',
+                                    : l10n.communitySettingsNotSet,
                                 style: TextStyle(color: colors.textMuted, fontSize: 12),
                               ),
                               trailing: const Icon(Icons.edit_outlined, size: 18),
@@ -266,9 +277,8 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
                           ],
                         ),
                         SettingsSection(
-                          title: 'Who can see it',
-                          footnote: 'Private communities are hidden entirely — people who are not members '
-                              'cannot tell they exist.',
+                          title: l10n.communitySettingsVisibility,
+                          footnote: l10n.communitySettingsVisibilityFootnote,
                           children: [
                             RadioGroup<String>(
                               groupValue: community.visibility,
@@ -282,9 +292,9 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
                                     RadioListTile<String>(
                                       value: option,
                                       title: Text(switch (option) {
-                                        'PUBLIC' => 'Public',
-                                        'RESTRICTED' => 'Restricted',
-                                        _ => 'Private',
+                                        'PUBLIC' => l10n.communitySettingsVisibilityPublic,
+                                        'RESTRICTED' => l10n.communitySettingsVisibilityRestricted,
+                                        _ => l10n.communitySettingsVisibilityPrivate,
                                       }),
                                     ),
                                 ],
@@ -293,31 +303,31 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
                           ],
                         ),
                         SettingsSection(
-                          title: 'Joining and posting',
+                          title: l10n.communitySettingsJoiningPosting,
                           children: [
                             SwitchListTile(
                               value: community.approvalRequired,
                               onChanged: _busy || community.visibility != 'PUBLIC'
                                   ? null
                                   : (value) => _patch({'approvalRequired': value}),
-                              title: const Text('Review join requests'),
+                              title: Text(l10n.communitySettingsReviewJoins),
                             ),
                             SwitchListTile(
                               value: community.postApprovalRequired,
                               onChanged:
                                   _busy ? null : (value) => _patch({'postApprovalRequired': value}),
-                              title: const Text('Review posts before they appear'),
+                              title: Text(l10n.communitySettingsReviewPosts),
                             ),
                             SwitchListTile(
                               value: community.memberInviteEnabled,
                               onChanged:
                                   _busy ? null : (value) => _patch({'memberInviteEnabled': value}),
-                              title: const Text('Members can invite people'),
+                              title: Text(l10n.communitySettingsMemberInvites),
                             ),
                           ],
                         ),
                         SettingsSection(
-                          title: 'Rules',
+                          title: l10n.communitiesRules,
                           children: [
                             for (final rule in _rules)
                               ListTile(
@@ -335,13 +345,13 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
                                   icon: const Icon(Icons.delete_outline),
                                   iconSize: 18,
                                   color: colors.danger,
-                                  tooltip: 'Remove',
+                                  tooltip: l10n.actionRemove,
                                 ),
                               ),
                             ListTile(
                               onTap: _addRule,
                               leading: Icon(Icons.add, color: colors.accent),
-                              title: Text('Add a rule', style: TextStyle(color: colors.accent)),
+                              title: Text(l10n.communitySettingsAddRule, style: TextStyle(color: colors.accent)),
                             ),
                           ],
                         ),
@@ -350,12 +360,12 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
                             ListTile(
                               onTap: _postAnnouncement,
                               leading: const Icon(Icons.campaign_outlined),
-                              title: const Text('Post an announcement'),
+                              title: Text(l10n.communitySettingsPostAnnouncement),
                             ),
                             ListTile(
                               onTap: () => context.push('/c/${widget.communityId}/members'),
                               leading: const Icon(Icons.people_outline),
-                              title: const Text('Manage members'),
+                              title: Text(l10n.communitySettingsManageMembers),
                               trailing: const Icon(Icons.chevron_right),
                             ),
                           ],
@@ -366,7 +376,7 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
                               ListTile(
                                 onTap: _delete,
                                 leading: Icon(Icons.delete_forever_outlined, color: colors.danger),
-                                title: Text('Delete community',
+                                title: Text(l10n.communitySettingsDeleteCommunity,
                                     style: TextStyle(color: colors.danger)),
                               ),
                             ],

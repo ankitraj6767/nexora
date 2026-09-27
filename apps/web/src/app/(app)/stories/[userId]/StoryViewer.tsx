@@ -7,6 +7,8 @@ import { relativeTime } from '@/lib/format';
 import { markStoryViewed } from '../../stories-actions';
 import { VideoPlayer } from '../../VideoPlayer';
 import type { MediaView } from '@/lib/types';
+import { useLocale } from '@/i18n/client';
+import { StoryViewersDialog } from './StoryViewersDialog';
 
 /** A photo frame: the largest web-sized rendition, covering the frame. */
 function StoryPhoto({ media }: { media: MediaView }) {
@@ -37,7 +39,9 @@ function StoryPhoto({ media }: { media: MediaView }) {
  */
 export function StoryViewer({ frames }: { frames: StoryView[] }) {
   const router = useRouter();
+  const { t } = useLocale();
   const [index, setIndex] = useState(0);
+  const [viewersOpen, setViewersOpen] = useState(false);
 
   const frame = frames[index];
 
@@ -115,18 +119,21 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
           </p>
         ) : null}
 
-        {/* Tap zones: left third goes back, the rest advances. Buttons, so they are keyboard-reachable. */}
+        {/*
+          Tap zones: the reading-start third goes back, the rest advances — so in a right-to-left layout "back"
+          is on the right, where a reader expects it. Buttons, so they are keyboard-reachable.
+        */}
         <button
           type="button"
           onClick={prev}
           aria-label="Previous story"
-          className="absolute inset-y-0 left-0 w-1/3 focus-visible:shadow-focus"
+          className="absolute inset-y-0 start-0 w-1/3 focus-visible:shadow-focus"
         />
         <button
           type="button"
           onClick={next}
           aria-label="Next story"
-          className="absolute inset-y-0 right-0 w-2/3 focus-visible:shadow-focus"
+          className="absolute inset-y-0 end-0 w-2/3 focus-visible:shadow-focus"
         />
       </div>
 
@@ -134,13 +141,32 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
         <button type="button" onClick={prev} disabled={index === 0} className="nx-btn-ghost px-12">
           Previous
         </button>
+        {/*
+          `viewCount` is only sent to the story's author, so its presence is what decides whether the viewer list
+          is offered — the server would 404 anybody else.
+        */}
         {frame.viewCount != null ? (
-          <span className="text-xs text-text-muted">{frame.viewCount} viewers</span>
+          <button
+            type="button"
+            onClick={() => setViewersOpen(true)}
+            className="nx-btn-ghost px-12 text-xs"
+            aria-haspopup="dialog"
+          >
+            {t('stories.viewersCount', { count: frame.viewCount })}
+          </button>
         ) : null}
         <button type="button" onClick={next} className="nx-btn-ghost px-12">
           {index + 1 < frames.length ? 'Next' : 'Done'}
         </button>
       </div>
+      {frame.viewCount != null ? (
+        <StoryViewersDialog
+          storyId={frame.id}
+          count={frame.viewCount}
+          open={viewersOpen}
+          onClose={() => setViewersOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

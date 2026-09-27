@@ -82,7 +82,7 @@ export function ConversationRow({
             dateTime={timestamp}
             title={absoluteTime(timestamp)}
             aria-hidden="true"
-            className="ml-auto shrink-0 text-xs text-text-subtle"
+            className="ms-auto shrink-0 text-xs text-text-subtle"
           >
             {relativeTime(timestamp)}
           </time>
@@ -115,7 +115,7 @@ export function ConversationRow({
           {badge ? (
             <span
               aria-hidden="true"
-              className="ml-auto shrink-0 rounded-full bg-accent px-8 py-2 text-2xs font-bold text-text-on-accent"
+              className="ms-auto shrink-0 rounded-full bg-accent px-8 py-2 text-2xs font-bold text-text-on-accent"
             >
               {badge}
             </span>

@@ -11,7 +11,6 @@ import com.nexora.posts.domain.PostEntity;
 import com.nexora.posts.domain.PostService;
 import com.nexora.privacy.api.Audience;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -71,7 +70,77 @@ public class PostController {
                 // override exists solely for PostComposition's companion posts and is deliberately not
                 // reachable from a request body — a client that could name the kind could publish a
                 // SHORT_VIDEO post with no video in it.
-                null));
+                null,
+                request.location() == null ? null : request.location().toInput(),
+                request.feeling(),
+                request.scheduledFor()));
+    }
+
+    // ------------------------------------------------------------------ scheduled posts
+
+    /**
+     * The caller's own scheduled posts, soonest first, as a cursor page.
+     *
+     * <p>{@code posts:post:read}, not the scheduling permission: an account that has since lost the creator role
+     * must still be able to see — and delete — what is queued under its name.
+     */
+    @GetMapping("/scheduled")
+    @RequiresPermission(Permission.POSTS_POST_READ)
+    public com.nexora.platform.pagination.Page<PostView> scheduled(
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.scheduled(CurrentPrincipal.require(), cursor, limit);
+    }
+
+    /** Moves a scheduled post. The same bounds as scheduling it: at least five minutes ahead, at most 90 days. */
+    @PatchMapping("/{postId}/schedule")
+    @RequiresPermission(Permission.POSTS_SCHEDULE_WRITE_OWN)
+    public PostView reschedule(@PathVariable UUID postId, @Valid @RequestBody RescheduleRequest request) {
+        return posts.reschedule(CurrentPrincipal.require(), postId, request.scheduledFor());
+    }
+
+    /**
+     * Publishes a scheduled post now. The post then behaves exactly as if it had been published at this moment:
+     * fan-out, indexing and mention notifications happen now, and its {@code createdAt} is now.
+     */
+    @PostMapping("/{postId}/publish-now")
+    @RequiresPermission(Permission.POSTS_SCHEDULE_WRITE_OWN)
+    public PostView publishNow(@PathVariable UUID postId) {
+        return posts.publishNow(CurrentPrincipal.require(), postId);
+    }
+
+    // ------------------------------------------------------------------ profile tabs
+
+    /**
+     * An author's posts with photos, videos or GIFs — the profile's media tab. Gated exactly like the author
+     * timeline: the profile first, then every post.
+     */
+    @GetMapping("/by/{authorId}/media")
+    @PermitAnonymous(reason = "The media tab of a public profile is readable without an account, like the "
+            + "timeline it is a slice of. The profile gate runs first and every post is gated individually; "
+            + "anonymous callers satisfy no relationship.",
+            enrichedWhenAuthenticated = true)
+    public com.nexora.platform.pagination.Page<PostView> authorMedia(
+            @PathVariable UUID authorId,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.authorMedia(CurrentPrincipal.get(), authorId, cursor, limit);
+    }
+
+    /**
+     * Posts that mention an account — the profile's tagged tab. The mentioned account's profile gate runs first,
+     * posts by authors it has a block with are excluded, and every post is gated for this viewer.
+     */
+    @GetMapping("/tagged/{userId}")
+    @PermitAnonymous(reason = "Part of a public profile, like the timeline. The mentioned account's profile "
+            + "gate runs first, posts by authors it has blocked or been blocked by are dropped, and each post is "
+            + "gated for the viewer, so an anonymous reader sees only public posts on a public profile.",
+            enrichedWhenAuthenticated = true)
+    public com.nexora.platform.pagination.Page<PostView> tagged(
+            @PathVariable UUID userId,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.tagged(CurrentPrincipal.get(), userId, cursor, limit);
     }
 
     // ------------------------------------------------------------------ page posts
@@ -267,7 +336,12 @@ public class PostController {
     @RequiresPermission(Permission.POSTS_POST_UPDATE_OWN)
     public PostView edit(@PathVariable UUID postId,
                          @Valid @RequestBody EditPostRequest request) {
-        return posts.edit(CurrentPrincipal.require(), postId, request.body());
+        return posts.edit(CurrentPrincipal.require(), postId, new PostService.EditPostCommand(
+                request.body(),
+                request.location() == null ? null : request.location().toInput(),
+                Boolean.TRUE.equals(request.clearLocation()),
+                request.feeling(),
+                Boolean.TRUE.equals(request.clearFeeling())));
     }
 
     /**
@@ -341,15 +415,58 @@ public class PostController {
              * narrower audience would be resolved against the operator's own graph and would mean something the
              * reader would not expect.
              */
-            UUID authorPageId
+            UUID authorPageId,
+            /*
+             * Where the post was written: a place name, coordinates, or both. Coordinates are rounded to three
+             * decimal places (about 110 m) before they are stored, whatever precision is sent.
+             */
+            @Valid LocationRequest location,
+            /* A key from GET /api/v1/meta/feelings. Anything else is refused with UNKNOWN_FEELING. */
+            @Size(max = 40) String feeling,
+            /*
+             * Publish later instead of now. At least five minutes and at most 90 days ahead (configurable).
+             * Requires posts:schedule:write:own (CREATOR, BUSINESS); refused for page posts, community posts and
+             * polls. Until then the post is visible to its author only and nothing is fanned out or notified.
+             */
+            Instant scheduledFor
     ) {
         /** Never prints the body. */
         @Override
         public String toString() {
-            return "CreatePostRequest[audience=%s, bodyLength=%d, media=%d, poll=%s, page=%s]"
+            return "CreatePostRequest[audience=%s, bodyLength=%d, media=%d, poll=%s, page=%s, location=%s, "
+                    + "feeling=%s, scheduledFor=%s]"
                     .formatted(audience, body == null ? 0 : body.length(),
-                            mediaAssetIds == null ? 0 : mediaAssetIds.size(), poll != null, authorPageId);
+                            mediaAssetIds == null ? 0 : mediaAssetIds.size(), poll != null, authorPageId,
+                            location != null, feeling, scheduledFor);
         }
+    }
+
+    /**
+     * A location. {@code name} alone, coordinates alone, or both; coordinates always as a pair.
+     *
+     * @param lat -90..90, rounded to three decimals on the server
+     * @param lon -180..180, rounded to three decimals on the server
+     */
+    public record LocationRequest(
+            /*
+             * 160 code points, checked by the service (location.name / TOO_LONG). The bound here is in UTF-16 units
+             * and only a backstop against an absurd payload: at 160 it refused names the column holds — a name of
+             * emoji is two units per character.
+             */
+            @Size(max = 320) String name,
+            @jakarta.validation.constraints.DecimalMin("-90.0") @jakarta.validation.constraints.DecimalMax("90.0")
+            Double lat,
+            @jakarta.validation.constraints.DecimalMin("-180.0")
+            @jakarta.validation.constraints.DecimalMax("180.0")
+            Double lon
+    ) {
+        PostService.LocationInput toInput() {
+            return new PostService.LocationInput(name, lat, lon);
+        }
+    }
+
+    /** @param scheduledFor the new publication time */
+    public record RescheduleRequest(@jakarta.validation.constraints.NotNull Instant scheduledFor) {
     }
 
     /**
@@ -390,10 +507,27 @@ public class PostController {
         }
     }
 
-    public record EditPostRequest(@NotBlank @Size(max = 5000) String body) {
+    /**
+     * An edit. Every field is optional and a null field is left unchanged; at least one change is required.
+     *
+     * @param body          the replacement text. When present it must not be blank
+     * @param location      a replacement location
+     * @param clearLocation true removes the location
+     * @param feeling       a replacement feeling key
+     * @param clearFeeling  true removes the feeling
+     */
+    public record EditPostRequest(
+            @Size(max = 5000) String body,
+            @Valid LocationRequest location,
+            Boolean clearLocation,
+            @Size(max = 40) String feeling,
+            Boolean clearFeeling
+    ) {
         @Override
         public String toString() {
-            return "EditPostRequest[bodyLength=%d]".formatted(body == null ? 0 : body.length());
+            return "EditPostRequest[bodyLength=%d, location=%s, clearLocation=%s, feeling=%s, clearFeeling=%s]"
+                    .formatted(body == null ? 0 : body.length(), location != null, clearLocation, feeling,
+                            clearFeeling);
         }
     }
 

@@ -86,9 +86,9 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : isEmpty
-                  ? const EmptyStateView(
-                      title: 'Nothing pending',
-                      message: 'Invitations and your join requests appear here.',
+                  ? EmptyStateView(
+                      title: l10n.communityInvitesEmptyTitle,
+                      message: l10n.communityInvitesEmptyBody,
                       icon: Icons.mail_outline,
                     )
                   : RefreshIndicator(
@@ -97,7 +97,7 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                         children: [
                           if (_invites.isNotEmpty)
                             SettingsSection(
-                              title: 'Invitations',
+                              title: l10n.communitiesInvitations,
                               children: [
                                 for (final invite in _invites)
                                   ListTile(
@@ -114,14 +114,14 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                           size: 19, color: colors.textMuted),
                                     ),
                                     title: Text(
-                                      invite.communityName ?? 'A community',
+                                      invite.communityName ?? l10n.communityInvitesUnnamed,
                                       style: const TextStyle(
                                           fontSize: 14, fontWeight: FontWeight.w600),
                                     ),
                                     subtitle: Text(
                                       [
                                         if (invite.inviterDisplayName != null)
-                                          'Invited by ${invite.inviterDisplayName}',
+                                          l10n.communityInvitesInvitedBy(invite.inviterDisplayName!),
                                         relativeTime(invite.createdAt),
                                       ].where((part) => part.isNotEmpty).join(' · '),
                                       style: TextStyle(color: colors.textMuted, fontSize: 12),
@@ -139,7 +139,7 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                                   invite.inviteId,
                                                   () => services.communities
                                                       .acceptInvite(invite.inviteId),
-                                                  'Joined',
+                                                  l10n.communityInvitesJoined,
                                                 ),
                                                 style: FilledButton.styleFrom(
                                                   minimumSize: const Size(0, 32),
@@ -153,17 +153,17 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                                 onPressed: () async {
                                                   final ok = await confirmDestructive(
                                                     context,
-                                                    title: 'Decline this invitation?',
-                                                    message: 'Nobody from this community will be able '
-                                                        'to invite you again.',
+                                                    title: l10n.communityInvitesDeclineTitle,
+                                                    message: l10n.communityInvitesDeclineBody,
                                                     confirmLabel: l10n.requestsDecline,
+                                                    cancelLabel: l10n.actionCancel,
                                                   );
                                                   if (!ok) return;
                                                   await _act(
                                                     invite.inviteId,
                                                     () => services.communities
                                                         .declineInvite(invite.inviteId),
-                                                    'Declined',
+                                                    l10n.communityInvitesDeclined,
                                                   );
                                                 },
                                                 icon: const Icon(Icons.close),
@@ -177,16 +177,16 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                             ),
                           if (_requests.isNotEmpty)
                             SettingsSection(
-                              title: 'Your join requests',
+                              title: l10n.communityInvitesYourRequests,
                               children: [
                                 for (final request in _requests)
                                   ListTile(
                                     title: Text(
-                                      request.communityName ?? 'A community',
+                                      request.communityName ?? l10n.communityInvitesUnnamed,
                                       style: const TextStyle(fontSize: 14),
                                     ),
                                     subtitle: Text(
-                                      'Waiting for approval · ${relativeTime(request.createdAt)}',
+                                      l10n.communityInvitesWaiting(relativeTime(request.createdAt)),
                                       style: TextStyle(color: colors.textMuted, fontSize: 12),
                                     ),
                                     trailing: TextButton(
@@ -194,9 +194,9 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                         request.requestId,
                                         () => services.communities
                                             .withdrawJoinRequest(request.requestId),
-                                        'Withdrawn',
+                                        l10n.communityInvitesWithdrawn,
                                       ),
-                                      child: const Text('Withdraw'),
+                                      child: Text(l10n.communityInvitesWithdraw),
                                     ),
                                   ),
                               ],

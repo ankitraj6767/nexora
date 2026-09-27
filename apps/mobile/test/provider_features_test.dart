@@ -42,7 +42,7 @@ class _FakePushPlatform implements PushPlatform {
   final taps = StreamController<String?>.broadcast();
 
   @override
-  Future<PushToken?> obtainToken() async => token;
+  Future<PushToken?> obtainToken({required bool prompt}) async => token;
 
   @override
   Stream<PushToken> get tokenRefreshes => refreshes.stream;

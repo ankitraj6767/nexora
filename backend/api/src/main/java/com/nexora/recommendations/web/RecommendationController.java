@@ -90,6 +90,22 @@ public class RecommendationController {
                 limit);
     }
 
+    /**
+     * Interest topics to add, from the vocabulary at {@code GET /api/v1/interests}.
+     *
+     * <p>{@code candidateId} is the topic's id. Topics the viewer already chose or dismissed never appear. A topic
+     * whose hashtags the viewer already follows comes first with {@code reasonCode = MATCHES_INTEREST} and the
+     * number of those tags as {@code reasonDetail}; the rest follow in the vocabulary's curated order with
+     * {@code FALLBACK_POPULAR}. Choosing one is {@code PUT /api/v1/users/me/interests}; dismissing is the usual
+     * {@code POST /recommendations/TOPICS/{id}/dismiss}.
+     */
+    @GetMapping("/topics")
+    @RequiresPermission(Permission.RECOMMENDATIONS_READ_OWN)
+    public List<RecommendationView> topics(
+            @RequestParam(name = "limit", required = false) Integer limit) {
+        return recommendations.forDomain(CurrentPrincipal.require(), RecommendationDomain.TOPICS, limit);
+    }
+
     /** Short videos, from recent public uploads by accounts the viewer does not follow. */
     @GetMapping("/short-videos")
     @RequiresPermission(Permission.RECOMMENDATIONS_READ_OWN)

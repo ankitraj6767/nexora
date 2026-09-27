@@ -58,8 +58,12 @@ spec:
         - protocol: TCP
           port: 53
 ---
-# Ingress traffic reaches api and realtime from the ingress controller only. Not from
-# each other, and not from workers.
+# Ingress traffic reaches api and realtime from the ingress controller and from the
+# web tier's server side. Not from each other, and not from workers.
+#
+# The second `from` entry is a podSelector with no namespaceSelector, which means
+# "pods in this namespace" — the web tier calls the API in-cluster (nexora-web-config)
+# rather than back out through the ingress.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -75,6 +79,9 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: ingress-nginx
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: frontend
       ports:
         - protocol: TCP
           port: 8080
@@ -94,7 +101,57 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: ingress-nginx
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: frontend
       ports:
+        - protocol: TCP
+          port: 8081
+---
+# The web tier (web, admin, creator-studio) accepts traffic from the ingress
+# controller on 3000 and from nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-web-tier
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: frontend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+# The web tier's only egress besides DNS: the API and the realtime gateway. No data
+# tier, no internet, no metadata service — the same reachable set as the ECS
+# web_tasks security group. Default-deny does the rest.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-tier-egress-to-api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: frontend
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [api, realtime]
+      ports:
+        - protocol: TCP
+          port: 8080
         - protocol: TCP
           port: 8081
 ---
@@ -130,14 +187,20 @@ spec:
 # `except` is why this is written as an ipBlock rather than a namespaceSelector: RDS
 # and ElastiCache are outside the cluster, so there is no pod selector that can
 # describe them, and an unqualified allow to the VPC would include 169.254.169.254.
+#
+# The JVM deployables only, by name. Selecting on part-of: nexora — as this did
+# before the web tier existed — would now hand the Next.js pods, the code rendering
+# attacker-supplied content, a route to PostgreSQL, Redis and the internet.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-egress-data-and-https
 spec:
   podSelector:
-    matchLabels:
-      app.kubernetes.io/part-of: nexora
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [api, realtime, workers]
   policyTypes:
     - Egress
   egress:

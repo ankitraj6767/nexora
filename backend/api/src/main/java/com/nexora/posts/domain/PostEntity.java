@@ -141,6 +141,13 @@ public class PostEntity {
     @Column(name = "simhash")
     private Long simhash;
 
+    /**
+     * The body links to a domain on the SUSPICIOUS reputation list (V1037). Allowed and rendered like any other post;
+     * read by the feed ranker's spam penalty as a demotion input. Recomputed on every body edit.
+     */
+    @Column(name = "link_suspicious", nullable = false)
+    private boolean linkSuspicious;
+
     @Column(name = "edited_at")
     private Instant editedAt;
 
@@ -321,7 +328,28 @@ public class PostEntity {
     public void edit(String newBody, Long newSimhash, Instant now) {
         this.body = newBody;
         this.simhash = newSimhash;
-        this.editedAt = now;
+        markEdited(now);
+    }
+
+    /** Records the link-reputation verdict for the current body. See {@link #linkSuspicious}. */
+    public void setLinkSuspicious(boolean linkSuspicious) {
+        this.linkSuspicious = linkSuspicious;
+    }
+
+    public boolean isLinkSuspicious() {
+        return linkSuspicious;
+    }
+
+    /**
+     * Records that readers must be told this post changed.
+     *
+     * <p>Not for a post that is still scheduled: nobody has read it yet, so there is nothing a reader could be
+     * misled about, and an "edited" badge on a post's first appearance would be noise.
+     */
+    public void markEdited(Instant now) {
+        if (!isScheduled()) {
+            this.editedAt = now;
+        }
     }
 
     /**
@@ -349,14 +377,92 @@ public class PostEntity {
         this.deletedAt = null;
     }
 
-    public void setLocation(String name, java.math.BigDecimal lat, java.math.BigDecimal lon) {
-        this.locationName = name;
-        this.locationLat = lat;
-        this.locationLon = lon;
+    /**
+     * Sets or clears the location.
+     *
+     * <h2>Coordinates are rounded here, not trusted to the caller</h2>
+     * To three decimal places (about 110 m of latitude), which is what {@code posts_post.location_lat} has always
+     * said happens "in application code" — and until this method did it, nothing did. The rounding is the privacy
+     * control: a post must never carry a coordinate precise enough to identify a front door, and a control that
+     * lives in each caller is a control the next caller forgets. {@code HALF_UP} so the rounding is the one a
+     * reader would do by hand.
+     *
+     * <p>Coordinates come as a pair or not at all — a latitude without a longitude names a line around the planet,
+     * which is not a place. A name alone is allowed ("Home", "Bengaluru") and is the common case.
+     *
+     * @param name trimmed; blank means none. At most {@link #LOCATION_NAME_MAX} code points
+     * @throws IllegalArgumentException for an out-of-range or half-supplied coordinate, or an over-long name. The
+     *         service turns these into field-shaped validation errors; reaching here with one is a caller bug
+     */
+    public void setLocation(String name, Double lat, Double lon) {
+        String trimmed = name == null ? null : name.strip();
+        if (trimmed != null && trimmed.isEmpty()) {
+            trimmed = null;
+        }
+        if (trimmed != null && trimmed.codePointCount(0, trimmed.length()) > LOCATION_NAME_MAX) {
+            throw new IllegalArgumentException("Location name longer than " + LOCATION_NAME_MAX);
+        }
+        if ((lat == null) != (lon == null)) {
+            throw new IllegalArgumentException("Latitude and longitude come as a pair");
+        }
+        if (lat != null && (!Double.isFinite(lat) || lat < -90 || lat > 90)) {
+            throw new IllegalArgumentException("Latitude out of range");
+        }
+        if (lon != null && (!Double.isFinite(lon) || lon < -180 || lon > 180)) {
+            throw new IllegalArgumentException("Longitude out of range");
+        }
+        this.locationName = trimmed;
+        this.locationLat = lat == null ? null : round(lat);
+        this.locationLon = lon == null ? null : round(lon);
     }
 
+    /** Clears the location entirely. */
+    public void clearLocation() {
+        this.locationName = null;
+        this.locationLat = null;
+        this.locationLon = null;
+    }
+
+    /** Three decimal places, half up. Package-visible for the test that pins the rule. */
+    static java.math.BigDecimal round(double coordinate) {
+        return java.math.BigDecimal.valueOf(coordinate).setScale(3, java.math.RoundingMode.HALF_UP);
+    }
+
+    /** @param value a key from {@link com.nexora.posts.api.Feeling}, already validated; null clears */
     public void setFeeling(String value) {
         this.feeling = value;
+    }
+
+    /** Longest location name the column holds. */
+    public static final int LOCATION_NAME_MAX = 160;
+
+    // ------------------------------------------------------------------ scheduling
+
+    /**
+     * Holds a freshly built post until {@code publishAt}.
+     *
+     * <p>Only from the initial {@code PUBLISHED} state of a post that has not been saved yet, because that is the
+     * only moment it is safe: nothing has been fanned out, indexed or notified. {@code posts_post_scheduled_pair}
+     * requires {@code scheduled_for} exactly when the state is {@code SCHEDULED}, so the two move together here.
+     */
+    public void holdUntil(Instant publishAt) {
+        if (!isPublished() || publishAt == null) {
+            throw new IllegalStateException("Only a new, unpublished post can be scheduled");
+        }
+        this.state = State.SCHEDULED.name();
+        this.scheduledFor = publishAt;
+    }
+
+    /** Moves a scheduled post's publication time. Only while it is still scheduled. */
+    public void reschedule(Instant publishAt) {
+        if (!isScheduled() || publishAt == null) {
+            throw new IllegalStateException("Only a scheduled post can be rescheduled");
+        }
+        this.scheduledFor = publishAt;
+    }
+
+    public boolean isScheduled() {
+        return State.SCHEDULED.name().equals(state);
     }
 
     /** Whether the author may still edit, given the configured window. */
@@ -453,6 +559,14 @@ public class PostEntity {
 
     public String getLocationName() {
         return locationName;
+    }
+
+    public java.math.BigDecimal getLocationLat() {
+        return locationLat;
+    }
+
+    public java.math.BigDecimal getLocationLon() {
+        return locationLon;
     }
 
     public String getFeeling() {

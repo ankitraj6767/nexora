@@ -1,20 +1,27 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../core/realtime_client.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/conversation.dart';
 import '../../models/message.dart';
+import '../../services/media_service.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
-import '../../util/format.dart';
+import '../../util/l10n_format.dart';
+import '../../util/video_pick.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
+import '../media/media_viewer_screen.dart';
 import '../moderation/report_sheet.dart';
+import 'outgoing_media.dart';
 
 /// One conversation, live.
 ///
@@ -31,7 +38,10 @@ import '../moderation/report_sheet.dart';
 /// server can read them. That is stated in the conversation's own details rather than implied by a
 /// padlock nobody earned.
 class ConversationScreen extends StatefulWidget {
-  const ConversationScreen({super.key, required this.conversationId});
+  const ConversationScreen({super.key, required this.conversationId, this.pickAttachment});
+
+  /// Replaces the platform picker. Tests use it to hand in an image without a platform channel.
+  final Future<PickedAttachment?> Function(BuildContext context)? pickAttachment;
 
   final String conversationId;
 
@@ -58,14 +68,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   StreamSubscription<RealtimeFrame>? _frames;
 
+  /// Photo and video messages still uploading or sending, by clientId. Rendered inside their optimistic
+  /// bubbles; removed once the server's copy replaces the bubble or the person cancels.
+  final Map<String, OutgoingMedia> _outgoing = {};
+
   String get _channel => RealtimeClient.conversationChannel(widget.conversationId);
 
   String? get _viewerId => NexoraScope.of(context).session.me?.userId;
 
+  /// Captured in initState: `dispose` runs after the element is deactivated, when looking the scope up
+  /// again is an assertion failure.
+  late final Services _services;
+
   @override
   void initState() {
     super.initState();
-    final services = NexoraScope.of(context);
+    final services = _services = NexoraScope.of(context);
     services.realtime.subscribe(_channel);
     _frames = services.realtime.frames.listen(_onFrame);
     _load();
@@ -74,11 +92,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   void dispose() {
     _frames?.cancel();
+    for (final outgoing in _outgoing.values) {
+      outgoing.dispose();
+    }
     _typingClear?.cancel();
     _typingThrottle?.cancel();
     // Unsubscribing on the way out keeps the connection's subscription budget for the conversations the
     // user is actually looking at.
-    NexoraScope.of(context).realtime.unsubscribe(_channel);
+    _services.realtime.unsubscribe(_channel);
     _composer.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -300,7 +321,174 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
   }
 
+  // ------------------------------------------------------------- attachments
+
+  /// Picks a photo or a video and sends it as its own message, with the composer's text as its caption.
+  ///
+  /// Always over HTTP: the socket's frame grammar has no media field. The upload goes straight to object
+  /// storage as for posts, and the message is sent with the asset id once the bytes have landed.
+  Future<void> _attach() async {
+    final picker = widget.pickAttachment;
+    if (picker != null) {
+      final picked = await picker(context);
+      if (picked != null && mounted) {
+        _sendAttachment(bytes: picked.bytes, video: picked.video, contentType: picked.contentType);
+      }
+      return;
+    }
+    final l10n = L10n.of(context);
+    final config = NexoraScope.of(context).config.config;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: Text(l10n.messagesAttachPhoto),
+              onTap: () => Navigator.of(context).pop('photo'),
+            ),
+            if (config.videoUploadAvailable)
+              ListTile(
+                leading: const Icon(Icons.videocam_outlined),
+                title: Text(l10n.messagesAttachVideo),
+                onTap: () => Navigator.of(context).pop('video'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+
+    Uint8List? bytes;
+    PickedVideo? video;
+    String contentType;
+    try {
+      if (choice == 'video') {
+        video = await pickVideo(config);
+        if (video == null) return;
+        contentType = video.contentType;
+      } else {
+        final file = await ImagePicker().pickImage(source: ImageSource.gallery, requestFullMetadata: false);
+        if (file == null) return;
+        bytes = await file.readAsBytes();
+        contentType = file.mimeType ?? imageContentTypeFor(file.name);
+        if (!config.allowedImageTypes.contains(contentType)) {
+          if (mounted) showMessage(context, l10n.composerUnsupportedType, isError: true);
+          return;
+        }
+        if (bytes.length > config.maxImageBytes) {
+          if (mounted) {
+            showMessage(context, l10n.composerImageTooLarge((config.maxImageBytes / (1024 * 1024)).round()),
+                isError: true);
+          }
+          return;
+        }
+      }
+    } on VideoPickRefused catch (refused) {
+      if (mounted) showMessage(context, refused.message, isError: true);
+      return;
+    } catch (_) {
+      if (mounted) showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      return;
+    }
+    if (!mounted) return;
+    _sendAttachment(bytes: bytes, video: video, contentType: contentType);
+  }
+
+  /// Starts one attachment message: an optimistic bubble, then upload, then send.
+  void _sendAttachment({Uint8List? bytes, PickedVideo? video, required String contentType}) {
+    final services = NexoraScope.of(context);
+    final viewerId = _viewerId;
+    if (viewerId == null) return;
+    final caption = _composer.text.trim();
+    final replyTo = _replyingTo?.id;
+    final clientId = 'm${DateTime.now().microsecondsSinceEpoch}-${_random.nextInt(1 << 32)}';
+    final optimistic = Message.optimistic(
+      clientId: clientId,
+      conversationId: widget.conversationId,
+      senderId: viewerId,
+      body: caption,
+      replyToMessageId: replyTo,
+      kind: video != null ? 'VIDEO' : 'IMAGE',
+    );
+    final outgoing = OutgoingMedia(
+      clientId: clientId,
+      contentType: contentType,
+      bytes: bytes,
+      video: video,
+      media: services.media,
+      send: (assetId) => services.messages.send(
+        widget.conversationId,
+        body: caption,
+        clientId: clientId,
+        replyToMessageId: replyTo,
+        mediaAssetId: assetId,
+      ),
+    );
+    outgoing.addListener(() => _onOutgoingChanged(outgoing));
+    setState(() {
+      _outgoing[clientId] = outgoing;
+      _messages.add(optimistic);
+      _composer.clear();
+      _replyingTo = null;
+    });
+    _scrollToBottom();
+    outgoing.start();
+  }
+
+  void _onOutgoingChanged(OutgoingMedia outgoing) {
+    if (!mounted) return;
+    final sent = outgoing.sent;
+    if (outgoing.stage == OutgoingStage.sent && sent != null) {
+      setState(() {
+        final index = _messages.indexWhere((m) => m.clientId == outgoing.clientId);
+        // The socket's echo may already have replaced the bubble; only swap if it is still local.
+        if (index >= 0 && _messages[index].isOptimistic) _messages[index] = sent;
+        _outgoing.remove(outgoing.clientId);
+      });
+      // Not synchronously: this runs inside the notifier's own notifyListeners.
+      scheduleMicrotask(outgoing.dispose);
+      NexoraScope.of(context)
+          .analytics
+          .record('message_sent', properties: {'conversationId': widget.conversationId, 'media': true});
+      return;
+    }
+    setState(() {
+      final index = _messages.indexWhere((m) => m.clientId == outgoing.clientId);
+      if (index >= 0) {
+        _messages[index]
+          ..status = outgoing.failed ? MessageStatus.failed : MessageStatus.sending
+          ..failureMessage = outgoing.error;
+      }
+    });
+  }
+
+  void _cancelAttachment(OutgoingMedia outgoing) {
+    final assetId = outgoing.cancel();
+    setState(() {
+      _outgoing.remove(outgoing.clientId);
+      _messages.removeWhere((m) => m.clientId == outgoing.clientId);
+    });
+    scheduleMicrotask(outgoing.dispose);
+    // Best effort: an orphaned asset is reaped server-side anyway.
+    if (assetId != null) NexoraScope.of(context).media.delete(assetId).ignore();
+  }
+
+  void _openMedia(Message message, int index) {
+    context.push(
+      '/media-viewer',
+      extra: MediaViewerArgs(media: message.media, initialIndex: index, heroTagPrefix: 'msg-${message.id}'),
+    );
+  }
+
   Future<void> _retry(Message message) async {
+    final outgoing = _outgoing[message.clientId];
+    if (outgoing != null) {
+      outgoing.retry();
+      return;
+    }
     setState(() {
       message
         ..status = MessageStatus.sending
@@ -354,13 +542,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
               ListTile(
                 leading: const Icon(Icons.undo),
                 title: Text(l10n.messagesUnsend),
-                subtitle: const Text('Removes it for everyone.'),
+                subtitle: Text(l10n.messagesUnsendBody),
                 onTap: () => Navigator.of(context).pop('unsend'),
               ),
             ListTile(
               leading: const Icon(Icons.visibility_off_outlined),
               title: Text(l10n.messagesDeleteForMe),
-              subtitle: const Text('They keep their copy.'),
+              subtitle: Text(l10n.messagesDeleteForMeBody),
               onTap: () => Navigator.of(context).pop('hide'),
             ),
             if (!isOwn)
@@ -382,8 +570,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
         case 'unsend':
           final ok = await confirmDestructive(
             context,
-            title: 'Unsend this message?',
-            message: 'It will be removed for everyone in this conversation.',
+            title: l10n.messagesUnsendTitle,
+            message: l10n.messagesUnsendConfirmBody,
             confirmLabel: l10n.messagesUnsend,
           );
           if (!ok) return;
@@ -462,8 +650,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     Expanded(
                       child: _messages.isEmpty
                           ? EmptyStateView(
-                              title: 'No messages yet',
-                              message: 'Say hello.',
+                              title: l10n.messagesEmptyTitle,
+                              message: l10n.messagesEmptyBody,
                               icon: Icons.chat_bubble_outline,
                             )
                           : ListView.builder(
@@ -476,7 +664,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                   // older" genuinely runs out — it is not an infinite scroll upward.
                                   return Center(
                                     child: Padding(
-                                      padding: const EdgeInsets.only(bottom: Space.x8),
+                                      padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
                                       child: _loadingOlder
                                           ? const SizedBox(
                                               width: 16,
@@ -485,7 +673,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                             )
                                           : TextButton(
                                               onPressed: _loadOlder,
-                                              child: const Text('Load earlier messages'),
+                                              child: Text(l10n.messagesLoadEarlier),
                                             ),
                                     ),
                                   );
@@ -497,6 +685,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                   isGroup: conversation?.isGroup ?? false,
                                   onLongPress: () => _openMessageMenu(message),
                                   onRetry: () => _retry(message),
+                                  outgoing: _outgoing[message.clientId],
+                                  onCancelUpload: _outgoing[message.clientId] == null
+                                      ? null
+                                      : () => _cancelAttachment(_outgoing[message.clientId]!),
+                                  onOpenMedia: (index) => _openMedia(message, index),
                                 );
                               },
                             ),
@@ -517,12 +710,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
           color: colors.surface,
           border: Border(top: BorderSide(color: colors.border)),
         ),
-        padding: const EdgeInsets.fromLTRB(Space.x12, Space.x8, Space.x8, Space.x8),
+        padding: const EdgeInsetsDirectional.fromSTEB(Space.x4, Space.x8, Space.x8, Space.x8),
         child: Column(
           children: [
             if (_replyingTo != null)
               Padding(
-                padding: const EdgeInsets.only(bottom: Space.x8),
+                padding: const EdgeInsetsDirectional.only(start: Space.x8, bottom: Space.x8),
                 child: Row(
                   children: [
                     Container(width: 2, height: 28, color: colors.accent),
@@ -550,7 +743,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       icon: const Icon(Icons.close),
                       iconSize: 16,
                       visualDensity: VisualDensity.compact,
-                      tooltip: 'Cancel reply',
+                      tooltip: l10n.commentCancelReply,
                     ),
                   ],
                 ),
@@ -558,6 +751,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
+                IconButton(
+                  onPressed: _attach,
+                  icon: const Icon(Icons.add_photo_alternate_outlined),
+                  tooltip: l10n.messagesAttach,
+                ),
                 Expanded(
                   child: TextField(
                     controller: _composer,
@@ -596,6 +794,9 @@ class _MessageBubble extends StatelessWidget {
     required this.isGroup,
     required this.onLongPress,
     required this.onRetry,
+    this.outgoing,
+    this.onCancelUpload,
+    this.onOpenMedia,
   });
 
   final Message message;
@@ -604,9 +805,16 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback onLongPress;
   final VoidCallback onRetry;
 
+  /// Set while this bubble's photo or video is still on its way out.
+  final OutgoingMedia? outgoing;
+  final VoidCallback? onCancelUpload;
+  final void Function(int index)? onOpenMedia;
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
+    final pending = outgoing;
     final isOwn = message.senderId == viewerId;
     final status = message.resolvedStatus(viewerId: viewerId);
     final failed = status == MessageStatus.failed;
@@ -615,9 +823,9 @@ class _MessageBubble extends StatelessWidget {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: Space.x16, vertical: Space.x4),
         child: Align(
-          alignment: isOwn ? Alignment.centerRight : Alignment.centerLeft,
+          alignment: isOwn ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
           child: Text(
-            'Message removed',
+            l10n.messagesRemoved,
             style: TextStyle(color: colors.textSubtle, fontSize: 12, fontStyle: FontStyle.italic),
           ),
         ),
@@ -646,11 +854,12 @@ class _MessageBubble extends StatelessWidget {
                       : isOwn
                           ? colors.accentSubtle
                           : colors.surfaceSunken,
-                  borderRadius: BorderRadius.only(
-                    topLeft: const Radius.circular(Radii.lg),
-                    topRight: const Radius.circular(Radii.lg),
-                    bottomLeft: Radius.circular(isOwn ? Radii.lg : Radii.sm),
-                    bottomRight: Radius.circular(isOwn ? Radii.sm : Radii.lg),
+                  // Directional, so the "tail" corner follows the sender's side in a right-to-left layout.
+                  borderRadius: BorderRadiusDirectional.only(
+                    topStart: const Radius.circular(Radii.lg),
+                    topEnd: const Radius.circular(Radii.lg),
+                    bottomStart: Radius.circular(isOwn ? Radii.lg : Radii.sm),
+                    bottomEnd: Radius.circular(isOwn ? Radii.sm : Radii.lg),
                   ),
                 ),
                 child: Column(
@@ -667,7 +876,7 @@ class _MessageBubble extends StatelessWidget {
                       ),
                     if (message.replyPreview != null)
                       Container(
-                        margin: const EdgeInsets.only(bottom: Space.x6),
+                        margin: const EdgeInsetsDirectional.only(bottom: Space.x6),
                         padding: const EdgeInsets.all(Space.x6),
                         decoration: BoxDecoration(
                           color: colors.surface,
@@ -680,19 +889,37 @@ class _MessageBubble extends StatelessWidget {
                           style: TextStyle(fontSize: 11, color: colors.textMuted),
                         ),
                       ),
-                    Text(message.body, style: const TextStyle(fontSize: 14, height: 1.35)),
+                    if (pending != null)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(bottom: Space.x6),
+                        child: _OutgoingAttachment(outgoing: pending, onCancel: onCancelUpload),
+                      )
+                    else if (message.media.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(bottom: Space.x6),
+                        child: SizedBox(
+                          width: 220,
+                          child: PostMediaGrid(
+                            media: message.media,
+                            heroTagPrefix: 'msg-${message.id}',
+                            onTap: onOpenMedia,
+                          ),
+                        ),
+                      ),
+                    if (message.body.isNotEmpty)
+                      Text(message.body, style: const TextStyle(fontSize: 14, height: 1.35)),
                     const SizedBox(height: 2),
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          relativeTime(message.sentAt),
+                          relativeTimeOf(context, message.sentAt),
                           style: TextStyle(fontSize: 10, color: colors.textSubtle),
                         ),
                         if (message.editedFlag) ...[
                           const SizedBox(width: Space.x4),
                           Text(
-                            'edited',
+                            l10n.postEditedSuffix,
                             style: TextStyle(fontSize: 10, color: colors.textSubtle),
                           ),
                         ],
@@ -702,14 +929,15 @@ class _MessageBubble extends StatelessWidget {
                         ],
                       ],
                     ),
-                    if (failed)
+                    // An attachment's failure and retry are shown inside its own progress row.
+                    if (failed && pending == null)
                       Padding(
-                        padding: const EdgeInsets.only(top: Space.x4),
+                        padding: const EdgeInsetsDirectional.only(top: Space.x4),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              L10n.of(context).messagesFailed,
+                              l10n.messagesFailed,
                               style: TextStyle(fontSize: 11, color: colors.danger),
                             ),
                             const SizedBox(width: Space.x8),
@@ -720,7 +948,7 @@ class _MessageBubble extends StatelessWidget {
                                 minimumSize: const Size(0, 28),
                                 padding: const EdgeInsets.symmetric(horizontal: Space.x8),
                               ),
-                              child: const Text('Retry', style: TextStyle(fontSize: 11)),
+                              child: Text(l10n.actionRetry, style: const TextStyle(fontSize: 11)),
                             ),
                           ],
                         ),
@@ -746,4 +974,76 @@ class _MessageBubble extends StatelessWidget {
       MessageStatus.failed => Icon(Icons.error_outline, size: 11, color: colors.danger),
     };
   }
+}
+
+/// The local preview and progress of a photo or video message still on its way out.
+class _OutgoingAttachment extends StatelessWidget {
+  const _OutgoingAttachment({required this.outgoing, this.onCancel});
+
+  final OutgoingMedia outgoing;
+  final VoidCallback? onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    final bytes = outgoing.bytes;
+    final label = switch (outgoing.stage) {
+      OutgoingStage.uploading => outgoing.phase == UploadPhase.finalising
+          ? l10n.composerProcessing
+          : l10n.composerUploading,
+      OutgoingStage.sending => l10n.messagesSendingAttachment,
+      OutgoingStage.uploadFailed => l10n.composerUploadFailed,
+      OutgoingStage.sendFailed => l10n.messagesFailed,
+      OutgoingStage.sent => l10n.messagesDelivered,
+      OutgoingStage.cancelled => l10n.composerUploadCancelled,
+    };
+    return SizedBox(
+      width: 220,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(Radii.md),
+            child: bytes != null
+                ? Image.memory(bytes, height: 160, width: 220, fit: BoxFit.cover, gaplessPlayback: true)
+                : Container(
+                    height: 120,
+                    width: 220,
+                    color: colors.surface,
+                    child: Icon(Icons.movie_outlined, color: colors.textMuted, semanticLabel: l10n.composerVideoLabel),
+                  ),
+          ),
+          const SizedBox(height: Space.x6),
+          UploadProgressRow(
+            label: label,
+            // Sending is a single request with no byte progress; a full bar reads as "almost there".
+            fraction: outgoing.stage == OutgoingStage.sending ? 1 : outgoing.fraction,
+            error: outgoing.failed ? (outgoing.error?.isNotEmpty == true ? outgoing.error : label) : null,
+            onRetry: outgoing.failed ? outgoing.retry : null,
+            onCancel: outgoing.stage == OutgoingStage.sending ? null : onCancel,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A content type from a file name, for pickers that do not report one.
+String imageContentTypeFor(String name) {
+  final lower = name.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.heic')) return 'image/heic';
+  return 'image/jpeg';
+}
+
+/// A photo (bytes) or a video (file) chosen to send.
+class PickedAttachment {
+  const PickedAttachment({this.bytes, this.video, required this.contentType});
+
+  final Uint8List? bytes;
+  final PickedVideo? video;
+  final String contentType;
 }

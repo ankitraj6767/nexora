@@ -114,7 +114,8 @@ public class StoryService implements StoryAccess {
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
     private final SignedCursor cursors;
-    private final NexoraProperties.Limits limits;
+    /** Limits with runtime overrides applied; read through {@link #limits()} at the point of use. */
+    private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
     private final ObjectMapper json;
     private final java.time.Clock clock;
 
@@ -131,6 +132,7 @@ public class StoryService implements StoryAccess {
                         DomainEventPublisher events,
                         SignedCursor cursors,
                         NexoraProperties properties,
+                          com.nexora.platform.config.EffectiveLimits effectiveLimits,
                         ObjectMapper json,
                         java.time.Clock clock) {
         this.stories = stories;
@@ -145,7 +147,7 @@ public class StoryService implements StoryAccess {
         this.rateLimiter = rateLimiter;
         this.events = events;
         this.cursors = cursors;
-        this.limits = properties.limits();
+        this.effectiveLimits = effectiveLimits;
         this.json = json;
         this.clock = clock;
     }
@@ -204,7 +206,7 @@ public class StoryService implements StoryAccess {
 
         UUID storyId = Uuid7.generate();
         StoryEntity story = StoryEntity.create(storyId, authorId, kind, command.mediaAssetId(),
-                textBody, trimToNull(command.background()), audience, limits.storyDuration(), now);
+                textBody, trimToNull(command.background()), audience, limits().storyDuration(), now);
 
         // The claim comes first so a foreign asset throws before the row exists. attach() returns the ids it
         // actually took, and an empty return for a media story means the asset was stale — which must fail
@@ -437,7 +439,7 @@ public class StoryService implements StoryAccess {
     @Transactional(readOnly = true)
     public Page<StoryView> archive(NexoraPrincipal actor, Integer limit, String cursor) {
         UUID authorId = actor.userId();
-        PageRequest request = PageRequest.of(limit, cursor, limits);
+        PageRequest request = PageRequest.of(limit, cursor, limits());
         int size = Math.min(request.limit(), ARCHIVE_PAGE_MAX);
         String filterHash = SignedCursor.filterHash(ENDPOINT_ARCHIVE);
 
@@ -516,7 +518,7 @@ public class StoryService implements StoryAccess {
             throw NexoraException.notFound(ErrorCode.STORY_NOT_FOUND);
         }
 
-        PageRequest request = PageRequest.of(limit, cursor, limits);
+        PageRequest request = PageRequest.of(limit, cursor, limits());
         int size = Math.min(request.limit(), VIEWERS_PAGE_MAX);
         String filterHash = SignedCursor.filterHash(ENDPOINT_VIEWERS, storyId);
 
@@ -625,5 +627,10 @@ public class StoryService implements StoryAccess {
             double positionX,
             double positionY
     ) {
+    }
+
+    /** The limits in effect now, runtime overrides applied ({@code PUT /api/v1/admin/config}). */
+    private NexoraProperties.Limits limits() {
+        return effectiveLimits.current();
     }
 }

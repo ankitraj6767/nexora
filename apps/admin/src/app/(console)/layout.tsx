@@ -35,10 +35,22 @@ interface NavItem {
 const NAVIGATION: NavItem[] = [
   { href: '/', label: 'Overview', permission: 'analytics:dashboard:read' },
   { href: '/queues', label: 'Moderation queues', permission: 'moderation:queue:read' },
+  { href: '/escalations', label: 'Escalations', permission: 'moderation:case:read' },
   { href: '/appeals', label: 'Appeals', permission: 'appeals:appeal:read:any' },
   { href: '/users', label: 'Accounts', permission: 'admin:user:search' },
   { href: '/staff', label: 'Staff & roles', permission: 'admin:staff:read' },
   { href: '/audit', label: 'Audit trail', permission: 'audit:log:search' },
+  /*
+   * Operations. Only the screens that exist: dead-letter queue, security signals, announcements and
+   * runtime configuration have no routes yet, and a nav entry that leads to "coming soon" is a fake
+   * button with a URL.
+   */
+  { href: '/flags', label: 'Feature flags', permission: 'flags:read' },
+  {
+    href: '/page-verifications',
+    label: 'Page verification',
+    permission: 'pages:verification:decide:any',
+  },
 ];
 
 export default async function ConsoleLayout({ children }: { children: React.ReactNode }) {
@@ -132,7 +144,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
         </main>
       </div>
 
-      {/* Below md the rail collapses to a horizontal strip rather than a drawer: six destinations
+      {/* Below md the rail collapses to a horizontal strip rather than a drawer: nine destinations
           behind an icon hides the whole information architecture, and this is a tool people navigate
           constantly. */}
       <nav

@@ -48,7 +48,8 @@ import java.util.UUID;
 @Service
 public class AuditWriter implements DecisionService.ModerationAuditPort,
         com.nexora.admin.api.AdminAuditTrail,
-        com.nexora.platform.security.audit.AuditTrailPort {
+        com.nexora.platform.security.audit.AuditTrailPort,
+        com.nexora.platform.security.audit.AuditRecorder {
 
     private static final Logger log = LoggerFactory.getLogger(AuditWriter.class);
 
@@ -264,6 +265,25 @@ public class AuditWriter implements DecisionService.ModerationAuditPort,
             log.error("Could not record the fallback audit row for action {} on {} {}",
                     record.action(), record.httpMethod(), record.route(), e);
         }
+    }
+
+    /**
+     * The generic purpose-built write ({@link com.nexora.platform.security.audit.AuditRecorder}), for privileged
+     * actions in modules that cannot import {@code admin.api}. Same guarantees as the methods above: it joins the
+     * caller's transaction and fails it when the row cannot be written.
+     */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void record(com.nexora.platform.security.audit.AuditRecorder.Entry entry) {
+        write(entry.actor(),
+                entry.action(),
+                entry.targetType(),
+                entry.targetId(),
+                entry.subjectUserId(),
+                entry.reason(),
+                entry.before(),
+                entry.after(),
+                entry.fieldsAccessed().isEmpty() ? null : entry.fieldsAccessed().toArray(String[]::new));
     }
 
     /**

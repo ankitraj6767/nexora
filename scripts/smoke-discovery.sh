@@ -319,18 +319,34 @@ check "accepting is 204" 204 "$code" "$(body)"
 code="$(request POST "/api/v1/recommendations/PEOPLE/not-a-uuid/accept" '' "$VIEWER_TOKEN")"
 check "a malformed candidate id is a 400" 400 "$code" "$(body)"
 
-# TOPICS has no read route, so its 501 is unreachable over HTTP. Asserted as a 400 on the feedback
-# route instead — the enum accepts it, and this pins that the value exists without implying there
-# is a topics surface to read.
+# TOPICS is a read route now: suggestions from the interest vocabulary (GET /api/v1/interests), computed
+# from the viewer's own choices rather than cached. What matters here is that a chosen topic is never
+# suggested back and a dismissed one stays gone.
 code="$(request POST "/api/v1/recommendations/TOPICS/$AUTHOR_ID/accept" '' "$VIEWER_TOKEN")"
 [[ "$code" == "204" ]] \
-  && ok "TOPICS is a known domain for feedback, with no read route     204" \
+  && ok "TOPICS is a known domain for feedback                          204" \
   || bad "TOPICS feedback answered $code"
-
-code="$(request GET /api/v1/recommendations/topics "" "$VIEWER_TOKEN")"
-[[ "$code" == "404" || "$code" == "405" ]] \
-  && ok "and there is deliberately no GET /recommendations/topics       $code" \
-  || bad "GET /recommendations/topics answered $code — a topics read route now exists"
+topic_ids_of() { python3 -c "import json,sys; print(' '.join(t['candidateId'] for t in json.load(sys.stdin)))" <<<"$(body)" 2>/dev/null; }
+code="$(request GET "/api/v1/recommendations/topics?limit=50" "" "$VIEWER_TOKEN")"
+check "GET /recommendations/topics answers" 200 "$code" "$(body)"
+topic_ids="$(topic_ids_of)"
+[[ -n "$topic_ids" ]] && ok "  it suggests topics from the vocabulary" || bad "  no topics suggested"
+FIRST_TOPIC="${topic_ids%% *}"
+FIRST_KEY="$(curl -s "$BASE/api/v1/interests" | python3 -c "
+import json,sys
+print(next((t['key'] for t in json.load(sys.stdin) if t['id']==sys.argv[1]), ''))" "$FIRST_TOPIC")"
+code="$(request PUT /api/v1/users/me/interests "{\"keys\":[\"$FIRST_KEY\"]}" "$VIEWER_TOKEN")"
+check "the viewer chooses the first suggestion" 200 "$code" "$(body)"
+request GET "/api/v1/recommendations/topics?limit=50" "" "$VIEWER_TOKEN" >/dev/null
+[[ " $(topic_ids_of) " != *" $FIRST_TOPIC "* ]] \
+  && ok "  a chosen topic is not suggested again" || bad "  a chosen topic is still suggested"
+SECOND_TOPIC="$(python3 -c "import json,sys; d=json.load(sys.stdin); print(d[0]['candidateId'] if d else '')" <<<"$(body)")"
+code="$(request POST "/api/v1/recommendations/TOPICS/$SECOND_TOPIC/dismiss" '' "$VIEWER_TOKEN")"
+check "the viewer dismisses the next one" 204 "$code" "$(body)"
+request GET "/api/v1/recommendations/topics?limit=50" "" "$VIEWER_TOKEN" >/dev/null
+[[ " $(topic_ids_of) " != *" $SECOND_TOPIC "* ]] \
+  && ok "  and it stays gone" || bad "  a dismissed topic came back"
+request PUT /api/v1/users/me/interests '{"keys":[]}' "$VIEWER_TOKEN" >/dev/null
 
 # ---------------------------------------------------------------- video upload
 

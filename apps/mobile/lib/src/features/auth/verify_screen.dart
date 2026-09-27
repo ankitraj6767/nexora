@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/api_exception.dart';
+import '../../l10n/generated/app_localizations.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -41,8 +42,9 @@ class _VerifyScreenState extends State<VerifyScreen> {
   Future<void> _verify() async {
     final email = _email.text.trim();
     final code = _code.text.trim();
+    final l10n = L10n.of(context);
     if (email.isEmpty || code.isEmpty) {
-      setState(() => _error = 'Enter your email and the 6-digit code.');
+      setState(() => _error = l10n.verifyScreenMissingFields);
       return;
     }
 
@@ -59,7 +61,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
     } on ApiException catch (e) {
       setState(() => _error = e.message);
     } catch (_) {
-      setState(() => _error = 'Something went wrong. Please try again.');
+      setState(() => _error = l10n.stateErrorGeneric);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -67,24 +69,26 @@ class _VerifyScreenState extends State<VerifyScreen> {
 
   Future<void> _resend() async {
     final email = _email.text.trim();
+    final l10n = L10n.of(context);
     if (email.isEmpty) {
-      setState(() => _error = 'Enter your email first.');
+      setState(() => _error = l10n.verifyScreenEmailFirst);
       return;
     }
     final services = NexoraScope.of(context);
     try {
       await services.auth.resendVerification(email);
-      setState(() => _notice = 'If that address needs a code, we\u2019ve sent one.');
+      setState(() => _notice = l10n.verifyScreenResent);
     } catch (_) {
-      setState(() => _notice = 'If that address needs a code, we\u2019ve sent one.');
+      setState(() => _notice = l10n.verifyScreenResent);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Verify your email')),
+      appBar: AppBar(title: Text(l10n.verifyScreenTitle)),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(Space.x24),
@@ -94,7 +98,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Enter the 6-digit code we sent you.',
+                  l10n.verifyScreenIntro,
                   style: TextStyle(color: colors.textMuted),
                 ),
                 const SizedBox(height: Space.x16),
@@ -122,7 +126,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
                   ),
                 TextField(
                   controller: _email,
-                  decoration: const InputDecoration(labelText: 'Email'),
+                  decoration: InputDecoration(labelText: l10n.registerScreenEmail),
                   keyboardType: TextInputType.emailAddress,
                   autocorrect: false,
                   enabled: !_busy,
@@ -130,7 +134,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
                 const SizedBox(height: Space.x12),
                 TextField(
                   controller: _code,
-                  decoration: const InputDecoration(labelText: 'Verification code'),
+                  decoration: InputDecoration(labelText: l10n.authVerificationCode),
                   keyboardType: TextInputType.number,
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _verify(),
@@ -145,11 +149,11 @@ class _VerifyScreenState extends State<VerifyScreen> {
                           width: 18,
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
-                      : const Text('Verify and continue'),
+                      : Text(l10n.verifyScreenSubmit),
                 ),
                 TextButton(
                   onPressed: _busy ? null : _resend,
-                  child: const Text('Resend code'),
+                  child: Text(l10n.verifyScreenResend),
                 ),
               ],
             ),

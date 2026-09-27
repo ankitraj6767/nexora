@@ -100,7 +100,7 @@ export default async function CommunityInvitesPage() {
                   </div>
                 </div>
 
-                <div className="pl-52">
+                <div className="ps-52">
                   <InviteActions inviteId={invite.id} communitySlug={invite.communitySlug} />
                 </div>
               </li>

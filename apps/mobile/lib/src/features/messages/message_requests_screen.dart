@@ -75,11 +75,13 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
   }
 
   Future<void> _decline(MessageRequest request) async {
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Decline this request?',
-      message: 'You won\u2019t see it again and they won\u2019t be told. This can\u2019t be undone.',
-      confirmLabel: L10n.of(context).requestsDecline,
+      title: l10n.messageRequestsDeclineTitle,
+      message: l10n.messageRequestsDeclineBody,
+      confirmLabel: l10n.requestsDecline,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok || !mounted) return;
 
@@ -108,8 +110,8 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
               ? ErrorStateView(error: _error!, onRetry: _load)
               : _requests.isEmpty
                   ? EmptyStateView(
-                      title: 'No requests',
-                      message: 'First messages from people you don\u2019t know wait here.',
+                      title: l10n.communityModerationRequestsEmptyTitle,
+                      message: l10n.messageRequestsEmptyBody,
                       icon: Icons.mark_email_read_outlined,
                     )
                   : RefreshIndicator(
@@ -149,7 +151,7 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
                                                   '@${request.senderHandle}',
                                                 relativeTime(request.createdAt),
                                                 if (request.messageCount > 1)
-                                                  '${request.messageCount} messages',
+                                                  l10n.messageRequestsCount(request.messageCount),
                                               ].where((part) => part.isNotEmpty).join(' · '),
                                               style: TextStyle(
                                                   color: colors.textMuted, fontSize: 12),

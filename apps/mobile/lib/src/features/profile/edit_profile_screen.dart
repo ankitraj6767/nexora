@@ -72,7 +72,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       await services.session.refreshProfile();
       if (!mounted) return;
       Navigator.of(context).pop();
-      showMessage(context, 'Profile updated');
+      showMessage(context, L10n.of(context).editProfileUpdated);
     } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -117,17 +117,17 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               maxLength: config.bioMaxChars,
               enabled: !_saving,
               textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(labelText: 'Bio', alignLabelWithHint: true),
+              decoration: InputDecoration(labelText: l10n.editProfileBio, alignLabelWithHint: true),
             ),
             const SizedBox(height: Space.x16),
             TextFormField(
               controller: _pronouns,
               maxLength: 40,
               enabled: !_saving,
-              decoration: const InputDecoration(
-                labelText: 'Pronouns',
+              decoration: InputDecoration(
+                labelText: l10n.editProfilePronouns,
                 counterText: '',
-                helperText: 'Optional',
+                helperText: l10n.appealStatementHint,
               ),
             ),
             const SizedBox(height: Space.x16),
@@ -135,7 +135,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               controller: _location,
               maxLength: 100,
               enabled: !_saving,
-              decoration: const InputDecoration(labelText: 'Location', counterText: ''),
+              decoration: InputDecoration(labelText: l10n.editProfileLocation, counterText: ''),
             ),
             const SizedBox(height: Space.x16),
             TextFormField(
@@ -143,7 +143,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               maxLength: 200,
               enabled: !_saving,
               keyboardType: TextInputType.url,
-              decoration: const InputDecoration(labelText: 'Website', counterText: ''),
+              decoration: InputDecoration(labelText: l10n.editProfileWebsite, counterText: ''),
               validator: (value) {
                 final text = value?.trim() ?? '';
                 if (text.isEmpty) return null;
@@ -151,7 +151,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 // Scheme required. The server stores what it is given and clients render it as a link, so
                 // a bare "example.com" would resolve as a relative path on the web client.
                 if (uri == null || !uri.hasScheme || (uri.scheme != 'http' && uri.scheme != 'https')) {
-                  return 'Start with http:// or https://';
+                  return l10n.editProfileWebsiteInvalid;
                 }
                 return null;
               },
@@ -161,14 +161,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               controller: _workplace,
               maxLength: 100,
               enabled: !_saving,
-              decoration: const InputDecoration(labelText: 'Workplace', counterText: ''),
+              decoration: InputDecoration(labelText: l10n.editProfileWorkplace, counterText: ''),
             ),
             const SizedBox(height: Space.x16),
             TextFormField(
               controller: _education,
               maxLength: 100,
               enabled: !_saving,
-              decoration: const InputDecoration(labelText: 'Education', counterText: ''),
+              decoration: InputDecoration(labelText: l10n.editProfileEducation, counterText: ''),
             ),
             const SizedBox(height: Space.x24),
             Container(
@@ -183,8 +183,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                   const SizedBox(width: Space.x8),
                   Expanded(
                     child: Text(
-                      'Your name, username and photo can\u2019t be changed here yet — the API doesn\u2019t '
-                      'accept them.',
+                      l10n.editProfileFixedFieldsNote,
                       style: TextStyle(color: colors.textMuted, fontSize: 12, height: 1.4),
                     ),
                   ),
@@ -193,7 +192,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             ),
             const SizedBox(height: Space.x16),
             Text(
-              'Who can see each of these is controlled in Settings \u2192 Privacy.',
+              l10n.editProfilePrivacyNote,
               style: TextStyle(color: colors.textSubtle, fontSize: 12),
             ),
           ],

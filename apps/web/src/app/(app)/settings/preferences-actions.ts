@@ -5,6 +5,16 @@ import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { cookieSecure } from '@/lib/session';
 import { THEME_COOKIE, isTheme, type Theme } from '@/lib/theme';
+import {
+  CONTRAST_CHOICES,
+  CONTRAST_COOKIE,
+  MOTION_CHOICES,
+  MOTION_COOKIE,
+  TEXT_SIZE_CHOICES,
+  TEXT_SIZE_COOKIE,
+  type AccessibilityPreferences,
+} from '@/lib/accessibility';
+import { rememberLocale } from '../../locale-actions';
 import type { ActionResult } from '../actions';
 
 export interface AccountPreferences {
@@ -27,6 +37,12 @@ export async function saveLocalePreferences(changes: {
       method: 'PATCH',
       body: changes,
     });
+    // Mirrored into the device cookie so the screens stay in this language after signing out. The account
+    // value still wins while signed in (i18n/server.ts), so another device changing it is not overridden.
+    if (view?.locale) {
+      await rememberLocale(view.locale);
+    }
+    // The layout re-renders with the new catalogue and direction, because `<html lang dir>` live there.
     revalidatePath('/', 'layout');
     return { ok: true, view };
   } catch (error) {
@@ -51,6 +67,39 @@ export async function saveTheme(theme: Theme): Promise<ActionResult> {
     jar.delete(THEME_COOKIE);
   } else {
     jar.set(THEME_COOKIE, theme, {
+      httpOnly: false,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 60 * 60 * 24 * 400,
+      secure: cookieSecure(),
+    });
+  }
+  revalidatePath('/', 'layout');
+  return { ok: true };
+}
+
+/**
+ * Saves one accessibility preference on this device. Same cookie treatment as the theme — see
+ * `lib/accessibility.ts` for why these are per device. A default choice deletes the cookie rather than
+ * storing "system", so the OS setting is what applies and nothing stale lingers.
+ */
+export async function saveAccessibility<K extends keyof AccessibilityPreferences>(
+  key: K,
+  value: AccessibilityPreferences[K],
+): Promise<ActionResult> {
+  const spec = {
+    motion: { cookie: MOTION_COOKIE, choices: MOTION_CHOICES, fallback: 'system' },
+    textSize: { cookie: TEXT_SIZE_COOKIE, choices: TEXT_SIZE_CHOICES, fallback: 'default' },
+    contrast: { cookie: CONTRAST_COOKIE, choices: CONTRAST_CHOICES, fallback: 'system' },
+  }[key] as { cookie: string; choices: readonly string[]; fallback: string } | undefined;
+  if (!spec?.choices.includes(value)) {
+    return { ok: false, error: 'That is not one of the choices.' };
+  }
+  const jar = await cookies();
+  if (value === spec.fallback) {
+    jar.delete(spec.cookie);
+  } else {
+    jar.set(spec.cookie, value, {
       httpOnly: false,
       sameSite: 'lax',
       path: '/',

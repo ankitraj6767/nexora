@@ -424,6 +424,80 @@ code="$(request POST "/api/v1/posts/$POST_ID/comments" \
     "{\"parentCommentId\":\"$(uuidgen | tr 'A-Z' 'a-z')\",\"body\":\"Orphan reply.\"}" "$TOKEN_B")"
 check "a reply to an unknown parent is 404" 404 "$code" "$(body)"
 
+# --- sorted threads -----------------------------------------------------------
+# The sort orders and cursor mechanics are covered in smoke-posts.sh. What this adds is the thread shape
+# under every order — replies stay grouped under their root, oldest first — and the legacy pager.
+
+echo
+echo "sorted threads keep replies under their roots"
+request_h() {
+  local method="$1" path="$2" token="${3:-}"
+  local args=(-s -m 15 -D /tmp/nexora-social-headers.txt -o /tmp/nexora-social-body.json -w '%{http_code}'
+              -X "$method" "$BASE$path" -H 'X-Nexora-Platform: web' -H 'X-Nexora-App-Version: 0.1.0')
+  [[ -n "$token" ]] && args+=(-H "Authorization: Bearer $token")
+  curl "${args[@]}"
+}
+has_next_cursor() { grep -qi '^x-next-cursor:' /tmp/nexora-social-headers.txt; }
+next_cursor() { grep -i '^x-next-cursor:' /tmp/nexora-social-headers.txt | head -1 | cut -d' ' -f2 | tr -d '\r\n'; }
+thread_shape() {
+  python3 -c "
+import json,sys
+try: d = json.load(sys.stdin)
+except Exception: print(''); sys.exit(0)
+print(' '.join(c['id'] + '[' + ','.join(r['id'] for r in (c.get('replies') or [])) + ']' for c in d))" <<<"$(body)"
+}
+clear_rate_limits
+code="$(request POST /api/v1/posts "{\"body\":\"Sorted thread ${SUFFIX}\",\"audience\":\"PUBLIC\"}" "$TOKEN_A")"
+SORT_POST="$(json id <<<"$(body)")"
+say() {
+  local token="$1" text="$2" parent="${3:-}"
+  local data="{\"body\":\"$text\"}"
+  [[ -n "$parent" ]] && data="{\"body\":\"$text\",\"parentCommentId\":\"$parent\"}"
+  request POST "/api/v1/posts/$SORT_POST/comments" "$data" "$token" >/dev/null
+  json id <<<"$(body)"
+}
+R1="$(say "$TOKEN_B" "first root")"; sleep 1
+R2="$(say "$TOKEN_A" "second root")"; sleep 1
+R3="$(say "$TOKEN_B" "third root")"; sleep 1
+Q1="$(say "$TOKEN_A" "author answers the first" "$R1")"; sleep 1
+Q2="$(say "$TOKEN_B" "and the first commenter again" "$R1")"
+[[ -n "$R1" && -n "$R2" && -n "$R3" && -n "$Q1" && -n "$Q2" ]] && ok "three roots and two replies written" \
+    || bad "could not write the thread"
+request PUT "/api/v1/reactions/COMMENT/$R1" '{"reactionType":"LIKE"}' "$TOKEN_A" >/dev/null
+
+request_h GET "/api/v1/posts/$SORT_POST/comments?sort=NEWEST" >/dev/null
+check "NEWEST orders roots newest first, replies grouped oldest first" \
+    "$R3[] $R2[] $R1[$Q1,$Q2]" "$(thread_shape)"
+request_h GET "/api/v1/posts/$SORT_POST/comments?sort=MOST_LIKED" >/dev/null
+check "MOST_LIKED leads with the liked root and keeps its replies" \
+    "$R1[$Q1,$Q2]" "$(thread_shape | cut -d' ' -f1)"
+request_h GET "/api/v1/posts/$SORT_POST/comments?sort=RELEVANT" >/dev/null
+[[ " $(thread_shape) " == *" $R1[$Q1,$Q2] "* ]] && ok "RELEVANT keeps replies under their root" \
+    || bad "RELEVANT lost the reply grouping: $(thread_shape)"
+[[ "$(thread_shape)" != *"$Q1["* ]] && ok "  and never lists a reply as a root" || bad "  a reply surfaced as a root"
+
+code="$(request_h GET "/api/v1/posts/$SORT_POST/comments?after=2000-01-01T00:00:00Z")"
+check "the legacy after pager still answers" 200 "$code" "$(body)"
+check "  oldest first" "$R1[$Q1,$Q2] $R2[] $R3[]" "$(thread_shape)"
+has_next_cursor && bad "  the legacy pager sent a cursor header" || ok "  and sends no cursor header"
+
+code="$(request_h GET "/api/v1/posts/$SORT_POST/comments?sort=OLDEST&cursor=not-a-cursor")"
+check "a garbage cursor is 400" 400 "$code" "$(body)"
+check "  as INVALID_CURSOR" INVALID_CURSOR "$(json error.code <<<"$(body)")" "$(body)"
+request_h GET "/api/v1/posts/$SORT_POST/comments?sort=OLDEST&limit=1" >/dev/null
+OCUR="$(next_cursor)"
+code="$(request_h GET "/api/v1/posts/$POST_ID/comments?sort=OLDEST&limit=1&cursor=$OCUR")"
+check "a cursor from one post is refused on another" 400 "$code" "$(body)"
+
+code="$(request PUT "/api/v1/comments/$R3/pin" '{"pinned":true}' "$TOKEN_A")"
+check "the post author pins the newest root" 200 "$code" "$(body)"
+request_h GET "/api/v1/posts/$SORT_POST/comments?sort=OLDEST&limit=1" >/dev/null
+check "  page 1 is the pin, then the oldest root" "$R3[] $R1[$Q1,$Q2]" "$(thread_shape)"
+PCUR="$(next_cursor)"
+request_h GET "/api/v1/posts/$SORT_POST/comments?sort=OLDEST&limit=1&cursor=$PCUR" >/dev/null
+check "  page 2 continues without repeating the pin" "$R2[]" "$(thread_shape)"
+has_next_cursor && bad "  a cursor after the last root" || ok "  and the thread ends there"
+
 # --- summary ---------------------------------------------------------------
 
 echo

@@ -1,0 +1,14 @@
+# Loads every JSON file under /etc/grafana/dashboards (mounted from
+# ../../dashboards). The files are the source of truth: UI edits cannot be saved
+# back, so a change that is not committed does not survive a restart.
+apiVersion: 1
+providers:
+  - name: nexora
+    folder: Nexora
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

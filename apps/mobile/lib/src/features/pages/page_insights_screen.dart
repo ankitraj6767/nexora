@@ -68,9 +68,9 @@ class _PageInsightsScreenState extends State<PageInsightsScreen> {
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : insights == null
-                  ? const EmptyStateView(
-                      title: 'No insights',
-                      message: 'Insights could not be loaded.',
+                  ? EmptyStateView(
+                      title: l10n.pageInsightsEmptyTitle,
+                      message: l10n.pageInsightsEmptyBody,
                       icon: Icons.insights_outlined,
                     )
                   : RefreshIndicator(
@@ -81,12 +81,12 @@ class _PageInsightsScreenState extends State<PageInsightsScreen> {
                           Row(
                             children: [
                               _MetricCard(
-                                label: 'Followers',
+                                label: l10n.profileFollowers,
                                 value: compactCount(insights.followerCount),
                               ),
                               const SizedBox(width: Space.x8),
                               _MetricCard(
-                                label: 'Posts',
+                                label: l10n.profilePosts,
                                 value: compactCount(insights.postCount),
                               ),
                             ],
@@ -94,7 +94,7 @@ class _PageInsightsScreenState extends State<PageInsightsScreen> {
                           if (insights.reachEstimate != null) ...[
                             const SizedBox(height: Space.x8),
                             _MetricCard(
-                              label: 'Estimated reach',
+                              label: l10n.pageInsightsReach,
                               value: compactCount(insights.reachEstimate),
                               wide: true,
                             ),
@@ -102,7 +102,7 @@ class _PageInsightsScreenState extends State<PageInsightsScreen> {
                           if (insights.followerGrowth.isNotEmpty) ...[
                             const SizedBox(height: Space.x24),
                             Text(
-                              'New followers per day',
+                              l10n.pageInsightsGrowthTitle,
                               style: TextStyle(
                                 color: colors.textSubtle,
                                 fontSize: 11,
@@ -143,7 +143,7 @@ class _PageInsightsScreenState extends State<PageInsightsScreen> {
                                     Padding(
                                       padding: const EdgeInsets.only(bottom: 2),
                                       child: Text(
-                                        '• ${_omissionLabel(omission)}',
+                                        '• ${_omissionLabel(l10n, omission)}',
                                         style: TextStyle(
                                           color: colors.textMuted,
                                           fontSize: 12,
@@ -158,7 +158,7 @@ class _PageInsightsScreenState extends State<PageInsightsScreen> {
                           if (insights.computedAt != null) ...[
                             const SizedBox(height: Space.x16),
                             Text(
-                              'Last updated ${relativeTime(insights.computedAt)}',
+                              l10n.pageInsightsLastUpdated(relativeTime(insights.computedAt)),
                               style: TextStyle(color: colors.textSubtle, fontSize: 12),
                             ),
                           ],
@@ -169,10 +169,10 @@ class _PageInsightsScreenState extends State<PageInsightsScreen> {
     );
   }
 
-  static String _omissionLabel(String omission) => switch (omission) {
-        'UNFOLLOW_COUNT' => 'How many people unfollowed',
-        'POST_PERFORMANCE' => 'Per-post reach and engagement',
-        'AUDIENCE_DEMOGRAPHICS' => 'Audience demographics',
+  static String _omissionLabel(L10n l10n, String omission) => switch (omission) {
+        'UNFOLLOW_COUNT' => l10n.pageInsightsOmissionUnfollows,
+        'POST_PERFORMANCE' => l10n.pageInsightsOmissionPostPerformance,
+        'AUDIENCE_DEMOGRAPHICS' => l10n.pageInsightsOmissionDemographics,
         _ => omission
             .split('_')
             .map((word) => word.isEmpty
@@ -223,13 +223,13 @@ class _GrowthChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final visible = points.length > 30 ? points.sublist(points.length - 30) : points;
     final max = visible.fold<int>(1, (best, point) => point.value > best ? point.value : best);
 
     return Semantics(
-      label: 'New followers per day for the last ${visible.length} days. '
-          'Highest ${max.toString()}.',
+      label: l10n.pageInsightsGrowthSemantics(visible.length, max),
       child: SizedBox(
         height: 96,
         child: Row(

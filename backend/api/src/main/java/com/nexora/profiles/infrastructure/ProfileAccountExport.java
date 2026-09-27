@@ -28,6 +28,20 @@ public class ProfileAccountExport implements AccountExport {
     private static final List<String> LINK_COLUMNS = List.of(
             "id", "label", "url", "sort_order", "verified_at", "created_at");
 
+    private static final List<String> INTEREST_COLUMNS = List.of("key", "category", "source", "created_at");
+
+    /**
+     * The interests with the topic's key rather than its id. The id is a random per-database uuid that means
+     * nothing outside this installation; the key is what the person chose.
+     */
+    private static final String INTERESTS_SQL = """
+            SELECT t.key, t.category, i.source, i.created_at
+              FROM profiles_interest i
+              JOIN profiles_interest_topic t ON t.id = i.topic_id
+             WHERE i.user_id = ?
+             ORDER BY t.sort_order, t.key
+            """;
+
     private final TableExporter exporter;
 
     public ProfileAccountExport(TableExporter exporter) {
@@ -48,7 +62,8 @@ public class ProfileAccountExport implements AccountExport {
     public Map<String, List<String>> disclosedColumns() {
         return Map.of(
                 "profiles_profile", PROFILE_COLUMNS,
-                "profiles_link", LINK_COLUMNS);
+                "profiles_link", LINK_COLUMNS,
+                "profiles_interest", List.of("topic_id", "source", "created_at"));
     }
 
     @Override
@@ -64,6 +79,12 @@ public class ProfileAccountExport implements AccountExport {
                 "Links on your profile",
                 "The links you added to your profile, in the order you arranged them.");
         exporter.exportBy("profiles_link", LINK_COLUMNS, "user_id", userId, "sort_order", links::row);
+
+        Dataset interests = sink.dataset("profiles_interests",
+                "Your interests",
+                "The topics you chose, which shape what the feed and suggestions show you. Nobody else can "
+                        + "see them.");
+        exporter.exportQuery(INTERESTS_SQL, INTEREST_COLUMNS, new Object[] {userId}, interests::row);
 
         sink.omit("The search index built from your profile",
                 "It is derived word-for-word from the bio and name already in this archive, and holds "

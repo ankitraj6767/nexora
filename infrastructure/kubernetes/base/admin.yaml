@@ -1,0 +1,183 @@
+##############################################################################
+# Admin — apps/admin, the staff console (admin.<domain>).
+#
+# The same shape as web.yaml; read that file's header for the reasoning. What is
+# specific to the console:
+#   * reachable only from the ingress controller, and the ingress in front of it
+#     must carry the source-IP allow-list (on ECS that is the ALB's WAF rule — see
+#     infrastructure/terraform/modules/compute). Staff sign-in with TOTP is the
+#     control behind it, not instead of it;
+#   * NEXORA_ADMIN_SESSION_SECRET rather than the web app's session secret, so a
+#     leak of one app's cookie key does not forge the other's sessions.
+##############################################################################
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin
+  labels:
+    app.kubernetes.io/name: admin
+    app.kubernetes.io/component: frontend
+    app.kubernetes.io/part-of: nexora
+spec:
+  # No `replicas`: the HPA below owns it. See api.yaml.
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: admin
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: admin
+        app.kubernetes.io/component: frontend
+        app.kubernetes.io/part-of: nexora
+    spec:
+      serviceAccountName: nexora-web
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: admin
+      containers:
+        - name: admin
+          # Built from Dockerfile.next with APP=admin. Overlays set a commit SHA.
+          image: nexora/admin:placeholder
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          envFrom:
+            - configMapRef:
+                name: nexora-web-config
+          env:
+            - name: NEXORA_EDGE_BFF_SHARED_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: nexora-web-secrets
+                  key: edge_bff_shared_secret
+            - name: NEXORA_ADMIN_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: nexora-web-secrets
+                  key: admin_session_secret
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: next-cache
+              mountPath: /app/apps/admin/.next/cache
+          # Exec form, no shell: the image's own node runs the image's own script.
+          startupProbe:
+            exec:
+              command: ['/nodejs/bin/node', '/healthcheck.mjs']
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            exec:
+              command: ['/nodejs/bin/node', '/healthcheck.mjs']
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Same check as readiness, on a longer period. It never touches the API, so
+          # an API outage cannot restart every pod of this app at once.
+          livenessProbe:
+            exec:
+              command: ['/nodejs/bin/node', '/healthcheck.mjs']
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            # The pre-drain pause (see api.yaml), as the kubelet's own sleep action:
+            # there is no `sleep` binary in a distroless image.
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            # requests == limits for memory (Guaranteed QoS), no CPU limit — the same
+            # reasoning as api.yaml. The exec probe briefly adds a second node process,
+            # which the limit leaves room for.
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        # The fetch cache and optimised images. Bounded so a cache that grows without
+        # limit evicts the pod rather than filling the node's disk.
+        - name: next-cache
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: admin
+  labels:
+    app.kubernetes.io/name: admin
+    app.kubernetes.io/component: frontend
+    app.kubernetes.io/part-of: nexora
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: admin
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: admin
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: admin
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 600
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: admin
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: admin

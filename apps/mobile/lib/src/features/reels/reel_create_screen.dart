@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../l10n/generated/app_localizations.dart';
 import '../../services/media_service.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
@@ -58,7 +59,7 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
       if (mounted) showMessage(context, refused.message, isError: true);
       return;
     } catch (_) {
-      if (mounted) showMessage(context, 'Could not open your videos.', isError: true);
+      if (mounted) showMessage(context, L10n.of(context).reelCreatePickFailed, isError: true);
       return;
     }
     if (video == null || !mounted) return;
@@ -116,7 +117,7 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
       services.analytics.record('reel_created');
       if (!mounted) return;
       context.pop(true);
-      showMessage(context, 'Reel posted. It appears once processing finishes.');
+      showMessage(context, L10n.of(context).reelCreatePosted);
     } catch (error) {
       if (!mounted) return;
       setState(() => _submitting = false);
@@ -127,11 +128,12 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     final video = _video;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('New reel'),
+        title: Text(l10n.reelCreateTitle),
         actions: [
           Padding(
             padding: const EdgeInsets.all(Space.x8),
@@ -144,7 +146,7 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : const Text('Post'),
+                  : Text(l10n.actionPost),
             ),
           ),
         ],
@@ -156,7 +158,7 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
             OutlinedButton.icon(
               onPressed: _pick,
               icon: const Icon(Icons.video_library_outlined),
-              label: const Text('Choose a video'),
+              label: Text(l10n.reelCreateChooseVideo),
               style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(96)),
             )
           else ...[
@@ -171,15 +173,15 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
               ),
               trailing: TextButton(
                 onPressed: _submitting ? null : _pick,
-                child: const Text('Change'),
+                child: Text(l10n.reelCreateChange),
               ),
             ),
             if (_phase != UploadPhase.ready || _uploadError != null)
               UploadProgressRow(
                 label: switch (_phase) {
-                  UploadPhase.processing => 'Uploaded. Processing continues after you post.',
-                  UploadPhase.finalising => 'Finishing upload…',
-                  _ => 'Uploading…',
+                  UploadPhase.processing => l10n.reelCreateProcessing,
+                  UploadPhase.finalising => l10n.reelCreateFinishing,
+                  _ => l10n.composerUploading,
                 },
                 fraction: _fraction,
                 error: _uploadError,
@@ -193,11 +195,11 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
             minLines: 2,
             maxLength: _captionMax,
             textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(labelText: 'Caption (optional)'),
+            decoration: InputDecoration(labelText: l10n.reelCreateCaptionLabel),
           ),
           const SizedBox(height: Space.x12),
           Text(
-            'Who can see this',
+            l10n.reelCreateAudienceHeading,
             style: TextStyle(
               color: colors.textSubtle,
               fontSize: 11,
@@ -211,26 +213,26 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
               if (_submitting) return;
               setState(() => _audience = value ?? _audience);
             },
-            child: const Column(
+            child: Column(
               children: [
                 RadioListTile<String>(
                   value: 'PUBLIC',
-                  title: Text('Public'),
-                  subtitle: Text('Anyone on Nexora, and the reels feed'),
+                  title: Text(l10n.communitySettingsVisibilityPublic),
+                  subtitle: Text(l10n.reelCreatePublicBody),
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                 ),
                 RadioListTile<String>(
                   value: 'FOLLOWERS',
-                  title: Text('Followers'),
-                  subtitle: Text('People who follow you'),
+                  title: Text(l10n.profileFollowers),
+                  subtitle: Text(l10n.eventCreateFollowersBody),
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                 ),
                 RadioListTile<String>(
                   value: 'FRIENDS',
-                  title: Text('Friends'),
-                  subtitle: Text('Your friends only'),
+                  title: Text(l10n.profileFriends),
+                  subtitle: Text(l10n.eventCreateFriendsBody),
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                 ),
@@ -239,7 +241,7 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
           ),
           const SizedBox(height: Space.x8),
           Text(
-            'Up to ${_maxSeconds ~/ 60} minutes. Vertical clips fill the screen.',
+            l10n.reelCreateDurationNote(_maxSeconds ~/ 60),
             style: TextStyle(color: colors.textSubtle, fontSize: 12),
           ),
         ],

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/event.dart';
@@ -31,11 +32,11 @@ class EventsScreen extends StatelessWidget {
               tooltip: l10n.eventsCreate,
             ),
           ],
-          bottom: const TabBar(
+          bottom: TabBar(
             tabs: [
-              Tab(text: 'Upcoming'),
-              Tab(text: 'Yours'),
-              Tab(text: 'Invitations'),
+              Tab(text: l10n.eventListTabUpcoming),
+              Tab(text: l10n.eventListTabYours),
+              Tab(text: l10n.communitiesInvitations),
             ],
           ),
         ),
@@ -46,8 +47,8 @@ class EventsScreen extends StatelessWidget {
                 final page = await services.events.discover(cursor: cursor as String?);
                 return PageResult(page.items, nextCursor: page.nextCursor);
               },
-              emptyTitle: 'No events yet',
-              emptyMessage: 'Events people create will show up here.',
+              emptyTitle: l10n.eventListEmptyTitle,
+              emptyMessage: l10n.eventListEmptyBody,
               emptyIcon: Icons.event_outlined,
               itemBuilder: (context, event, index) => EventTile(event: event),
             ),
@@ -56,8 +57,8 @@ class EventsScreen extends StatelessWidget {
                 final page = await services.events.mine(cursor: cursor as String?);
                 return PageResult(page.items, nextCursor: page.nextCursor);
               },
-              emptyTitle: 'Nothing on your calendar',
-              emptyMessage: 'Events you host or are going to appear here.',
+              emptyTitle: l10n.eventListMineEmptyTitle,
+              emptyMessage: l10n.eventListMineEmptyBody,
               emptyIcon: Icons.event_available_outlined,
               emptyAction: FilledButton(
                 onPressed: () => context.push('/events/new'),
@@ -115,9 +116,10 @@ class _InvitationsTabState extends State<_InvitationsTab> {
     if (_loading) return const LoadingState();
     if (_error != null) return ErrorStateView(error: _error!, onRetry: _load);
     if (_events.isEmpty) {
-      return const EmptyStateView(
-        title: 'No invitations',
-        message: 'Events you are invited to appear here.',
+      final l10n = L10n.of(context);
+      return EmptyStateView(
+        title: l10n.eventListInvitesEmptyTitle,
+        message: l10n.eventListInvitesEmptyBody,
         icon: Icons.mail_outline,
       );
     }
@@ -138,7 +140,9 @@ class EventTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
+    final locale = Localizations.localeOf(context).toLanguageTag();
 
     return ListTile(
       onTap: () => context.push('/e/${event.id}'),
@@ -153,7 +157,7 @@ class EventTile extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(
-              _monthShort(event.startsAt),
+              _monthShort(event.startsAt, locale),
               style: TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.w700,
@@ -188,7 +192,7 @@ class EventTile extends StatelessWidget {
           if (event.viewerRsvp == 'GOING') ...[
             const SizedBox(width: Space.x6),
             Pill(
-              label: L10n.of(context).eventsGoing,
+              label: l10n.eventsGoing,
               color: colors.success,
               background: colors.successSubtle,
             ),
@@ -197,10 +201,13 @@ class EventTile extends StatelessWidget {
       ),
       subtitle: Text(
         [
-          if (event.isCancelled) L10n.of(context).eventsCancelled,
-          _timeLabel(event.startsAt),
-          if (event.online) 'Online' else if (event.locationName != null) event.locationName!,
-          '${compactCount(event.goingCount)} going',
+          if (event.isCancelled) l10n.eventsCancelled,
+          _timeLabel(event.startsAt, locale),
+          if (event.online)
+            l10n.eventListOnline
+          else if (event.locationName != null)
+            event.locationName!,
+          l10n.eventListGoingCount(compactCount(event.goingCount)),
         ].where((part) => part.isNotEmpty).join(' · '),
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
@@ -209,22 +216,13 @@ class EventTile extends StatelessWidget {
     );
   }
 
-  static const _months = [
-    'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
-    'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC',
-  ];
-
-  static String _monthShort(DateTime when) => _months[when.toLocal().month - 1];
+  static String _monthShort(DateTime when, String locale) =>
+      DateFormat.MMM(locale).format(when.toLocal()).toUpperCase();
 
   /// Rendered in the device's local time zone rather than the event's.
   ///
   /// Deliberate: "8pm" means "8pm where you are" to a reader, and the alternative — showing the host's
   /// zone — is the classic way somebody arrives an hour late. The detail screen names the zone.
-  static String _timeLabel(DateTime when) {
-    final local = when.toLocal();
-    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
-    final minute = local.minute.toString().padLeft(2, '0');
-    final period = local.hour < 12 ? 'am' : 'pm';
-    return '${shortDate(local)}, $hour:$minute$period';
-  }
+  static String _timeLabel(DateTime when, String locale) =>
+      DateFormat.yMMMd(locale).add_jm().format(when.toLocal());
 }

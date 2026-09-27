@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../l10n/generated/app_localizations.dart';
 import '../models/post.dart';
 import '../theme/theme.dart';
 
@@ -135,6 +136,7 @@ class PollView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     final showResults = poll.viewerHasVoted || poll.isClosed;
     final total = poll.totalVotes;
 
@@ -155,18 +157,21 @@ class PollView extends StatelessWidget {
               child: OutlinedButton(
                 onPressed: onVote == null ? null : () => onVote!(option.id),
                 style: OutlinedButton.styleFrom(
-                  alignment: Alignment.centerLeft,
+                  alignment: AlignmentDirectional.centerStart,
                   minimumSize: const Size.fromHeight(44),
                 ),
-                child: Align(alignment: Alignment.centerLeft, child: Text(option.label)),
+                child: Align(alignment: AlignmentDirectional.centerStart, child: Text(option.label)),
               ),
             ),
         ],
         const SizedBox(height: 4),
         Text(
           [
-            total == 1 ? '1 vote' : '$total votes',
-            if (poll.isClosed) 'Final result' else if (poll.closesAt != null) 'Open',
+            l10n.pollVotes(total),
+            if (poll.isClosed)
+              l10n.pollFinalResult
+            else if (poll.closesAt != null)
+              l10n.pollOpen,
           ].join(' · '),
           style: TextStyle(color: colors.textSubtle, fontSize: 12),
         ),
@@ -192,11 +197,14 @@ class _ResultRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final percent = (fraction * 100).round();
+    final l10n = L10n.of(context);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Semantics(
-        label: '$label, $percent per cent, $votes votes${chosen ? ', your choice' : ''}',
+        label: chosen
+            ? l10n.pollResultLabelChosen(label, percent, votes)
+            : l10n.pollResultLabel(label, percent, votes),
         child: Stack(
           children: [
             Container(

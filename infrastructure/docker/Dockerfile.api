@@ -82,6 +82,70 @@ RUN set -eux; \
     java -Djarmode=layertools -jar nexora-api-*-app.jar extract --destination /layers
 
 # ==============================================================================================
+# Stage — ffmpeg
+# ==============================================================================================
+# VideoTranscoder shells out to ffmpeg/ffprobe (NEXORA_VIDEO_TRANSCODER=auto turns video on only when
+# `ffmpeg -encoders` lists libx264 and aac). Without them in the image every video upload answers 501,
+# so the binaries have to be here — and they have to arrive without giving the runtime a shell.
+#
+# How: download a pinned build in a throwaway stage, verify it, and COPY exactly two files into the
+# distroless runtime. No package manager, no shell, no shared libraries beyond what distroless already
+# carries: these builds link only glibc (libc, libm, libdl, librt, libpthread) and libgcc_s, all of
+# which the java21 base ships.
+#
+# Why BtbN/FFmpeg-Builds: it publishes GPL builds (libx264 is GPL) for both linux64 and linuxarm64 —
+# ECS runs this on Graviton — from the upstream release branch, with month-end builds kept for about
+# two years. The pin is a release tag + build name + a SHA256 per architecture; the digests match the
+# ones GitHub records for the assets. When the month-end build ages out the download 404s and the build
+# fails loudly, which is the prompt to refresh it:
+#   gh api repos/BtbN/FFmpeg-Builds/releases/tags/<last-build-of-a-month> \
+#     --jq '.assets[] | select(.name|test("linux(64|arm64)-gpl-[0-9.]+\\.tar\\.xz$")) | .name + " " + .digest'
+# then download both archives and compare `sha256sum` against those digests before committing.
+#
+# Runs on BUILDPLATFORM: it only downloads and unpacks, so a cross-architecture build needs no emulation.
+# Nothing here executes the downloaded binaries — CI does that against the finished image.
+#
+# Licensing: these are GPL builds. Running them in our own service is not distribution; publishing this
+# image to a public registry would be, and would carry the GPL's source-offer obligations. LICENSE.txt
+# is copied alongside the binaries for that reason.
+#
+# Cost: roughly 215 MB (arm64) / 250 MB (amd64) of image, in one layer that only changes when the pin
+# does.
+# debian:bookworm-slim
+FROM --platform=$BUILDPLATFORM debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS ffmpeg
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl ca-certificates xz-utils; \
+    rm -rf /var/lib/apt/lists/*
+
+# Set by BuildKit from --platform (amd64 or arm64). The two checksums are per architecture because they
+# are two different archives.
+ARG TARGETARCH
+ARG FFMPEG_RELEASE=autobuild-2026-08-31-13-27
+ARG FFMPEG_BUILD=ffmpeg-n8.1.2-50-g1a748fe2cd
+ARG FFMPEG_SERIES=8.1
+ARG FFMPEG_SHA256_AMD64=c733b4b2951e5957e15505f788b2c65a7a41b6da4b289e295852cc38079b4d2b
+ARG FFMPEG_SHA256_ARM64=ae5da4f51b9052390f414005f8ab26c1eed1268f327cce7cb79aa076b29bd66e
+
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) asset=linux64;    sum="${FFMPEG_SHA256_AMD64}" ;; \
+      arm64) asset=linuxarm64; sum="${FFMPEG_SHA256_ARM64}" ;; \
+      *) echo "no pinned ffmpeg build for TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    name="${FFMPEG_BUILD}-${asset}-gpl-${FFMPEG_SERIES}"; \
+    curl -fsSL -o /tmp/ffmpeg.tar.xz \
+      "https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_RELEASE}/${name}.tar.xz"; \
+    echo "${sum}  /tmp/ffmpeg.tar.xz" | sha256sum -c -; \
+    mkdir -p /out; \
+    tar -xJf /tmp/ffmpeg.tar.xz -C /out --strip-components=2 "${name}/bin/ffmpeg" "${name}/bin/ffprobe"; \
+    tar -xJf /tmp/ffmpeg.tar.xz -C /out --strip-components=1 "${name}/LICENSE.txt"; \
+    rm /tmp/ffmpeg.tar.xz; \
+    chmod 0555 /out/ffmpeg /out/ffprobe; \
+    chmod 0444 /out/LICENSE.txt
+
+# ==============================================================================================
 # Stage 2 — runtime
 # ==============================================================================================
 # gcr.io/distroless/java21-debian12:nonroot
@@ -95,7 +159,16 @@ RUN set -eux; \
 # somebody removes the USER directive below.
 FROM gcr.io/distroless/java21-debian12@sha256:7e37784d94dccbf5ccb195c73b295f5ad00cd266512dfbac12eb9c3c28f8077d
 
-# Order matters: least-frequently-changed layer first, so the Docker cache is useful.
+# Order matters: least-frequently-changed layer first, so the Docker cache is useful. ffmpeg changes
+# only when its pin does, so it goes below even the dependency layer. Root-owned and 0555, so the
+# uid-65532 process can execute it and cannot replace it.
+COPY --from=ffmpeg --chown=0:0 /out/ffmpeg /out/ffprobe /usr/local/bin/
+COPY --from=ffmpeg --chown=0:0 /out/LICENSE.txt /usr/local/share/doc/ffmpeg/LICENSE.txt
+# Absolute paths, so the transcoder does not depend on PATH (distroless sets one, but nothing promises
+# it includes /usr/local/bin). A deployment can still override either.
+ENV NEXORA_FFMPEG_PATH=/usr/local/bin/ffmpeg \
+    NEXORA_FFPROBE_PATH=/usr/local/bin/ffprobe
+
 COPY --from=build /layers/dependencies/ ./
 COPY --from=build /layers/spring-boot-loader/ ./
 COPY --from=build /layers/snapshot-dependencies/ ./

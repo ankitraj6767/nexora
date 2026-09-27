@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/api_exception.dart';
+import '../l10n/generated/app_localizations.dart';
 import '../services/services.dart';
 import '../theme/tokens.dart';
 
@@ -49,9 +50,10 @@ class _StepUpDialogState extends State<_StepUpDialog> {
   }
 
   Future<void> _submit() async {
+    final l10n = L10n.of(context);
     final code = _code.text.replaceAll(RegExp(r'\s'), '');
     if (code.length < 6) {
-      setState(() => _error = 'Enter the code from your authenticator app, or a recovery code.');
+      setState(() => _error = l10n.stepUpCodeTooShort);
       return;
     }
     setState(() {
@@ -64,7 +66,7 @@ class _StepUpDialogState extends State<_StepUpDialog> {
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
-      if (mounted) setState(() => _error = 'That code could not be checked.');
+      if (mounted) setState(() => _error = l10n.stepUpCheckFailed);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -72,15 +74,16 @@ class _StepUpDialogState extends State<_StepUpDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     return AlertDialog(
-      title: const Text('Confirm it\u2019s you'),
+      title: Text(l10n.loginScreenConfirmItsYou),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'This change needs a fresh code from your authenticator app, or a recovery code.',
-            style: TextStyle(fontSize: 13, height: 1.4),
+          Text(
+            l10n.stepUpBody,
+            style: const TextStyle(fontSize: 13, height: 1.4),
           ),
           const SizedBox(height: Space.x12),
           TextField(
@@ -89,7 +92,7 @@ class _StepUpDialogState extends State<_StepUpDialog> {
             autocorrect: false,
             keyboardType: TextInputType.visiblePassword,
             autofillHints: const [AutofillHints.oneTimeCode],
-            decoration: InputDecoration(labelText: 'Code', errorText: _error),
+            decoration: InputDecoration(labelText: l10n.stepUpCodeLabel, errorText: _error),
             onSubmitted: (_) => _submit(),
             enabled: !_busy,
           ),
@@ -98,9 +101,9 @@ class _StepUpDialogState extends State<_StepUpDialog> {
       actions: [
         TextButton(
           onPressed: _busy ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
+          child: Text(l10n.actionCancel),
         ),
-        TextButton(onPressed: _busy ? null : _submit, child: const Text('Confirm')),
+        TextButton(onPressed: _busy ? null : _submit, child: Text(l10n.actionConfirm)),
       ],
     );
   }

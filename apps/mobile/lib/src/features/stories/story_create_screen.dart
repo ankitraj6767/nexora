@@ -58,13 +58,14 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   }
 
   Future<void> _pickPhoto() async {
+    final l10n = L10n.of(context);
     final config = NexoraScope.of(context).config.config;
     final picker = ImagePicker();
     final XFile? file;
     try {
       file = await picker.pickImage(source: ImageSource.gallery);
     } catch (_) {
-      if (mounted) showMessage(context, 'Could not open your photos.', isError: true);
+      if (mounted) showMessage(context, l10n.storyCreateCantOpenPhotos, isError: true);
       return;
     }
     if (file == null || !mounted) return;
@@ -74,13 +75,13 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
     final contentType = file.mimeType ?? 'image/jpeg';
 
     if (!config.allowedImageTypes.contains(contentType)) {
-      showMessage(context, 'That file type isn\u2019t supported.', isError: true);
+      showMessage(context, l10n.storyCreateUnsupportedType, isError: true);
       return;
     }
     if (bytes.length > config.maxImageBytes) {
       showMessage(
         context,
-        'That image is larger than ${(config.maxImageBytes / (1024 * 1024)).round()} MB.',
+        l10n.storyCreateImageTooLarge((config.maxImageBytes / (1024 * 1024)).round()),
         isError: true,
       );
       return;
@@ -97,6 +98,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   }
 
   Future<void> _pickVideo() async {
+    final l10n = L10n.of(context);
     final config = NexoraScope.of(context).config.config;
     final PickedVideo? video;
     try {
@@ -105,7 +107,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
       if (mounted) showMessage(context, refused.message, isError: true);
       return;
     } catch (_) {
-      if (mounted) showMessage(context, 'Could not open your videos.', isError: true);
+      if (mounted) showMessage(context, l10n.storyCreateCantOpenVideos, isError: true);
       return;
     }
     if (video == null || !mounted) return;
@@ -157,6 +159,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
 
   Future<void> _post() async {
     if (!_canPost) return;
+    final l10n = L10n.of(context);
     setState(() => _submitting = true);
     final services = NexoraScope.of(context);
     try {
@@ -170,7 +173,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
       services.analytics.record('story_created');
       if (!mounted) return;
       context.pop();
-      showMessage(context, 'Story posted');
+      showMessage(context, l10n.storyCreatePosted);
     } catch (error) {
       if (!mounted) return;
       setState(() => _submitting = false);
@@ -224,7 +227,10 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                           Icon(Icons.movie_outlined, size: 40, color: colors.textMuted),
                           const SizedBox(height: Space.x8),
                           Text(
-                            '${_video!.name} · ${(_video!.durationMs / 1000).round()} s',
+                            l10n.storyCreateVideoSummary(
+                              _video!.name,
+                              (_video!.durationMs / 1000).round(),
+                            ),
                             style: TextStyle(color: colors.textMuted, fontSize: 13),
                           ),
                         ],
@@ -247,9 +253,9 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                             fontWeight: FontWeight.w600,
                             height: 1.35,
                           ),
-                          decoration: const InputDecoration(
-                            hintText: 'Say something',
-                            hintStyle: TextStyle(color: Colors.white70),
+                          decoration: InputDecoration(
+                            hintText: l10n.storyCreateTextHint,
+                            hintStyle: const TextStyle(color: Colors.white70),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
@@ -265,14 +271,16 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
           const SizedBox(height: Space.x12),
           if (_hasMedia && (_phase != UploadPhase.ready || _uploadError != null))
             UploadProgressRow(
-              label: _phase == UploadPhase.processing ? 'Processing…' : 'Uploading…',
+              label: _phase == UploadPhase.processing
+                  ? l10n.composerProcessing
+                  : l10n.composerUploading,
               fraction: _fraction,
               error: _uploadError,
               onRetry: _uploadError != null ? _startUpload : null,
             ),
           if (_hasMedia)
             Align(
-              alignment: Alignment.centerLeft,
+              alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(
                 onPressed: () {
                   _upload?.cancel();
@@ -285,7 +293,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                   });
                 },
                 icon: const Icon(Icons.close, size: 16),
-                label: Text(_isVideo ? 'Remove video' : 'Remove photo'),
+                label: Text(_isVideo ? l10n.storyCreateRemoveVideo : l10n.storyCreateRemovePhoto),
               ),
             )
           else
@@ -294,13 +302,13 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                 IconButton(
                   onPressed: _pickPhoto,
                   icon: const Icon(Icons.image_outlined),
-                  tooltip: 'Add a photo',
+                  tooltip: l10n.storyCreateAddPhoto,
                 ),
                 if (config.videoUploadAvailable)
                   IconButton(
                     onPressed: _pickVideo,
                     icon: const Icon(Icons.videocam_outlined),
-                    tooltip: 'Add a video',
+                    tooltip: l10n.storyCreateAddVideo,
                   ),
                 const SizedBox(width: Space.x8),
                 Expanded(
@@ -314,7 +322,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                             child: Container(
                               width: 32,
                               height: 32,
-                              margin: const EdgeInsets.only(right: Space.x8),
+                              margin: const EdgeInsetsDirectional.only(end: Space.x8),
                               decoration: BoxDecoration(
                                 color: _backgroundFor(context, token),
                                 shape: BoxShape.circle,
@@ -333,15 +341,15 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
             ),
           if (!config.videoUploadAvailable)
             Padding(
-              padding: const EdgeInsets.only(top: Space.x8),
+              padding: const EdgeInsetsDirectional.only(top: Space.x8),
               child: Text(
-                'Video stories aren\u2019t available on this server yet.',
+                l10n.storyCreateVideoUnavailable,
                 style: TextStyle(color: colors.textSubtle, fontSize: 12),
               ),
             ),
           const SizedBox(height: Space.x20),
           Text(
-            'Who can see this',
+            l10n.storyCreateWhoCanSee,
             style: TextStyle(
               color: colors.textSubtle,
               fontSize: 11,
@@ -357,11 +365,15 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
             },
             child: Column(
               children: [
-                for (final option in const [
-                  ('PUBLIC', 'Public', 'Anyone on Nexora'),
-                  ('FOLLOWERS', 'Followers', 'People who follow you'),
-                  ('FRIENDS', 'Friends', 'Your friends only'),
-                  ('CLOSE_FRIENDS', 'Close friends', 'Your close friends list'),
+                for (final option in [
+                  ('PUBLIC', l10n.storyCreateAudiencePublic, l10n.storyCreateAudiencePublicBody),
+                  ('FOLLOWERS', l10n.profileFollowers, l10n.storyCreateAudienceFollowersBody),
+                  ('FRIENDS', l10n.profileFriends, l10n.storyCreateAudienceFriendsBody),
+                  (
+                    'CLOSE_FRIENDS',
+                    l10n.privacyScreenValueCloseFriends,
+                    l10n.storyCreateAudienceCloseFriendsBody,
+                  ),
                 ])
                   RadioListTile<String>(
                     value: option.$1,
@@ -375,8 +387,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
           ),
           const SizedBox(height: Space.x16),
           Text(
-            'Stories disappear after ${(config.storyDurationSeconds / 3600).round()} hours. '
-            'You can still see them in your archive.',
+            l10n.storyCreateExpiryNote((config.storyDurationSeconds / 3600).round()),
             style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
           ),
         ],

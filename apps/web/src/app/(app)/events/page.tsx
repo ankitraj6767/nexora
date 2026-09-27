@@ -66,7 +66,7 @@ export default async function EventsPage({
         <h1 id="events-heading" className="text-xl font-bold text-text">
           Events
         </h1>
-        <Link href="/events/new" className="nx-btn-primary ml-auto">
+        <Link href="/events/new" className="nx-btn-primary ms-auto">
           Create
         </Link>
       </div>

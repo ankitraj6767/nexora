@@ -72,6 +72,7 @@ class _NewConversationScreenState extends State<NewConversationScreen> {
     if (_selected.isEmpty || _creating) return;
     setState(() => _creating = true);
     final services = NexoraScope.of(context);
+    final l10n = L10n.of(context);
 
     try {
       if (_selected.length == 1) {
@@ -84,7 +85,7 @@ class _NewConversationScreenState extends State<NewConversationScreen> {
       final title = _title.text.trim();
       if (title.isEmpty) {
         setState(() => _creating = false);
-        showMessage(context, 'Give the group a name.', isError: true);
+        showMessage(context, l10n.newConversationNameRequired, isError: true);
         return;
       }
       final conversation = await services.messages.createGroup(
@@ -121,7 +122,7 @@ class _NewConversationScreenState extends State<NewConversationScreen> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : Text(isGroup ? 'Create' : 'Start'),
+                  : Text(isGroup ? l10n.communityCreateSubmit : l10n.newConversationStart),
             ),
           ),
         ],
@@ -135,7 +136,7 @@ class _NewConversationScreenState extends State<NewConversationScreen> {
               autofocus: true,
               onChanged: _onQueryChanged,
               decoration: InputDecoration(
-                hintText: 'Search people',
+                hintText: l10n.newConversationSearchHint,
                 prefixIcon: const Icon(Icons.search),
                 isDense: true,
                 suffixIcon: _searching
@@ -170,8 +171,8 @@ class _NewConversationScreenState extends State<NewConversationScreen> {
               child: TextField(
                 controller: _title,
                 maxLength: 80,
-                decoration: const InputDecoration(
-                  labelText: 'Group name',
+                decoration: InputDecoration(
+                  labelText: l10n.groupDetailsNameTitle,
                   counterText: '',
                   isDense: true,
                 ),
@@ -182,10 +183,12 @@ class _NewConversationScreenState extends State<NewConversationScreen> {
           Expanded(
             child: _results.isEmpty
                 ? EmptyStateView(
-                    title: _query.text.trim().length < 2 ? 'Who do you want to message?' : 'No matches',
+                    title: _query.text.trim().length < 2
+                        ? l10n.newConversationPromptTitle
+                        : l10n.communityListNoMatchesTitle,
                     message: _query.text.trim().length < 2
-                        ? 'Search for someone by name or username.'
-                        : 'Try a different name.',
+                        ? l10n.newConversationPromptBody
+                        : l10n.newConversationNoMatchesBody,
                     icon: Icons.person_search_outlined,
                   )
                 : ListView.builder(

@@ -134,7 +134,7 @@ export function ConversationSettings({
                     }
                   }}
                   disabled={isPending}
-                  className={`nx-focusable flex min-h-tap flex-col items-start rounded-md border px-12 py-8 text-left transition-colors duration-fast ${
+                  className={`nx-focusable flex min-h-tap flex-col items-start rounded-md border px-12 py-8 text-start transition-colors duration-fast ${
                     isActive
                       ? 'border-accent bg-accent-subtle'
                       : 'border-border bg-surface hover:bg-surface-hover'

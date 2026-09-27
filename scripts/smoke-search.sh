@@ -301,10 +301,18 @@ POST_PRIVATE="$(json id <<<"$(body)")"
 # Indexing goes through the outbox, so it lands after the drain rather than in the
 # create request. Poll for it, for the same reason the media suite polls.
 echo "  …waiting for the outbox drain and the indexer"
+# All three posts' events, not only the PUBLIC one: the drain takes batches, and the FRIENDS post's
+# PostCreated can land one pass after the PUBLIC post's. Asserting on the FRIENDS row after only the
+# PUBLIC one was found made the index assertion below a race against the drain interval.
 FOUND=""
 for _ in $(seq 1 30); do
   request GET "/api/v1/search/posts?q=$POST_TOKEN" '' "$TOKEN_B" >/dev/null
-  if hits_contain "$POST_PUBLIC"; then FOUND=yes; break; fi
+  if hits_contain "$POST_PUBLIC"; then
+    pending="$(nexora_psql_raw -tAq -c "SELECT count(*) FROM platform_outbox_event
+        WHERE event_type = 'posts.PostCreated' AND published_at IS NULL
+          AND aggregate_id IN ('$POST_PUBLIC', '$POST_FRIENDS', '$POST_PRIVATE')" 2>/dev/null | tr -d '[:space:]')"
+    if [[ "${pending:-1}" == "0" ]]; then FOUND=yes; break; fi
+  fi
   sleep 1
 done
 [[ -n "$FOUND" ]] && ok "the PUBLIC post is indexed and findable" \
@@ -518,6 +526,33 @@ pending_indexed="$(nexora_psql_raw -tAq -c \
      JOIN identity_user u ON u.id = d.entity_id
     WHERE d.entity_type = 'USER' AND u.state <> 'ACTIVE'" 2>/dev/null | tr -d '[:space:]')"
 check "no non-ACTIVE account is in the index" 0 "${pending_indexed:-x}"
+echo
+
+# --- a handle change reaches people search ------------------------------------
+# PATCH /users/me/handle raises identity.HandleChanged; the indexer re-reads the account and rewrites its
+# document, so the person is findable under the new handle and no longer under the old one.
+echo "handle change"
+H_REN_OLD="srchold_${SUFFIX}"; H_REN_NEW="srchnew_${SUFFIX}"
+TOKEN_R="$(register_account "$H_REN_OLD" "srchren_${SUFFIX}@nexora.test" "Renaming Probe")" || exit 1
+request GET /api/v1/users/me '' "$TOKEN_R" >/dev/null; ID_R="$(json userId <<<"$(body)")"
+wait_indexed "$H_REN_OLD" "$H_REN_OLD" "$TOKEN_A" && ok "the account is findable under its first handle" \
+    || bad "the account never appeared under its first handle"
+code="$(request PATCH /api/v1/users/me/handle "{\"handle\":\"$H_REN_NEW\"}" "$TOKEN_R")"
+check "it changes its handle" 200 "$code" "$(body)"
+wait_indexed "$H_REN_NEW" "$H_REN_NEW" "$TOKEN_A" && ok "  it is findable under the new handle" \
+    || bad "  the new handle never reached search"
+# Results render the live handle, so the document itself is what proves the rewrite. The event is drained
+# asynchronously; poll well inside the reconciliation loop's traversal time, so a pass here is the event.
+doc_handle=""
+for _ in $(seq 1 10); do
+  doc_handle="$(nexora_psql_raw -tAq -c "SELECT handle FROM search_document WHERE entity_type='USER' AND entity_id='$ID_R'" 2>/dev/null | tr -d '[:space:]')"
+  [[ "$doc_handle" == "$H_REN_NEW" ]] && break
+  sleep 0.5
+done
+check "  the search document carries the new handle within seconds" "$H_REN_NEW" "$doc_handle"
+request GET "/api/v1/search/users?q=$H_REN_OLD" '' "$TOKEN_A" >/dev/null
+if hits_contain "$H_REN_OLD"; then bad "  the old handle still finds a result under that name"; \
+else ok "  and no result carries the old handle any more"; fi
 echo
 
 # --- summary --------------------------------------------------------------

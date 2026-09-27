@@ -1,0 +1,28 @@
+{
+  "$comment": [
+    "Gzipped kB, enforced by scripts/check-web-budgets.mjs over each app's .next build output.",
+    "maxRouteFirstLoadJsKb applies to every page; `routes` overrides it for a named URL and must name a route the build contains.",
+    "Calibrated against local production builds (Next 15.1.6): shared JS 103 kB in all three apps; heaviest routes web /feed 137 kB, admin /users/[userId] 113 kB, creator-studio /content 109 kB; CSS 8 / 5 / 5 kB. Headroom is roughly 15%.",
+    "Raising a budget is a reviewed change: say which dependency or feature bought the bytes."
+  ],
+  "apps": {
+    "web": {
+      "maxSharedJsKb": 120,
+      "maxTotalCssKb": 12,
+      "maxRouteFirstLoadJsKb": 160,
+      "routes": {}
+    },
+    "admin": {
+      "maxSharedJsKb": 120,
+      "maxTotalCssKb": 10,
+      "maxRouteFirstLoadJsKb": 130,
+      "routes": {}
+    },
+    "creator-studio": {
+      "maxSharedJsKb": 120,
+      "maxTotalCssKb": 10,
+      "maxRouteFirstLoadJsKb": 130,
+      "routes": {}
+    }
+  }
+}

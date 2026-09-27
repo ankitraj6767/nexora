@@ -9,26 +9,34 @@ import { register } from '../actions';
 import { BrowserTimezone } from './BrowserTimezone';
 import { signInCapabilities } from '@/lib/capabilities';
 import { ProviderButtons } from '../ProviderButtons';
+import { getT } from '@/i18n/server';
 
-export const metadata: Metadata = { title: 'Create an account' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('auth.createAccount') };
+}
 
 export default async function RegisterPage() {
   if (await hasSession()) {
     redirect('/feed');
   }
+  const t = await getT();
   const guessed = guessCountry((await headers()).get('accept-language'));
   const countries = countryOptions();
   const capabilities = await signInCapabilities();
 
   return (
     <>
-      <h1 className="mb-4 text-xl">Create your account</h1>
-      <p className="mb-24 text-sm text-text-muted">Takes about a minute.</p>
+      <h1 className="mb-4 text-xl">{t('auth.registerTitle')}</h1>
+      <p className="mb-24 text-sm text-text-muted">{t('auth.registerLead')}</p>
 
-      <AuthForm action={register} submitLabel="Create account" pendingLabel="Creating…">
+      <AuthForm
+        action={register}
+        submitLabel={t('auth.createSubmit')}
+        pendingLabel={t('auth.creating')}
+      >
         <div>
           <label className="nx-label" htmlFor="displayName">
-            Name
+            {t('auth.name')}
           </label>
           <input
             id="displayName"
@@ -44,7 +52,7 @@ export default async function RegisterPage() {
 
         <div>
           <label className="nx-label" htmlFor="handle">
-            Username
+            {t('auth.username')}
           </label>
           <input
             id="handle"
@@ -63,14 +71,13 @@ export default async function RegisterPage() {
             required
           />
           <p id="handle-help" className="mt-4 text-xs text-text-muted">
-            3–24 lower-case letters, numbers, dots or underscores. Starts and ends with a letter or
-            number.
+            {t('auth.usernameHelp')}
           </p>
         </div>
 
         <div>
           <label className="nx-label" htmlFor="email">
-            Email
+            {t('auth.email')}
           </label>
           <input
             id="email"
@@ -84,7 +91,7 @@ export default async function RegisterPage() {
 
         <div>
           <label className="nx-label" htmlFor="password">
-            Password
+            {t('auth.password')}
           </label>
           <input
             id="password"
@@ -97,13 +104,13 @@ export default async function RegisterPage() {
             required
           />
           <p id="password-help" className="mt-4 text-xs text-text-muted">
-            At least 12 characters. Avoid your name or email.
+            {t('auth.passwordHelp')}
           </p>
         </div>
 
         <div>
           <label className="nx-label" htmlFor="countryCode">
-            Country
+            {t('auth.country')}
           </label>
           <select
             id="countryCode"
@@ -114,7 +121,7 @@ export default async function RegisterPage() {
             required
           >
             <option value="" disabled>
-              Choose your country
+              {t('auth.chooseCountry')}
             </option>
             {countries.map((country) => (
               <option key={country.value} value={country.value}>
@@ -123,13 +130,12 @@ export default async function RegisterPage() {
             ))}
           </select>
           <p id="country-help" className="mt-4 text-xs text-text-muted">
-            Where you live. It sets the privacy protections that apply to you and can’t be changed
-            later without contacting support.
+            {t('auth.countryHelp')}
           </p>
         </div>
         <div>
           <label className="nx-label" htmlFor="birthDate">
-            Date of birth
+            {t('auth.birthDate')}
           </label>
           <input
             id="birthDate"
@@ -140,8 +146,7 @@ export default async function RegisterPage() {
             required
           />
           <p id="birth-help" className="mt-4 text-xs text-text-muted">
-            You need to be 13 or older. We use this for age-appropriate defaults, and it is not
-            shown on your profile.
+            {t('auth.birthHelp')}
           </p>
         </div>
         <BrowserTimezone />
@@ -150,12 +155,12 @@ export default async function RegisterPage() {
       <ProviderButtons google={capabilities.google} apple={capabilities.apple} />
 
       <p className="mt-24 text-center text-sm text-text-muted">
-        Already have an account?{' '}
+        {t('auth.haveAccount')}{' '}
         <Link
           href="/login"
           className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
         >
-          Sign in
+          {t('auth.signInSubmit')}
         </Link>
       </p>
     </>

@@ -178,6 +178,11 @@ public class SearchDocumentEntity {
         this.indexedAt = now;
     }
 
+    /** A person's handle, which can now change (PATCH /users/me/handle). */
+    public void refreshHandle(String handle) {
+        this.handle = handle;
+    }
+
     public void recordSourceEvent(UUID eventId) {
         this.sourceEventId = eventId;
     }

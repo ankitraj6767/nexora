@@ -107,6 +107,24 @@ class PostService {
     return CursorPage.fromArray(json, Post.fromJson);
   }
 
+  /// An author's posts that carry photos or video, newest first — the profile's Media tab.
+  ///
+  /// Cursor-paged (`PagePostView`), unlike [byAuthor]'s time-keyed list, and filtered by the same audience
+  /// gate: the viewer only gets media posts they could already see on the Posts tab.
+  Future<CursorPage<Post>> mediaByAuthor(String authorId, {String? cursor, int limit = 24}) =>
+      _page('/api/v1/posts/by/${Uri.encodeComponent(authorId)}/media', cursor: cursor, limit: limit);
+
+  /// Posts a person has been tagged in — the profile's Tagged tab. The server applies the person's own
+  /// tag review, so a tag they have not approved does not appear here for anybody else.
+  Future<CursorPage<Post>> taggedIn(String userId, {String? cursor, int limit = 20}) =>
+      _page('/api/v1/posts/tagged/${Uri.encodeComponent(userId)}', cursor: cursor, limit: limit);
+
+  Future<CursorPage<Post>> _page(String path, {String? cursor, required int limit}) async {
+    final json = await _api.get(path, query: {'limit': limit, 'cursor': cursor});
+    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Post.fromJson);
+    return CursorPage.fromArray(json, Post.fromJson);
+  }
+
   /// A page's own posts, newest first.
   ///
   /// Anonymous-readable, like a community's timeline: a page is a public presence and a shared link has to

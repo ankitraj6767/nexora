@@ -33,6 +33,7 @@ import java.util.UUID;
  * <p>Owns every write to {@code identity_user}, {@code identity_email} and {@code identity_user_role}.
  */
 @Service
+@org.springframework.boot.context.properties.EnableConfigurationProperties(com.nexora.identity.api.HandlePolicy.class)
 public class AccountDirectoryService implements AccountDirectory {
 
     private static final Logger log = LoggerFactory.getLogger(AccountDirectoryService.class);
@@ -53,6 +54,11 @@ public class AccountDirectoryService implements AccountDirectory {
     private final Clock clock;
     private final String contactPepper;
 
+    /** Handle changes and the release hold. */
+    private final com.nexora.identity.infrastructure.HandleHistoryStore handleHistory;
+    private final com.nexora.identity.api.HandlePolicy handlePolicy;
+    private final SignupClusterDetector signupClusters;
+
     public AccountDirectoryService(UserRepository users,
                                    EmailRepository emails,
                                    UserRoleRepository roles,
@@ -62,7 +68,13 @@ public class AccountDirectoryService implements AccountDirectory {
                                    com.nexora.identity.infrastructure.PhoneRepository phones,
                                    PrincipalLoader principalLoader,
                                    Clock clock,
-                                   NexoraProperties properties) {
+                                   NexoraProperties properties,
+                                   com.nexora.identity.infrastructure.HandleHistoryStore handleHistory,
+                                   com.nexora.identity.api.HandlePolicy handlePolicy,
+                                   SignupClusterDetector signupClusters) {
+        this.signupClusters = signupClusters;
+        this.handleHistory = handleHistory;
+        this.handlePolicy = handlePolicy;
         this.users = users;
         this.emails = emails;
         this.roles = roles;
@@ -111,6 +123,7 @@ public class AccountDirectoryService implements AccountDirectory {
                     Uuid7.generate(), SignupAttemptEntity.Method.EMAIL, command.ipAddress(),
                     command.deviceIdHash(), emailDomain, command.clientFingerprint(),
                     SignupAttemptEntity.Outcome.DUPLICATE, "EMAIL_ALREADY_VERIFIED", now));
+            signupClusters.observe(null, command.ipAddress(), command.deviceIdHash(), command.clientFingerprint());
             log.debug("Signup suppressed: the address already belongs to a verified account");
             return ProvisionResult.duplicateContact();
         }
@@ -152,6 +165,7 @@ public class AccountDirectoryService implements AccountDirectory {
         signupAttempts.save(SignupAttemptEntity.created(
                 Uuid7.generate(), userId, SignupAttemptEntity.Method.EMAIL, command.ipAddress(),
                 command.deviceIdHash(), emailDomain, command.clientFingerprint(), now));
+        signupClusters.observe(userId, command.ipAddress(), command.deviceIdHash(), command.clientFingerprint());
 
         log.info("Provisioned account {} with handle {}", userId, handle);
         return ProvisionResult.created(userId, emailId, handle);
@@ -492,6 +506,12 @@ public class AccountDirectoryService implements AccountDirectory {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public Optional<Instant> createdAt(UUID userId) {
+        return users.findById(userId).map(UserEntity::getCreatedAt);
+    }
+
+    @Override
     @Transactional
     public Account updateLocalePreferences(UUID userId, String locale, String timezone) {
         String normalisedLocale = locale == null ? null : normaliseLocale(locale);
@@ -592,10 +612,114 @@ public class AccountDirectoryService implements AccountDirectory {
         // anyone enumerate the reserved list, which is operational information.
         if (reservedHandles.existsByHandle(handle)
                 || users.existsByHandle(handle)
-                || users.existsByHandleNormalized(HandleNormaliser.skeleton(handle))) {
+                || users.existsByHandleNormalized(HandleNormaliser.skeleton(handle))
+                || handleHistory.releasedByAnotherSince(handle, HandleNormaliser.skeleton(handle), null,
+                        clock.instant().minus(handlePolicy.releaseHold()))) {
             return HandleAvailability.taken(HandleNormaliser.suggestions(handle));
         }
         return HandleAvailability.free();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public HandleAvailability checkHandleFor(UUID userId, String rawHandle) {
+        String handle = HandleNormaliser.normalise(rawHandle);
+        if (!HandleNormaliser.isValid(handle)) {
+            return HandleAvailability.invalid();
+        }
+        UserEntity self = users.findById(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        if (handle.equals(self.getHandle())) {
+            return new HandleAvailability(false, "CURRENT", List.of());
+        }
+        // Reserved reports as TAKEN, exactly as the signup check does, so this route cannot enumerate the
+        // reserved list either.
+        if (reservedHandles.existsByHandle(handle)) {
+            return HandleAvailability.taken(HandleNormaliser.suggestions(handle));
+        }
+        return handleCollision(handle, userId)
+                ? HandleAvailability.taken(HandleNormaliser.suggestions(handle))
+                : HandleAvailability.free();
+    }
+
+    @Override
+    @Transactional
+    public HandleChange changeHandle(UUID userId, String rawHandle, Instant now) {
+        // Locked, so the cooldown read below and the history write after it are one decision: two concurrent
+        // changes serialise here and the second sees the first's history row.
+        UserEntity user = users.findByIdForUpdate(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        String handle = HandleNormaliser.normalise(rawHandle);
+        if (!HandleNormaliser.isValid(handle)) {
+            throw NexoraException.validation("handle", "INVALID_HANDLE",
+                    "Usernames are 3-24 characters using letters, numbers, dots and underscores.");
+        }
+        String previous = user.getHandle();
+        if (handle.equals(previous)) {
+            throw NexoraException.validation("handle", "UNCHANGED", "That's already your username.");
+        }
+
+        Optional<Instant> next = nextHandleChangeAt(userId, now);
+        if (next.isPresent()) {
+            long retryAfter = Math.max(1, java.time.Duration.between(now, next.get()).toSeconds());
+            throw new NexoraException(
+                    ErrorCode.CONTACT_CHANGE_TOO_SOON,
+                    ErrorCode.CONTACT_CHANGE_TOO_SOON.defaultMessage(),
+                    List.of(),
+                    // A duration, not the date, for the reason ContactChangeService gives: the instant would disclose
+                    // when the previous change happened.
+                    java.util.Map.of("retryAfterSeconds", retryAfter),
+                    null);
+        }
+
+        // Registration's rules, with this account's own rows excluded from the collision checks.
+        if (reservedHandles.existsByHandle(handle)) {
+            throw NexoraException.conflict(ErrorCode.HANDLE_RESERVED);
+        }
+        if (handleCollision(handle, userId)) {
+            throw NexoraException.conflict(ErrorCode.HANDLE_TAKEN);
+        }
+
+        user.changeHandle(handle, now);
+        try {
+            users.saveAndFlush(user);
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            // Two accounts racing for the same handle, or the same skeleton. The unique constraints decide; the
+            // loser is told what registration would have told them.
+            throw NexoraException.conflict(ErrorCode.HANDLE_TAKEN);
+        }
+        handleHistory.record(com.nexora.platform.id.Uuid7.generate(), userId, previous,
+                HandleNormaliser.skeleton(previous), handle, now);
+
+        // The principal carries no handle today, but every mutating method here invalidates it, and a later field
+        // that did carry it would otherwise be served stale for the cache TTL.
+        principalLoader.invalidate(userId);
+        log.info("Account {} changed handle", userId);
+        return new HandleChange(toAccount(user), previous, now.plus(handlePolicy.changeCooldown()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Instant> nextHandleChangeAt(UUID userId, Instant now) {
+        return handleHistory.lastChangedAt(userId)
+                .map(last -> last.plus(handlePolicy.changeCooldown()))
+                .filter(next -> next.isAfter(now));
+    }
+
+    /**
+     * Whether a handle collides with anybody other than {@code userId}: an exact match, a confusable skeleton, or a
+     * handle another account released inside the hold.
+     */
+    private boolean handleCollision(String handle, UUID userId) {
+        if (users.findByHandle(handle).filter(other -> !other.getId().equals(userId)).isPresent()) {
+            return true;
+        }
+        if (users.findByHandleNormalized(HandleNormaliser.skeleton(handle))
+                .filter(other -> !other.getId().equals(userId)).isPresent()) {
+            return true;
+        }
+        return handleHistory.releasedByAnotherSince(handle, HandleNormaliser.skeleton(handle), userId,
+                clock.instant().minus(handlePolicy.releaseHold()));
     }
 
     // ------------------------------------------------------------------ validation
@@ -614,6 +738,11 @@ public class AccountDirectoryService implements AccountDirectory {
         // The confusable check. @nexora_he1p must not be registrable next to @nexora_help
         // (THREAT_MODEL.md T-30).
         if (users.existsByHandleNormalized(HandleNormaliser.skeleton(handle))) {
+            throw NexoraException.conflict(ErrorCode.HANDLE_TAKEN);
+        }
+        // A handle an account gave up recently is held for it; see HandlePolicy#releaseHold.
+        if (handleHistory.releasedByAnotherSince(handle, HandleNormaliser.skeleton(handle), null,
+                        clock.instant().minus(handlePolicy.releaseHold()))) {
             throw NexoraException.conflict(ErrorCode.HANDLE_TAKEN);
         }
     }

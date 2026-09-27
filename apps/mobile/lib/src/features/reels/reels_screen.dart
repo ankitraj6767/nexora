@@ -110,7 +110,7 @@ class _ReelsScreenState extends State<ReelsScreen> {
                 if (posted == true && mounted) await _load();
               },
               icon: const Icon(Icons.add_box_outlined),
-              tooltip: 'Post a reel',
+              tooltip: l10n.reelViewerPostReel,
             ),
         ],
       ),
@@ -122,9 +122,9 @@ class _ReelsScreenState extends State<ReelsScreen> {
                   ? Padding(
                       padding: const EdgeInsets.all(Space.x24),
                       child: EmptyStateView(
-                        title: 'No reels yet',
+                        title: l10n.reelViewerEmptyTitle,
                         message: config.videoUploadAvailable
-                            ? 'Short videos will appear here as people post them.'
+                            ? l10n.reelViewerEmptyBody
                             : l10n.reelsUnavailable,
                         icon: Icons.play_circle_outline,
                       ),
@@ -148,6 +148,10 @@ class _ReelsScreenState extends State<ReelsScreen> {
   }
 }
 
+/// Why a reel cannot play. Held as a value rather than text because it is decided in `initState`, before
+/// the localisations can be read.
+enum _PlayerError { processing, unplayable }
+
 class _ReelPage extends StatefulWidget {
   const _ReelPage({required this.video, required this.isActive});
 
@@ -161,7 +165,7 @@ class _ReelPage extends StatefulWidget {
 class _ReelPageState extends State<_ReelPage> {
   VideoPlayerController? _player;
   bool _initialising = true;
-  String? _playerError;
+  _PlayerError? _playerError;
 
   /// Milestones already reported, so each is sent once per view rather than on every frame callback.
   final _reported = <WatchEvent>{};
@@ -203,8 +207,8 @@ class _ReelPageState extends State<_ReelPage> {
       setState(() {
         _initialising = false;
         _playerError = _video.media?.isPending == true
-            ? 'This video is still being processed.'
-            : 'This video can\u2019t be played.';
+            ? _PlayerError.processing
+            : _PlayerError.unplayable;
       });
       return;
     }
@@ -231,7 +235,7 @@ class _ReelPageState extends State<_ReelPage> {
       if (!mounted) return;
       setState(() {
         _initialising = false;
-        _playerError = 'This video can\u2019t be played.';
+        _playerError = _PlayerError.unplayable;
       });
     }
   }
@@ -330,6 +334,7 @@ class _ReelPageState extends State<_ReelPage> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final player = _player;
 
     return Stack(
@@ -347,7 +352,10 @@ class _ReelPageState extends State<_ReelPage> {
                   const Icon(Icons.videocam_off_outlined, color: Colors.white38, size: 36),
                   const SizedBox(height: Space.x12),
                   Text(
-                    _playerError!,
+                    switch (_playerError!) {
+                      _PlayerError.processing => l10n.reelViewerProcessing,
+                      _PlayerError.unplayable => l10n.reelViewerUnplayable,
+                    },
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: Colors.white54, fontSize: 13),
                   ),
@@ -378,9 +386,9 @@ class _ReelPageState extends State<_ReelPage> {
             ),
           ),
         // Overlay
-        Positioned(
-          left: 0,
-          right: 0,
+        PositionedDirectional(
+          start: 0,
+          end: 0,
           bottom: 0,
           child: SafeArea(
             child: Padding(
@@ -426,7 +434,7 @@ class _ReelPageState extends State<_ReelPage> {
                                   foregroundColor: Colors.white,
                                   textStyle: const TextStyle(fontSize: 12),
                                 ),
-                                child: Text(L10n.of(context).actionFollow),
+                                child: Text(l10n.actionFollow),
                               ),
                             ],
                           ],
@@ -497,9 +505,9 @@ class _ReelPageState extends State<_ReelPage> {
           ),
         ),
         if (player != null && player.value.isInitialized)
-          Positioned(
-            left: 0,
-            right: 0,
+          PositionedDirectional(
+            start: 0,
+            end: 0,
             bottom: 0,
             child: VideoProgressIndicator(
               player,

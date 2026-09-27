@@ -121,6 +121,27 @@ public final class AuthRequests {
         }
     }
 
+    /**
+     * @param deviceTicket from the {@code DEVICE_VERIFICATION_REQUIRED} sign-in response
+     * @param code         the six digits that were sent
+     */
+    public record DeviceVerifyRequest(
+            @NotBlank @Size(max = 128) String deviceTicket,
+            @NotBlank @jakarta.validation.constraints.Pattern(regexp = "^\\s*[0-9]{6}\\s*$") String code
+    ) {
+        @Override
+        public String toString() {
+            return "DeviceVerifyRequest[ticket and code withheld]";
+        }
+    }
+
+    public record DeviceResendRequest(@NotBlank @Size(max = 128) String deviceTicket) {
+        @Override
+        public String toString() {
+            return "DeviceResendRequest[ticket withheld]";
+        }
+    }
+
     /** @param phone a full international number; spaces and hyphens are fine */
     public record PhoneSignInRequest(
             @NotBlank @Size(max = 32) String phone

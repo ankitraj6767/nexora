@@ -57,8 +57,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             nextCursor: posts.isEmpty ? null : posts.last.createdAt,
           );
         },
-        emptyTitle: 'Nothing public yet',
-        emptyMessage: 'Public posts from across Nexora will appear here.',
+        emptyTitle: l10n.discoverEmptyTitle,
+        emptyMessage: l10n.discoverEmptyBody,
         emptyIcon: Icons.explore_outlined,
         itemBuilder: (context, post, index) => PostCard(
           post: post,
@@ -109,6 +109,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   }
 
   Future<void> _follow(Recommendation recommendation) async {
+    final l10n = L10n.of(context);
     final services = NexoraScope.of(context);
     try {
       await services.social.follow(recommendation.candidateId);
@@ -118,7 +119,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
       );
       if (!mounted) return;
       setState(() => _people = _people.where((r) => r.candidateId != recommendation.candidateId).toList());
-      showMessage(context, 'Following');
+      showMessage(context, l10n.actionFollowing);
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
@@ -142,6 +143,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     if (!_loaded) return const SizedBox.shrink();
     if (_trending.isEmpty && _people.isEmpty) return const SizedBox.shrink();
@@ -156,7 +158,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (_trending.isNotEmpty) ...[
-            const _SectionLabel('Trending'),
+            _SectionLabel(l10n.discoverTrending),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: Space.x12),
               child: Wrap(
@@ -179,7 +181,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
             const SizedBox(height: Space.x8),
           ],
           if (_people.isNotEmpty) ...[
-            const _SectionLabel('People you may know'),
+            _SectionLabel(l10n.discoverPeople),
             SizedBox(
               height: 156,
               child: ListView.builder(
@@ -217,7 +219,7 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Space.x16, Space.x16, Space.x16, Space.x8),
+      padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x16, Space.x16, Space.x8),
       child: Text(
         label,
         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
@@ -241,10 +243,11 @@ class _PersonCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     return Container(
       width: 140,
-      margin: const EdgeInsets.only(right: Space.x8),
+      margin: const EdgeInsetsDirectional.only(end: Space.x8),
       padding: const EdgeInsets.all(Space.x12),
       decoration: BoxDecoration(
         border: Border.all(color: colors.border),
@@ -258,15 +261,15 @@ class _PersonCard extends StatelessWidget {
                 onTap: () => context.push('/u/${profile.handle ?? profile.userId}'),
                 child: Avatar(label: profile.title, seed: profile.userId, size: 44),
               ),
-              Positioned(
-                right: -14,
+              PositionedDirectional(
+                end: -14,
                 top: -14,
                 child: IconButton(
                   onPressed: onDismiss,
                   icon: const Icon(Icons.close),
                   iconSize: 14,
                   visualDensity: VisualDensity.compact,
-                  tooltip: 'Not interested',
+                  tooltip: l10n.discoverNotInterested,
                   color: colors.textSubtle,
                 ),
               ),
@@ -282,7 +285,7 @@ class _PersonCard extends StatelessWidget {
           Text(
             // The reason is shown only when the server marked it explainable. A suggestion derived from
             // something the viewer should not learn about is unlabelled rather than paraphrased.
-            reason ?? 'Suggested for you',
+            reason ?? l10n.discoverSuggested,
             maxLines: 2,
             textAlign: TextAlign.center,
             overflow: TextOverflow.ellipsis,
@@ -297,7 +300,7 @@ class _PersonCard extends StatelessWidget {
                 minimumSize: const Size(0, 32),
                 textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
               ),
-              child: Text(L10n.of(context).actionFollow),
+              child: Text(l10n.actionFollow),
             ),
           ),
         ],

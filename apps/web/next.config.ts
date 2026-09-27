@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { NextConfig } from 'next';
 
 /**
@@ -28,6 +29,11 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // Container images (infrastructure/docker/Dockerfile.next) ship `.next/standalone`: server.js plus
+  // only the traced node_modules, no dev dependencies. Ignored by `next dev`. The tracing root is the
+  // monorepo root so workspace packages (@nexora/design-tokens, @nexora/contracts) are traced too.
+  output: 'standalone',
+  outputFileTracingRoot: path.join(__dirname, '../..'),
 
   // Transpiled from source rather than consumed as a build artefact, so a token change is picked
   // up by the dev server without a separate rebuild step.

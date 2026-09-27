@@ -69,7 +69,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                     Icon(Icons.mark_email_read_outlined, size: 44, color: colors.accent),
                     const SizedBox(height: Space.x20),
                     Text(
-                      'Check your email',
+                      l10n.authVerifyTitle,
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
@@ -82,7 +82,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                     const SizedBox(height: Space.x24),
                     FilledButton(
                       onPressed: () => context.go('/reset-password'),
-                      child: const Text('I have a reset code'),
+                      child: Text(l10n.forgotPasswordHaveCode),
                     ),
                     const SizedBox(height: Space.x8),
                     TextButton(
@@ -98,12 +98,12 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                     children: [
                       const SizedBox(height: Space.x16),
                       Text(
-                        'Reset your password',
+                        l10n.forgotPasswordHeading,
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       const SizedBox(height: Space.x8),
                       Text(
-                        'Enter the email address on your account and we\u2019ll send a reset code.',
+                        l10n.forgotPasswordIntro,
                         style: TextStyle(color: colors.textMuted, height: 1.45),
                       ),
                       const SizedBox(height: Space.x24),
@@ -112,11 +112,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                         keyboardType: TextInputType.emailAddress,
                         autofillHints: const [AutofillHints.email],
                         enabled: !_busy,
-                        decoration: const InputDecoration(labelText: 'Email'),
+                        decoration: InputDecoration(labelText: l10n.registerScreenEmail),
                         validator: (value) {
                           final text = value?.trim() ?? '';
-                          if (text.isEmpty) return 'Enter your email address.';
-                          if (!text.contains('@')) return 'That doesn\u2019t look like an email address.';
+                          if (text.isEmpty) return l10n.forgotPasswordEmailRequired;
+                          if (!text.contains('@')) return l10n.forgotPasswordEmailInvalid;
                           return null;
                         },
                       ),
@@ -129,7 +129,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                                 height: 18,
                                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                               )
-                            : const Text('Send reset code'),
+                            : Text(l10n.forgotPasswordSubmit),
                       ),
                     ],
                   ),

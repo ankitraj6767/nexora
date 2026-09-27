@@ -107,7 +107,7 @@ export function MessageBubble({
         */}
         {message.replyPreview ? (
           <div
-            className={`mb-6 border-l-2 pl-8 text-xs ${
+            className={`mb-6 border-s-2 ps-8 text-xs ${
               isOwn
                 ? 'border-text-on-accent/40 text-text-on-accent/80'
                 : 'border-border text-text-muted'

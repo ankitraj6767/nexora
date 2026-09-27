@@ -127,7 +127,7 @@ class _SearchScreenState extends State<SearchScreen> {
       default:
         // An unrecognised kind is left inert rather than routed somewhere arbitrary. Surfacing it in the
         // list is still right — the server found it — but guessing a destination would be a dead end.
-        showMessage(context, 'Nothing to open for this result yet.');
+        showMessage(context, L10n.of(context).searchNothingToOpen);
     }
   }
 
@@ -146,7 +146,7 @@ class _SearchScreenState extends State<SearchScreen> {
       appBar: AppBar(
         titleSpacing: 0,
         title: Padding(
-          padding: const EdgeInsets.only(right: Space.x12),
+          padding: const EdgeInsetsDirectional.only(end: Space.x12),
           child: TextField(
             controller: _query,
             autofocus: widget.initialQuery == null,
@@ -154,7 +154,7 @@ class _SearchScreenState extends State<SearchScreen> {
             onChanged: _onChanged,
             onSubmitted: (value) => _search(value.trim()),
             decoration: InputDecoration(
-              hintText: 'Search Nexora',
+              hintText: l10n.emptySearchTitle,
               isDense: true,
               prefixIcon: const Icon(Icons.search, size: 20),
               suffixIcon: _query.text.isEmpty
@@ -165,7 +165,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         setState(() => _response = null);
                       },
                       icon: const Icon(Icons.close, size: 18),
-                      tooltip: 'Clear',
+                      tooltip: l10n.eventCreateClear,
                     ),
             ),
           ),
@@ -175,7 +175,7 @@ class _SearchScreenState extends State<SearchScreen> {
         children: [
           if (response?.degraded == true)
             NoticeBanner(
-              message: 'Search is running in a reduced mode, so these results may be incomplete.',
+              message: l10n.searchDegraded,
               icon: Icons.warning_amber_outlined,
               tone: NoticeTone.warning,
               onAction: () => _search(_query.text.trim()),
@@ -192,7 +192,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         : _filtered.isEmpty
                             ? EmptyStateView(
                                 title: l10n.emptySearchNoResults(_query.text.trim()),
-                                message: 'Try a different spelling, or search for something else.',
+                                message: l10n.searchNoResultsBody,
                                 icon: Icons.search_off,
                               )
                             : ListView.builder(
@@ -209,6 +209,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _filterRow(BuildContext context, SearchResponse response) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     // Only the kinds actually present are offered. A "Pages" chip that filters to nothing is a control
     // that reports a result it did not produce.
@@ -225,9 +226,9 @@ class _SearchScreenState extends State<SearchScreen> {
           children: [
             for (final kind in kinds)
               Padding(
-                padding: const EdgeInsets.only(right: Space.x6),
+                padding: const EdgeInsetsDirectional.only(end: Space.x6),
                 child: ChoiceChip(
-                  label: Text(_kindLabel(kind), style: const TextStyle(fontSize: 12)),
+                  label: Text(_kindLabel(l10n, kind), style: const TextStyle(fontSize: 12)),
                   selected: _filter == kind,
                   onSelected: (_) => setState(() => _filter = kind),
                   side: BorderSide(color: colors.border),
@@ -254,12 +255,12 @@ class _SearchScreenState extends State<SearchScreen> {
       children: [
         if (_recent.isNotEmpty) ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(Space.x16, Space.x16, Space.x8, Space.x4),
+            padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x16, Space.x8, Space.x4),
             child: Row(
               children: [
                 Expanded(
                   child: Text(
-                    'Recent',
+                    l10n.searchRecent,
                     style: TextStyle(
                       color: colors.textSubtle,
                       fontSize: 11,
@@ -273,7 +274,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     await NexoraScope.of(context).discovery.clearRecentSearches();
                     if (mounted) setState(() => _recent = const []);
                   },
-                  child: const Text('Clear'),
+                  child: Text(l10n.eventCreateClear),
                 ),
               ],
             ),
@@ -291,9 +292,9 @@ class _SearchScreenState extends State<SearchScreen> {
         ],
         if (_trending.isNotEmpty) ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(Space.x16, Space.x20, Space.x16, Space.x8),
+            padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x20, Space.x16, Space.x8),
             child: Text(
-              'Trending',
+              l10n.discoverTrending,
               style: TextStyle(
                 color: colors.textSubtle,
                 fontSize: 11,
@@ -308,7 +309,7 @@ class _SearchScreenState extends State<SearchScreen> {
               leading: Icon(Icons.trending_up, size: 18, color: colors.accent),
               title: Text('#${term.term}', style: const TextStyle(fontSize: 14)),
               subtitle: Text(
-                '${compactCount(term.volume)} people posting',
+                l10n.searchPeoplePosting(term.volume, compactCount(term.volume)),
                 style: TextStyle(color: colors.textSubtle, fontSize: 11),
               ),
               onTap: () {
@@ -322,15 +323,15 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  static String _kindLabel(String kind) => switch (kind) {
-        'ALL' => 'All',
-        'USER' => 'People',
-        'POST' => 'Posts',
-        'HASHTAG' => 'Hashtags',
-        'COMMUNITY' => 'Communities',
-        'PAGE' => 'Pages',
-        'EVENT' => 'Events',
-        'SHORT_VIDEO' => 'Reels',
+  static String _kindLabel(L10n l10n, String kind) => switch (kind) {
+        'ALL' => l10n.searchFilterAll,
+        'USER' => l10n.searchFilterPeople,
+        'POST' => l10n.profilePosts,
+        'HASHTAG' => l10n.searchFilterHashtags,
+        'COMMUNITY' => l10n.communitiesTitle,
+        'PAGE' => l10n.pagesTitle,
+        'EVENT' => l10n.eventsTitle,
+        'SHORT_VIDEO' => l10n.reelsTitle,
         _ => kind,
       };
 }
@@ -343,6 +344,7 @@ class _ResultRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
 
     final leading = switch (result.kind) {
@@ -359,8 +361,12 @@ class _ResultRow extends StatelessWidget {
         result.subtitle ??
         [
           if (result.handle != null) '@${result.handle}',
-          if (result.memberCount != null) '${compactCount(result.memberCount)} members',
-          if (result.followerCount != null) '${compactCount(result.followerCount)} followers',
+          if (result.memberCount != null)
+            l10n.communityListMemberCount(
+                result.memberCount!, compactCount(result.memberCount)),
+          if (result.followerCount != null)
+            l10n.pageDetailFollowerCount(
+                result.followerCount!, compactCount(result.followerCount)),
         ].join(' · ');
 
     return ListTile(

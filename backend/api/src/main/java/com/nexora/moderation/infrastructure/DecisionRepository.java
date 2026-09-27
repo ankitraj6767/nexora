@@ -68,4 +68,18 @@ public interface DecisionRepository extends JpaRepository<DecisionEntity, UUID> 
 
     @Query("SELECT COUNT(d) FROM DecisionEntity d WHERE d.createdAt >= :since")
     long countSince(@Param("since") Instant since);
+
+    /**
+     * Decisions against an account that are in effect: not NO_ACTION, not reversed on appeal, and — for the two
+     * severe actions — confirmed by the second approver, since an unconfirmed ban has not happened.
+     */
+    @Query("""
+            SELECT COUNT(d) FROM DecisionEntity d
+            WHERE d.subjectUserId = :userId
+              AND d.reversedAt IS NULL
+              AND d.action <> 'NO_ACTION'
+              AND (d.action NOT IN ('PERMANENT_BAN', 'LAW_ENFORCEMENT_REFERRAL') OR d.confirmedAt IS NOT NULL)
+              AND d.createdAt >= :since
+            """)
+    long countUpheldAgainstSince(@Param("userId") UUID userId, @Param("since") Instant since);
 }

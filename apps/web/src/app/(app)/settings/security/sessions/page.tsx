@@ -120,7 +120,7 @@ export default async function SessionsPage() {
                     <span className="block text-sm text-text">
                       {platformName(session.platform)}
                       {session.current ? (
-                        <span className="ml-8 rounded-full bg-accent-subtle px-8 py-2 text-2xs font-medium text-accent-text">
+                        <span className="ms-8 rounded-full bg-accent-subtle px-8 py-2 text-2xs font-medium text-accent-text">
                           This device
                         </span>
                       ) : null}

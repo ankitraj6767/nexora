@@ -108,9 +108,9 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : preferences == null
-                  ? const EmptyStateView(
-                      title: 'Unavailable',
-                      message: 'Notification settings could not be loaded.',
+                  ? EmptyStateView(
+                      title: l10n.privacyScreenUnavailableTitle,
+                      message: l10n.notificationSettingsScreenUnavailableBody,
                     )
                   : RefreshIndicator(
                       onRefresh: _load,
@@ -127,14 +127,18 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                               icon: Icons.mail_outline,
                             ),
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(
+                            padding: const EdgeInsetsDirectional.fromSTEB(
                                 Space.x16, Space.x16, Space.x16, Space.x4),
                             child: Row(
                               children: [
                                 const Expanded(child: SizedBox.shrink()),
-                                _ChannelHeader(label: 'App', enabled: true),
-                                _ChannelHeader(label: 'Push', enabled: preferences.pushAvailable),
-                                _ChannelHeader(label: 'Email', enabled: preferences.emailAvailable),
+                                _ChannelHeader(label: l10n.notificationSettingsScreenChannelApp, enabled: true),
+                                _ChannelHeader(
+                                    label: l10n.notificationSettingsScreenChannelPush,
+                                    enabled: preferences.pushAvailable),
+                                _ChannelHeader(
+                                    label: l10n.notificationSettingsScreenChannelEmail,
+                                    enabled: preferences.emailAvailable),
                               ],
                             ),
                           ),
@@ -147,9 +151,8 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                               onToggle: (channel, value) => _toggle(category, channel, value),
                             ),
                           SettingsSection(
-                            title: 'Previews',
-                            footnote: 'Controls how much a notification reveals before you unlock '
-                                'your phone.',
+                            title: l10n.notificationSettingsScreenPreviews,
+                            footnote: l10n.notificationSettingsScreenPreviewsFootnote,
                             children: [
                               RadioGroup<String>(
                                 groupValue: preferences.previewMode ?? 'FULL',
@@ -159,10 +162,10 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                                 },
                                 child: Column(
                                   children: [
-                                    for (final mode in const [
-                                      ('FULL', 'Show sender and message'),
-                                      ('SENDER_ONLY', 'Show sender only'),
-                                      ('HIDDEN', 'Show nothing'),
+                                    for (final mode in [
+                                      ('FULL', l10n.notificationSettingsScreenPreviewFull),
+                                      ('SENDER_ONLY', l10n.notificationSettingsScreenPreviewSender),
+                                      ('HIDDEN', l10n.notificationSettingsScreenPreviewHidden),
                                     ])
                                       RadioListTile<String>(
                                         value: mode.$1,
@@ -185,7 +188,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                                     style: const TextStyle(fontSize: 14),
                                   ),
                                   subtitle: Text(
-                                    'Notifications are held during these hours',
+                                    l10n.notificationSettingsScreenQuietHoursBody,
                                     style: TextStyle(color: colors.textMuted, fontSize: 12),
                                   ),
                                   trailing: TextButton(
@@ -207,7 +210,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                                               }
                                             }
                                           },
-                                    child: const Text('Turn off'),
+                                    child: Text(l10n.notificationSettingsScreenTurnOff),
                                   ),
                                 ),
                               ],
@@ -262,7 +265,9 @@ class _CategoryRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
+    final label = notificationCategoryLabel(l10n, category.category);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: Space.x16, vertical: Space.x4),
       decoration: BoxDecoration(
@@ -271,12 +276,12 @@ class _CategoryRow extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(_label(category.category), style: const TextStyle(fontSize: 14)),
+            child: Text(label, style: const TextStyle(fontSize: 14)),
           ),
           _Check(
             value: category.inApp,
             enabled: enabled,
-            semanticLabel: '${_label(category.category)} in app',
+            semanticLabel: l10n.notificationSettingsScreenInAppLabel(label),
             onChanged: (value) => onToggle('inApp', value),
           ),
           _Check(
@@ -284,13 +289,13 @@ class _CategoryRow extends StatelessWidget {
             // Disabled rather than hidden, so the column stays aligned and the reason is discoverable
             // from the banner above rather than from an inexplicable gap.
             enabled: enabled && pushAvailable,
-            semanticLabel: '${_label(category.category)} push',
+            semanticLabel: l10n.notificationSettingsScreenPushLabel(label),
             onChanged: (value) => onToggle('push', value),
           ),
           _Check(
             value: category.email,
             enabled: enabled && emailAvailable,
-            semanticLabel: '${_label(category.category)} email',
+            semanticLabel: l10n.notificationSettingsScreenEmailLabel(label),
             onChanged: (value) => onToggle('email', value),
           ),
         ],
@@ -298,32 +303,6 @@ class _CategoryRow extends StatelessWidget {
     );
   }
 
-  static String _label(String category) => switch (category) {
-        'FOLLOW' => 'New followers',
-        'FRIEND_REQUEST' => 'Friend requests',
-        'FRIEND_ACCEPTED' => 'Accepted friend requests',
-        'REACTION' => 'Reactions',
-        'COMMENT' => 'Comments',
-        'REPLY' => 'Replies',
-        'MENTION' => 'Mentions',
-        'TAG' => 'Tags',
-        'REPOST' => 'Reposts',
-        'MESSAGE' => 'Messages',
-        'GROUP_INVITE' => 'Community invitations',
-        'COMMUNITY_INVITE' => 'Community invitations',
-        'EVENT_REMINDER' => 'Event reminders',
-        'EVENT_INVITE' => 'Event invitations',
-        'PAGE_ACTIVITY' => 'Page activity',
-        'CREATOR_UPDATE' => 'Creator updates',
-        'SECURITY_ALERT' => 'Security alerts',
-        'MODERATION' => 'Content decisions',
-        _ => category
-            .split('_')
-            .map((word) => word.isEmpty
-                ? word
-                : '${word[0]}${word.substring(1).toLowerCase()}')
-            .join(' '),
-      };
 }
 
 class _Check extends StatelessWidget {
@@ -353,3 +332,31 @@ class _Check extends StatelessWidget {
     );
   }
 }
+
+/// A notification category in the reader's language. Shared with onboarding's notifications step.
+String notificationCategoryLabel(L10n l10n, String category) => switch (category) {
+        'FOLLOW' => l10n.notificationSettingsScreenCatFollow,
+        'FRIEND_REQUEST' => l10n.requestsFriends,
+        'FRIEND_ACCEPTED' => l10n.notificationSettingsScreenCatFriendAccepted,
+        'REACTION' => l10n.notificationSettingsScreenCatReaction,
+        'COMMENT' => l10n.postCommentsTitle,
+        'REPLY' => l10n.notificationSettingsScreenCatReply,
+        'MENTION' => l10n.notificationSettingsScreenCatMention,
+        'TAG' => l10n.notificationSettingsScreenCatTag,
+        'REPOST' => l10n.notificationSettingsScreenCatRepost,
+        'MESSAGE' => l10n.navMessages,
+        'GROUP_INVITE' => l10n.notificationSettingsScreenCatCommunityInvite,
+        'COMMUNITY_INVITE' => l10n.notificationSettingsScreenCatCommunityInvite,
+        'EVENT_REMINDER' => l10n.notificationSettingsScreenCatEventReminder,
+        'EVENT_INVITE' => l10n.notificationSettingsScreenCatEventInvite,
+        'PAGE_ACTIVITY' => l10n.notificationSettingsScreenCatPageActivity,
+        'CREATOR_UPDATE' => l10n.notificationSettingsScreenCatCreatorUpdate,
+        'SECURITY_ALERT' => l10n.notificationSettingsScreenCatSecurityAlert,
+        'MODERATION' => l10n.notificationSettingsScreenCatModeration,
+        _ => category
+            .split('_')
+            .map((word) => word.isEmpty
+                ? word
+                : '${word[0]}${word.substring(1).toLowerCase()}')
+            .join(' '),
+      };

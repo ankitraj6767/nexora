@@ -88,6 +88,28 @@ public class MessagingAccountExport implements AccountExport {
             ORDER BY m.created_at
             """;
 
+    private static final List<String> ATTACHMENT_COLUMNS = List.of(
+            "message_id", "conversation_id", "position", "media_asset_id");
+
+    /**
+     * Attachments on the messages in the history above — the same visibility predicate, so the archive never lists
+     * an attachment on a message the history withholds.
+     */
+    private static final String ATTACHMENT_SQL = """
+            SELECT a.message_id, a.conversation_id, a.position, a.media_asset_id
+            FROM messaging_message_attachment a
+            JOIN messaging_message m ON m.id = a.message_id AND m.conversation_id = a.conversation_id
+            JOIN messaging_participant p ON p.conversation_id = m.conversation_id
+            LEFT JOIN messaging_message_hidden h
+                   ON h.conversation_id = m.conversation_id
+                  AND h.message_id = m.id
+                  AND h.user_id = ?
+            WHERE p.user_id = ?
+              AND m.created_at >= p.joined_at
+              AND h.message_id IS NULL
+            ORDER BY m.created_at, a.position
+            """;
+
     private static final List<String> REQUEST_COLUMNS = List.of(
             "id", "conversation_id", "requester_id", "recipient_id", "state", "created_at", "decided_at");
 
@@ -113,6 +135,7 @@ public class MessagingAccountExport implements AccountExport {
                 "messaging_conversation", CONVERSATION_COLUMNS,
                 "messaging_participant", PARTICIPANT_COLUMNS,
                 "messaging_message", MESSAGE_COLUMNS,
+                "messaging_message_attachment", ATTACHMENT_COLUMNS,
                 "messaging_request", REQUEST_COLUMNS);
     }
 
@@ -141,6 +164,13 @@ public class MessagingAccountExport implements AccountExport {
                         + "said. Messages you deleted for yourself are not here.");
         exporter.exportQuery(MESSAGE_HISTORY_SQL, MESSAGE_COLUMNS,
                 new Object[]{userId, userId}, messages::row);
+
+        Dataset attachmentRows = sink.dataset("messaging_message_attachments",
+                "Attachments in your message history",
+                "Which media each message above carried, in the order it was shown. The media ids match the "
+                        + "media list; a message with one attachment also names it in media_asset_id.");
+        exporter.exportQuery(ATTACHMENT_SQL, ATTACHMENT_COLUMNS, new Object[]{userId, userId},
+                attachmentRows::row);
 
         Dataset requests = sink.dataset("messaging_message_requests",
                 "Message requests",

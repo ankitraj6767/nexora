@@ -27,15 +27,34 @@ name: CI
 #     - dependency scanning (OSV, over both the Maven and pnpm dependency graphs)
 #     - static analysis (CodeQL, java-kotlin and javascript-typescript)
 #
+#     - all six images build (api, realtime, workers from their Dockerfiles; web,
+#       admin, creator-studio from Dockerfile.next) and each is asserted to run as
+#       uid 65532, to have no shell, and to start on a read-only root filesystem,
+#       then scanned with Trivy
+#     - Terraform/OpenTofu fmt and validate over every module and environment, a
+#       Checkov scan, and the Kubernetes overlays built and schema-validated with
+#       the six workloads' security contexts asserted
+#     - the OpenAPI contract is diffed against the pull request's base with oasdiff;
+#       a breaking change fails unless the PR carries the `api-breaking` label
+#     - first-load JS and CSS budgets for the three Next.js apps, measured from the
+#       production build's manifests
+#     - the Flutter app analyses, tests, and builds for Android (debug APK) and iOS
+#       (simulator, unsigned)
+#
+#   ELSEWHERE
+#     - deployment: .github/workflows/deploy.yml, on push to main. It builds and
+#       pushes the same six images to ECR and rolls them out to ECS, staging then
+#       production behind an environment approval. It is a no-op until the AWS
+#       deploy role exists (vars.AWS_DEPLOY_ROLE_ARN).
+#
 #   NOT IMPLEMENTED, and deliberately absent rather than stubbed
 #     - Spring integration tests (@SpringBootTest): the `verify` job below already
 #       boots the real application against real PostgreSQL and Redis and drives it
 #       over HTTP, which is a stronger claim than a sliced context. A second, weaker
 #       harness for the same seam would cost build minutes and buy nothing.
-#     - container scanning: there are no application Dockerfiles yet, so a scan
-#       would have no subject. It is added with the image, not before it — see the
-#       rule below.
-#     - staging deploy: there is nowhere to deploy to yet.
+#     - E2E against staging: the browser suites here run against a locally booted
+#       API. deploy.yml smoke-tests staging after each rollout (readiness and web
+#       health) and nothing deeper yet, because no environment has been applied.
 #
 # Adding a job here before the thing it checks exists is how a pipeline starts
 # lying, so each is added with its subject.
@@ -58,6 +77,9 @@ env:
   # Matches .nvmrc. Duplicated because actions/setup-node cannot read .nvmrc for
   # a version that is only a major.
   NODE_VERSION: '22'
+  # One pin for every Flutter job (analyse/test, Android, iOS). The tag is pinned,
+  # not the channel — see the note on the clone step in `mobile`.
+  FLUTTER_VERSION: '3.44.2'
 
 jobs:
   # --------------------------------------------------------------------------
@@ -118,10 +140,10 @@ jobs:
         # reading the exit code.
         run: |
           total=0
-          for f in $(find backend -path '*/surefire-reports/*.txt' -type f); do
+          while IFS= read -r f; do
             n="$(sed -n 's/^Tests run: \([0-9]*\),.*/\1/p' "$f" | head -1)"
             total=$((total + ${n:-0}))
-          done
+          done < <(find backend -path '*/surefire-reports/*.txt' -type f)
           echo "surefire reported $total test(s)"
           if [ "$total" -lt 300 ]; then
             echo "::error::expected at least 300 tests, surefire reported $total"
@@ -142,7 +164,9 @@ jobs:
         # verification script is run — by which point it is masking a real result.
         run: |
           status=0
-          for f in scripts/*.sh scripts/lib/*.sh; do
+          # One level of subdirectories: lib/, and deploy/ and dr/, which the deploy
+          # workflow and the restore drill run.
+          for f in scripts/*.sh scripts/*/*.sh; do
             bash -n "$f" || { echo "::error file=$f::syntax error"; status=1; }
           done
           exit $status
@@ -386,11 +410,11 @@ jobs:
         #
         # soft_fail on purpose, for now. Checkov's default policy set includes checks
         # this architecture deliberately does not satisfy — it wants access logging on
-        # the log bucket itself, and a WAF on a distribution whose ACL is a documented
-        # TODO(infra). Failing the build on those would mean either suppressing them
-        # one by one before the infrastructure has ever been applied, or deleting the
-        # step. The findings are uploaded and read; this becomes a hard gate once the
-        # suppressions are written against a real apply.
+        # the log bucket itself, and cross-region replication on buckets that AWS
+        # Backup already copies cross-region. Failing the build on those would mean
+        # either suppressing them one by one before the infrastructure has ever been
+        # applied, or deleting the step. The findings are uploaded and read; this
+        # becomes a hard gate once the suppressions are written against a real apply.
         uses: bridgecrewio/checkov-action@f967808197a8d784d3e72919f38c3ff0cda7884e # v12.3122.0
         with:
           directory: infrastructure/terraform
@@ -480,19 +504,31 @@ jobs:
         # The namespace also enforces the `restricted` Pod Security Standard, which
         # would refuse such a pod at admission. This asserts it at review time instead,
         # where the feedback is a failed check rather than a pod that will not start.
+        #
+        # Six workloads: api, realtime, workers, and the web tier (web, admin,
+        # creator-studio). The Deployment count is asserted too, so a workload that
+        # disappears from an overlay cannot make the per-property counts pass by
+        # lowering the bar.
+        env:
+          EXPECTED_WORKLOADS: '6'
         run: |
           set -euo pipefail
           status=0
           for built in /tmp/built-*.yaml; do
             echo "checking $(basename "$built")"
+            workloads="$(grep -c '^kind: Deployment' "$built" || true)"
+            if [[ "$workloads" -ne "$EXPECTED_WORKLOADS" ]]; then
+              echo "::error::expected ${EXPECTED_WORKLOADS} Deployments in $(basename "$built"), found ${workloads}"
+              status=1
+            fi
             for required in \
                 'runAsNonRoot: true' \
                 'readOnlyRootFilesystem: true' \
                 'allowPrivilegeEscalation: false' \
                 'type: RuntimeDefault'; do
               count="$(grep -c "$required" "$built" || true)"
-              if [[ "$count" -lt 3 ]]; then
-                echo "::error::expected '${required}' on all 3 workloads in $(basename "$built"), found ${count}"
+              if [[ "$count" -lt "$EXPECTED_WORKLOADS" ]]; then
+                echo "::error::expected '${required}' on all ${EXPECTED_WORKLOADS} workloads in $(basename "$built"), found ${count}"
                 status=1
               fi
             done
@@ -504,7 +540,9 @@ jobs:
           exit $status
 
   # --------------------------------------------------------------------------
-  # Container images. Builds all three deployables and scans them.
+  # Container images. Builds all six deployables and scans them: the three JVM
+  # images from their own Dockerfiles, and the three Next.js apps from the one
+  # Dockerfile.next with APP=<app>.
   #
   # Why this job exists separately from `dependencies`: that one reads lockfiles and
   # finds vulnerable libraries we depend on. This one reads a built image and finds
@@ -525,10 +563,19 @@ jobs:
     needs: static
 
     strategy:
-      # Independent images. One failing should not hide the state of the other two.
+      # Independent images. One failing should not hide the state of the others.
       fail-fast: false
       matrix:
-        deployable: [api, realtime, workers]
+        include:
+          - { deployable: api, dockerfile: Dockerfile.api, family: jvm }
+          - { deployable: realtime, dockerfile: Dockerfile.realtime, family: jvm }
+          - { deployable: workers, dockerfile: Dockerfile.workers, family: jvm }
+          # One Dockerfile, three images. BuildKit picks up
+          # Dockerfile.next.dockerignore next to it instead of the root .dockerignore,
+          # which excludes apps/ entirely.
+          - { deployable: web, dockerfile: Dockerfile.next, family: next }
+          - { deployable: admin, dockerfile: Dockerfile.next, family: next }
+          - { deployable: creator-studio, dockerfile: Dockerfile.next, family: next }
 
     steps:
       - uses: actions/checkout@v4
@@ -540,9 +587,11 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
-          file: infrastructure/docker/Dockerfile.${{ matrix.deployable }}
-          # Loaded into the local daemon rather than pushed. There is no registry
-          # configured yet, and the scan below needs a local image.
+          file: infrastructure/docker/${{ matrix.dockerfile }}
+          # APP selects the Next.js app; the JVM Dockerfiles declare no build args.
+          build-args: ${{ matrix.family == 'next' && format('APP={0}', matrix.deployable) || '' }}
+          # Loaded into the local daemon rather than pushed: the scan below needs a
+          # local image, and pushing is deploy.yml's job, from main only.
           load: true
           push: false
           tags: nexora/${{ matrix.deployable }}:${{ github.sha }}
@@ -571,16 +620,84 @@ jobs:
         # shell reappears — because somebody switched the base image to alpine to get
         # `curl` for a HEALTHCHECK — remote code execution regains a way to pivot.
         # `docker run` of a shell must fail.
+        #
+        # For the Next.js images the check is widened: a Node runtime can spawn a
+        # shell through child_process, so /bin/sh, /bin/bash and /usr/bin/env must
+        # all be absent — and the image's HEALTHCHECK must be exec form, because a
+        # CMD-SHELL healthcheck in a shell-less image fails forever and marks every
+        # container unhealthy.
+        env:
+          IMAGE: nexora/${{ matrix.deployable }}:${{ github.sha }}
+          FAMILY: ${{ matrix.family }}
         run: |
           set -uo pipefail
-          if docker run --rm --entrypoint /bin/sh \
-              "nexora/${{ matrix.deployable }}:${{ github.sha }}" -c 'echo reachable'; then
+          if docker run --rm --entrypoint /bin/sh "$IMAGE" -c 'echo reachable'; then
             echo "::error::/bin/sh is present in the image; the base is no longer distroless" >&2
             exit 1
           fi
+          if [[ "$FAMILY" == "next" ]]; then
+            # Read from the exported filesystem rather than by trying to execute each
+            # candidate: "not found" and "found but exited non-zero" are the same exit
+            # status from `docker run`, and only one of them is a pass.
+            cid="$(docker create "$IMAGE")"
+            docker export "$cid" | tar -t > /tmp/image-files.txt
+            docker rm "$cid" > /dev/null
+            found="$(grep -xE '(usr/)?(s?bin)/(sh|bash|dash|ash|zsh|env|busybox)|busybox/.*' /tmp/image-files.txt || true)"
+            if [[ -n "$found" ]]; then
+              echo "::error::the image contains a shell or shell launcher: ${found//$'\n'/, }" >&2
+              exit 1
+            fi
+            healthcheck="$(docker image inspect --format '{{json .Config.Healthcheck.Test}}' "$IMAGE")"
+            echo "healthcheck: ${healthcheck}"
+            if [[ "$healthcheck" != '["CMD","/nodejs/bin/node","/healthcheck.mjs"]' ]]; then
+              echo "::error::the HEALTHCHECK is not the exec-form node probe (got ${healthcheck})" >&2
+              exit 1
+            fi
+          fi
           echo "no shell, as intended"
 
+      - name: The Next.js image serves on a read-only root filesystem
+        # Stronger than the JVM check below, because it can be: the Next server needs
+        # no database to start. Run exactly as ECS and Kubernetes run it — read-only
+        # root, writable /tmp and .next/cache only, uid 65532 — and require the
+        # image's own healthcheck to pass inside it. No API is reachable, which is the
+        # point: the probe must not depend on one.
+        if: matrix.family == 'next'
+        env:
+          IMAGE: nexora/${{ matrix.deployable }}:${{ github.sha }}
+          APP: ${{ matrix.deployable }}
+        run: |
+          set -uo pipefail
+          docker run -d --name next-under-test --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid \
+            --tmpfs "/app/apps/${APP}/.next/cache:rw,noexec,nosuid,uid=65532,gid=65532" \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --env NEXORA_API_URL=http://127.0.0.1:9 \
+            "$IMAGE" > /dev/null
+          healthy=0
+          for i in $(seq 1 30); do
+            if docker exec next-under-test /nodejs/bin/node /healthcheck.mjs; then
+              echo "healthy after ${i}s"
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+          docker logs next-under-test > /tmp/start.log 2>&1 || true
+          docker rm -f next-under-test > /dev/null
+          if grep -aqiE 'EROFS|read-only file system' /tmp/start.log; then
+            echo "::error::the image wrote outside its writable paths" >&2
+            grep -aiE 'EROFS|read-only file system' /tmp/start.log >&2
+            exit 1
+          fi
+          if [[ "$healthy" -ne 1 ]]; then
+            echo "::error::the server did not pass its own healthcheck within 30s" >&2
+            tail -50 /tmp/start.log >&2
+            exit 1
+          fi
+
       - name: The image starts with a read-only root filesystem
+        if: matrix.family == 'jvm'
         # The deployment manifests set readOnlyRootFilesystem, so an image that cannot
         # start that way is one that will crash-loop on first deploy and not before.
         # Checked with the same tmpfs mounts the manifests provide.
@@ -629,6 +746,174 @@ jobs:
         with:
           sarif_file: trivy-${{ matrix.deployable }}.sarif
           category: trivy-${{ matrix.deployable }}
+
+  # --------------------------------------------------------------------------
+  # API contract. packages/contracts/openapi.json is the committed OpenAPI
+  # document every client is generated from (web types, the mobile client, the
+  # route checks). This diffs it against the pull request's base branch and fails
+  # on a breaking change: a removed path, a new required parameter, a narrowed
+  # response — the changes that break an already-installed mobile app, which
+  # cannot be redeployed alongside the server.
+  #
+  # Bypass: the `api-breaking` label, for a break that is intended and
+  # coordinated. The label is read from the API at run time rather than from the
+  # event payload, so adding it and re-running this job is enough — a re-run
+  # replays the original payload, which would still show the PR without it. The
+  # diff still runs and is still reported; only the failure is waived.
+  #
+  # oasdiff is a downloaded release binary with a pinned version and a verified
+  # checksum, for the same reason kubeconform is: no third-party action with
+  # access to this workflow's context.
+  # --------------------------------------------------------------------------
+  contract:
+    name: API contract (breaking changes)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+      # Labels are issue data; reading them needs this, and nothing more.
+      pull-requests: read
+      issues: read
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The base commit has to be present to read the base copy of the contract.
+          fetch-depth: 0
+
+      - name: Install oasdiff
+        working-directory: /tmp
+        run: |
+          set -euo pipefail
+          version=1.32.1
+          # From the release's checksums.txt (oasdiff_1.32.1_linux_amd64.tar.gz).
+          expected=7c8939fc49b75ee11fec66a5b83b37a2fca6aee109fed85013b1ba2ac2a1ee7f
+          curl -fsSL -o oasdiff.tar.gz \
+            "https://github.com/oasdiff/oasdiff/releases/download/v${version}/oasdiff_${version}_linux_amd64.tar.gz"
+          echo "${expected}  oasdiff.tar.gz" | sha256sum -c -
+          tar -xzf oasdiff.tar.gz oasdiff
+          sudo install -m 0755 oasdiff /usr/local/bin/oasdiff
+          oasdiff --version
+
+      - name: Read the base contract
+        id: base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if git cat-file -e "${BASE_SHA}:packages/contracts/openapi.json" 2>/dev/null; then
+            git show "${BASE_SHA}:packages/contracts/openapi.json" > /tmp/openapi-base.json
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "the base has no packages/contracts/openapi.json; nothing to compare"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Is the break acknowledged?
+        id: label
+        if: steps.base.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          labels="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/labels" --jq '.[].name')"
+          if grep -qx 'api-breaking' <<< "$labels"; then
+            echo "acknowledged=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::api-breaking label present: breaking changes are reported, not failed"
+          else
+            echo "acknowledged=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Changelog
+        if: steps.base.outputs.present == 'true'
+        run: |
+          {
+            echo '### OpenAPI changes against the base branch'
+            echo
+            oasdiff changelog /tmp/openapi-base.json packages/contracts/openapi.json --format markdown
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: No breaking changes
+        if: steps.base.outputs.present == 'true'
+        env:
+          ACKNOWLEDGED: ${{ steps.label.outputs.acknowledged }}
+        run: |
+          set -uo pipefail
+          # githubactions format annotates each breaking change on the PR.
+          if oasdiff breaking /tmp/openapi-base.json packages/contracts/openapi.json \
+              --fail-on ERR --format githubactions; then
+            echo "no breaking changes"
+            exit 0
+          fi
+          if [[ "$ACKNOWLEDGED" == "true" ]]; then
+            echo "::warning::breaking changes present and acknowledged by the api-breaking label"
+            exit 0
+          fi
+          echo "::error::breaking API change. If it is intended and the mobile release is coordinated, add the api-breaking label and re-run this job."
+          exit 1
+
+  # --------------------------------------------------------------------------
+  # Web bundle budgets. First-load JS per route and total CSS, per app, measured
+  # gzipped from `next build`'s own manifests by scripts/check-web-budgets.mjs
+  # against scripts/web-budgets.json.
+  #
+  # The self-test runs first, over a fixture shaped like Next's output, so a
+  # Next upgrade that changes the manifest format fails as "the parser is wrong"
+  # rather than as a misleading pass or an inexplicable size.
+  # --------------------------------------------------------------------------
+  web-budgets:
+    name: Web bundle budgets
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: The budget checker parses Next's manifests
+        run: node scripts/check-web-budgets.mjs --self-test
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages
+        run: pnpm build:packages
+
+      - name: Production builds
+        # The same `next build` the images run. NEXT_TELEMETRY_DISABLED keeps the build
+        # from phoning home from CI.
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          pnpm --filter @nexora/web build
+          pnpm --filter @nexora/admin build
+          pnpm --filter @nexora/creator-studio build
+
+      - name: Every route is within budget
+        run: node scripts/check-web-budgets.mjs
+
+      - name: Upload the build manifests
+        # Small, and what a reviewer needs to see which chunk grew.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: next-build-manifests
+          path: |
+            apps/*/.next/app-build-manifest.json
+            apps/*/.next/build-manifest.json
+          retention-days: 7
+          if-no-files-found: ignore
 
   # --------------------------------------------------------------------------
   dependencies:
@@ -809,7 +1094,7 @@ jobs:
         run: pnpm build:packages
 
   # --------------------------------------------------------------------------
-  # Mobile. The Flutter client, analysed and unit-tested.
+  # Mobile. The Flutter client, analysed, unit-tested and built as a debug APK.
   #
   # Its own job rather than a step in `static`, for one practical reason: the Flutter
   # SDK download is the slow part, and putting it here keeps it off the critical path
@@ -828,7 +1113,9 @@ jobs:
   mobile:
     name: Mobile (Flutter)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 35 rather than 20 since the debug APK build joined: the first Gradle run on a
+    # fresh runner downloads the Android Gradle plugin and its dependencies.
+    timeout-minutes: 35
 
     steps:
       - uses: actions/checkout@v4
@@ -852,9 +1139,10 @@ jobs:
         # The tag is pinned, not the channel. `stable` moves, and a toolchain that
         # moves under the build turns somebody else's release into this repository's
         # red build — which is exactly how a Flutter upgrade should *not* arrive.
+        #
+        # The version is the workflow-level FLUTTER_VERSION, shared with mobile-ios,
+        # so the Android and iOS builds cannot come from different SDKs.
         if: steps.probe.outputs.found == 'true'
-        env:
-          FLUTTER_VERSION: 3.44.2
         run: |
           set -euo pipefail
           git clone --depth 1 --branch "$FLUTTER_VERSION" \
@@ -906,6 +1194,99 @@ jobs:
         if: steps.probe.outputs.found == 'true'
         working-directory: apps/mobile
         run: flutter test --reporter expanded
+
+      - name: Set up JDK 17 for Gradle
+        # 17, not the backend's 21: android/app/build.gradle.kts targets Java 17, and
+        # the Android Gradle plugin is validated against it.
+        if: steps.probe.outputs.found == 'true'
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+          cache: gradle
+          cache-dependency-path: |
+            apps/mobile/android/*.gradle*
+            apps/mobile/android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Build the Android debug APK
+        # Debug, so no signing key is needed and none is held by CI. What this proves
+        # is that the Gradle build, the manifest merge and every plugin's native side
+        # compile — the failures `flutter test` cannot see, because it never leaves
+        # the Dart VM.
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: flutter build apk --debug
+
+      - name: Upload the APK
+        if: steps.probe.outputs.found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: apps/mobile/build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 7
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------------
+  # Mobile, iOS. A simulator build, unsigned, on macOS — the only runner with
+  # Xcode. Separate from `mobile` because macOS minutes are billed at a multiple of
+  # Linux ones, so this job does the one thing only a Mac can do and nothing the
+  # Linux job already proved (analyse, test).
+  #
+  # --simulator --no-codesign needs no Apple certificate or provisioning profile,
+  # so CI holds no signing material. It proves the CocoaPods resolution, the Xcode
+  # project and every plugin's Swift/Objective-C side compile.
+  # --------------------------------------------------------------------------
+  mobile-ios:
+    name: Mobile (iOS simulator build)
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is there a Flutter app?
+        id: probe
+        run: |
+          if [ -f apps/mobile/pubspec.yaml ] && [ -d apps/mobile/ios ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "no apps/mobile/ios yet; skipping"
+          fi
+
+      - name: Install Flutter
+        # The same pinned clone as the `mobile` job, from the same FLUTTER_VERSION.
+        if: steps.probe.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$FLUTTER_VERSION" \
+            https://github.com/flutter/flutter.git "$HOME/flutter"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Report the toolchain
+        if: steps.probe.outputs.found == 'true'
+        run: |
+          flutter --version
+          xcodebuild -version
+
+      - name: Resolve dependencies
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: flutter pub get
+
+      - name: Build for the iOS simulator
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: flutter build ios --simulator --no-codesign
+
+      - name: Upload the simulator app
+        if: steps.probe.outputs.found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-app
+          path: apps/mobile/build/ios/iphonesimulator/Runner.app
+          retention-days: 7
+          if-no-files-found: error
 
   # --------------------------------------------------------------------------
   # Browser end-to-end. The Next.js app, in a real browser, against the real API.

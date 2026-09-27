@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../core/api_exception.dart';
@@ -84,13 +85,14 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   Future<void> _changePassword() async {
+    final l10n = L10n.of(context);
     final result = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       builder: (context) => const _ChangePasswordSheet(),
     );
     if (result == true && mounted) {
-      showMessage(context, 'Password changed. Other sessions were signed out.');
+      showMessage(context, l10n.securityScreenPasswordChanged);
       await _load();
     }
   }
@@ -116,19 +118,19 @@ class _SecurityScreenState extends State<SecurityScreen> {
 
   Future<void> _showRecoveryCodes(List<String> codes) async {
     if (codes.isEmpty) return;
+    final l10n = L10n.of(context);
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => AlertDialog(
-        title: const Text('Save your recovery codes'),
+        title: Text(l10n.securityScreenSaveCodesTitle),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Each code works once. They are the only way back in if you lose your authenticator, '
-              'and we cannot show them again.',
-              style: TextStyle(fontSize: 13, height: 1.4),
+            Text(
+              l10n.securityScreenSaveCodesBody,
+              style: const TextStyle(fontSize: 13, height: 1.4),
             ),
             const SizedBox(height: Space.x12),
             SelectableText(
@@ -143,11 +145,11 @@ class _SecurityScreenState extends State<SecurityScreen> {
               await Clipboard.setData(ClipboardData(text: codes.join('\n')));
               if (context.mounted) Navigator.of(context).pop();
             },
-            child: const Text('Copy and close'),
+            child: Text(l10n.securityScreenCopyAndClose),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('I\u2019ve saved them'),
+            child: Text(l10n.securityScreenSavedThem),
           ),
         ],
       ),
@@ -171,14 +173,14 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   child: ListView(
                     children: [
                       SettingsSection(
-                        title: 'Password',
+                        title: l10n.authPassword,
                         children: [
                           ListTile(
                             onTap: _changePassword,
                             leading: const Icon(Icons.password),
                             title: Text(l10n.settingsChangePassword),
                             subtitle: Text(
-                              'Signs out your other devices',
+                              l10n.securityScreenSignsOutOthers,
                               style: TextStyle(color: colors.textMuted, fontSize: 12),
                             ),
                             trailing: const Icon(Icons.chevron_right),
@@ -192,36 +194,36 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       SettingsSection(
                         title: l10n.settingsTwoFactor,
                         footnote: _totpEnrolled
-                            ? 'You\u2019ll be asked for a code each time you sign in on a new device.'
-                            : 'An authenticator app gives you a fresh six-digit code every 30 seconds.',
+                            ? l10n.securityScreenTotpOnFootnote
+                            : l10n.securityScreenTotpOffFootnote,
                         children: [
                           ListTile(
                             leading: Icon(
                               _totpEnrolled ? Icons.verified_user : Icons.shield_outlined,
                               color: _totpEnrolled ? colors.success : colors.textMuted,
                             ),
-                            title: const Text('Authenticator app'),
+                            title: Text(l10n.securityScreenAuthenticatorApp),
                             subtitle: Text(
-                              _totpEnrolled ? 'On' : 'Off',
+                              _totpEnrolled ? l10n.privacyScreenValueOn : l10n.privacyScreenValueOff,
                               style: TextStyle(color: colors.textMuted, fontSize: 12),
                             ),
                             trailing: _totpEnrolled
                                 ? TextButton(
                                     onPressed: () => _disableTotp(),
                                     style: TextButton.styleFrom(foregroundColor: colors.danger),
-                                    child: const Text('Turn off'),
+                                    child: Text(l10n.notificationSettingsScreenTurnOff),
                                   )
                                 : TextButton(
                                     onPressed: _enrolTotp,
-                                    child: const Text('Set up'),
+                                    child: Text(l10n.securityScreenSetUp),
                                   ),
                           ),
                           if (_totpEnrolled)
                             ListTile(
                               leading: const Icon(Icons.vpn_key_outlined),
-                              title: const Text('Recovery codes'),
+                              title: Text(l10n.securityScreenRecoveryCodes),
                               subtitle: Text(
-                                'Generate a new set. The old ones stop working.',
+                                l10n.securityScreenRegenerateBody,
                                 style: TextStyle(color: colors.textMuted, fontSize: 12),
                               ),
                               trailing: TextButton(
@@ -237,7 +239,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                                     }
                                   }
                                 },
-                                child: const Text('Regenerate'),
+                                child: Text(l10n.securityScreenRegenerate),
                               ),
                             ),
                         ],
@@ -249,15 +251,15 @@ class _SecurityScreenState extends State<SecurityScreen> {
                         // performs enrolment. Offering "Add passkey" here would be an affordance that
                         // cannot complete, which brief §69 rules out.
                         footnote: capabilities.capability('webauthn')
-                            ? 'Passkeys can be added from the web app. You can remove them here.'
-                            : 'Passkeys are not enabled on this server.',
+                            ? l10n.securityScreenPasskeysFootnote
+                            : l10n.securityScreenPasskeysDisabled,
                         children: [
                           if (_passkeys.isEmpty)
                             ListTile(
                               leading: const Icon(Icons.key_off_outlined),
-                              title: const Text('No passkeys'),
+                              title: Text(l10n.securityScreenNoPasskeys),
                               subtitle: Text(
-                                'Nothing registered on this account',
+                                l10n.securityScreenNoPasskeysBody,
                                 style: TextStyle(color: colors.textMuted, fontSize: 12),
                               ),
                             )
@@ -268,11 +270,13 @@ class _SecurityScreenState extends State<SecurityScreen> {
                                 title: Text(
                                   (passkey['label'] as String?) ??
                                       (passkey['deviceName'] as String?) ??
-                                      'Passkey',
+                                      l10n.sessionsScreenMethodPasskey,
                                   style: const TextStyle(fontSize: 14),
                                 ),
                                 subtitle: Text(
-                                  'Added ${shortDate(DateTime.tryParse((passkey['createdAt'] as String?) ?? ''))}',
+                                  l10n.securityScreenPasskeyAdded(
+                                    _formatDate(passkey['createdAt'] as String?),
+                                  ),
                                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                                 ),
                                 trailing: IconButton(
@@ -280,17 +284,17 @@ class _SecurityScreenState extends State<SecurityScreen> {
                                   icon: const Icon(Icons.delete_outline),
                                   iconSize: 18,
                                   color: colors.danger,
-                                  tooltip: 'Remove',
+                                  tooltip: l10n.actionRemove,
                                 ),
                               ),
                         ],
                       ),
                       SettingsSection(
                         title: l10n.settingsSignInHistory,
-                        footnote: 'A sign-in you don\u2019t recognise is worth changing your password over.',
+                        footnote: l10n.securityScreenSignInsFootnote,
                         children: [
                           if (_signIns.isEmpty)
-                            const ListTile(title: Text('Nothing recorded yet'))
+                            ListTile(title: Text(l10n.securityScreenNothingRecorded))
                           else
                             for (final event in _signIns.take(15))
                               ListTile(
@@ -301,7 +305,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                                   color: event.failed ? colors.danger : colors.success,
                                 ),
                                 title: Text(
-                                  event.failed ? 'Failed sign-in' : 'Signed in',
+                                  event.failed ? l10n.securityScreenFailedSignIn : l10n.securityScreenSignedIn,
                                   style: const TextStyle(fontSize: 13),
                                 ),
                                 subtitle: Text(
@@ -335,31 +339,32 @@ class _SecurityScreenState extends State<SecurityScreen> {
   // -------------------------------------------------------------- phone number
 
   Widget _phoneSection(BuildContext context, PhoneStatus phone) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     return SettingsSection(
-      title: 'Phone number',
+      title: l10n.securityScreenPhoneNumber,
       footnote: phone.available
-          ? 'Used to sign in with a text message and to recover your account. Never shown on your profile.'
-          : 'Text messages are not enabled on this server, so the number cannot be changed right now.',
+          ? l10n.securityScreenPhoneFootnote
+          : l10n.securityScreenPhoneUnavailable,
       children: [
         ListTile(
           leading: Icon(Icons.phone_iphone, color: phone.hasNumber ? colors.success : colors.textMuted),
-          title: Text(phone.hasNumber ? phone.number! : 'No number'),
+          title: Text(phone.hasNumber ? phone.number! : l10n.securityScreenNoNumber),
           subtitle: Text(
-            phone.hasNumber ? 'Verified' : 'Add one to sign in with a text',
+            phone.hasNumber ? l10n.securityScreenVerified : l10n.securityScreenAddNumberHint,
             style: TextStyle(color: colors.textMuted, fontSize: 12),
           ),
           trailing: phone.available
               ? TextButton(
                   onPressed: () => _changePhone(phone),
-                  child: Text(phone.hasNumber ? 'Change' : 'Add'),
+                  child: Text(phone.hasNumber ? l10n.securityScreenChange : l10n.securityScreenAdd),
                 )
               : null,
         ),
         if (phone.hasNumber)
           ListTile(
             leading: Icon(Icons.phonelink_erase, color: colors.danger),
-            title: Text('Remove number', style: TextStyle(color: colors.danger)),
+            title: Text(l10n.securityScreenRemoveNumber, style: TextStyle(color: colors.danger)),
             onTap: () => _removePhone(phone),
           ),
       ],
@@ -367,32 +372,35 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   Future<void> _changePhone(PhoneStatus phone) async {
+    final l10n = L10n.of(context);
     final changed = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       builder: (context) => _PhoneSheet(status: phone),
     );
     if (changed == true && mounted) {
-      showMessage(context, 'Number saved. Your other sessions were signed out.');
+      showMessage(context, l10n.securityScreenNumberSaved);
       await _load();
     }
   }
 
   Future<void> _removePhone(PhoneStatus phone) async {
+    final l10n = L10n.of(context);
     String? password;
     if (phone.needsPassword) {
       password = await _askPassword(
-        title: 'Remove your number?',
-        message: 'You won\u2019t be able to sign in with a text any more. Enter your password to confirm.',
-        confirmLabel: 'Remove',
+        title: l10n.securityScreenRemoveNumberTitle,
+        message: l10n.securityScreenRemoveNumberPasswordBody,
+        confirmLabel: l10n.actionRemove,
       );
       if (password == null) return;
     } else {
       final ok = await confirmDestructive(
         context,
-        title: 'Remove your number?',
-        message: 'You won\u2019t be able to sign in with a text any more.',
-        confirmLabel: 'Remove',
+        title: l10n.securityScreenRemoveNumberTitle,
+        message: l10n.securityScreenRemoveNumberBody,
+        confirmLabel: l10n.actionRemove,
+        cancelLabel: l10n.actionCancel,
       );
       if (!ok) return;
     }
@@ -404,7 +412,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
       });
       if (done != true) return;
       await _load();
-      if (mounted) showMessage(context, 'Number removed');
+      if (mounted) showMessage(context, l10n.securityScreenNumberRemoved);
     } catch (error) {
       if (mounted) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
     }
@@ -428,16 +436,17 @@ class _SecurityScreenState extends State<SecurityScreen> {
       accounts.connected.isNotEmpty || accounts.providers.any(_canLink);
 
   Widget _connectedSection(BuildContext context, ConnectedAccounts accounts) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final rows = <String>{
       ...accounts.connected.map((c) => c.provider),
       ...accounts.providers.where(_canLink),
     };
     return SettingsSection(
-      title: 'Connected accounts',
+      title: l10n.securityScreenConnectedAccounts,
       footnote: accounts.hasPassword
-          ? 'Sign in with these instead of your password. Connecting one never merges accounts.'
-          : 'This account has no password, so the last connected account cannot be removed.',
+          ? l10n.securityScreenConnectedFootnote
+          : l10n.securityScreenConnectedNoPassword,
       children: [
         for (final provider in rows)
           Builder(builder: (context) {
@@ -450,18 +459,20 @@ class _SecurityScreenState extends State<SecurityScreen> {
               ),
               title: Text(name),
               subtitle: Text(
-                linked == null ? 'Not connected' : (linked.email ?? 'Connected'),
+                linked == null
+                    ? l10n.securityScreenNotConnected
+                    : (linked.email ?? l10n.securityScreenConnected),
                 style: TextStyle(color: colors.textMuted, fontSize: 12),
               ),
               trailing: linked != null
                   ? TextButton(
                       onPressed: () => _unlink(provider, accounts),
                       style: TextButton.styleFrom(foregroundColor: colors.danger),
-                      child: const Text('Disconnect'),
+                      child: Text(l10n.securityScreenDisconnect),
                     )
                   : TextButton(
                       onPressed: () => _link(provider, accounts),
-                      child: const Text('Connect'),
+                      child: Text(l10n.securityScreenConnect),
                     ),
             );
           }),
@@ -470,13 +481,14 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   Future<void> _link(String provider, ConnectedAccounts accounts) async {
+    final l10n = L10n.of(context);
     final name = _providerNames[provider] ?? provider;
     String? password;
     if (accounts.needsPassword) {
       password = await _askPassword(
-        title: 'Connect $name?',
-        message: 'You\u2019ll be able to sign in with $name. Enter your password to confirm.',
-        confirmLabel: 'Continue',
+        title: l10n.securityScreenConnectTitle(name),
+        message: l10n.securityScreenConnectBody(name),
+        confirmLabel: l10n.deleteAccountScreenContinue,
       );
       if (password == null) return;
     }
@@ -491,28 +503,30 @@ class _SecurityScreenState extends State<SecurityScreen> {
       if (credential == null) return;
       await services.account.link(path, idToken: credential.idToken, nonce: nonce);
       await _load();
-      if (mounted) showMessage(context, '$name connected');
+      if (mounted) showMessage(context, l10n.securityScreenProviderConnected(name));
     } catch (error) {
       if (mounted) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
     }
   }
 
   Future<void> _unlink(String provider, ConnectedAccounts accounts) async {
+    final l10n = L10n.of(context);
     final name = _providerNames[provider] ?? provider;
     String? password;
     if (accounts.needsPassword) {
       password = await _askPassword(
-        title: 'Disconnect $name?',
-        message: 'You won\u2019t be able to sign in with $name. Enter your password to confirm.',
-        confirmLabel: 'Disconnect',
+        title: l10n.securityScreenDisconnectTitle(name),
+        message: l10n.securityScreenDisconnectPasswordBody(name),
+        confirmLabel: l10n.securityScreenDisconnect,
       );
       if (password == null) return;
     } else {
       final ok = await confirmDestructive(
         context,
-        title: 'Disconnect $name?',
-        message: 'You won\u2019t be able to sign in with $name any more.',
-        confirmLabel: 'Disconnect',
+        title: l10n.securityScreenDisconnectTitle(name),
+        message: l10n.securityScreenDisconnectBody(name),
+        confirmLabel: l10n.securityScreenDisconnect,
+        cancelLabel: l10n.actionCancel,
       );
       if (!ok) return;
     }
@@ -524,7 +538,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
       });
       if (done != true) return;
       await _load();
-      if (mounted) showMessage(context, '$name disconnected');
+      if (mounted) showMessage(context, l10n.securityScreenProviderDisconnected(name));
     } catch (error) {
       if (mounted) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
     }
@@ -538,6 +552,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
     required String message,
     required String confirmLabel,
   }) async {
+    final l10n = L10n.of(context);
     final controller = TextEditingController();
     final password = await showDialog<String>(
       context: context,
@@ -553,12 +568,12 @@ class _SecurityScreenState extends State<SecurityScreen> {
               obscureText: true,
               autofocus: true,
               autofillHints: const [AutofillHints.password],
-              decoration: const InputDecoration(labelText: 'Current password'),
+              decoration: InputDecoration(labelText: l10n.securityScreenCurrentPassword),
             ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
           TextButton(
             onPressed: () => Navigator.of(context).pop(controller.text),
             child: Text(confirmLabel),
@@ -570,6 +585,12 @@ class _SecurityScreenState extends State<SecurityScreen> {
     return password == null || password.isEmpty ? null : password;
   }
 
+  String _formatDate(String? raw) {
+    final when = DateTime.tryParse(raw ?? '');
+    if (when == null) return '';
+    return DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag()).format(when.toLocal());
+  }
+
   static String _fieldOrMessage(Object error, String field) =>
       error is ApiException ? (error.fieldMessage(field) ?? error.message) : describeError(error);
 
@@ -577,11 +598,13 @@ class _SecurityScreenState extends State<SecurityScreen> {
   /// query parameter, which the server ignored — the removal only worked inside the step-up window that
   /// signing in happens to open.)
   Future<void> _disableTotp() async {
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Turn off two-factor?',
-      message: 'Your account will be protected by your password alone.',
-      confirmLabel: 'Turn off',
+      title: l10n.securityScreenDisableTotpTitle,
+      message: l10n.securityScreenDisableTotpBody,
+      confirmLabel: l10n.notificationSettingsScreenTurnOff,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok || !mounted) return;
     try {
@@ -591,7 +614,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
       });
       if (done != true) return;
       await _load();
-      if (mounted) showMessage(context, 'Two-factor turned off');
+      if (mounted) showMessage(context, l10n.securityScreenTotpTurnedOff);
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
@@ -600,11 +623,13 @@ class _SecurityScreenState extends State<SecurityScreen> {
   Future<void> _removePasskey(Map<String, dynamic> passkey) async {
     final id = (passkey['credentialId'] as String?) ?? (passkey['id'] as String?);
     if (id == null) return;
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Remove this passkey?',
-      message: 'You won\u2019t be able to sign in with it any more.',
-      confirmLabel: 'Remove',
+      title: l10n.securityScreenRemovePasskeyTitle,
+      message: l10n.securityScreenRemovePasskeyBody,
+      confirmLabel: l10n.actionRemove,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok || !mounted) return;
     try {
@@ -656,11 +681,12 @@ class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     return SafeArea(
       child: Padding(
-        padding: EdgeInsets.only(
-          left: Space.x20,
-          right: Space.x20,
+        padding: EdgeInsetsDirectional.only(
+          start: Space.x20,
+          end: Space.x20,
           top: Space.x20,
           bottom: MediaQuery.of(context).viewInsets.bottom + Space.x20,
         ),
@@ -670,32 +696,32 @@ class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Change password', style: Theme.of(context).textTheme.titleMedium),
+              Text(l10n.settingsChangePassword, style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: Space.x16),
               TextFormField(
                 controller: _current,
                 obscureText: true,
                 enabled: !_busy,
-                decoration: const InputDecoration(labelText: 'Current password'),
+                decoration: InputDecoration(labelText: l10n.securityScreenCurrentPassword),
                 validator: (value) =>
-                    (value?.isEmpty ?? true) ? 'Enter your current password.' : null,
+                    (value?.isEmpty ?? true) ? l10n.securityScreenEnterCurrentPassword : null,
               ),
               const SizedBox(height: Space.x12),
               TextFormField(
                 controller: _next,
                 obscureText: true,
                 enabled: !_busy,
-                decoration: const InputDecoration(labelText: 'New password'),
+                decoration: InputDecoration(labelText: l10n.securityScreenNewPassword),
                 validator: (value) =>
-                    (value?.length ?? 0) < 10 ? 'Use at least 10 characters.' : null,
+                    (value?.length ?? 0) < 10 ? l10n.securityScreenPasswordTooShort(10) : null,
               ),
               const SizedBox(height: Space.x12),
               TextFormField(
                 controller: _confirm,
                 obscureText: true,
                 enabled: !_busy,
-                decoration: const InputDecoration(labelText: 'Confirm new password'),
-                validator: (value) => value == _next.text ? null : 'These don\u2019t match.',
+                decoration: InputDecoration(labelText: l10n.securityScreenConfirmNewPassword),
+                validator: (value) => value == _next.text ? null : l10n.securityScreenPasswordsDontMatch,
               ),
               const SizedBox(height: Space.x20),
               FilledButton(
@@ -706,7 +732,7 @@ class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
                         height: 18,
                         child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                       )
-                    : const Text('Change password'),
+                    : Text(l10n.settingsChangePassword),
               ),
             ],
           ),
@@ -756,6 +782,7 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final secret = (widget.enrolment['secret'] as String?) ?? '';
     final uri = (widget.enrolment['otpauthUri'] as String?) ??
@@ -764,9 +791,9 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
 
     return SafeArea(
       child: Padding(
-        padding: EdgeInsets.only(
-          left: Space.x20,
-          right: Space.x20,
+        padding: EdgeInsetsDirectional.only(
+          start: Space.x20,
+          end: Space.x20,
           top: Space.x20,
           bottom: MediaQuery.of(context).viewInsets.bottom + Space.x20,
         ),
@@ -774,10 +801,10 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('Set up two-factor', style: Theme.of(context).textTheme.titleMedium),
+            Text(l10n.securityScreenSetUpTotp, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: Space.x8),
             Text(
-              'Add this key to your authenticator app, then enter the code it shows.',
+              l10n.securityScreenTotpInstructions,
               style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.4),
             ),
             const SizedBox(height: Space.x16),
@@ -798,14 +825,14 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
                   ),
                   if (uri.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(top: Space.x8),
+                      padding: const EdgeInsetsDirectional.only(top: Space.x8),
                       child: TextButton.icon(
                         onPressed: () async {
                           await Clipboard.setData(ClipboardData(text: uri));
-                          if (context.mounted) showMessage(context, 'Setup link copied');
+                          if (context.mounted) showMessage(context, l10n.securityScreenSetupLinkCopied);
                         },
                         icon: const Icon(Icons.copy, size: 14),
-                        label: const Text('Copy setup link', style: TextStyle(fontSize: 12)),
+                        label: Text(l10n.securityScreenCopySetupLink, style: const TextStyle(fontSize: 12)),
                         style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                       ),
                     ),
@@ -818,7 +845,7 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
               keyboardType: TextInputType.number,
               autofocus: true,
               enabled: !_busy,
-              decoration: const InputDecoration(labelText: 'Six-digit code'),
+              decoration: InputDecoration(labelText: l10n.securityScreenSixDigitCode),
               onSubmitted: (_) => _confirm(),
             ),
             const SizedBox(height: Space.x20),
@@ -830,7 +857,7 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : const Text('Turn on two-factor'),
+                  : Text(l10n.securityScreenTurnOnTotp),
             ),
           ],
         ),
@@ -871,13 +898,14 @@ class _PhoneSheetState extends State<_PhoneSheet> {
   String? get _confirmingPassword => widget.status.needsPassword ? _password.text : null;
 
   Future<void> _send() async {
+    final l10n = L10n.of(context);
     final phone = _phone.text.trim();
     if (!phone.startsWith('+')) {
-      setState(() => _error = 'Enter the full number, starting with + and the country code.');
+      setState(() => _error = l10n.securityScreenPhoneFormat);
       return;
     }
     if (widget.status.needsPassword && _password.text.isEmpty) {
-      setState(() => _error = 'Enter your current password.');
+      setState(() => _error = l10n.securityScreenEnterCurrentPassword);
       return;
     }
     await _guard(() async {
@@ -895,9 +923,10 @@ class _PhoneSheetState extends State<_PhoneSheet> {
   }
 
   Future<void> _confirm() async {
+    final l10n = L10n.of(context);
     final code = _code.text.trim();
     if (code.length < 4) {
-      setState(() => _error = 'Enter the code from the text.');
+      setState(() => _error = l10n.securityScreenEnterTextCode);
       return;
     }
     await _guard(() async {
@@ -937,12 +966,13 @@ class _PhoneSheetState extends State<_PhoneSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final prefixes = widget.status.allowedPrefixes;
     return Padding(
-      padding: EdgeInsets.only(
-        left: Space.x16,
-        right: Space.x16,
+      padding: EdgeInsetsDirectional.only(
+        start: Space.x16,
+        end: Space.x16,
         top: Space.x16,
         bottom: MediaQuery.of(context).viewInsets.bottom + Space.x16,
       ),
@@ -951,7 +981,7 @@ class _PhoneSheetState extends State<_PhoneSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            widget.status.hasNumber ? 'Change your number' : 'Add a phone number',
+            widget.status.hasNumber ? l10n.securityScreenChangeNumber : l10n.securityScreenAddNumber,
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: Space.x12),
@@ -962,9 +992,10 @@ class _PhoneSheetState extends State<_PhoneSheet> {
             autofillHints: const [AutofillHints.telephoneNumber],
             inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9+ \-]'))],
             decoration: InputDecoration(
-              labelText: 'Mobile number',
+              labelText: l10n.securityScreenMobileNumber,
               hintText: '+91 98765 43210',
-              helperText: prefixes.isEmpty ? null : 'Numbers starting ${prefixes.join(', ')}',
+              helperText:
+                  prefixes.isEmpty ? null : l10n.securityScreenPhonePrefixes(prefixes.join(', ')),
             ),
           ),
           if (widget.status.needsPassword && !_codeSent) ...[
@@ -974,7 +1005,7 @@ class _PhoneSheetState extends State<_PhoneSheet> {
               enabled: !_busy,
               obscureText: true,
               autofillHints: const [AutofillHints.password],
-              decoration: const InputDecoration(labelText: 'Current password'),
+              decoration: InputDecoration(labelText: l10n.securityScreenCurrentPassword),
             ),
           ],
           if (_codeSent) ...[
@@ -989,7 +1020,7 @@ class _PhoneSheetState extends State<_PhoneSheet> {
               autofillHints: const [AutofillHints.oneTimeCode],
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
               maxLength: 6,
-              decoration: const InputDecoration(labelText: 'Code from the text'),
+              decoration: InputDecoration(labelText: l10n.securityScreenTextCode),
             ),
           ],
           if (_error != null) ...[
@@ -1003,14 +1034,14 @@ class _PhoneSheetState extends State<_PhoneSheet> {
           FilledButton(
             onPressed: _busy ? null : (_codeSent ? _confirm : _send),
             child: Text(_busy
-                ? 'Working…'
+                ? l10n.securityScreenWorking
                 : _codeSent
-                    ? 'Confirm'
-                    : 'Send code'),
+                    ? l10n.actionConfirm
+                    : l10n.securityScreenSendCode),
           ),
           const SizedBox(height: Space.x4),
           Text(
-            'Saving a new number signs out your other devices.',
+            l10n.securityScreenNewNumberSignsOut,
             style: TextStyle(color: colors.textSubtle, fontSize: 12),
           ),
         ],

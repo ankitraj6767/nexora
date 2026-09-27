@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
@@ -104,8 +105,9 @@ class _ReportSheetState extends State<_ReportSheet> {
   Future<void> _submit() async {
     final reason = _selected;
     if (reason == null) return;
+    final l10n = L10n.of(context);
     if (_needsDetail && _detail.text.trim().isEmpty) {
-      showMessage(context, 'Please tell us a little more.', isError: true);
+      showMessage(context, l10n.reportSheetNeedDetail, isError: true);
       return;
     }
 
@@ -126,7 +128,7 @@ class _ReportSheetState extends State<_ReportSheet> {
       });
       if (!mounted) return;
       Navigator.of(context).pop(true);
-      showMessage(context, 'Thanks. Our team will review it.');
+      showMessage(context, l10n.reportSubmitted);
     } catch (error) {
       if (!mounted) return;
       setState(() => _submitting = false);
@@ -136,6 +138,7 @@ class _ReportSheetState extends State<_ReportSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final reasons = _reasons;
 
@@ -149,12 +152,12 @@ class _ReportSheetState extends State<_ReportSheet> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(Space.x20, Space.x20, Space.x20, Space.x8),
+                padding: const EdgeInsetsDirectional.fromSTEB(Space.x20, Space.x20, Space.x20, Space.x8),
                 child: Row(
                   children: [
                     Expanded(
                       child: Text(
-                        'Report',
+                        l10n.reportTitle,
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
@@ -169,7 +172,7 @@ class _ReportSheetState extends State<_ReportSheet> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Space.x20),
                 child: Text(
-                  'Why are you reporting this?',
+                  l10n.reportWhy,
                   style: TextStyle(color: colors.textMuted, fontSize: 13),
                 ),
               ),
@@ -208,15 +211,15 @@ class _ReportSheetState extends State<_ReportSheet> {
                       ),
                       if (_needsDetail)
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(Space.x20, Space.x8, Space.x20, 0),
+                          padding: const EdgeInsetsDirectional.fromSTEB(Space.x20, Space.x8, Space.x20, 0),
                           child: TextField(
                             controller: _detail,
                             maxLines: 3,
                             maxLength: 1000,
                             enabled: !_submitting,
-                            decoration: const InputDecoration(
-                              labelText: 'What happened?',
-                              hintText: 'Anything else we should know?',
+                            decoration: InputDecoration(
+                              labelText: l10n.reportSheetWhatHappened,
+                              hintText: l10n.reportDetail,
                             ),
                           ),
                         ),
@@ -228,12 +231,10 @@ class _ReportSheetState extends State<_ReportSheet> {
                               : (value) => setState(() => _alsoBlock = value),
                           title: Text(
                             widget.subjectName == null
-                                ? 'Also block this account'
-                                : 'Also block ${widget.subjectName}',
+                                ? l10n.reportAlsoBlock
+                                : l10n.reportSheetAlsoBlockName(widget.subjectName!),
                           ),
-                          subtitle: const Text(
-                            'You won\u2019t see each other. This also removes any follows between you.',
-                          ),
+                          subtitle: Text(l10n.reportSheetBlockExplainer),
                           dense: true,
                         ),
                     ],
@@ -249,7 +250,7 @@ class _ReportSheetState extends State<_ReportSheet> {
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
-                      : const Text('Submit report'),
+                      : Text(l10n.reportSheetSubmit),
                 ),
               ),
             ],

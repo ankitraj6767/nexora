@@ -1,0 +1,243 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import type { Metadata } from 'next';
+import { brand } from '@nexora/design-tokens';
+import { api, ApiError } from '@/lib/api';
+import { absoluteTime } from '@/lib/format';
+import type { PageView, PostView } from '@/lib/types';
+import { getViewer } from '@/lib/viewer';
+import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
+import { getT } from '@/i18n/server';
+import { JsonLd } from '@/app/JsonLd';
+import { Avatar } from '@/app/(app)/Avatar';
+import { PostCard } from '@/app/(app)/PostCard';
+import { FollowPageButton } from '@/app/(app)/pages/FollowPageButton';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PAGE_SIZE = 20;
+
+/**
+ * The page, by id or by slug.
+ *
+ * Both forms reach this route: lists link by id, and a post's byline (`lib/byline.ts`) links by slug because
+ * `PostView.authorPage` is what it has. The slug form used to 400 here — the route passed it straight to
+ * `GET /pages/{pageId}`, which takes a UUID — so every "published by a page" byline was a dead link. The
+ * canonical URL is always the id form, so the two addresses never compete in an index.
+ */
+function pagePath(idOrSlug: string): string {
+  return UUID.test(idOrSlug)
+    ? `/api/v1/pages/${idOrSlug}`
+    : `/api/v1/pages/by-slug/${encodeURIComponent(idOrSlug)}`;
+}
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ pageId: string }>;
+}): Promise<Metadata> {
+  const { pageId } = await params;
+  // An anonymous read, as on every public route: metadata may only describe what a stranger may see.
+  const page = await api<PageView>(pagePath(pageId), { anonymous: true }).catch(() => null);
+  if (!page || page.state !== 'PUBLISHED') {
+    return { title: 'Page', robots: NOINDEX };
+  }
+  // A published page is public by definition and is indexable.
+  return publicMetadata({
+    title: `${page.name} on ${brand.name}`,
+    description: describe(page.description) ?? `${page.name} · ${page.category}`,
+    path: `/pages/${page.id}`,
+    indexable: true,
+  });
+}
+
+/**
+ * A page's public profile.
+ *
+ * A shared link to a published page opens without an account. A draft returns 404 — indistinguishable
+ * from a slug nobody has claimed, which is deliberate so an unlaunched brand cannot be confirmed by
+ * probing. Role holders get a note pointing at Creator Studio, where the page is actually managed.
+ */
+export default async function PageDetail({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ pageId: string }>;
+  searchParams: Promise<{ before?: string }>;
+}) {
+  const { pageId } = await params;
+  const { before } = await searchParams;
+  const [viewer, t] = await Promise.all([getViewer(), getT()]);
+  const anonymous = viewer.kind !== 'signed-in';
+
+  let page: PageView;
+  try {
+    page = await api<PageView>(pagePath(pageId), { anonymous });
+  } catch (caught) {
+    if (
+      (caught instanceof ApiError && caught.status === 404) ||
+      (caught instanceof ApiError && caught.status === 400)
+    ) {
+      notFound();
+    }
+    throw caught;
+  }
+  if (anonymous && page.state !== 'PUBLISHED') {
+    notFound();
+  }
+
+  // The page's own posts. `GET /posts/page/{id}` returns a bare array; "more" is inferred from a full page,
+  // with the same caveat the profile timeline states (the gate can make a page short without it being the end).
+  const posts = await api<PostView[]>(
+    `/api/v1/posts/page/${page.id}?limit=${PAGE_SIZE}${before ? `&before=${encodeURIComponent(before)}` : ''}`,
+    { anonymous },
+  )
+    .then((items) => (anonymous ? items.filter((post) => post.audience === 'PUBLIC') : items))
+    .catch(() => null);
+  const olderCursor =
+    posts && posts.length === PAGE_SIZE ? posts[posts.length - 1]?.createdAt : undefined;
+
+  const isRoleHolder = Boolean(page.viewerRole);
+
+  const structured =
+    anonymous && page.state === 'PUBLISHED'
+      ? {
+          '@context': 'https://schema.org',
+          '@type': 'Organization',
+          name: page.name,
+          url: absoluteUrl(`/pages/${page.id}`),
+          ...(page.description ? { description: page.description } : {}),
+          ...(page.websiteUrl ? { sameAs: [page.websiteUrl] } : {}),
+          ...(page.category ? { knowsAbout: page.category } : {}),
+        }
+      : null;
+
+  return (
+    <div className="space-y-16">
+      {structured ? <JsonLd data={structured} /> : null}
+      <article className="nx-card overflow-hidden">
+        {/* Cover strip: a tinted band, since a page's cover has no rendition on this read. */}
+        <div className="h-32 bg-accent-subtle" aria-hidden="true" />
+
+        <div className="p-16">
+          <div className="flex items-start justify-between gap-12">
+            <div className="flex min-w-0 items-center gap-12">
+              <Avatar displayName={page.name} size="lg" />
+              <div className="min-w-0">
+                <h1 className="flex items-center gap-6 text-xl">
+                  {page.name}
+                  {page.verified ? (
+                    <span className="text-accent" title={t('common.verifiedPage')}>
+                      <span aria-hidden="true">✓</span>
+                      <span className="sr-only">{t('common.verifiedPage')}</span>
+                    </span>
+                  ) : null}
+                </h1>
+                <p className="text-sm text-text-muted">
+                  {page.category} ·{' '}
+                  <span>{t('common.followers', { count: page.followerCount })}</span>
+                </p>
+              </div>
+            </div>
+
+            {anonymous ? (
+              <Link href="/login" className="nx-btn-secondary">
+                {t('public.signInToFollow')}
+              </Link>
+            ) : isRoleHolder ? (
+              <span className="nx-btn-secondary pointer-events-none">You manage this</span>
+            ) : (
+              <FollowPageButton pageId={page.id} following={page.viewerFollows} />
+            )}
+          </div>
+
+          {page.description ? (
+            <p className="mt-16 whitespace-pre-wrap text-sm text-text">{page.description}</p>
+          ) : null}
+
+          <dl className="mt-16 grid gap-8 text-sm sm:grid-cols-2">
+            {page.websiteUrl ? (
+              <div>
+                <dt className="text-text-subtle">Website</dt>
+                <dd className="truncate">
+                  <a
+                    href={page.websiteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer nofollow"
+                    className="nx-focusable text-accent-text hover:underline"
+                  >
+                    {page.websiteUrl}
+                  </a>
+                </dd>
+              </div>
+            ) : null}
+            {page.contactEmail ? (
+              <div>
+                <dt className="text-text-subtle">Contact</dt>
+                <dd className="truncate">{page.contactEmail}</dd>
+              </div>
+            ) : null}
+            <div>
+              <dt className="text-text-subtle">On {brand.name} since</dt>
+              <dd>{absoluteTime(page.createdAt)}</dd>
+            </div>
+          </dl>
+
+          {isRoleHolder ? (
+            <p className="mt-16 text-xs text-text-muted">
+              Posting, insights and settings for this page live in Creator Studio.
+            </p>
+          ) : null}
+        </div>
+      </article>
+
+      <section aria-labelledby="page-posts" className="space-y-16">
+        <h2 id="page-posts" className="text-base font-semibold text-text">
+          {t('search.posts')}
+        </h2>
+        {posts === null ? (
+          <div role="alert" className="nx-card p-24 text-center">
+            <p className="text-sm text-text">{t('common.genericError')}</p>
+            <Link href={`/pages/${page.id}`} className="nx-btn-secondary mt-16">
+              {t('common.retry')}
+            </Link>
+          </div>
+        ) : posts.length === 0 ? (
+          <p className="nx-card p-24 text-center text-sm text-text-muted">
+            {before ? t('common.endOfList') : `${page.name} has not posted yet.`}
+          </p>
+        ) : (
+          <>
+            <ul className="space-y-16">
+              {posts.map((post) => (
+                <li key={post.id}>
+                  <PostCard post={post} interactive={!anonymous} />
+                </li>
+              ))}
+            </ul>
+            {olderCursor ? (
+              <div className="flex justify-center">
+                <Link
+                  href={`/pages/${page.id}?before=${encodeURIComponent(olderCursor)}`}
+                  className="nx-btn-secondary"
+                >
+                  {t('common.showOlder')}
+                </Link>
+              </div>
+            ) : null}
+          </>
+        )}
+      </section>
+
+      {anonymous ? null : (
+        <div>
+          <Link href="/pages" className="nx-btn-ghost px-12 text-sm">
+            <span aria-hidden="true" className="inline-block rtl:-scale-x-100">
+              ←
+            </span>{' '}
+            All pages
+          </Link>
+        </div>
+      )}
+    </div>
+  );
+}

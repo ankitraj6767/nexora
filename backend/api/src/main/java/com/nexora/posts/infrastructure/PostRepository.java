@@ -280,6 +280,251 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
                 : findPublicRecentAfter(before, limit);
     }
 
+    // ------------------------------------------------------------------ profile tabs
+    //
+    // Keyset on (created_at, id), newest first, with the id as the tiebreaker the older timeline queries lack.
+    // First page and next page are separate for the untyped-null reason given on findAuthorTimelineFirstPage.
+
+    /**
+     * An author's posts that carry photos, videos or GIFs — the profile's media tab.
+     *
+     * <p>By {@code kind} rather than by probing {@code posts_media}: every visual kind is derived from what was
+     * actually attached at publish time ({@code PostService.create}), so the kind already answers the question and
+     * the query stays on {@code posts_post_author_keyset_idx}. {@code SHORT_VIDEO} companion posts are included —
+     * a short video is a video on the author's profile.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorId = :authorId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.kind IN ('IMAGE', 'GALLERY', 'VIDEO', 'GIF', 'SHORT_VIDEO')
+             ORDER BY p.createdAt DESC, p.id DESC
+            """)
+    List<PostEntity> findAuthorMediaFirstPage(@Param("authorId") UUID authorId, Limit limit);
+
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorId = :authorId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.kind IN ('IMAGE', 'GALLERY', 'VIDEO', 'GIF', 'SHORT_VIDEO')
+               AND (p.createdAt < :createdAt OR (p.createdAt = :createdAt AND p.id < :id))
+             ORDER BY p.createdAt DESC, p.id DESC
+            """)
+    List<PostEntity> findAuthorMediaAfter(@Param("authorId") UUID authorId,
+                                          @Param("createdAt") Instant createdAt,
+                                          @Param("id") UUID id,
+                                          Limit limit);
+
+    /**
+     * Posts that mention an account — the profile's tagged tab.
+     *
+     * <p>Resolved mentions only. A mention that did not resolve, or that the target's own privacy settings
+     * declined, is plain text in somebody's post and tags nobody. The account's own posts are excluded: a post
+     * mentioning yourself is on your timeline already.
+     *
+     * <p>Candidates only. Every row still goes through the per-viewer gate, and the service drops posts by
+     * authors the mentioned account has a block with.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.authorId <> :userId
+               AND EXISTS (SELECT 1 FROM PostEntityRef e
+                            WHERE e.postId = p.id AND e.kind = 'MENTION'
+                              AND e.resolved = true AND e.targetUserId = :userId)
+             ORDER BY p.createdAt DESC, p.id DESC
+            """)
+    List<PostEntity> findMentioningFirstPage(@Param("userId") UUID userId, Limit limit);
+
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.authorId <> :userId
+               AND EXISTS (SELECT 1 FROM PostEntityRef e
+                            WHERE e.postId = p.id AND e.kind = 'MENTION'
+                              AND e.resolved = true AND e.targetUserId = :userId)
+               AND (p.createdAt < :createdAt OR (p.createdAt = :createdAt AND p.id < :id))
+             ORDER BY p.createdAt DESC, p.id DESC
+            """)
+    List<PostEntity> findMentioningAfter(@Param("userId") UUID userId,
+                                         @Param("createdAt") Instant createdAt,
+                                         @Param("id") UUID id,
+                                         Limit limit);
+
+    // ------------------------------------------------------------------ scheduled posts
+
+    /** The author's own scheduled posts, soonest first. Served by {@code posts_post_author_scheduled_idx}. */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorId = :authorId
+               AND p.deletedAt IS NULL
+               AND p.state = 'SCHEDULED'
+             ORDER BY p.scheduledFor ASC, p.id ASC
+            """)
+    List<PostEntity> findAuthorScheduledFirstPage(@Param("authorId") UUID authorId, Limit limit);
+
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorId = :authorId
+               AND p.deletedAt IS NULL
+               AND p.state = 'SCHEDULED'
+               AND (p.scheduledFor > :scheduledFor OR (p.scheduledFor = :scheduledFor AND p.id > :id))
+             ORDER BY p.scheduledFor ASC, p.id ASC
+            """)
+    List<PostEntity> findAuthorScheduledAfter(@Param("authorId") UUID authorId,
+                                              @Param("scheduledFor") Instant scheduledFor,
+                                              @Param("id") UUID id,
+                                              Limit limit);
+
+    /** How many posts the author has waiting, for the per-account cap. */
+    @Query("""
+            SELECT COUNT(p) FROM PostEntity p
+             WHERE p.authorId = :authorId AND p.deletedAt IS NULL AND p.state = 'SCHEDULED'
+            """)
+    long countAuthorScheduled(@Param("authorId") UUID authorId);
+
+    /**
+     * Claims due scheduled posts for publication.
+     *
+     * <p>{@code FOR UPDATE SKIP LOCKED}, so two publisher instances — the API and the workers process both run
+     * the job when enabled — each take a disjoint batch instead of contending for the same rows or, worse,
+     * publishing one post twice. The lock is held until the claiming transaction commits, which is also the
+     * transaction that flips the state, so a row is never visible as claimed-but-still-scheduled to anybody.
+     * Served by {@code posts_post_scheduled_idx} (V1005).
+     */
+    @Query(value = """
+            SELECT id FROM posts_post
+             WHERE state = 'SCHEDULED'
+               AND deleted_at IS NULL
+               AND scheduled_for <= :now
+             ORDER BY scheduled_for, id
+             LIMIT :limit
+               FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    List<UUID> claimDueScheduled(@Param("now") Instant now, @Param("limit") int limit);
+
+    /** Due scheduled post ids, unlocked — the publisher's per-post isolation path reads these, then claims one each. */
+    @Query(value = """
+            SELECT id FROM posts_post
+             WHERE state = 'SCHEDULED'
+               AND deleted_at IS NULL
+               AND scheduled_for <= :now
+             ORDER BY scheduled_for, id
+             LIMIT :limit
+            """, nativeQuery = true)
+    List<UUID> findDueScheduledIds(@Param("now") Instant now, @Param("limit") int limit);
+
+    /** Claims one due scheduled post, skipping it when another publisher holds it. */
+    @Query(value = """
+            SELECT id FROM posts_post
+             WHERE id = :id
+               AND state = 'SCHEDULED'
+               AND deleted_at IS NULL
+               AND scheduled_for <= :now
+               FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    List<UUID> claimDueScheduledOne(@Param("id") UUID id, @Param("now") Instant now);
+
+    /**
+     * Locks one scheduled post for an author-initiated publish or reschedule.
+     *
+     * <p>A plain {@code FOR UPDATE}, not {@code SKIP LOCKED}: when the publisher holds the row the author's request
+     * should wait the few milliseconds it takes to commit and then find the post already published, rather than
+     * skip it and report that it does not exist.
+     */
+    @Query(value = """
+            SELECT id FROM posts_post
+             WHERE id = :id AND state = 'SCHEDULED' AND deleted_at IS NULL
+               FOR UPDATE
+            """, nativeQuery = true)
+    List<UUID> lockScheduled(@Param("id") UUID id);
+
+    /**
+     * Flips a scheduled post to published, stamping {@code created_at} with the moment of publication.
+     *
+     * <p>{@code created_at} moves because every timeline, feed and cursor in the product orders by it, and a post
+     * scheduled a week ago would otherwise publish straight into last week — below the fold of every follower's
+     * feed, which is not what scheduling it meant. {@code scheduled_for} is cleared because
+     * {@code posts_post_scheduled_pair} requires it to be null outside {@code SCHEDULED}.
+     *
+     * <p>Native because {@code created_at} is not updatable through the entity, deliberately: this is the one
+     * transition allowed to move it. Guarded on the state, so a second call is a no-op returning 0 — which is what
+     * makes publishing idempotent.
+     */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query(value = """
+            UPDATE posts_post
+               SET state = 'PUBLISHED', scheduled_for = NULL, created_at = :now
+             WHERE id = :id AND state = 'SCHEDULED' AND deleted_at IS NULL
+            """, nativeQuery = true)
+    int publishScheduled(@Param("id") UUID id, @Param("now") Instant now);
+
+    /** Defers a due post whose author is currently restricted from posting. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query(value = """
+            UPDATE posts_post SET scheduled_for = :until
+             WHERE id = :id AND state = 'SCHEDULED' AND deleted_at IS NULL
+            """, nativeQuery = true)
+    int deferScheduled(@Param("id") UUID id, @Param("until") Instant until);
+
+    // ------------------------------------------------------------------ feed candidates
+
+    /**
+     * Posts in a set of communities, newest first — candidates for the communities feed.
+     *
+     * <p>Served by {@code posts_post_community_feed_idx}. The set is the viewer's own active memberships, bounded
+     * by the caller, and every row is re-gated during hydration: a community's container rule and each author's
+     * audience still apply.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.communityId IN :communityIds
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+             ORDER BY p.createdAt DESC, p.id DESC
+            """)
+    List<PostEntity> findCommunitiesFirstPage(@Param("communityIds") Collection<UUID> communityIds, Limit limit);
+
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.communityId IN :communityIds
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.createdAt < :before
+             ORDER BY p.createdAt DESC, p.id DESC
+            """)
+    List<PostEntity> findCommunitiesBefore(@Param("communityIds") Collection<UUID> communityIds,
+                                           @Param("before") Instant before,
+                                           Limit limit);
+
+    /**
+     * Recent public posts outside communities and pages, inside a window — candidates for discover.
+     *
+     * <p>{@code PUBLIC} in the query, not only at the gate, for the reason {@link #findPublicRecentFirstPage}
+     * gives. Community posts are excluded because a community post's audience is its container, and discover is
+     * not a way into a community; page posts because a page is followed, not discovered, through this surface;
+     * reposts because a repost is somebody else's post again. Served by {@code posts_post_public_recent_idx}.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.audience = 'PUBLIC'
+               AND p.communityId IS NULL
+               AND p.authorPageId IS NULL
+               AND p.kind <> 'REPOST'
+               AND p.createdAt < :before
+               AND p.createdAt >= :since
+             ORDER BY p.createdAt DESC, p.id DESC
+            """)
+    List<PostEntity> findDiscoverCandidates(@Param("before") Instant before,
+                                            @Param("since") Instant since,
+                                            Limit limit);
+
     /** Batch hydration by id, preserving nothing about order — the caller re-orders. */
     @Query("SELECT p FROM PostEntity p WHERE p.id IN :ids AND p.deletedAt IS NULL")
     List<PostEntity> findAllLiveByIdIn(@Param("ids") Collection<UUID> ids);
@@ -373,4 +618,8 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.id IN :ids AND p.deletedAt IS NULL
             """)
     List<PostEntity> findOriginalsByIdIn(@Param("ids") Collection<UUID> ids);
+
+    /** The ids among {@code ids} whose body links to a SUSPICIOUS domain. */
+    @Query("SELECT p.id FROM PostEntity p WHERE p.id IN :ids AND p.linkSuspicious = true")
+    List<UUID> findLinkSuspiciousAmong(@Param("ids") Collection<UUID> ids);
 }

@@ -3,6 +3,7 @@
 import { useEffect, useState, useTransition } from 'react';
 import type { Option } from '@/lib/locale-options';
 import { saveLocalePreferences, type AccountPreferences } from '../preferences-actions';
+import { useT } from '@/i18n/client';
 
 export function LanguageForm({
   initial,
@@ -13,6 +14,7 @@ export function LanguageForm({
   languages: Option[];
   timezones: Option[];
 }) {
+  const t = useT();
   const [locale, setLocale] = useState(initial.locale);
   const [timezone, setTimezone] = useState(initial.timezone);
   const [saved, setSaved] = useState(initial);
@@ -85,8 +87,7 @@ export function LanguageForm({
           ))}
         </select>
         <p id="locale-help" className="mt-4 text-xs text-text-muted">
-          Sets how dates and numbers are written, and the language of emails and notifications.
-          Screens are in English and Hindi so far; other languages show English text for now.
+          {t('settings.languageHelp')}
         </p>
       </div>
 

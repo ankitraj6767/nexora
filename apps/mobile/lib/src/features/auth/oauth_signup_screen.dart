@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/api_exception.dart';
+import '../../l10n/generated/app_localizations.dart';
 import '../../models/auth.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
@@ -48,7 +49,7 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
       initialDate: DateTime(now.year - 18, now.month, now.day),
       firstDate: DateTime(1905),
       lastDate: now,
-      helpText: 'Your date of birth',
+      helpText: L10n.of(context).registerScreenBirthDateHelp,
     );
     if (picked != null) setState(() => _birthDate = picked);
   }
@@ -59,20 +60,21 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
     final handle = _handle.text.trim().toLowerCase();
     final displayName = _displayName.text.trim();
     final birthDate = _birthDate;
+    final l10n = L10n.of(context);
 
     setState(() {
       _error = null;
       _handleError = _handlePattern.hasMatch(handle)
           ? null
-          : 'Use 3–24 lower-case letters, numbers, dots or underscores.';
+          : l10n.oauthSignupHandleInvalid;
     });
     if (_handleError != null) return;
     if (displayName.isEmpty) {
-      setState(() => _error = 'Enter the name to show on your profile.');
+      setState(() => _error = l10n.oauthSignupNameRequired);
       return;
     }
     if (birthDate == null) {
-      setState(() => _error = 'Choose your date of birth.');
+      setState(() => _error = l10n.registerScreenBirthDateRequired);
       return;
     }
 
@@ -91,7 +93,7 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
       );
       final tokens = result.tokens;
       if (tokens == null) {
-        setState(() => _error = 'Your account was created. Sign in to continue.');
+        setState(() => _error = l10n.oauthSignupCreatedSignIn);
         return;
       }
       // The router swaps to the signed-in shell, as after email verification.
@@ -102,7 +104,7 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
         _error = _handleError == null ? (e.fieldMessage('birthDate') ?? e.message) : null;
       });
     } catch (_) {
-      setState(() => _error = 'Something went wrong. Please try again.');
+      setState(() => _error = l10n.stateErrorGeneric);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -111,20 +113,21 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     final signup = widget.signup;
 
     if (signup == null || signup.ticket.isEmpty) {
       // Reached without a ticket — a restored route after the app was killed. The ticket is gone with it.
       return Scaffold(
-        appBar: AppBar(title: const Text('Create account')),
+        appBar: AppBar(title: Text(l10n.authCreateAccount)),
         body: Padding(
           padding: const EdgeInsets.all(Space.x24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text('That sign-up expired. Start again from the sign-in screen.'),
+              Text(l10n.oauthSignupExpired),
               const SizedBox(height: Space.x16),
-              FilledButton(onPressed: () => context.go('/login'), child: const Text('Back to sign in')),
+              FilledButton(onPressed: () => context.go('/login'), child: Text(l10n.oauthSignupBackToSignIn)),
             ],
           ),
         ),
@@ -132,7 +135,7 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Create account')),
+      appBar: AppBar(title: Text(l10n.authCreateAccount)),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(Space.x24),
@@ -141,7 +144,7 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
             children: [
               if (signup.email != null)
                 Text(
-                  'Creating a Nexora account for ${signup.email}.',
+                  l10n.oauthSignupCreatingFor(signup.email!),
                   style: TextStyle(color: colors.textMuted),
                 ),
               const SizedBox(height: Space.x16),
@@ -160,7 +163,7 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
                 ),
               TextField(
                 controller: _displayName,
-                decoration: const InputDecoration(labelText: 'Name'),
+                decoration: InputDecoration(labelText: l10n.registerScreenName),
                 maxLength: 50,
                 textInputAction: TextInputAction.next,
                 enabled: !_busy,
@@ -169,9 +172,9 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
               TextField(
                 controller: _handle,
                 decoration: InputDecoration(
-                  labelText: 'Username',
+                  labelText: l10n.registerScreenUsername,
                   prefixText: '@',
-                  helperText: '3–24 lowercase letters, numbers, dots or underscores',
+                  helperText: l10n.registerScreenUsernameHelper,
                   errorText: _handleError,
                 ),
                 autocorrect: false,
@@ -183,10 +186,10 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
                 onTap: _busy ? null : _pickBirthDate,
                 borderRadius: BorderRadius.circular(Radii.md),
                 child: InputDecorator(
-                  decoration: const InputDecoration(labelText: 'Date of birth'),
+                  decoration: InputDecoration(labelText: l10n.registerScreenBirthDate),
                   child: Text(
                     _birthDate == null
-                        ? 'Tap to choose'
+                        ? l10n.registerScreenTapToChoose
                         : '${_birthDate!.day}/${_birthDate!.month}/${_birthDate!.year}',
                     style: TextStyle(color: _birthDate == null ? colors.textSubtle : colors.text),
                   ),
@@ -195,12 +198,11 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
               const SizedBox(height: Space.x24),
               FilledButton(
                 onPressed: _busy ? null : _submit,
-                child: Text(_busy ? 'Creating…' : 'Create account'),
+                child: Text(_busy ? l10n.oauthSignupCreating : l10n.authCreateAccount),
               ),
               const SizedBox(height: Space.x12),
               Text(
-                'You must be old enough to use Nexora in your country. To add a password later, use '
-                '\u201cForgot password?\u201d with this email address.',
+                l10n.oauthSignupAgeNote,
                 style: TextStyle(color: colors.textSubtle, fontSize: 12),
               ),
             ],

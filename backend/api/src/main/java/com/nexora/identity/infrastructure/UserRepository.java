@@ -13,6 +13,14 @@ import java.util.UUID;
 @Repository
 public interface UserRepository extends JpaRepository<UserEntity, UUID> {
 
+    /**
+     * The account row, locked for the rest of the transaction. A handle change reads the cooldown and then writes
+     * the history row the cooldown is computed from; without the lock two concurrent changes both pass it.
+     */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT u FROM UserEntity u WHERE u.id = :id")
+    Optional<UserEntity> findByIdForUpdate(@Param("id") UUID id);
+
     Optional<UserEntity> findByHandle(String handle);
 
     /**

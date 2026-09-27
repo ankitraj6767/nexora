@@ -86,6 +86,89 @@ public interface CommentRepository extends JpaRepository<CommentEntity, UUID> {
             """)
     List<CommentEntity> findRepliesForRoots(@Param("rootIds") java.util.Collection<UUID> rootIds);
 
+    // ------------------------------------------------------------------ sorted, keyset-paged roots
+    //
+    // One query per (sort, first page | next page), for the reason findTopLevelAfter gives: a nullable cursor
+    // parameter in one query is refused by PostgreSQL. Every form excludes pinned roots, because a pin leads the
+    // first page by construction and must not appear a second time further down.
+    //
+    // The keyset carries the id as a tiebreaker. created_at alone would skip or repeat roots written in the same
+    // microsecond — rare on one post, and exactly the kind of rare that a busy thread produces.
+    // Served by comments_comment_post_root_order_idx and comments_comment_post_root_liked_idx (V1029).
+
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId AND c.depth = 0 AND c.deletedAt IS NULL AND c.pinnedAt IS NULL
+             ORDER BY c.createdAt ASC, c.id ASC
+            """)
+    List<CommentEntity> findRootsOldestFirst(@Param("postId") UUID postId, Limit limit);
+
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId AND c.depth = 0 AND c.deletedAt IS NULL AND c.pinnedAt IS NULL
+               AND (c.createdAt > :createdAt OR (c.createdAt = :createdAt AND c.id > :id))
+             ORDER BY c.createdAt ASC, c.id ASC
+            """)
+    List<CommentEntity> findRootsOldestAfter(@Param("postId") UUID postId,
+                                             @Param("createdAt") Instant createdAt,
+                                             @Param("id") UUID id,
+                                             Limit limit);
+
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId AND c.depth = 0 AND c.deletedAt IS NULL AND c.pinnedAt IS NULL
+             ORDER BY c.createdAt DESC, c.id DESC
+            """)
+    List<CommentEntity> findRootsNewestFirst(@Param("postId") UUID postId, Limit limit);
+
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId AND c.depth = 0 AND c.deletedAt IS NULL AND c.pinnedAt IS NULL
+               AND (c.createdAt < :createdAt OR (c.createdAt = :createdAt AND c.id < :id))
+             ORDER BY c.createdAt DESC, c.id DESC
+            """)
+    List<CommentEntity> findRootsNewestAfter(@Param("postId") UUID postId,
+                                             @Param("createdAt") Instant createdAt,
+                                             @Param("id") UUID id,
+                                             Limit limit);
+
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId AND c.depth = 0 AND c.deletedAt IS NULL AND c.pinnedAt IS NULL
+             ORDER BY c.reactionCount DESC, c.createdAt DESC, c.id DESC
+            """)
+    List<CommentEntity> findRootsMostLikedFirst(@Param("postId") UUID postId, Limit limit);
+
+    @Query("""
+            SELECT c FROM CommentEntity c
+             WHERE c.postId = :postId AND c.depth = 0 AND c.deletedAt IS NULL AND c.pinnedAt IS NULL
+               AND (c.reactionCount < :reactions
+                    OR (c.reactionCount = :reactions AND c.createdAt < :createdAt)
+                    OR (c.reactionCount = :reactions AND c.createdAt = :createdAt AND c.id < :id))
+             ORDER BY c.reactionCount DESC, c.createdAt DESC, c.id DESC
+            """)
+    List<CommentEntity> findRootsMostLikedAfter(@Param("postId") UUID postId,
+                                                @Param("reactions") int reactions,
+                                                @Param("createdAt") Instant createdAt,
+                                                @Param("id") UUID id,
+                                                Limit limit);
+
+    /**
+     * Which of these roots the given account has replied under. One query for a whole candidate set.
+     *
+     * <p>Feeds the {@code RELEVANT} order's author-reply boost. Only published replies count: a held or hidden
+     * reply is not something readers can see the author took part in.
+     */
+    @Query("""
+            SELECT DISTINCT c.rootCommentId FROM CommentEntity c
+             WHERE c.rootCommentId IN :rootIds
+               AND c.authorId = :authorId
+               AND c.state = 'PUBLISHED'
+               AND c.deletedAt IS NULL
+            """)
+    List<UUID> findRootsRepliedToBy(@Param("rootIds") java.util.Collection<UUID> rootIds,
+                                    @Param("authorId") UUID authorId);
+
     /** The post author's approval queue. */
     @Query("""
             SELECT c FROM CommentEntity c

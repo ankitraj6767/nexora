@@ -92,6 +92,11 @@ public class StaffRoleService {
         requireGrantable(role);
         requireWithinCeiling(actor, role, "grant");
         requireNotSelf(actor, targetUserId, role);
+        if (ApprovalService.requiresApproval(role)) {
+            // The roles that can grant other roles or reach the platform's data wholesale take two people.
+            throw new NexoraException(ErrorCode.APPROVAL_REQUIRED,
+                    "Granting %s needs a second approver. Request it at /api/v1/admin/approvals.".formatted(role));
+        }
 
         if (expiresAt == null) {
             // Allowed, and noisy. This is the line an access review greps for.

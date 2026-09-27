@@ -3,21 +3,35 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { api, apiOrForbidden, ApiError } from '@/lib/api';
 import { accountStatePill, humanise, shortId, timestamp } from '@/lib/format';
-import type { AccountDetail, AuditEntry } from '@/lib/types';
+import type { AccountDetail, AuditEntry, RoleDescription } from '@/lib/types';
 import { Panel, NoAccess, Empty, ErrorState } from '../../Panel';
 import { AccountStateForm } from './AccountStateForm';
+import { ContactReveal } from './ContactReveal';
+import { RolesPanel } from './RolesPanel';
+import { SessionsPanel } from './SessionsPanel';
 
 export const metadata: Metadata = { title: 'Account' };
 
 /**
  * One account, as an administrator sees it.
  *
- * <h2>Contact details are absent, and that is the design</h2>
- * There is no email on this page. Reading it needs `admin:user:contact:read:case`, a justification, and
- * it writes an audit row naming the field — so folding it in here would mean every page view recorded a
- * contact access, which would make the audit trail useless for the thing it exists to catch. It is a
- * separate route and, for now, a deliberate omission from this screen rather than a button that mostly
- * returns 403.
+ * <h2>Contact details are behind a button, and that is the design</h2>
+ * Reading an email needs `admin:user:contact:read:case`, a justification, and writes an audit row naming
+ * the field — so folding it into the page load would record a contact access on every view, which would
+ * make the audit trail useless for the thing it exists to catch. `ContactReveal` makes it a separate,
+ * written, confirmed act whose result lives only in that component.
+ *
+ * <h2>Every control is live, and every refusal is the server's</h2>
+ * Session revocation, state changes, role grants and revocations and the contact read each call a real
+ * route. None is hidden by a role the console guessed: a reviewer without the permission sees the control,
+ * presses it, and reads the server's refusal with the permission named. State changes and grants are
+ * step-up protected server-side, and the step-up prompt appears only when the server asks.
+ *
+ * <h2>What this screen cannot show</h2>
+ * The account's moderation cases and strike ledger. The only per-account moderation read is the
+ * `SubjectContext` on a case, reachable from a case rather than from an account; there is no
+ * `GET /moderation/users/{id}` or strike endpoint. Until there is, the audit panel below — filtered to
+ * decisions — is the honest substitute, and it is labelled as that rather than dressed up as a history.
  *
  * <h2>The audit panel is scoped to this account</h2>
  * `targetUserId` rather than a global feed: what a reviewer wants on this screen is "what has been done
@@ -50,10 +64,13 @@ export default async function AccountPage({ params }: { params: Promise<{ userId
     throw error;
   }
 
-  // Independently permissioned, so a 403 degrades this panel and not the page.
-  const history = await apiOrForbidden<AuditEntry[]>(
-    `/api/v1/admin/audit?targetUserId=${encodeURIComponent(userId)}&limit=20`,
-  );
+  // Independently permissioned, so a 403 degrades each panel and not the page.
+  const [history, matrix] = await Promise.all([
+    apiOrForbidden<AuditEntry[]>(
+      `/api/v1/admin/audit?targetUserId=${encodeURIComponent(userId)}&limit=20`,
+    ),
+    apiOrForbidden<RoleDescription[]>('/api/v1/admin/permissions'),
+  ]);
 
   const account = detail.account;
 
@@ -98,64 +115,34 @@ export default async function AccountPage({ params }: { params: Promise<{ userId
             title="Live sessions"
             description="No token material, and city-level location only."
           >
-            {detail.sessions.length === 0 ? (
-              <Empty>No live sessions.</Empty>
-            ) : (
-              <table className="nx-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Session</th>
-                    <th scope="col">Platform</th>
-                    <th scope="col">Signed in with</th>
-                    <th scope="col">Location</th>
-                    <th scope="col">Last seen</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {detail.sessions.map((session) => (
-                    <tr key={session.sessionId}>
-                      <td title={session.sessionId} className="nx-num">
-                        {shortId(session.sessionId)}
-                      </td>
-                      <td>
-                        {session.platform ?? '—'}
-                        {session.appVersion ? (
-                          <span className="text-text-subtle"> {session.appVersion}</span>
-                        ) : null}
-                      </td>
-                      <td>
-                        {/*
-                          The most useful single signal when judging whether a session is the
-                          attacker's: a password-only session next to a passkey one is the anomaly.
-                        */}
-                        {session.authMethods.length === 0 ? (
-                          '—'
-                        ) : (
-                          <span
-                            className={
-                              session.authMethods.includes('webauthn')
-                                ? 'nx-pill-success'
-                                : session.authMethods.includes('otp')
-                                  ? 'nx-pill-neutral'
-                                  : 'nx-pill-warning'
-                            }
-                          >
-                            {session.authMethods.join(' + ')}
-                          </span>
-                        )}
-                      </td>
-                      <td>{session.approximateCity ?? '—'}</td>
-                      <td>{timestamp(session.lastSeenAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+            <SessionsPanel
+              userId={account.userId}
+              handle={account.handle}
+              sessions={detail.sessions}
+            />
           </Panel>
 
           <Panel
             title="What has been done to this account"
             description="Audit rows naming this account as the subject."
+            action={
+              history !== null ? (
+                <div className="flex flex-wrap gap-8">
+                  <Link
+                    href={`/audit?targetUserId=${encodeURIComponent(account.userId)}&action=moderation.decision.created`}
+                    className="nx-btn-ghost"
+                  >
+                    Moderation decisions
+                  </Link>
+                  <Link
+                    href={`/audit?targetUserId=${encodeURIComponent(account.userId)}`}
+                    className="nx-btn-ghost"
+                  >
+                    Full trail
+                  </Link>
+                </div>
+              ) : null
+            }
           >
             {history === null ? (
               <NoAccess permission="audit:log:search" />
@@ -193,40 +180,25 @@ export default async function AccountPage({ params }: { params: Promise<{ userId
 
         <div className="min-w-0 space-y-24">
           <Panel title="Roles" description="Includes lapsed grants.">
-            {detail.roles.length === 0 ? (
-              <Empty>No roles.</Empty>
-            ) : (
-              <ul className="divide-y divide-border">
-                {detail.roles.map((grant) => (
-                  <li key={grant.grantId} className="px-16 py-12 text-sm">
-                    <div className="flex items-center gap-8">
-                      <span className="font-medium text-text">{grant.role}</span>
-                      {grant.active ? (
-                        <span className="nx-pill-success">active</span>
-                      ) : (
-                        <span className="nx-pill-neutral">lapsed</span>
-                      )}
-                    </div>
-                    <p className="mt-2 text-xs text-text-muted">
-                      granted {timestamp(grant.grantedAt)}
-                      {grant.expiresAt
-                        ? ` · expires ${timestamp(grant.expiresAt)}`
-                        : ' · no expiry'}
-                    </p>
-                    {grant.justification ? (
-                      <p className="mt-4 text-xs text-text-muted">{grant.justification}</p>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            )}
+            <RolesPanel
+              userId={account.userId}
+              handle={account.handle}
+              grants={detail.roles}
+              matrix={matrix}
+            />
+          </Panel>
+
+          <Panel
+            title="Contact details"
+            description="Not loaded with the page. Reading them is a recorded, justified act."
+          >
+            <ContactReveal userId={account.userId} handle={account.handle} />
           </Panel>
 
           <AccountStateForm
             userId={account.userId}
             handle={account.handle}
             currentState={account.state}
-            liveSessions={detail.sessions.length}
           />
         </div>
       </div>

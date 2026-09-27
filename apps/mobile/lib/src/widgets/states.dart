@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/api_exception.dart';
+import '../l10n/generated/app_localizations.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
 
@@ -76,9 +77,10 @@ class ErrorStateView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     final message = error is ApiException
         ? (error as ApiException).message
-        : 'Something went wrong. Please try again.';
+        : l10n.stateErrorGeneric;
     final isNetwork = error is ApiException && (error as ApiException).isNetwork;
 
     return Center(
@@ -94,14 +96,14 @@ class ErrorStateView extends StatelessWidget {
             ),
             const SizedBox(height: Space.x16),
             Text(
-              isNetwork ? 'You appear to be offline' : 'Couldn\u2019t load this',
+              isNetwork ? l10n.stateOfflineTitle : l10n.stateErrorTitle,
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: Space.x8),
             Text(message, textAlign: TextAlign.center, style: TextStyle(color: colors.textMuted)),
             if (onRetry != null) ...[
               const SizedBox(height: Space.x16),
-              OutlinedButton(onPressed: onRetry, child: const Text('Try again')),
+              OutlinedButton(onPressed: onRetry, child: Text(l10n.actionRetry)),
             ],
           ],
         ),
@@ -290,7 +292,7 @@ class PaginationFooter extends StatelessWidget {
           child: TextButton.icon(
             onPressed: onRetry,
             icon: Icon(Icons.refresh, size: 18, color: colors.accentText),
-            label: const Text('Couldn\u2019t load more. Tap to retry.'),
+            label: Text(L10n.of(context).stateLoadMoreFailed),
           ),
         ),
       );
@@ -361,7 +363,7 @@ class SettingsSection extends StatelessWidget {
       children: [
         if (title != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(Space.x16, Space.x24, Space.x16, Space.x8),
+            padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x24, Space.x16, Space.x8),
             child: Text(
               title!.toUpperCase(),
               style: TextStyle(
@@ -384,7 +386,7 @@ class SettingsSection extends StatelessWidget {
         ),
         if (footnote != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(Space.x16, Space.x8, Space.x16, 0),
+            padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x8, Space.x16, 0),
             child: Text(
               footnote!,
               style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
@@ -404,10 +406,11 @@ Future<bool> confirmDestructive(
   BuildContext context, {
   required String title,
   required String message,
-  String confirmLabel = 'Confirm',
-  String cancelLabel = 'Cancel',
+  String? confirmLabel,
+  String? cancelLabel,
 }) async {
   final colors = context.colors;
+  final l10n = L10n.of(context);
   final result = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
@@ -416,12 +419,12 @@ Future<bool> confirmDestructive(
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
-          child: Text(cancelLabel),
+          child: Text(cancelLabel ?? l10n.actionCancel),
         ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(true),
           style: TextButton.styleFrom(foregroundColor: colors.danger),
-          child: Text(confirmLabel),
+          child: Text(confirmLabel ?? l10n.actionConfirm),
         ),
       ],
     ),

@@ -89,7 +89,7 @@ export function RulesEditor({
               </div>
 
               {removing === rule.id ? (
-                <div className="shrink-0 space-y-4 text-right">
+                <div className="shrink-0 space-y-4 text-end">
                   <p className="text-2xs text-text">Remove rule {rule.sortOrder}?</p>
                   <div className="flex items-center justify-end gap-4">
                     <button

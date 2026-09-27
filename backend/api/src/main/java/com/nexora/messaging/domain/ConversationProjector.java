@@ -66,6 +66,9 @@ public class ConversationProjector {
     private final ViewerReactions reactions;
     private final PrivacyDecisionService privacy;
 
+    /** Ordered attachments for a page of messages, one query per page. */
+    private final com.nexora.messaging.infrastructure.MessageAttachmentStore attachments;
+
     public ConversationProjector(ConversationRepository conversations,
                                  ParticipantRepository participants,
                                  MessageRepository messages,
@@ -74,7 +77,9 @@ public class ConversationProjector {
                                  AccountDirectory accounts,
                                  MediaAccess media,
                                  ViewerReactions reactions,
-                                 PrivacyDecisionService privacy) {
+                                 PrivacyDecisionService privacy,
+                                 com.nexora.messaging.infrastructure.MessageAttachmentStore attachments) {
+        this.attachments = attachments;
         this.conversations = conversations;
         this.participants = participants;
         this.messages = messages;
@@ -291,7 +296,9 @@ public class ConversationProjector {
                 message.getEditedAt() != null,
                 false,
                 false,
-                message.getCreatedAt());
+                message.getCreatedAt(),
+                List.of(),
+                message.getForwardedFromMessageId() != null);
     }
 
     // ------------------------------------------------------------------ messages
@@ -339,6 +346,11 @@ public class ConversationProjector {
             }
         }
 
+        // Every attachment on the page, in one query, added to the one media render below. Rows written before
+        // multi-attachment existed have none and fall back to media_asset_id in toView.
+        Map<UUID, List<UUID>> attachmentIds = attachments.byMessages(conversationId, messageIds);
+        attachmentIds.values().forEach(mediaIds::addAll);
+
         Map<UUID, AccountDirectory.Account> accountsById = hydrate(senderIds);
         Map<UUID, MediaView> mediaById =
                 mediaIds.isEmpty() ? Map.of() : media.renderAll(mediaIds);
@@ -360,7 +372,7 @@ public class ConversationProjector {
                 }
             }
             views.add(toView(message, accountsById, mediaById, ownReactions, readers, replyPreview,
-                    viewerId));
+                    viewerId, attachmentIds.get(message.getId())));
         }
         return List.copyOf(views);
     }
@@ -371,7 +383,8 @@ public class ConversationProjector {
                                Map<UUID, String> ownReactions,
                                Map<UUID, Set<UUID>> readers,
                                MessageView replyPreview,
-                               UUID viewerId) {
+                               UUID viewerId,
+                               List<UUID> attachmentAssetIds) {
         if (message.isDeletedForEveryone()) {
             return MessageView.tombstone(message.getId(), message.getConversationId(),
                     message.getSenderId(), message.getCreatedAt());
@@ -408,7 +421,28 @@ public class ConversationProjector {
                 message.getEditedAt() != null,
                 false,
                 false,
-                message.getCreatedAt());
+                message.getCreatedAt(),
+                allAttachments(message, attachmentAssetIds, mediaById),
+                message.getForwardedFromMessageId() != null);
+    }
+
+    /**
+     * Every attachment in order: the attachment rows when there are any, else the legacy single asset. A missing
+     * render (the asset was deleted) is skipped rather than failing the message, like the legacy field.
+     */
+    private static List<MediaView> allAttachments(MessageEntity message, List<UUID> attachmentAssetIds,
+                                                  Map<UUID, MediaView> mediaById) {
+        List<UUID> ids = attachmentAssetIds != null && !attachmentAssetIds.isEmpty()
+                ? attachmentAssetIds
+                : message.getMediaAssetId() == null ? List.of() : List.of(message.getMediaAssetId());
+        List<MediaView> views = new ArrayList<>(ids.size());
+        for (UUID id : ids) {
+            MediaView view = mediaById.get(id);
+            if (view != null) {
+                views.add(view);
+            }
+        }
+        return List.copyOf(views);
     }
 
     /**

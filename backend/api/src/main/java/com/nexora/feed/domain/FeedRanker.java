@@ -21,24 +21,29 @@ import java.util.UUID;
  * The brief's formula, with weights from {@code nexora.feed.weights} so they can be tuned without a deploy and
  * a metric change can be attributed to a weight version. There is <b>no machine learning here</b>.
  *
- * <p>Six of the nine terms are computed from signals that genuinely exist: recency, relationship, engagement
- * counts, structural quality, negative signals, and — since a moderator's labels became readable here — safety.
- * Three still contribute exactly zero, and each says precisely what is missing rather than "needs a model":
+ * <p>Eight of the nine terms are computed from signals that genuinely exist: recency, relationship, engagement
+ * counts, structural quality, negative signals, safety (moderators' labels and reach limits), interest, and spam.
+ * One still contributes exactly zero, and says precisely what is missing rather than "needs a model":
  *
  * <ul>
- *   <li>{@code userInterest}. Two independent gaps, and both are empty tables rather than absent models.
- *       {@code profiles_interest} has a seeded topic vocabulary and <b>no writer</b> — there is no onboarding
- *       service in the backend at all — and posts carry no topic assignment, only raw hashtag spans in
- *       {@code posts_entity}. The nearest real signal, {@code posts_hashtag_follow}, also has no writer. So a
- *       tag-overlap term would compute an overlap between two permanently empty sets.</li>
  *   <li>{@code conversationProbability}. Nothing records reply <em>outcomes</em>, so there is no training data
  *       and no heuristic either: {@code feed_seen_marker} holds impressions with deliberately no dwell time,
  *       {@code feed_negative_signal} is negative-only, and {@code analytics_event} has no user id by design.</li>
- *   <li>{@code spamPenalty}. No scorer exists to read. {@code TriageScorer.Signals.subjectRiskScore} is fed a
- *       literal zero by its own only caller for the same reason, {@code security_signal} has no Java at all, and
- *       {@code TrustLevel} is carried in the viewer's token so an author's is not readable. The one real datum is
- *       {@code posts_post.simhash}, which is not on the timeline row and has no batched query.</li>
  * </ul>
+ *
+ * <p>{@code spamPenalty} is fed by {@link Candidate#spam()}, which {@code FeedService} computes from two batched
+ * reads per page and nothing else: the author's computed account risk ({@code security_account_risk} through the
+ * platform {@code RiskScores} port, 0..1) and whether the post links to a domain on the SUSPICIOUS reputation list
+ * ({@code posts_post.link_suspicious}). It is a heuristic over recorded abuse evidence, not a spam classifier: an
+ * author with no assessment and a post with no flagged link score zero on it, which is the honest answer. It does
+ * not read the post's text, and it does not read SimHash duplicates directly — those reach the author's risk as
+ * {@code DUPLICATE_CONTENT} signals.
+ *
+ * <p>{@code userInterest} is a tag overlap, not a topic model, and says so: it is the share of a candidate's
+ * hashtags that the viewer follows explicitly or that their chosen interests map to (see {@link FeedInterest}).
+ * A post with no hashtags scores zero on it, which is the honest answer — nothing about it is known to match.
+ * Posts carry no topic classification, so interests reach the ranker only through the tags each interest is
+ * defined to cover.
  *
  * <p>Returning a plausible-looking number from a made-up model would be the worst option: it would look like
  * personalisation while being noise, and no metric would reveal it. When the data exists these slot in as extra
@@ -67,7 +72,13 @@ public class FeedRanker {
      * @param notInterestedCount  recent {@code NOT_INTERESTED} signals against this author
      * @param seen                whether this viewer has already been shown this post
      * @param authorPostsInPage   how many posts by this author are already in the page being built
-     * @param safety              the demotion-relevant part of this post's moderation label, never null
+     * @param safety              the demotion-relevant part of this post's moderation state, never null
+     * @param interest            tag overlap with the viewer's followed hashtags and interests, 0..1, computed
+     *                            by {@link FeedInterest} from one batched lookup for the whole candidate set.
+     *                            Clamped here, so no caller can make the term exceed its weight
+     * @param spam                abuse evidence against this candidate, 0..1: the larger of the author's computed
+     *                            account risk and {@link #SUSPICIOUS_LINK_SPAM} when the post links to a SUSPICIOUS
+     *                            domain. Clamped here, like interest
      */
     public record Candidate(
             UUID postId,
@@ -79,7 +90,9 @@ public class FeedRanker {
             int notInterestedCount,
             boolean seen,
             int authorPostsInPage,
-            Safety safety
+            Safety safety,
+            double interest,
+            double spam
     ) {
 
         public Candidate {
@@ -88,6 +101,25 @@ public class FeedRanker {
             // silently disables the safety term for every post — which is how this term spent its first
             // several releases at zero in the first place.
             safety = safety == null ? Safety.NONE : safety;
+            interest = Double.isFinite(interest) ? Math.max(0, Math.min(1, interest)) : 0;
+            // Clamped like interest, so no caller can make the spam term exceed its weight.
+            spam = Double.isFinite(spam) ? Math.max(0, Math.min(1, spam)) : 0;
+        }
+
+        /** A candidate with no spam evidence — the shape before the spam term existed. */
+        public Candidate(UUID postId, UUID authorId, Instant createdAt, Relationship relationship,
+                         int reactionCount, int commentCount, int notInterestedCount, boolean seen,
+                         int authorPostsInPage, Safety safety, double interest) {
+            this(postId, authorId, createdAt, relationship, reactionCount, commentCount, notInterestedCount,
+                    seen, authorPostsInPage, safety, interest, 0);
+        }
+
+        /** A candidate with no interest signal — the shape before the interest term existed. */
+        public Candidate(UUID postId, UUID authorId, Instant createdAt, Relationship relationship,
+                         int reactionCount, int commentCount, int notInterestedCount, boolean seen,
+                         int authorPostsInPage, Safety safety) {
+            this(postId, authorId, createdAt, relationship, reactionCount, commentCount, notInterestedCount,
+                    seen, authorPostsInPage, safety, 0, 0);
         }
     }
 
@@ -101,19 +133,28 @@ public class FeedRanker {
      * {@code hidesContent} would be a second, weaker place that decides what a viewer may see, and the weaker
      * one would eventually disagree.
      *
-     * <p>So this carries only the two labels that leave an item <em>visible</em> — which is precisely the set
+     * <p>So this carries only the moderation states that leave an item <em>visible</em> — two labels and the
+     * reach limit — which is precisely the set
      * where ranking is the only lever available.
      *
      * @param interstitial  the item is marked {@code SENSITIVE}: shown behind a click-through warning
      * @param ageRestricted the item is marked {@code AGE_RESTRICTED}. Note the ranker only ever sees this for a
      *                      viewer the gate already decided is an adult, so it is a demotion and not a refusal
+     * @param reachLimited  the item is under an active {@code CONTENT_REACH_LIMIT} ({@code moderation.api.ReachLimits}).
+     *                      Visible, deliberately — a reach limit never gates reading — so, like the two labels,
+     *                      ranking is the only lever and demotion is the whole of the enforcement here
      */
-    public record Safety(boolean interstitial, boolean ageRestricted) {
+    public record Safety(boolean interstitial, boolean ageRestricted, boolean reachLimited) {
 
-        public static final Safety NONE = new Safety(false, false);
+        public static final Safety NONE = new Safety(false, false, false);
+
+        /** The two labels, with no reach limit — the shape before reach limits were readable. */
+        public Safety(boolean interstitial, boolean ageRestricted) {
+            this(interstitial, ageRestricted, false);
+        }
 
         public boolean isNone() {
-            return !interstitial && !ageRestricted;
+            return !interstitial && !ageRestricted && !reachLimited;
         }
     }
 
@@ -130,16 +171,17 @@ public class FeedRanker {
         score += weights.engagementQuality()
                 * engagementQuality(candidate.reactionCount(), candidate.commentCount());
 
-        // Three terms are still exactly zero. The class comment names, for each one, the empty table or the
-        // uncollected data that is missing — not "a model", which is what it used to say and which was too vague
-        // to act on. They are written out rather than omitted so that the score is the brief's whole formula and
-        // a reader can see which parts are live.
-        score += weights.userInterest() * 0.0;
+        // Interest is a normalised tag overlap, already clamped to 0..1 by Candidate — see FeedInterest.
+        score += weights.userInterest() * candidate.interest();
+
+        // One term is still exactly zero. The class comment names the uncollected data that is missing. It is
+        // written out rather than omitted so that the score is the brief's whole formula and a reader can see
+        // which parts are live.
         score += weights.conversationProbability() * 0.0;
 
         score += weights.contentQuality() * contentQuality(candidate);
 
-        score -= weights.spamPenalty() * 0.0;
+        score -= weights.spamPenalty() * candidate.spam();
         score -= weights.repetitionPenalty() * repetition(candidate);
         score -= weights.safetyPenalty() * safety(candidate.safety());
 
@@ -176,14 +218,27 @@ public class FeedRanker {
      * other — the invariant {@code FeedRankerTest.noTermCanContributeMoreThanItsWeight} exists to protect, and
      * which the engagement term was once found to be breaking.
      *
-     * <h2>What is still missing, and it is the driver this term was designed for</h2>
-     * {@code DecisionEntity.Action.CONTENT_REACH_LIMIT} is the enforcement that exists <em>only</em> to be a
-     * ranking penalty — {@code EnforcementService} declines to write a safety label for it precisely because "a
-     * label would additionally gate the content for viewers who follow the author, which is not what limiting
-     * reach means", and points at this term by name. It remains unreachable here: a reach-limit decision leaves
-     * no row keyed by content id, only a {@code moderation_decision} row hanging off a case, and no port exposes
-     * it. So the most deliberate of the three reach-reducing actions is still the one with no effect. Recorded in
-     * {@code TODO.md}; it needs a port on {@code moderation}, not a change to this method.
+     * <h2>Reach limits, the driver this term was designed for</h2>
+     * {@code DecisionEntity.Action.CONTENT_REACH_LIMIT} is the enforcement that exists <em>only</em> to reduce
+     * distribution — {@code EnforcementService} declines to write a safety label for it because "a label would
+     * additionally gate the content for viewers who follow the author, which is not what limiting reach means".
+     * It used to be unreachable here: the decision left no row keyed by content id. It now writes
+     * {@code moderation_reach_limit}, exposed through {@code moderation.api.ReachLimits}, and arrives as
+     * {@link Safety#reachLimited()}.
+     *
+     * <p>{@code 0.75}, so {@code 2.25} of score under the shipped weight: more than any single positive term can
+     * contribute (relationship's ceiling is {@code 1.2}), so a limited post never leads on one strength alone, and
+     * well short of the roughly four points the positive terms can sum to, so a close friend's fresh, discussed
+     * post that happens to be limited can still appear above a stranger's idle one. That is the definition of a
+     * strong demotion that is not a removal — and "not a removal" is the point: the author's followers chose to
+     * follow them, and the reach limit exists to stop the post travelling to people who did not.
+     *
+     * <p>Heavier than {@code SENSITIVE} ({@code 0.5}) because a reach limit is a decision about distribution,
+     * where a sensitivity label is a warning about presentation; lighter than {@code AGE_RESTRICTED} ({@code 0.8})
+     * because an age restriction additionally expresses that an adult who may see it has not asked for it to lead
+     * their feed. The combined penalty is still capped at {@code 1.0}. On surfaces whose only purpose is reach —
+     * discover, trending, recommendations — a limited post is excluded outright rather than demoted; those
+     * exclusions live in their callers, not here.
      */
     private double safety(Safety safety) {
         if (safety.isNone()) {
@@ -195,6 +250,9 @@ public class FeedRanker {
         }
         if (safety.ageRestricted()) {
             penalty += 0.8;
+        }
+        if (safety.reachLimited()) {
+            penalty += REACH_LIMIT_PENALTY;
         }
         return Math.min(1.0, penalty);
     }
@@ -322,6 +380,24 @@ public class FeedRanker {
         penalty += Math.min(1.5, candidate.notInterestedCount() * 0.75);
         return penalty;
     }
+
+    /**
+     * The spam value of a post linking to a SUSPICIOUS domain, before {@code spamPenalty}.
+     *
+     * <p>Half the term: a staff member judged the domain worth watching, not worth blocking, so the demotion is
+     * real (one point under the shipped weight of 2.0 — more than the whole content-quality term) and well short of
+     * what a high-risk author costs. Combined with author risk by {@code max}, not sum, so the term stays in 0..1.
+     */
+    public static final double SUSPICIOUS_LINK_SPAM = 0.5;
+
+    /** The spam input for a candidate: the larger of author risk (0..1) and the suspicious-link value. */
+    public static double spamOf(double authorRisk, boolean suspiciousLink) {
+        double risk = Double.isFinite(authorRisk) ? Math.max(0, Math.min(1, authorRisk)) : 0;
+        return Math.max(risk, suspiciousLink ? SUSPICIOUS_LINK_SPAM : 0);
+    }
+
+    /** The safety-term contribution of an active reach limit, before {@code safetyPenalty}. See {@link #safety}. */
+    static final double REACH_LIMIT_PENALTY = 0.75;
 
     /** Which weight set produced a score. Recorded so a metric shift can be attributed to a change. */
     public int weightsVersion() {

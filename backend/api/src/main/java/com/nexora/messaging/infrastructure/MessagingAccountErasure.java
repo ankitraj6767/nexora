@@ -43,8 +43,11 @@ public class MessagingAccountErasure implements AccountErasure {
     private final ReceiptStore receipts;
     private final HiddenMessageStore hidden;
 
+    private final MessageAttachmentStore attachments;
+
     public MessagingAccountErasure(TableEraser eraser, ReceiptStore receipts,
-                                   HiddenMessageStore hidden) {
+                                   HiddenMessageStore hidden, MessageAttachmentStore attachments) {
+        this.attachments = attachments;
         this.eraser = eraser;
         this.receipts = receipts;
         this.hidden = hidden;
@@ -64,6 +67,7 @@ public class MessagingAccountErasure implements AccountErasure {
     public Set<String> tablesCovered() {
         return Set.of(
                 "messaging_message",
+                "messaging_message_attachment",
                 "messaging_message_hidden",
                 "messaging_participant",
                 "messaging_receipt",
@@ -78,6 +82,8 @@ public class MessagingAccountErasure implements AccountErasure {
 
         // Messages the account sent. No cascade reaches these: messaging_message is partitioned and carries no
         // foreign key to anything, which is the same situation NotificationAccountErasure documents.
+        // Attachment rows first, while the messages that identify them as this account's still exist.
+        removed += attachments.deleteBySender(userId);
         removed += eraser.eraseBy("messaging_message", "sender_id", userId);
 
         // Per-user hiding and receipts, both keyed by user.

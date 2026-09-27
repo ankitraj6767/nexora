@@ -92,8 +92,34 @@ public record PostView(
          * see that their post is held has no way to distinguish "under review" from "lost", which is the
          * complaint every approval queue generates when it is invisible.
          */
-        boolean pendingApproval
+        boolean pendingApproval,
+        /*
+         * Where the author says the post was written, or null. `locationName` above predates this and carries the
+         * same name; it stays for clients that already read it.
+         *
+         * Coordinates are rounded to three decimal places (about 110 m) before they are stored, so this never
+         * carries anything more precise than a neighbourhood — see PostEntity#setLocation.
+         */
+        Location location,
+        /*
+         * PUBLISHED, SCHEDULED or PENDING_APPROVAL. Anything but PUBLISHED is only ever seen by the post's own
+         * author (or, for PENDING_APPROVAL, the community's moderators) — every other reader is refused the post
+         * entirely — so this discloses nothing to anybody who could not already see it.
+         */
+        String state,
+        /* When a SCHEDULED post will publish; null for every other state. */
+        Instant scheduledFor
 ) {
+
+    /**
+     * A post's location.
+     *
+     * @param name the place as the author named it, or null for coordinates alone
+     * @param lat  rounded to three decimals, or null when the author named a place without coordinates
+     * @param lon  as {@code lat}
+     */
+    public record Location(String name, Double lat, Double lon) {
+    }
 
     /**
      * The page that published a post, as its readers see it.

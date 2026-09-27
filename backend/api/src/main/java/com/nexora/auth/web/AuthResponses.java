@@ -72,8 +72,33 @@ public final class AuthResponses {
             TokenResponse tokens,
             MfaChallengeResponse mfa,
             boolean newDevice,
-            boolean reactivated
+            boolean reactivated,
+            /*
+             * Added with new-device verification, as the last component so existing clients that read
+             * status/tokens/mfa see exactly what they saw before. Present only when status is
+             * DEVICE_VERIFICATION_REQUIRED; a client that does not know that status treats the response as a
+             * failed sign-in, which is the safe reading.
+             */
+            DeviceVerificationResponse deviceVerification
     ) {
+        public LoginResponse(String status, TokenResponse tokens, MfaChallengeResponse mfa, boolean newDevice,
+                             boolean reactivated) {
+            this(status, tokens, mfa, newDevice, reactivated, null);
+        }
+
+        /** Every sign-in outcome, in one place, so a new variant cannot be mapped differently by two routes. */
+        public static LoginResponse of(com.nexora.auth.domain.LoginOutcome outcome) {
+            return switch (outcome) {
+                case com.nexora.auth.domain.LoginOutcome.Authenticated a ->
+                        authenticated(a.session(), a.newDevice(), a.reactivated());
+                case com.nexora.auth.domain.LoginOutcome.MfaRequired m ->
+                        mfaRequired(m.mfaTicket(), m.methods(), m.expiresAt());
+                case com.nexora.auth.domain.LoginOutcome.DeviceVerificationRequired d ->
+                        new LoginResponse("DEVICE_VERIFICATION_REQUIRED", null, null, true, false,
+                                new DeviceVerificationResponse(d.ticket(), d.channel(), d.destinationHint(),
+                                        d.expiresAt()));
+            };
+        }
         /**
          * @param reactivated true when this sign-in brought a deactivated account back, so the client can say
          *                    "welcome back, your account is active again" rather than letting somebody discover
@@ -96,6 +121,19 @@ public final class AuthResponses {
         @Override
         public String toString() {
             return "MfaChallengeResponse[methods=%s]".formatted(methods);
+        }
+    }
+
+    /**
+     * @param deviceTicket    redeem with the code at {@code POST /api/v1/auth/login/device/verify}
+     * @param channel         {@code EMAIL} or {@code SMS}
+     * @param destinationHint where the code went, masked
+     */
+    public record DeviceVerificationResponse(String deviceTicket, String channel, String destinationHint,
+                                             Instant expiresAt) {
+        @Override
+        public String toString() {
+            return "DeviceVerificationResponse[channel=%s]".formatted(channel);
         }
     }
 

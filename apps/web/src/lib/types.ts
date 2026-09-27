@@ -98,6 +98,44 @@ export interface PostView {
   pendingApproval: boolean;
   /** Attachments in the author's order. An asset still processing is present with empty renditions. */
   media?: MediaView[];
+  /** A poll attached to the post — `PostView.PollView`. A poll and media are mutually exclusive. */
+  poll?: PollView;
+  /** The post this one reposts or quotes — `PostView.SharedPost`. `unavailable` when it is gone or hidden. */
+  originalPost?: SharedPost;
+}
+
+/**
+ * `PostView.PollView`.
+ *
+ * `resultsVisible` false means the counts are withheld until the poll closes (or until the viewer votes), and
+ * the option `voteCount`s are then absent — render the options without numbers rather than as zeros.
+ * `totalVotes` counts people, not selections, so a multiple-choice poll's option counts can sum past it.
+ */
+export interface PollView {
+  id: string;
+  question?: string;
+  multipleChoice: boolean;
+  closesAt?: string;
+  closed: boolean;
+  canVote: boolean;
+  resultsVisible: boolean;
+  totalVotes: number;
+  options: { id: string; label: string; voteCount?: number }[];
+  viewerOptionIds?: string[];
+}
+
+/** `PostView.SharedPost` — the original of a repost or quote, embedded thinly. */
+export interface SharedPost {
+  id?: string;
+  authorId?: string;
+  authorHandle?: string;
+  authorDisplayName?: string;
+  kind?: string;
+  body?: string;
+  createdAt?: string;
+  media?: MediaView[];
+  /** True when the original was deleted or is not visible to this viewer; nothing else is sent then. */
+  unavailable?: boolean;
 }
 
 export interface FeedResponse {
@@ -203,7 +241,11 @@ export interface MetaConfig {
   postBodyMaxChars: number;
   commentBodyMaxChars: number;
   mediaPerPostMax: number;
+  /** The most options a poll may have. The minimum (2) is fixed in `PollService`. */
+  pollOptionsMax?: number;
   pageSizeMax: number;
+  /** Languages with server-side copy (emails, notifications). */
+  supportedLocales?: string[];
   capabilities?: {
     endToEndEncryptedMessaging: boolean;
     automatedContentClassification: boolean;

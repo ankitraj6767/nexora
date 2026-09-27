@@ -53,4 +53,28 @@ public interface LoginEventRepository extends JpaRepository<LoginEventEntity, UU
                        WHERE s.userId = :userId AND s.outcome = 'SUCCESS'), :epoch)
             """)
     long countConsecutiveFailures(@Param("userId") UUID userId, @Param("epoch") Instant epoch);
+
+    /** Password failures against one account in a window: the login-failure-burst detector. */
+    @Query("""
+            SELECT COUNT(e) FROM LoginEventEntity e
+             WHERE e.userId = :userId
+               AND e.outcome = 'FAILED_CREDENTIALS'
+               AND e.createdAt > :since
+            """)
+    long countCredentialFailuresSince(@Param("userId") UUID userId, @Param("since") Instant since);
+
+    /**
+     * How many distinct accounts one address has failed against in a window: the credential-stuffing detector.
+     *
+     * <p>Each failure against an unknown identifier counts as its own account, because an unknown identifier is
+     * exactly what a stuffing list produces most of and the row has no user id to deduplicate on.
+     */
+    @Query(value = """
+            SELECT COUNT(DISTINCT COALESCE(CAST(user_id AS text), 'unknown:' || CAST(id AS text)))
+              FROM security_login_event
+             WHERE ip_address = :ip
+               AND outcome IN ('FAILED_CREDENTIALS', 'FAILED_UNKNOWN_ACCOUNT')
+               AND created_at > :since
+            """, nativeQuery = true)
+    long countDistinctFailedAccountsFromIpSince(@Param("ip") String ip, @Param("since") Instant since);
 }

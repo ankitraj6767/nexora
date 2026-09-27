@@ -117,7 +117,7 @@ export function ReelCard({ video }: { video: ShortVideoView }) {
             <span className="font-semibold text-text">{compactCount(video.reactionCount)}</span>{' '}
             reactions
           </span>
-          <Link href={`/p/${video.postId}`} className="nx-btn-ghost ml-auto px-12">
+          <Link href={`/p/${video.postId}`} className="nx-btn-ghost ms-auto px-12">
             Open
           </Link>
         </div>

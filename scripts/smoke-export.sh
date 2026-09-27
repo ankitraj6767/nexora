@@ -170,6 +170,15 @@ code="$(request POST "/api/v1/graph/blocks/$ID_B" "" "$TOKEN_A")"
   && ok "account A blocked account B (HTTP $code)" \
   || bad "could not block (HTTP $code): $(body)"
 
+# Interests and a followed hashtag: both are the account's own choices, so both belong in its archive.
+EXPORT_TAG="exporttag${SUFFIX}"
+request GET /api/v1/interests >/dev/null
+INTEREST_KEY="$(python3 -c "import json,sys; d=json.load(sys.stdin); print(d[0]['key'] if d else '')" <<<"$(body)")"
+code="$(request PUT /api/v1/users/me/interests "{\"keys\":[\"$INTEREST_KEY\"]}" "$TOKEN_A")"
+check "account A chooses an interest" 200 "$code" "$(body)"
+code="$(request PUT "/api/v1/hashtags/$EXPORT_TAG/follow" "" "$TOKEN_A")"
+check "account A follows a hashtag" 200 "$code" "$(body)"
+
 # --- requesting the export -------------------------------------------------
 
 echo
@@ -430,7 +439,8 @@ else
 fi
 
 for name in identity_account posts_posts privacy_settings auth_sign_in_history \
-            socialgraph_blocks_you_made messaging_conversations media_uploads; do
+            socialgraph_blocks_you_made messaging_conversations media_uploads \
+            profiles_interests posts_followed_hashtags messaging_message_attachments; do
   if grep -q "\"$name\"" <<<"$(python3 -c "
 import json; print(json.dumps(json.load(open('$R'))['dataset_names']))")"; then
     ok "dataset present: $name"
@@ -438,6 +448,12 @@ import json; print(json.dumps(json.load(open('$R'))['dataset_names']))")"; then
     bad "dataset missing: $name"
   fi
 done
+
+if grep -q "$EXPORT_TAG" <<<"$(rfield blob)"; then
+  ok "the followed hashtag is in the archive"
+else
+  bad "the followed hashtag is missing from the archive"
+fi
 
 # The block A made must be in A's own archive: it is A's data and the product shows
 # it to them.

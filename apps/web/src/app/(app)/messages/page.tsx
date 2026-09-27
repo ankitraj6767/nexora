@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { ConversationView, PendingRequestCount, ProfileView } from '@/lib/types';
 import { isIncomingRequest } from '@/lib/conversations';
-import { ConversationRow } from './ConversationRow';
+import { InboxList } from './InboxList';
 
 export const metadata: Metadata = {
   title: 'Messages',
@@ -130,13 +130,8 @@ export default async function MessagesPage({
           )}
         </div>
       ) : (
-        <ul className="nx-card divide-y divide-border">
-          {inbox.map((conversation) => (
-            <li key={conversation.id}>
-              <ConversationRow conversation={conversation} viewerId={viewerId} />
-            </li>
-          ))}
-        </ul>
+        // The filter box is client-side over this page only; see InboxList for why it is not a search.
+        <InboxList conversations={inbox} viewerId={viewerId} />
       )}
 
       {nextCursor ? (
@@ -168,7 +163,7 @@ function Header({ pending }: { pending: number }) {
         <h1 id="messages-heading" className="text-xl font-bold text-text">
           Messages
         </h1>
-        <Link href="/messages/new" className="nx-btn-primary ml-auto">
+        <Link href="/messages/new" className="nx-btn-primary ms-auto">
           New message
         </Link>
       </div>
@@ -189,7 +184,10 @@ function Header({ pending }: { pending: number }) {
               People you don’t know who want to reach you.
             </span>
           </span>
-          <span aria-hidden="true" className="shrink-0 text-text-subtle">
+          <span
+            aria-hidden="true"
+            className="inline-block shrink-0 text-text-subtle rtl:-scale-x-100"
+          >
             →
           </span>
         </Link>

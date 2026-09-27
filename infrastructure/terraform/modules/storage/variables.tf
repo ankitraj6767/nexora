@@ -58,10 +58,33 @@ variable "web_acl_arn" {
     WAF web ACL for the distribution. Null to attach none.
 
     Must be a CLOUDFRONT-scope ACL created in us-east-1 — a REGIONAL ACL is silently unattachable and
-    the error names neither the scope nor the region.
+    the error names neither the scope nor the region. The edge module builds the right one.
   EOT
   type        = string
   default     = null
+}
+
+variable "media_domain_name" {
+  description = "Custom hostname for the media distribution, e.g. media.nexora.app. Null serves the cloudfront.net name."
+  type        = string
+  default     = null
+}
+
+variable "media_certificate_arn" {
+  description = <<-EOT
+    ACM certificate for media_domain_name. Null uses the default *.cloudfront.net certificate.
+
+    Must be issued in us-east-1 — CloudFront reads certificates from nowhere else — and must already be
+    validated: pass the aws_acm_certificate_validation's certificate_arn, not the certificate's own, so
+    the distribution waits for validation instead of failing on a pending certificate.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.media_certificate_arn == null || can(regex("^arn:aws:acm:us-east-1:", var.media_certificate_arn))
+    error_message = "The CloudFront certificate must be an ACM certificate in us-east-1."
+  }
 }
 
 variable "tags" {

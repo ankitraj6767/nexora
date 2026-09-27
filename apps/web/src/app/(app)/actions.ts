@@ -2,7 +2,15 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { FeedResponse, PostView, ReactionState } from '@/lib/types';
+import type {
+  FeedResponse,
+  FriendView,
+  GraphMemberView,
+  PostView,
+  ProfileView,
+  ReactionState,
+} from '@/lib/types';
+import { hydratePeople, personName } from '@/lib/people';
 
 /**
  * Feed and post mutations.
@@ -84,7 +92,58 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
     .filter((value): value is string => typeof value === 'string' && UUID.test(value))
     .slice(0, 10);
 
-  if (body === '' && mediaAssetIds.length === 0) {
+  /*
+   * A poll: two or more non-blank options, each capped at the server's 120, a question capped at 300, and a
+   * duration inside the server's 5-minute-to-7-day window. The server re-validates all of it (and the option
+   * maximum, which is configuration), so this is a courtesy that turns an obvious mistake into a message
+   * before a round trip, not the rule.
+   */
+  const pollOptions = data
+    .getAll('pollOption')
+    .filter((value): value is string => typeof value === 'string')
+    .map((value) => value.trim().slice(0, 120))
+    .filter((value) => value !== '');
+  const hasPoll = data.get('pollEnabled') === 'on';
+  if (hasPoll && pollOptions.length < 2) {
+    return { ok: false, error: 'A poll needs at least 2 options.', code: 'POLL_TOO_FEW' };
+  }
+  if (hasPoll && mediaAssetIds.length > 0) {
+    return {
+      ok: false,
+      error: 'A poll and a photo are two different posts. Remove the photos or the poll.',
+      code: 'POLL_WITH_MEDIA',
+    };
+  }
+  const pollQuestion = data.get('pollQuestion');
+  const pollDuration = Number(data.get('pollDuration'));
+  const poll = hasPoll
+    ? {
+        options: pollOptions,
+        ...(typeof pollQuestion === 'string' && pollQuestion.trim() !== ''
+          ? { question: pollQuestion.trim().slice(0, 300) }
+          : {}),
+        durationSeconds:
+          Number.isFinite(pollDuration) && pollDuration >= 300 && pollDuration <= 604800
+            ? Math.round(pollDuration)
+            : 86400,
+        multipleChoice: data.get('pollMultiple') === 'on',
+      }
+    : undefined;
+
+  // A custom audience: the people the author picked. Only read when the audience is CUSTOM, deduplicated,
+  // and capped at the server's own 500 so a malformed form cannot send an unbounded list.
+  const customAudienceUserIds =
+    audience === 'CUSTOM'
+      ? [
+          ...new Set(
+            data
+              .getAll('customAudienceUserIds')
+              .filter((value): value is string => typeof value === 'string' && UUID.test(value)),
+          ),
+        ].slice(0, 500)
+      : [];
+
+  if (body === '' && mediaAssetIds.length === 0 && !poll) {
     return { ok: false, error: 'Write something or add a photo first.' };
   }
 
@@ -113,6 +172,8 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
         ...(body !== '' ? { body } : {}),
         audience: typeof audience === 'string' && audience !== '' ? audience : 'FOLLOWERS',
         ...(mediaAssetIds.length > 0 ? { mediaAssetIds } : {}),
+        ...(poll ? { poll } : {}),
+        ...(audience === 'CUSTOM' ? { customAudienceUserIds } : {}),
       },
     });
   } catch (error) {
@@ -201,4 +262,57 @@ export async function feedSignal(
 
   revalidatePath('/feed');
   return { ok: true };
+}
+
+export interface AudienceCandidate {
+  userId: string;
+  handle: string;
+  name: string;
+}
+
+/**
+ * The people a custom audience can be picked from: the viewer's friends and followers, merged.
+ *
+ * `GET /graph/friends/{me}` and `GET /graph/followers/{me}` are the viewer's own lists, so they always
+ * resolve for them. Friends return ids only and are hydrated through `/users/summaries`; followers already
+ * carry a handle and name. Sorted by name so the list is findable by eye as well as by the filter.
+ *
+ * Bounded at 200 of each — the server caps a custom audience at 500 members anyway, and a picker longer than
+ * that is a mailing list, which is not what this is for.
+ */
+export async function audienceCandidates(): Promise<
+  ActionResult & { people?: AudienceCandidate[] }
+> {
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me');
+    if (!me.userId) {
+      return { ok: false, error: 'We could not load your friends and followers.' };
+    }
+    const [friends, followers] = await Promise.all([
+      api<FriendView[]>(`/api/v1/graph/friends/${me.userId}?limit=200`).catch(() => []),
+      api<GraphMemberView[]>(`/api/v1/graph/followers/${me.userId}?limit=200`).catch(() => []),
+    ]);
+    const byId = new Map<string, AudienceCandidate>();
+    for (const follower of followers) {
+      byId.set(follower.userId, {
+        userId: follower.userId,
+        handle: follower.handle,
+        name: follower.displayName || `@${follower.handle}`,
+      });
+    }
+    const missing = friends.map((friend) => friend.userId).filter((id) => !byId.has(id));
+    const hydrated = await hydratePeople(missing);
+    for (const [id, summary] of hydrated) {
+      byId.set(id, { userId: id, handle: summary.handle, name: personName(summary) });
+    }
+    return {
+      ok: true,
+      people: [...byId.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, error: error.message, code: error.code };
+    }
+    return { ok: false, error: 'We could not load your friends and followers.' };
+  }
 }

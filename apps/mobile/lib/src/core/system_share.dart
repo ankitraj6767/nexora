@@ -1,0 +1,28 @@
+import 'package:flutter/widgets.dart';
+import 'package:share_plus/share_plus.dart';
+
+/// The platform share sheet, behind a seam.
+///
+/// A plain function slot rather than a service, because the only thing a test needs is to see *what* was
+/// shared without a platform channel answering — and the only thing production needs is share_plus.
+class SystemShare {
+  const SystemShare._();
+
+  /// Replaced in tests. Returns normally when the sheet was shown, whatever the person then chose.
+  static Future<void> Function(Uri uri, {String? subject, Rect? origin}) shareUri = _platform;
+
+  static Future<void> _platform(Uri uri, {String? subject, Rect? origin}) async {
+    await SharePlus.instance.share(ShareParams(uri: uri, subject: subject, sharePositionOrigin: origin));
+  }
+
+  /// Where the sheet should anchor on an iPad: the widget that opened it. iPadOS throws without one.
+  static Rect? originOf(BuildContext context) {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+}
+
+/// The canonical web URL for a post. A web URL rather than a deep link, because it is pasted into other
+/// apps, and a custom scheme would be dead everywhere but this phone. The web client serves /p/{id}.
+Uri postWebUri(String postId) => Uri.parse('https://nexora.app/p/${Uri.encodeComponent(postId)}');

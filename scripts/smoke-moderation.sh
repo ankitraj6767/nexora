@@ -665,6 +665,99 @@ fi
 
 # --- the shape of the tables ---------------------------------------------
 
+# --- CONTENT_REACH_LIMIT ---------------------------------------------------
+# A reach limit leaves the post readable where it was readable, and takes it off every
+# surface whose only job is reach. Proved end to end: report, claim, decide, and appeal.
+if [[ -n "${MOD_READY:-}" ]]; then
+  echo "reach limit"
+  in_discover() {
+    python3 -c "
+import json,sys
+try: print('yes' if any(p.get('id')==sys.argv[1] for p in (json.load(sys.stdin).get('items') or [])) else 'no')
+except Exception: print('error')" "$1" < /tmp/nexora-mod-body.json
+  }
+  code="$(request POST /api/v1/posts \
+      "{\"body\":\"Reach limit probe ${SUFFIX} #reachprobe${SUFFIX}\",\"audience\":\"PUBLIC\"}" "$T_AUTHOR")"
+  check "the author publishes a public post" 201 "$code" "$(body)"
+  POST_REACH="$(json id <<<"$(body)")"
+  request PUT "/api/v1/reactions/POST/$POST_REACH" '{"reactionType":"LIKE"}' "$T_REPORTER" >/dev/null
+  request POST "/api/v1/graph/follows/$ID_AUTHOR" '' "$T_REPORTER" >/dev/null
+  code="$(request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2")"
+  check "a stranger's discover feed answers" 200 "$code" "$(body)"
+  check "  and, before any decision, carries the post" yes "$(in_discover "$POST_REACH")"
+
+  code="$(request POST /api/v1/reports \
+      "{\"reason\":\"SPAM\",\"targetType\":\"POST\",\"targetId\":\"$POST_REACH\"}" "$T_REPORTER2")"
+  check "the post is reported" 201 "$code" "$(body)"
+  REACH_CASE="$(json caseId <<<"$(body)")"
+  # Claimed from whichever queue triage routed it to. A single SPAM report is low severity, so it lands in
+  # SEV_LOW; claiming from SEV_HIGH never reached it and the decision path silently went unexercised.
+  REACH_QUEUE="$(nexora_psql_raw -tAq -c "SELECT queue_name FROM moderation_case WHERE id='$REACH_CASE'" \
+      2>/dev/null | tr -d '[:space:]')"
+  REACH_QUEUE="${REACH_QUEUE:-SEV_LOW}"
+  REACH_LOCK=""
+  REACH_HELD=()
+  for _ in $(seq 1 400); do
+    code="$(request POST "/api/v1/moderation/queues/$REACH_QUEUE/claim" '' "$T_MOD")"
+    [[ "$code" == "200" ]] || break
+    candidate="$(json detail.summary.caseId <<<"$(body)")"
+    [[ -n "$candidate" ]] || break
+    if [[ "$candidate" == "$REACH_CASE" ]]; then REACH_LOCK="$(json lockToken <<<"$(body)")"; break; fi
+    REACH_HELD+=("$candidate")
+  done
+  for held in "${REACH_HELD[@]:-}"; do
+    [[ -n "$held" ]] && request POST "/api/v1/moderation/cases/$held/release" '' "$T_MOD" >/dev/null
+  done
+  if [[ -n "$REACH_LOCK" ]]; then
+    code="$(request POST "/api/v1/moderation/cases/$REACH_CASE/decision" \
+        "{\"action\":\"CONTENT_REACH_LIMIT\",\"lockToken\":\"$REACH_LOCK\",
+          \"policyRule\":\"spam.unsolicited-bulk-content\"}" "$T_MOD")"
+    check "a reach-limit decision is accepted" 201 "$code" "$(body)"
+    REACH_DECISION="$(json decisionId <<<"$(body)")"
+    check "  it reports REACH_LIMIT as applied" REACH_LIMIT "$(json labelsApplied.0 <<<"$(body)")" "$(body)"
+    active="$(nexora_psql_raw -tAq -c "SELECT count(*) FROM moderation_reach_limit
+        WHERE content_id='$POST_REACH' AND lifted_at IS NULL" 2>/dev/null | tr -d '[:space:]')"
+    check "  a moderation_reach_limit row is keyed by the post" 1 "$active"
+    labels="$(nexora_psql_raw -tAq -c "SELECT count(*) FROM moderation_safety_label
+        WHERE content_id='$POST_REACH' AND removed_at IS NULL" 2>/dev/null | tr -d '[:space:]')"
+    check "  and it is not a safety label" 0 "$labels"
+    code="$(request GET "/api/v1/posts/$POST_REACH")"
+    check "the post is still readable anonymously" 200 "$code" "$(body)"
+    code="$(request GET "/api/v1/posts/$POST_REACH" '' "$T_REPORTER")"
+    check "  and by a follower" 200 "$code" "$(body)"
+    request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2" >/dev/null
+    check "  but it has left the stranger's discover feed" no "$(in_discover "$POST_REACH")"
+    code="$(request GET "/api/v1/feed?limit=50" '' "$T_REPORTER")"
+    check "  a follower's home feed still carries it (demoted, not removed)" yes "$(in_discover "$POST_REACH")"
+
+    code="$(request POST /api/v1/appeals \
+        "{\"decisionId\":\"$REACH_DECISION\",\"statement\":\"It is not spam.\"}" "$T_AUTHOR")"
+    check "the author appeals the reach limit" 201 "$code" "$(body)"
+    REACH_APPEAL="$(json appealId <<<"$(body)")"
+    code="$(request POST "/api/v1/moderation/appeals/$REACH_APPEAL/decision" \
+        "{\"outcome\":\"OVERTURNED\",\"note\":\"Ordinary post.\"}" "$T_SENIOR")"
+    check "  a different reviewer overturns it" 200 "$code" "$(body)"
+    lifted="$(nexora_psql_raw -tAq -c "SELECT count(*) FROM moderation_reach_limit
+        WHERE content_id='$POST_REACH' AND lifted_at IS NOT NULL" 2>/dev/null | tr -d '[:space:]')"
+    check "  the reach limit is lifted, not deleted" 1 "$lifted"
+    request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2" >/dev/null
+    check "  and the post is back in discover" yes "$(in_discover "$POST_REACH")"
+
+    # Expiry is honoured by the read path itself, not only by the sweep (every five minutes): a limit
+    # whose expires_at has passed stops applying at once, so a late sweep never extends it.
+    nexora_psql_raw -tAq -c "INSERT INTO moderation_reach_limit (id, content_type, content_id, applied_at, expires_at)
+        VALUES (gen_random_uuid(), 'POST', '$POST_REACH', now(), now() + interval '4 seconds')" >/dev/null 2>&1
+    request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2" >/dev/null
+    check "a short-lived reach limit takes the post out of discover" no "$(in_discover "$POST_REACH")"
+    sleep 5
+    request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2" >/dev/null
+    check "  and once it expires the post is back, before any sweep" yes "$(in_discover "$POST_REACH")"
+  else
+    bad "the $REACH_QUEUE queue never handed out the reach-limit case; the decision path was not exercised"
+  fi
+  echo
+fi
+
 echo "invariants in the schema"
 constraint="$(nexora_psql_raw -tAq -c "
   SELECT count(*) FROM pg_constraint

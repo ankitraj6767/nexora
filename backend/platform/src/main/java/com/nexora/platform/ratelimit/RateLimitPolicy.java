@@ -120,6 +120,13 @@ public record RateLimitPolicy(
             closed("sms.ip", 10, Duration.ofHours(1));
     public static final RateLimitPolicy HANDLE_AVAILABILITY =
             closed("handle.available", 30, Duration.ofHours(1));
+    /**
+     * Attempts to change one's handle, successful or not. The cooldown only starts after a success, so without this a
+     * failed attempt — reserved, taken, invalid — would be free, and the change route would be an unmetered way to
+     * probe which handles exist. Closed, like the availability check it parallels.
+     */
+    public static final RateLimitPolicy HANDLE_CHANGE =
+            closed("handle.change", 10, Duration.ofHours(1));
     public static final RateLimitPolicy CONTACT_DISCOVERY =
             closed("contact.discovery", 1_000, Duration.ofDays(1));
 
@@ -137,6 +144,16 @@ public record RateLimitPolicy(
             open("friend-request", 50, Duration.ofDays(1));
     public static final RateLimitPolicy MESSAGE_SEND =
             open("message.send", 600, Duration.ofHours(1));
+    /**
+     * Searching one's own messages. A full-text query over every conversation the caller is in is the most
+     * expensive read in messaging, and a client that searched on every keystroke would spend it fast — so the
+     * budget assumes debounced, deliberate searches.
+     */
+    public static final RateLimitPolicy MESSAGE_SEARCH =
+            open("message.search", 300, Duration.ofHours(1));
+    /** Following hashtags. Unfollowing is never limited: taking something away must always work. */
+    public static final RateLimitPolicy HASHTAG_FOLLOW =
+            open("hashtag.follow", 200, Duration.ofDays(1));
     public static final RateLimitPolicy CONVERSATION_CREATE =
             open("conversation.create", 50, Duration.ofDays(1));
     public static final RateLimitPolicy UPLOAD_TICKET =
@@ -203,4 +220,11 @@ public record RateLimitPolicy(
             open("read.graph-lists", 2_000, Duration.ofDays(1));
     public static final RateLimitPolicy READ_BUDGET_POST_LISTS =
             open("read.post-lists", 10_000, Duration.ofDays(1));
+    /**
+     * Comment thread pages. Separate from post lists because a thread read is a different cost — the
+     * {@code RELEVANT} order ranks up to six hundred roots per page — and a reader working through one long thread
+     * should not spend the budget their feed runs on.
+     */
+    public static final RateLimitPolicy READ_BUDGET_COMMENT_THREADS =
+            open("read.comment-threads", 10_000, Duration.ofDays(1));
 }

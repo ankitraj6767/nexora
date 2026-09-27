@@ -328,6 +328,25 @@ nexora:
       - video/mp4
       - video/quicktime
       - video/webm
+    # Message-only attachment kinds and the per-message cap. See media.api.AttachmentLimits.
+    # Every listed type is verified from its bytes before promotion (FileAssetVerifier); a
+    # voice note's duration comes from ffprobe (nexora.media.video.ffprobe-path) when installed.
+    attachments:
+      allowed-audio-types:
+        - audio/mpeg
+        - audio/mp4
+        - audio/aac
+        - audio/ogg
+        - audio/webm
+      # Short on purpose: PDF and plain text render without running anything of ours.
+      # Office formats, archives, HTML and SVG are deliberately absent.
+      allowed-document-types:
+        - application/pdf
+        - text/plain
+      max-audio-bytes: ${NEXORA_MEDIA_MAX_AUDIO_BYTES:26214400}
+      max-document-bytes: ${NEXORA_MEDIA_MAX_DOCUMENT_BYTES:26214400}
+      max-audio-seconds: ${NEXORA_MEDIA_MAX_AUDIO_SECONDS:900}
+      max-per-message: ${NEXORA_MESSAGE_MAX_ATTACHMENTS:10}
 
   media:
     processing:
@@ -353,6 +372,84 @@ nexora:
       lease: ${NEXORA_VIDEO_LEASE:PT45M}
       segment-seconds: 4
       poll-interval-ms: 3000
+
+  # Scheduled posts. The publisher runs in every process with this enabled; its claim is
+  # FOR UPDATE SKIP LOCKED, so the API and nexora-workers can both run it, or a deployment
+  # can turn it off in the API and leave it to the workers. See PostSchedulingProperties.
+  posts:
+    scheduling:
+      enabled: ${NEXORA_POST_SCHEDULER_ENABLED:true}
+      interval-ms: ${NEXORA_POST_SCHEDULER_INTERVAL_MS:15000}
+      initial-delay-ms: 20000
+      min-lead: ${NEXORA_POST_SCHEDULE_MIN_LEAD:PT5M}
+      max-lead: ${NEXORA_POST_SCHEDULE_MAX_LEAD:P90D}
+      max-per-account: 100
+      batch-size: 50
+      restriction-retry: PT15M
+
+  # Account risk scoring and anti-abuse signals (brief §36). See security.domain.RiskProperties and RiskScorer,
+  # whose javadoc states the one invariant the weights must keep: the three "account is being attacked" types
+  # (LOGIN_FAILURE_BURST, SUSPICIOUS_LOGIN, ATO_SEQUENCE) plus new-account-points stay below thresholds.low.
+  risk:
+    window: ${NEXORA_RISK_WINDOW:P30D}
+    saturation: 2.0
+    strike-weight: ${NEXORA_RISK_STRIKE_WEIGHT:35}
+    strike-saturation: 4.0
+    upheld-weight: ${NEXORA_RISK_UPHELD_WEIGHT:20}
+    upheld-saturation: 3.0
+    new-account-points: ${NEXORA_RISK_NEW_ACCOUNT_POINTS:5}
+    new-account-age: P7D
+    weights:
+      REGISTRATION_CLUSTER: 15
+      SIGNUP_VELOCITY_DEVICE: 20
+      LOGIN_FAILURE_BURST: 5
+      SUSPICIOUS_LOGIN: 10
+      ATO_SEQUENCE: 10
+      RATE_LIMIT_VIOLATION: 15
+      FOLLOW_CHURN: 15
+      DUPLICATE_CONTENT: 25
+      SUSPICIOUS_LINK: 15
+      BLOCKED_LINK: 25
+    thresholds:
+      restricted: ${NEXORA_RISK_RESTRICTED_THRESHOLD:80}
+      low: ${NEXORA_RISK_LOW_THRESHOLD:50}
+      t2-max-score: 10
+      t2-min-age: P30D
+      t3-max-score: 5
+      t3-min-age: P180D
+    recompute:
+      interval: ${NEXORA_RISK_RECOMPUTE_INTERVAL:PT15S}
+      refresh-age: PT24H
+      batch-size: 200
+    signals:
+      flush-interval: PT1S
+      buffer-max: 5000
+      retention: P180D
+      rate-limit-sample-rate: ${NEXORA_RISK_RATE_LIMIT_SAMPLE_RATE:1.0}
+      login-failure-burst: 5
+      login-failure-window: PT15M
+      stuffing-accounts: 5
+      stuffing-window: PT1H
+      signup-cluster-size: ${NEXORA_RISK_SIGNUP_CLUSTER_SIZE:3}
+      signup-cluster-window: PT24H
+      ato-window: PT24H
+
+  # New-device sign-in verification. See auth.domain.DeviceChallengeIssuer for the policy: staff are always
+  # challenged on an unrecognised device (unless they have MFA, which is the stronger check); other accounts when
+  # their risk score is at or above risk-threshold (0 = always, 101 = never).
+  auth:
+    device-verification:
+      enabled: ${NEXORA_DEVICE_VERIFICATION_ENABLED:true}
+      risk-threshold: ${NEXORA_DEVICE_VERIFICATION_RISK_THRESHOLD:40}
+      code-ttl: ${NEXORA_DEVICE_VERIFICATION_CODE_TTL:PT10M}
+      max-attempts: 5
+      max-resends: 3
+
+  # Handle (username) changes. See identity.api.HandlePolicy.
+  identity:
+    handle:
+      change-cooldown: ${NEXORA_HANDLE_CHANGE_COOLDOWN:P14D}
+      release-hold: ${NEXORA_HANDLE_RELEASE_HOLD:P30D}
 
   outbox:
     drain:

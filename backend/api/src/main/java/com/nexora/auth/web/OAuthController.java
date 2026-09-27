@@ -142,12 +142,7 @@ public class OAuthController {
     // ------------------------------------------------------------------ payloads
 
     private static AuthResponses.LoginResponse login(LoginOutcome outcome) {
-        return switch (outcome) {
-            case LoginOutcome.Authenticated authenticated -> AuthResponses.LoginResponse.authenticated(
-                    authenticated.session(), authenticated.newDevice(), authenticated.reactivated());
-            case LoginOutcome.MfaRequired challenge -> AuthResponses.LoginResponse.mfaRequired(
-                    challenge.mfaTicket(), challenge.methods(), challenge.expiresAt());
-        };
+        return AuthResponses.LoginResponse.of(outcome);
     }
 
     /**

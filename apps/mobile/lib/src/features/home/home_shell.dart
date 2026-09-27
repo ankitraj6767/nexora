@@ -7,22 +7,33 @@ import '../../core/realtime_client.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
+import '../../widgets/count_badge.dart';
 import '../../widgets/states.dart';
 
-/// The signed-in shell: five destinations and a compose action.
+/// Which shell branch each bottom-bar destination opens, in bar order.
 ///
-/// Brief §41's recommended shape — Home, Discover, Create, Messages, Profile — with Notifications
-/// promoted to its own destination because it is checked too often to bury, and Create kept as a
-/// floating action rather than a tab, because it opens a modal composer rather than a place you navigate
-/// to and stay.
+/// Brief §41's shape exactly — Home, Discover, **Create**, Messages, Profile. Create is a destination in
+/// the bar but *not* a branch: it opens the composer as a modal route over whatever tab the person was on,
+/// because a composer is something you finish and leave, not a place with its own back stack. A Create
+/// branch would keep a half-written post alive behind the tab bar and make "back" from the composer land
+/// on a blank tab.
+///
+/// Notifications left the bar for Home's app-bar bell. `/activity` still exists as a full-screen route, so
+/// a tapped push notification deep-links there exactly as before.
+const List<int?> kShellDestinationBranches = [0, 1, null, 2, 3];
+
+/// The bar index that shows a branch as selected — the inverse of [kShellDestinationBranches].
+int destinationForBranch(int branch) => kShellDestinationBranches.indexOf(branch);
+
+/// The signed-in shell: four tab branches and a Create destination.
 ///
 /// The shell owns two things no single tab can:
 ///
-///  - **The badges.** Unread counts for messages and activity are fetched here and refreshed on a socket
-///    frame, so a message arriving while the user is on the feed updates the badge. A tab that fetched
-///    its own count would only ever be right while it was on screen.
-///  - **The connection notice.** One banner, above every tab, driven by the realtime status and the API
-///    client's reachability signal.
+///  - **When badges refresh.** Unread counts live in [Services.badges] so the Messages tab and Home's bell
+///    show the same number; the shell refreshes them on a socket frame and on a slow poll, so a message
+///    arriving while the user is on the feed updates the badge.
+///  - **The connection notice.** One banner, above every tab, driven by [Services.network] — the device's
+///    interfaces and the API's reachability together — and by the realtime status.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.navigationShell});
 
@@ -36,29 +47,19 @@ class _HomeShellState extends State<HomeShell> {
   StreamSubscription<RealtimeFrame>? _frames;
   Timer? _badgeTimer;
 
-  int _unreadMessages = 0;
-  int _unreadActivity = 0;
-  bool _reachable = true;
-
   @override
   void initState() {
     super.initState();
     final services = NexoraScope.of(context);
 
-    services.api.onReachabilityChanged = (reachable) {
-      if (mounted) setState(() => _reachable = reachable);
-    };
-
     // A frame that could change a badge refreshes it. Cheaper and more accurate than polling alone, and
     // polling stays as the fallback for anything that arrives while the socket is down.
     _frames = services.realtime.frames.listen((frame) {
-      if (frame.type == 'MSG' || frame.type == 'NOTIFICATION') {
-        _refreshBadges();
-      }
+      if (frame.type == 'MSG' || frame.type == 'NOTIFICATION') services.badges.refresh();
     });
 
-    _refreshBadges();
-    _badgeTimer = Timer.periodic(const Duration(minutes: 2), (_) => _refreshBadges());
+    services.badges.refresh();
+    _badgeTimer = Timer.periodic(const Duration(minutes: 2), (_) => services.badges.refresh());
 
     services.analytics.record('app_opened');
 
@@ -77,23 +78,19 @@ class _HomeShellState extends State<HomeShell> {
     super.dispose();
   }
 
-  Future<void> _refreshBadges() async {
-    final services = NexoraScope.of(context);
-    final messages = await services.messages.unreadCount();
-    final activity = await services.notifications.unreadCount();
-    if (!mounted) return;
-    setState(() {
-      _unreadMessages = messages;
-      _unreadActivity = activity;
-    });
-  }
-
-  void _goBranch(int index) {
+  void _onDestinationSelected(int index) {
+    final branch = kShellDestinationBranches[index];
+    if (branch == null) {
+      // Create: intercepted rather than navigated to. Pushed on the root navigator (see the route's
+      // parentNavigatorKey), so it covers the bar and returns to the tab the person left.
+      context.push('/compose');
+      return;
+    }
     // initialLocation: true when re-tapping the current tab, which pops that branch back to its root —
     // the standard "tap the tab again to go back to the top" behaviour.
     widget.navigationShell.goBranch(
-      index,
-      initialLocation: index == widget.navigationShell.currentIndex,
+      branch,
+      initialLocation: branch == widget.navigationShell.currentIndex,
     );
   }
 
@@ -101,120 +98,126 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final services = NexoraScope.of(context);
+    final colors = context.colors;
 
     return Scaffold(
       body: Column(
         children: [
-          if (!_reachable)
-            NoticeBanner(
-              message: l10n.stateOfflineBanner,
-              onAction: _refreshBadges,
-              actionLabel: l10n.actionRetry,
-            )
-          else
-            ValueListenableBuilder<RealtimeStatus>(
-              valueListenable: services.realtime.status,
-              builder: (context, status, _) {
-                // Only `reconnecting` is worth a banner. `connecting` happens on every cold start and is
-                // over in a moment; announcing it would flash a warning at every launch.
-                if (status != RealtimeStatus.reconnecting) return const SizedBox.shrink();
+          ListenableBuilder(
+            listenable: Listenable.merge([services.network, services.outbox]),
+            builder: (context, _) {
+              if (!services.network.isOnline) {
+                final waiting = services.outbox.pendingCount;
                 return NoticeBanner(
-                  message: l10n.stateReconnecting,
-                  icon: Icons.sync,
+                  message: waiting > 0
+                      ? l10n.networkOfflineWithQueue(waiting)
+                      : services.network.deviceOffline
+                          ? l10n.stateOfflineBanner
+                          : l10n.networkServerUnreachable,
+                  icon: Icons.cloud_off_outlined,
+                  onAction: () {
+                    services.api.probe().ignore();
+                    services.outbox.drain();
+                    services.badges.refresh();
+                  },
+                  actionLabel: l10n.actionRetry,
                 );
-              },
-            ),
+              }
+              return ValueListenableBuilder<RealtimeStatus>(
+                valueListenable: services.realtime.status,
+                builder: (context, status, _) {
+                  // Only `reconnecting` is worth a banner. `connecting` happens on every cold start and
+                  // is over in a moment; announcing it would flash a warning at every launch.
+                  if (status != RealtimeStatus.reconnecting) return const SizedBox.shrink();
+                  return NoticeBanner(message: l10n.stateReconnecting, icon: Icons.sync);
+                },
+              );
+            },
+          ),
           Expanded(child: widget.navigationShell),
         ],
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => context.push('/compose'),
-        tooltip: l10n.navCreate,
-        child: const Icon(Icons.add),
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: widget.navigationShell.currentIndex,
-        onDestinationSelected: _goBranch,
-        destinations: [
-          NavigationDestination(
-            icon: const Icon(Icons.home_outlined),
-            selectedIcon: const Icon(Icons.home),
-            label: l10n.navHome,
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.explore_outlined),
-            selectedIcon: const Icon(Icons.explore),
-            label: l10n.navDiscover,
-          ),
-          NavigationDestination(
-            icon: _Badged(count: _unreadActivity, child: const Icon(Icons.notifications_none)),
-            selectedIcon: _Badged(count: _unreadActivity, child: const Icon(Icons.notifications)),
-            label: l10n.navActivity,
-          ),
-          NavigationDestination(
-            icon: _Badged(count: _unreadMessages, child: const Icon(Icons.forum_outlined)),
-            selectedIcon: _Badged(count: _unreadMessages, child: const Icon(Icons.forum)),
-            label: l10n.navMessages,
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.person_outline),
-            selectedIcon: const Icon(Icons.person),
-            label: l10n.navProfile,
-          ),
-        ],
+      bottomNavigationBar: ListenableBuilder(
+        listenable: services.badges,
+        builder: (context, _) {
+          final unreadMessages = services.badges.unreadMessages;
+          return NavigationBar(
+            selectedIndex: destinationForBranch(widget.navigationShell.currentIndex),
+            onDestinationSelected: _onDestinationSelected,
+            destinations: [
+              NavigationDestination(
+                icon: const Icon(Icons.home_outlined),
+                selectedIcon: const Icon(Icons.home),
+                label: l10n.navHome,
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.explore_outlined),
+                selectedIcon: const Icon(Icons.explore),
+                label: l10n.navDiscover,
+              ),
+              // Tab-styled so it reads as a peer of the others, filled so it reads as the primary
+              // action. Never shown as "selected": it is an action, and the composer covers the bar.
+              NavigationDestination(
+                icon: Semantics(
+                  label: l10n.navCreateHint,
+                  child: Container(
+                    width: 40,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: colors.accent,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(Icons.add, color: colors.textOnAccent),
+                  ),
+                ),
+                label: l10n.navCreate,
+                tooltip: l10n.navCreateHint,
+              ),
+              NavigationDestination(
+                icon: CountBadge(count: unreadMessages, child: const Icon(Icons.forum_outlined)),
+                selectedIcon: CountBadge(count: unreadMessages, child: const Icon(Icons.forum)),
+                label: l10n.navMessages,
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.person_outline),
+                selectedIcon: const Icon(Icons.person),
+                label: l10n.navProfile,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 }
 
-/// An unread count over a navigation icon.
+/// Home's notification bell, with the unread badge.
 ///
-/// Caps at 99+ rather than rendering a four-digit number that overflows the dot, and announces the count
-/// to a screen reader — a visual-only badge is invisible to exactly the people who most need to know
-/// there is something waiting.
-class _Badged extends StatelessWidget {
-  const _Badged({required this.count, required this.child});
-
-  final int count;
-  final Widget child;
+/// Lives in the feed's app bar rather than the tab bar (brief §41). Opens `/activity` as a pushed route and
+/// refreshes the count on return, because opening the list is what marks things seen.
+class NotificationBell extends StatelessWidget {
+  const NotificationBell({super.key});
 
   @override
   Widget build(BuildContext context) {
-    if (count <= 0) return child;
-    final colors = context.colors;
-    final label = count > 99 ? '99+' : '$count';
-
-    return Semantics(
-      label: '$label unread',
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          child,
-          Positioned(
-            right: -6,
-            top: -4,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-              constraints: const BoxConstraints(minWidth: 16),
-              decoration: BoxDecoration(
-                color: colors.danger,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: colors.surface, width: 1.5),
-              ),
-              child: Text(
-                label,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  height: 1.2,
-                ),
-              ),
-            ),
+    final services = NexoraScope.of(context);
+    final l10n = L10n.of(context);
+    return ListenableBuilder(
+      listenable: services.badges,
+      builder: (context, _) {
+        final count = services.badges.unreadActivity;
+        return IconButton(
+          onPressed: () async {
+            await context.push('/activity');
+            services.badges.refresh();
+          },
+          tooltip: count > 0 ? l10n.notificationsBellUnread(count) : l10n.navActivity,
+          icon: CountBadge(
+            count: count,
+            child: Icon(count > 0 ? Icons.notifications : Icons.notifications_none),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

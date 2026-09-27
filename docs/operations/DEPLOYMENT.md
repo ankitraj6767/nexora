@@ -1,24 +1,32 @@
 # Nexora — Deployment
 
 > Environments, pipeline, and the rules that make a deploy boring. Topology per
-> `../architecture/SCALING_STRATEGY.md` §2. Three Java deployables per `../architecture/adr/0009`.
+> `../architecture/SCALING_STRATEGY.md` §2. Three Java deployables per `../architecture/adr/0009`, plus
+> the three Next.js apps.
+>
+> **Status:** the pipeline below is written (`.github/workflows/deploy.yml`) and has never run against
+> an account — every job is skipped until `vars.AWS_DEPLOY_ROLE_ARN` is set, and no environment has
+> been applied (`infrastructure/terraform/README.md`). Items marked _target_ are the design, not yet
+> built.
 
 ---
 
 ## 1. Environments
 
-| Environment  | Trigger                      | Topology                           | Data                                         | Secrets                                  |
-| ------------ | ---------------------------- | ---------------------------------- | -------------------------------------------- | ---------------------------------------- |
-| `local`      | Manual                       | Docker Compose                     | Synthetic seeds                              | `.env` from `.env.example`               |
-| `test`       | Every CI run                 | Testcontainers, ephemeral          | Generated per test                           | Fixtures                                 |
-| `preview`    | Every PR touching `apps/web` | Vercel preview against staging API | Staging (synthetic)                          | Injected, read-only scope                |
-| `staging`    | Merge to `main`              | 1 task per service, `db.t4g.small` | **Synthetic only** — never a production copy | Secrets Manager (`/nexora/staging/*`)    |
-| `production` | Manual approval on a tag     | 2+ tasks per service, Multi-AZ     | Real                                         | Secrets Manager (`/nexora/production/*`) |
+| Environment  | Trigger                                                                     | Topology                                            | Data                                         | Secrets                                                                                                 |
+| ------------ | --------------------------------------------------------------------------- | --------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `local`      | Manual                                                                      | Docker Compose                                      | Synthetic seeds                              | `.env` from `.env.example`                                                                              |
+| `test`       | Every CI run                                                                | Service containers, ephemeral                       | Generated per test                           | Fixtures                                                                                                |
+| `staging`    | Push to `main` (`deploy.yml`)                                               | ECS Fargate, 1-2 tasks per service, `db.t4g.medium` | **Synthetic only** — never a production copy | Secrets Manager `nexora-staging/application`, `nexora-staging/database/master`, `nexora-staging/redis…` |
+| `production` | Same run, after staging, on approval of the `production` GitHub environment | ECS Fargate, 2-3+ tasks per service, Multi-AZ RDS   | Real                                         | Secrets Manager `nexora-production/…`                                                                   |
+
+A `preview` environment per pull request (Vercel against staging) is a _target_; nothing builds it.
 
 Hard rules, enforced by startup checks rather than trust:
 
-- Staging and production **never share a database**. Separate accounts, separate VPCs, separate KMS keys.
-- Production secrets never exist outside Secrets Manager and pod memory. No `.env` file is read when
+- Staging and production **never share a database**. Separate VPCs and separate KMS keys always;
+  separate accounts is supported by the pipeline (a per-environment deploy role) and recommended.
+- Production secrets never exist outside Secrets Manager and task memory. No `.env` file is read when
   `NEXORA_ENV=production` — the application refuses to start if one is present.
 - The application fails fast in production on: any secret still holding `CHANGE_ME`,
   `NEXORA_JWT_ALGORITHM=HS256`, or `NEXORA_BOOTSTRAP_ADMIN_ENABLED=true`.
@@ -27,39 +35,112 @@ Hard rules, enforced by startup checks rather than trust:
 ## 2. Pipeline
 
 ```
-Pull request
+Pull request  (.github/workflows/ci.yml)
    │
-   ├─ format ── lint ── typecheck ────────────────────┐
-   ├─ backend-unit ── backend-arch ── backend-integration
-   ├─ backend-authorization        (NEVER skippable)  │
-   ├─ api-contract ── oasdiff      (breaking = fail)  │  all must pass
-   ├─ web-unit ── web-a11y ── mobile-analyze          │  target < 20 min
-   ├─ security-scan (SAST, deps, secrets, IaC)        │
-   └─ e2e-critical (journeys 1-20)      ──────────────┘
+   ├─ static: compile (zero warnings), JUnit, scripts/verify.sh, route inventory
+   ├─ verify: every end-to-end suite against real PostgreSQL + Redis
+   ├─ e2e, admin-e2e: Playwright against the real API
+   ├─ contract: oasdiff vs the PR base, breaking = fail unless labelled `api-breaking`
+   ├─ frontend: format, typecheck, lint, packages
+   ├─ web-budgets: next build ×3, first-load JS/CSS budgets (scripts/web-budgets.json)
+   ├─ containers: all six images build, uid 65532, no shell, read-only start, Trivy
+   ├─ infrastructure: tofu fmt/validate, Checkov, kustomize + kubeconform
+   ├─ dependencies (OSV, pnpm audit), codeql
+   └─ mobile: analyze, test, debug APK · mobile-ios: simulator build
    │
-Merge to main
+Push to main  (.github/workflows/deploy.yml)
    │
-   ├─ build images (api, realtime, workers) - tagged with the commit SHA, immutable
-   ├─ container-scan (Trivy, HIGH/CRITICAL blocks)
-   ├─ SBOM (CycloneDX) attached to the artifact
-   ├─ deploy staging (automatic)
-   ├─ migrate staging (Flyway, as a pre-deploy task)
-   ├─ e2e-full against staging
-   ├─ dast (authenticated ZAP against staging)
-   └─ smoke + synthetic checks
-   │
-Tag  v*.*.*
-   │
-   ├─ MANUAL APPROVAL (release manager, not the author)
-   ├─ pre-deploy snapshot of the production database
-   ├─ migrate production (Flyway, separate task, must be backward compatible)
-   ├─ deploy api (rolling, 25% at a time, health-gated)
-   ├─ deploy workers (rolling)
-   ├─ deploy realtime (rolling, long drain - see §4)
-   ├─ deploy web + admin
-   ├─ smoke + synthetic checks
-   └─ 30-minute watch window with automatic rollback on the error-rate alarm
+   ├─ build ×6 (linux/arm64), Trivy before push, push to staging ECR as :<commit-sha>
+   ├─ staging: api (runs Flyway on boot) → realtime, workers, web, admin, creator-studio
+   │           wait for convergence on the new revision → smoke → rollback on any failure
+   ├─ production  [approval: GitHub environment `production`]
+   │           copy the staging manifests by digest → same deploy, smoke, rollback
+   └─ done
 ```
+
+_Targets, not built:_ SBOM attached to each image, a pre-deploy production snapshot step, E2E and
+authenticated DAST against staging, and a 30-minute watch window with automatic rollback on the
+error-rate alarm. The CloudWatch alarms exist (`modules/alarms`); nothing connects them to a rollback.
+
+## 2a. Images and ECR
+
+| Image            | Dockerfile                                         | Repository (`modules/registry`) | Port |
+| ---------------- | -------------------------------------------------- | ------------------------------- | ---- |
+| `api`            | `infrastructure/docker/Dockerfile.api`             | `<name_prefix>/api`             | 8080 |
+| `realtime`       | `infrastructure/docker/Dockerfile.realtime`        | `<name_prefix>/realtime`        | 8081 |
+| `workers`        | `infrastructure/docker/Dockerfile.workers`         | `<name_prefix>/workers`         | 8090 |
+| `web`            | `infrastructure/docker/Dockerfile.next`, `APP=web` | `<name_prefix>/web`             | 3000 |
+| `admin`          | `Dockerfile.next`, `APP=admin`                     | `<name_prefix>/admin`           | 3000 |
+| `creator-studio` | `Dockerfile.next`, `APP=creator-studio`            | `<name_prefix>/creator-studio`  | 3000 |
+
+- Tagged with the full commit SHA. Tags are **immutable**; `latest` is refused by the compute module and
+  by `scripts/deploy/ecs-deploy.sh`.
+- Built for `linux/arm64` (the task definitions run Graviton). The build runs on a native arm64 runner
+  (`ubuntu-24.04-arm`) unless `vars.DEPLOY_BUILD_RUNNER` names another, in which case QEMU emulates.
+- Scanned on push by ECR (basic scanning) in addition to Trivy in CI and in the build job.
+- Lifecycle: untagged images expire after 7 days; the newest 15 (staging) / 30 (production) release
+  images are kept. That count is the rollback horizon.
+- Built once. Production receives the staging manifest by digest (`docker buildx imagetools create`),
+  so it runs byte-for-byte what staging ran. The cost: `NEXT_PUBLIC_*` values are inlined at build time,
+  so `NEXT_PUBLIC_SITE_URL` (from `vars.PUBLIC_SITE_URL`) is production's in both environments.
+
+## 2b. The deploy workflow
+
+`scripts/deploy/ecs-deploy.sh` does the rollout, per service:
+
+1. read the task definition the service is running now and record it (the rollback target);
+2. register a new revision identical except for that service's image;
+3. `update-service` to it;
+4. wait until the PRIMARY deployment **is that revision**, its rollout is `COMPLETED`, no older
+   deployment is still draining, and running equals desired. `aws ecs wait services-stable` is not
+   used: it reports success after the circuit breaker has rolled a service back to the old revision.
+
+Terraform owns the task definition's shape (secrets, volumes, sizing); the pipeline owns only the image.
+The ECS services ignore `task_definition` changes, so a later `tofu apply` does not undo a deploy.
+
+`api` is deployed alone first because it applies Flyway migrations at startup; the other five follow
+together. After both, `scripts/deploy/smoke.sh` checks through the public ALB:
+`https://api.<domain>/actuator/health/readiness` must be 200, and `https://<domain>/favicon.ico` below 500
+and `https://<domain>/` below 400.
+
+## 2c. Required configuration
+
+Repository variables (Settings → Secrets and variables → Actions → Variables):
+
+| Variable                 | Required | Meaning                                                                                        |
+| ------------------------ | -------- | ---------------------------------------------------------------------------------------------- |
+| `AWS_DEPLOY_ROLE_ARN`    | yes      | The OIDC role for build and staging. **Unset = every deploy job is skipped.**                  |
+| `AWS_REGION`             | yes      | e.g. `ap-south-1`. Staging and production registries must be in this region.                   |
+| `STAGING_NAME_PREFIX`    | no       | Terraform `name_prefix` for staging; default `nexora-staging` (cluster, ECR namespace, family) |
+| `PRODUCTION_NAME_PREFIX` | no       | Default `nexora-production`                                                                    |
+| `PUBLIC_SITE_URL`        | no       | Baked into the Next.js bundles as `NEXT_PUBLIC_SITE_URL`, e.g. `https://nexora.app`            |
+| `DEPLOY_BUILD_RUNNER`    | no       | Runner label for the build job; default `ubuntu-24.04-arm`                                     |
+
+GitHub environments (Settings → Environments):
+
+| Environment  | Variables                                                                               | Protection                                                        |
+| ------------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `staging`    | `API_BASE_URL` (`https://api.staging.nexora.app`), `WEB_BASE_URL`                       | Deployment branch: `main`                                         |
+| `production` | `API_BASE_URL`, `WEB_BASE_URL`; optionally `AWS_DEPLOY_ROLE_ARN` for a separate account | **Required reviewers** (not the author), deployment branch `main` |
+
+**No repository secrets are needed.** Credentials come from GitHub OIDC; nothing long-lived exists.
+
+The deploy role (not created by this Terraform — one per account, created once):
+
+- trust: `token.actions.githubusercontent.com`, `aud = sts.amazonaws.com`, and
+  `sub = repo:<owner>/nexora:ref:refs/heads/main` or `repo:<owner>/nexora:environment:<env>` — never
+  a wildcard on the repository;
+- ECR: `GetAuthorizationToken`; push/pull (`BatchCheckLayerAvailability`, `InitiateLayerUpload`,
+  `UploadLayerPart`, `CompleteLayerUpload`, `PutImage`, `BatchGetImage`, `GetDownloadUrlForLayer`,
+  `DescribeImages`) on `<name_prefix>/*` only;
+- ECS: `DescribeServices`, `DescribeTaskDefinition`, `RegisterTaskDefinition`, `UpdateService` on the
+  environment's cluster and services;
+- IAM: `PassRole` on the environment's `-ecs-execution` and `-ecs-task` roles only, conditioned on
+  `iam:PassedToService = ecs-tasks.amazonaws.com`;
+- KMS: `GenerateDataKey`/`Decrypt` on the environment key via ECR (`kms:ViaService`), for the
+  KMS-encrypted repositories;
+- cross-account production: the staging registry's `pull_principal_arns` must include the production
+  deploy role, so the promotion can read the staging manifests.
 
 ## 3. Migration discipline
 
@@ -82,23 +163,36 @@ has never been exercised is a comfortable lie.
 
 ## 4. Per-service deployment notes
 
-| Service                       | Strategy                                       | Notes                                                                                                                                                                                                                                            |
-| ----------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `nexora-api`                  | Rolling, 25 % at a time, minimum healthy 100 % | Readiness requires PostgreSQL reachable and migrations at head. 30 s `preStop` sleep plus a 30 s ALB deregistration delay so in-flight requests finish                                                                                           |
-| `nexora-realtime`             | Rolling, one task at a time, **120 s drain**   | On `SIGTERM` it stops accepting new connections, sends `{"t":"ERROR","code":"SERVER_RESTARTING"}` and closes with `1012`, so clients reconnect with backoff to a healthy pod instead of all reconnecting at once. Deploys are scheduled off-peak |
-| `nexora-workers`              | Rolling, drain in-flight jobs                  | Jobs are idempotent, so a killed job is safely retried. `preStop` waits up to 120 s for the current job                                                                                                                                          |
-| `nexora-web` / `nexora-admin` | Atomic (Vercel) or rolling (ECS)               | Static assets are immutable and content-hashed, so an old client keeps loading its own chunks after a deploy                                                                                                                                     |
+| Service                            | Strategy                                                              | Notes                                                                                                                                                                                                                                             |
+| ---------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api`                              | Rolling, max 200 % / min healthy 100 %, circuit breaker with rollback | Deployed first and alone. Readiness requires PostgreSQL reachable and migrations at head. 120 s health-check grace for Flyway on a cold start, 30 s ALB deregistration delay so in-flight requests finish                                         |
+| `realtime`                         | Rolling, **300 s drain**                                              | On `SIGTERM` it stops accepting new connections, sends `{"t":"ERROR","code":"SERVER_RESTARTING"}` and closes with `1012`, so clients reconnect with backoff to a healthy task instead of all reconnecting at once. Deploys are scheduled off-peak |
+| `workers`                          | Rolling, drain in-flight jobs                                         | Jobs are idempotent, so a killed job is safely retried                                                                                                                                                                                            |
+| `web` / `admin` / `creator-studio` | Rolling, same breaker; health check `/favicon.ico` expecting 200-499  | Static assets are immutable and content-hashed, so an old client keeps loading its own chunks after a deploy. `admin.<domain>` is behind the WAF source-IP allow-list (`admin_allowed_cidrs`)                                                     |
 
 ## 5. Rollback
 
-| Situation                   | Action                                                                                                                                          | Time         |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
-| Bad application code        | Redeploy the previous image tag. Images are immutable and retained 90 days                                                                      | < 5 min      |
-| Bad feature                 | Flip the feature flag. **This is the primary mechanism** — a risky change ships dark and is enabled by flag, so rollback does not need a deploy | < 30 s       |
-| Bad migration (additive)    | Roll back the application. The additive schema change is harmless and is removed later                                                          | < 5 min      |
-| Bad migration (destructive) | Should not be possible — the three-release rule exists to prevent it. If it happens: PITR restore (`DISASTER_RECOVERY.md` §3.1)                 | Up to 90 min |
-| Config or limit regression  | Revert via `config:write`, audited                                                                                                              | < 1 min      |
-| Automatic                   | The error-rate alarm during the 30-minute watch window triggers rollback to the previous task definition                                        | < 3 min      |
+| Situation                     | Action                                                                                                                                                                                                               | Time         |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| Deploy fails to converge      | **Automatic.** The ECS circuit breaker returns a crash-looping service to its previous revision; `ecs-deploy.sh` detects that and fails the job, and the workflow's rollback step returns _every_ service it touched | < 10 min     |
+| Deploy converges, smoke fails | **Automatic.** The workflow's rollback step (`ecs-deploy.sh rollback`) points every touched service back at the revision recorded before the deploy                                                                  | < 10 min     |
+| Bad code found later          | Re-run `deploy.yml` (`workflow_dispatch`) on the previous good commit — its images still exist (last 15/30 releases) — or roll back by hand, below                                                                   | < 10 min     |
+| Bad feature                   | Flip the feature flag. **This is the primary mechanism** — a risky change ships dark and is enabled by flag, so rollback does not need a deploy                                                                      | < 30 s       |
+| Bad migration (additive)      | Roll back the application. The additive schema change is harmless and is removed later                                                                                                                               | < 10 min     |
+| Bad migration (destructive)   | Should not be possible — the three-release rule exists to prevent it. If it happens: PITR restore (`DISASTER_RECOVERY.md` §3.1)                                                                                      | Up to 90 min |
+| Config or limit regression    | Revert via `config:write`, audited                                                                                                                                                                                   | < 1 min      |
+
+Rolling one service back by hand, to the revision before the current one:
+
+```bash
+cluster=nexora-production service=api
+current="$(aws ecs describe-services --cluster "$cluster" --services "$service" \
+  --query 'services[0].taskDefinition' --output text)"
+previous="${current%:*}:$(( ${current##*:} - 1 ))"
+aws ecs update-service --cluster "$cluster" --service "$service" --task-definition "$previous"
+```
+
+An automatic rollback on the error-rate alarm during a watch window is a _target_ (§2).
 
 **Rollback is always available because migrations are backward compatible.** That property is the
 whole reason for the migration rules in §3.
@@ -145,26 +239,25 @@ Flags are not permanent technical debt (brief §54).
 ## 9. Initial AWS topology
 
 ```
-Route 53
-   └── CloudFront + AWS WAF
-         ├── /            → Vercel or S3+CloudFront (web)
-         ├── /admin       → separate distribution, separate origin (admin)
-         ├── /api/v1/*    → ALB → ECS Fargate: nexora-api        (2-6 tasks, 1 vCPU / 2 GiB)
-         ├── /ws          → ALB → ECS Fargate: nexora-realtime   (2-4 tasks, 0.5 vCPU / 1 GiB)
-         └── /media/*     → S3 nexora-media via OAC, signed URLs only
+Route 53  (modules/edge: zone created or adopted, DNS-validated ACM)
+   ├── <domain>, www.<domain>  → ALB (regional WAF) → ECS Fargate: web             (port 3000)
+   ├── studio.<domain>         → ALB                → ECS Fargate: creator-studio  (port 3000)
+   ├── admin.<domain>          → ALB, WAF source-IP allow-list → ECS Fargate: admin (port 3000)
+   ├── api.<domain>            → ALB default action → ECS Fargate: api             (port 8080)
+   │                             /ws path rule      → ECS Fargate: realtime        (port 8081, sticky)
+   └── media.<domain>          → CloudFront (us-east-1 cert, CLOUDFRONT-scope WAF) → S3 media via OAC
 
-   ECS Fargate: nexora-workers (1-4 tasks, 2 vCPU / 4 GiB, ffmpeg sandbox)
-   RDS PostgreSQL 16, db.t4g.medium, Multi-AZ, 100 GiB gp3, 35-day PITR
-   ElastiCache Redis 7, cache.t4g.small, primary + replica, TLS + AUTH
-   S3: nexora-uploads (private, 24 h lifecycle) · nexora-media · nexora-exports (7 d)
-   Secrets Manager + SSM Parameter Store
-   CloudWatch Logs → S3 · Prometheus + Grafana (AMP/AMG or self-hosted)
-   ECR with immutable tags, cross-region replication
+   web tier → api.<prefix>.internal:8080, realtime.<prefix>.internal:8081 (Cloud Map, in-VPC)
+   ECS Fargate: workers (no load balancer; ffmpeg; outbox drain and media processing)
+   RDS PostgreSQL 17, Multi-AZ in production, isolated subnets, TLS forced
+   ElastiCache Redis, primary + replica, TLS + AUTH
+   S3: uploads (private, short lifecycle) · media (versioned) · exports (versioned, 14 d)
+   Secrets Manager · CloudWatch Logs + alarms → SNS · AWS Backup (daily, 35 d, DR-region copy)
+   ECR: six repositories, immutable tags, KMS
 ```
 
 Single cloud (AWS) deliberately. Mixing vendors without a rationale multiplies IAM models, network
-paths, and incident surfaces (brief §88). Web may live on Vercel because it is a genuinely better
-Next.js host and the coupling is one HTTPS call to the API.
+paths, and incident surfaces (brief §88).
 
 ## 10. Cost guardrails
 

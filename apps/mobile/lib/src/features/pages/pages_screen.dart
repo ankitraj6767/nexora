@@ -31,11 +31,11 @@ class PagesScreen extends StatelessWidget {
               tooltip: l10n.pagesCreate,
             ),
           ],
-          bottom: const TabBar(
+          bottom: TabBar(
             tabs: [
-              Tab(text: 'Discover'),
-              Tab(text: 'Yours'),
-              Tab(text: 'Following'),
+              Tab(text: l10n.communitiesDiscover),
+              Tab(text: l10n.eventListTabYours),
+              Tab(text: l10n.feedFollowing),
             ],
           ),
         ),
@@ -46,8 +46,8 @@ class PagesScreen extends StatelessWidget {
                 final page = await services.pages.discover(cursor: cursor as String?);
                 return PageResult(page.items, nextCursor: page.nextCursor);
               },
-              emptyTitle: 'No pages yet',
-              emptyMessage: 'Businesses, creators and organisations appear here.',
+              emptyTitle: l10n.pageListEmptyTitle,
+              emptyMessage: l10n.pageListEmptyBody,
               emptyIcon: Icons.flag_outlined,
               itemBuilder: (context, page, index) => PageTile(page: page),
             ),
@@ -56,8 +56,8 @@ class PagesScreen extends StatelessWidget {
                 final page = await services.pages.mine(cursor: cursor as String?);
                 return PageResult(page.items, nextCursor: page.nextCursor);
               },
-              emptyTitle: 'No pages',
-              emptyMessage: 'Create a page for a business, project or public identity.',
+              emptyTitle: l10n.pageListMineEmptyTitle,
+              emptyMessage: l10n.pageListMineEmptyBody,
               emptyIcon: Icons.flag_outlined,
               emptyAction: FilledButton(
                 onPressed: () => context.push('/pages/new'),
@@ -70,8 +70,8 @@ class PagesScreen extends StatelessWidget {
                 final page = await services.pages.following(cursor: cursor as String?);
                 return PageResult(page.items, nextCursor: page.nextCursor);
               },
-              emptyTitle: 'Not following any pages',
-              emptyMessage: 'Pages you follow appear here.',
+              emptyTitle: l10n.pageListFollowingEmptyTitle,
+              emptyMessage: l10n.pageListFollowingEmptyBody,
               emptyIcon: Icons.flag_outlined,
               itemBuilder: (context, page, index) => PageTile(page: page),
             ),
@@ -90,6 +90,7 @@ class PageTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
 
     return ListTile(
@@ -120,7 +121,7 @@ class PageTile extends StatelessWidget {
           if (page.isDraft) ...[
             const SizedBox(width: Space.x6),
             Pill(
-              label: L10n.of(context).pagesDraft,
+              label: l10n.pagesDraft,
               color: colors.warning,
               background: colors.warningSubtle,
             ),
@@ -129,9 +130,9 @@ class PageTile extends StatelessWidget {
       ),
       subtitle: Text(
         [
-          '${compactCount(page.followerCount)} followers',
+          l10n.pageDetailFollowerCount(page.followerCount, compactCount(page.followerCount)),
           if (page.category != null) page.category!,
-          if (page.viewerRole != null) _roleLabel(page.viewerRole!),
+          if (page.viewerRole != null) _roleLabel(l10n, page.viewerRole!),
         ].join(' · '),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -140,10 +141,10 @@ class PageTile extends StatelessWidget {
     );
   }
 
-  static String _roleLabel(String role) => switch (role) {
-        'OWNER' => 'You own this',
-        'EDITOR' => 'Editor',
-        'ANALYST' => 'Analyst',
+  static String _roleLabel(L10n l10n, String role) => switch (role) {
+        'OWNER' => l10n.communityDetailYouOwn,
+        'EDITOR' => l10n.pageRoleEditor,
+        'ANALYST' => l10n.pageRoleAnalyst,
         _ => role,
       };
 }

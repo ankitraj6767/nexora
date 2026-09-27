@@ -116,10 +116,18 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
           bottom: TabBar(
             isScrollable: true,
             tabs: [
-              Tab(text: 'Posts${_pending.isEmpty ? '' : ' (${_pending.length})'}'),
-              Tab(text: 'Requests${_requests.isEmpty ? '' : ' (${_requests.length})'}'),
-              const Tab(text: 'Bans'),
-              const Tab(text: 'Log'),
+              Tab(
+                text: _pending.isEmpty
+                    ? l10n.profilePosts
+                    : l10n.communityModerationTabWithCount(l10n.profilePosts, _pending.length),
+              ),
+              Tab(
+                text: _requests.isEmpty
+                    ? l10n.requestsTitle
+                    : l10n.communityModerationTabWithCount(l10n.requestsTitle, _requests.length),
+              ),
+              Tab(text: l10n.communityModerationTabBans),
+              Tab(text: l10n.communityModerationTabLog),
             ],
           ),
         ),
@@ -127,9 +135,9 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
           children: [
             // Held posts
             _pending.isEmpty
-                ? const EmptyStateView(
-                    title: 'Nothing waiting',
-                    message: 'Posts held for review appear here.',
+                ? EmptyStateView(
+                    title: l10n.communityModerationPostsEmptyTitle,
+                    message: l10n.communityModerationPostsEmptyBody,
                     icon: Icons.fact_check_outlined,
                   )
                 : ListView(
@@ -139,7 +147,7 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
                           children: [
                             PostCard(post: post, isDetail: true, onChanged: () {}),
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(
+                              padding: const EdgeInsetsDirectional.fromSTEB(
                                   Space.x16, 0, Space.x16, Space.x16),
                               child: _busy.contains(post.id)
                                   ? const Center(
@@ -157,9 +165,9 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
                                               post.id,
                                               () => services.posts.approveCommunityPost(
                                                   widget.communityId, post.id),
-                                              'Approved',
+                                              l10n.communityModerationApproved,
                                             ),
-                                            child: const Text('Approve'),
+                                            child: Text(l10n.communityModerationApprove),
                                           ),
                                         ),
                                         const SizedBox(width: Space.x8),
@@ -169,9 +177,9 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
                                               post.id,
                                               () => services.posts.rejectCommunityPost(
                                                   widget.communityId, post.id),
-                                              'Rejected',
+                                              l10n.communityModerationRejected,
                                             ),
-                                            child: const Text('Reject'),
+                                            child: Text(l10n.communityModerationReject),
                                           ),
                                         ),
                                       ],
@@ -183,9 +191,9 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
                   ),
             // Join requests
             _requests.isEmpty
-                ? const EmptyStateView(
-                    title: 'No requests',
-                    message: 'People asking to join appear here.',
+                ? EmptyStateView(
+                    title: l10n.communityModerationRequestsEmptyTitle,
+                    message: l10n.communityModerationRequestsEmptyBody,
                     icon: Icons.person_add_alt_outlined,
                   )
                 : ListView(
@@ -214,22 +222,22 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
                                         request.requestId,
                                         () => services.communities.approveJoinRequest(
                                             widget.communityId, request.requestId),
-                                        'Approved',
+                                        l10n.communityModerationApproved,
                                       ),
                                       icon: const Icon(Icons.check),
                                       color: context.colors.success,
-                                      tooltip: 'Approve',
+                                      tooltip: l10n.communityModerationApprove,
                                     ),
                                     IconButton(
                                       onPressed: () => _act(
                                         request.requestId,
                                         () => services.communities.denyJoinRequest(
                                             widget.communityId, request.requestId),
-                                        'Denied',
+                                        l10n.communityModerationDenied,
                                       ),
                                       icon: const Icon(Icons.close),
                                       color: context.colors.danger,
-                                      tooltip: 'Deny',
+                                      tooltip: l10n.communityModerationDeny,
                                     ),
                                   ],
                                 ),
@@ -238,9 +246,9 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
                   ),
             // Bans
             _bans.isEmpty
-                ? const EmptyStateView(
-                    title: 'Nobody banned',
-                    message: 'Banned accounts appear here.',
+                ? EmptyStateView(
+                    title: l10n.communityModerationBansEmptyTitle,
+                    message: l10n.communityModerationBansEmptyBody,
                     icon: Icons.gavel_outlined,
                   )
                 : ListView(
@@ -251,16 +259,17 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
                           title: Text(
                             (ban['displayName'] as String?) ??
                                 (ban['handle'] as String?) ??
-                                'Account',
+                                l10n.communityModerationBannedAccount,
                             style: const TextStyle(fontSize: 14),
                           ),
                           subtitle: Text(
                             [
                               if (ban['reason'] != null) '${ban['reason']}',
                               if (ban['expiresAt'] != null)
-                                'Until ${shortDate(DateTime.tryParse('${ban['expiresAt']}'))}'
+                                l10n.communityModerationBanUntil(
+                                    shortDate(DateTime.tryParse('${ban['expiresAt']}')))
                               else
-                                'Permanent',
+                                l10n.communityModerationBanPermanent,
                             ].join(' · '),
                             style: TextStyle(color: context.colors.textMuted, fontSize: 12),
                           ),
@@ -271,19 +280,19 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
                               _act(
                                 userId,
                                 () => services.communities.unban(widget.communityId, userId),
-                                'Unbanned',
+                                l10n.communityModerationUnbanned,
                               );
                             },
-                            child: const Text('Unban'),
+                            child: Text(l10n.communityModerationUnban),
                           ),
                         ),
                     ],
                   ),
             // Log
             _log.isEmpty
-                ? const EmptyStateView(
-                    title: 'Nothing logged',
-                    message: 'Moderation actions are recorded here.',
+                ? EmptyStateView(
+                    title: l10n.communityModerationLogEmptyTitle,
+                    message: l10n.communityModerationLogEmptyBody,
                     icon: Icons.history,
                   )
                 : ListView(
@@ -293,7 +302,7 @@ class _CommunityModerationScreenState extends State<CommunityModerationScreen> {
                           dense: true,
                           leading: Icon(Icons.circle, size: 8, color: context.colors.textSubtle),
                           title: Text(
-                            '${entry['action'] ?? 'Action'}',
+                            '${entry['action'] ?? l10n.communityModerationLogAction}',
                             style: const TextStyle(fontSize: 13),
                           ),
                           subtitle: Text(

@@ -21,7 +21,7 @@ export function WithdrawRequestButton({ requestId }: { requestId: string }) {
   const router = useRouter();
 
   return (
-    <div className="shrink-0 text-right">
+    <div className="shrink-0 text-end">
       <button
         type="button"
         onClick={() => {

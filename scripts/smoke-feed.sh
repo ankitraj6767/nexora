@@ -562,6 +562,235 @@ print(details[0].get('code','') if details else '')")" "$(body)"
 code="$(request POST /api/v1/feed/impressions "{\"postIds\":[\"$POST_P\"]}")"
 check "impressions require a token" 401 "$code" "$(body)"
 
+# ===========================================================================
+# Communities feed, discover, hashtag follows, interests and the interest term
+# ===========================================================================
+
+post_json() {
+  local token="$1" payload="$2"
+  request POST /api/v1/posts "$payload" "$token" >/dev/null
+  json id <<<"$(body)"
+}
+has_item() {
+  python3 -c "
+import json,sys
+try: print('yes' if any(p.get('id')==sys.argv[1] for p in (json.load(sys.stdin).get('items') or [])) else 'no')
+except Exception: print('error')" "$1" <<<"$(body)"
+}
+position_of() {
+  python3 -c "
+import json,sys
+try:
+    ids=[p.get('id') for p in (json.load(sys.stdin).get('items') or [])]
+    print(ids.index(sys.argv[1]) if sys.argv[1] in ids else -1)
+except Exception: print(-1)" "$1" <<<"$(body)"
+}
+
+echo
+echo "more accounts"
+H_OWNER="feedown_${SUFFIX}"; H_MEM="feedmem_${SUFFIX}"; H_OUT="feedout_${SUFFIX}"; H_MUTED="feedmute_${SUFFIX}"
+T_OWNER="$(register_account "$H_OWNER" "feedown_${SUFFIX}@nexora.test")" || exit 1
+T_MEM="$(register_account "$H_MEM" "feedmem_${SUFFIX}@nexora.test")" || exit 1
+T_OUT="$(register_account "$H_OUT" "feedout_${SUFFIX}@nexora.test")" || exit 1
+T_MUTED="$(register_account "$H_MUTED" "feedmute_${SUFFIX}@nexora.test")" || exit 1
+request GET /api/v1/users/me "" "$T_OWNER" >/dev/null; ID_OWNER="$(json userId <<<"$(body)")"
+request GET /api/v1/users/me "" "$T_MEM" >/dev/null; ID_MEM="$(json userId <<<"$(body)")"
+request GET /api/v1/users/me "" "$T_OUT" >/dev/null; ID_OUT="$(json userId <<<"$(body)")"
+request GET /api/v1/users/me "" "$T_MUTED" >/dev/null; ID_MUTED="$(json userId <<<"$(body)")"
+[[ -n "$ID_OWNER" && -n "$ID_MEM" && -n "$ID_OUT" && -n "$ID_MUTED" ]] && ok "four more accounts" || bad "setup failed"
+clear_rate_limits
+
+# --- communities feed -------------------------------------------------------
+
+echo
+echo "communities feed"
+code="$(request GET /api/v1/feed/communities)"
+check "the communities feed requires a token" 401 "$code" "$(body)"
+code="$(request POST /api/v1/communities "{\"slug\":\"feedroom${SUFFIX}\",\"name\":\"Feed Room ${SUFFIX}\",
+  \"description\":\"For the feed suite.\",\"visibility\":\"PUBLIC\",\"category\":\"general\",
+  \"approvalRequired\":false,\"memberInviteEnabled\":true}" "$T_OWNER")"
+check "the owner creates a public community" 201 "$code" "$(body)"
+ROOM="$(json id <<<"$(body)")"
+code="$(request POST "/api/v1/communities/$ROOM/join" '{}' "$T_MEM")"
+check "a member joins it" 200 "$code" "$(body)"
+ROOM_POST="$(post_json "$T_OWNER" "{\"body\":\"In the room ${SUFFIX}\",\"audience\":\"PUBLIC\",\"communityId\":\"$ROOM\"}")"
+ROOM_FRIENDS="$(post_json "$T_OWNER" "{\"body\":\"Friends in the room ${SUFFIX}\",\"audience\":\"FRIENDS\",\"communityId\":\"$ROOM\"}")"
+[[ -n "$ROOM_POST" && -n "$ROOM_FRIENDS" ]] && ok "the owner posts into the community" || bad "community post failed"
+code="$(request GET /api/v1/feed/communities "" "$T_MEM")"
+check "the member's communities feed answers" 200 "$code" "$(body)"
+check "  kind is COMMUNITIES" COMMUNITIES "$(json kind <<<"$(body)")"
+check "  it carries the community post" yes "$(has_item "$ROOM_POST")"
+check "  but not a post whose audience excludes them" no "$(has_item "$ROOM_FRIENDS")"
+check "  rankingVersion is 0 — this feed is not ranked" 0 "$(json rankingVersion <<<"$(body)")"
+check "  followedSharePercent is 0 — rooms, not follows" 0 "$(json followedSharePercent <<<"$(body)")"
+code="$(request GET /api/v1/feed/communities "" "$T_OUT")"
+check "a non-member's communities feed answers" 200 "$code" "$(body)"
+check "  and does not carry the post" no "$(has_item "$ROOM_POST")"
+code="$(request POST "/api/v1/communities/$ROOM/leave" '{}' "$T_MEM")"
+check "the member leaves" 204 "$code" "$(body)"
+request GET /api/v1/feed/communities "" "$T_MEM" >/dev/null
+check "  and the post leaves their communities feed at once" no "$(has_item "$ROOM_POST")"
+check "  an empty communities feed still reports followedSharePercent 0" 0 "$(json followedSharePercent <<<"$(body)")"
+
+# --- discover ---------------------------------------------------------------
+
+echo
+echo "discover"
+code="$(request GET /api/v1/feed/discover)"
+check "discover requires a token" 401 "$code" "$(body)"
+DISC_OUT="$(post_json "$T_OUT" "{\"body\":\"Discoverable ${SUFFIX} #disc${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+DISC_OUT_F="$(post_json "$T_OUT" "{\"body\":\"Followers only ${SUFFIX}\",\"audience\":\"FOLLOWERS\"}")"
+DISC_MUTED="$(post_json "$T_MUTED" "{\"body\":\"Muted author ${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+DISC_OWN="$(post_json "$T_MEM" "{\"body\":\"My own ${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+DISC_FOLLOWED="$(post_json "$T_OWNER" "{\"body\":\"Followed author ${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+for p in "$DISC_OUT" "$DISC_MUTED" "$DISC_OWN" "$DISC_FOLLOWED"; do
+  request PUT "/api/v1/reactions/POST/$p" '{"reactionType":"LIKE"}' "$TOKEN_C" >/dev/null
+done
+request POST "/api/v1/graph/follows/$ID_OWNER" "" "$T_MEM" >/dev/null
+code="$(request POST "/api/v1/graph/mutes/$ID_MUTED" "" "$T_MEM")"
+[[ "$code" == 2* ]] && ok "the viewer follows one author and mutes another" || bad "mute failed: $code"
+code="$(request GET "/api/v1/feed/discover?limit=50" "" "$T_MEM")"
+check "discover answers" 200 "$code" "$(body)"
+check "  kind is DISCOVER" DISCOVER "$(json kind <<<"$(body)")"
+check "  it recommends a public post by somebody they do not follow" yes "$(has_item "$DISC_OUT")"
+check "  never a non-public post" no "$(has_item "$DISC_OUT_F")"
+check "  never their own post" no "$(has_item "$DISC_OWN")"
+check "  never a followed author" no "$(has_item "$DISC_FOLLOWED")"
+check "  never a muted author" no "$(has_item "$DISC_MUTED")"
+check "  followedSharePercent is 0" 0 "$(json followedSharePercent <<<"$(body)")"
+code="$(request POST "/api/v1/graph/blocks/$ID_OUT" "" "$T_MEM")"
+check "the viewer blocks the recommended author" 204 "$code" "$(body)"
+request GET "/api/v1/feed/discover?limit=50" "" "$T_MEM" >/dev/null
+check "  who then leaves discover" no "$(has_item "$DISC_OUT")"
+request GET "/api/v1/feed/discover?limit=50" "" "$T_OUT" >/dev/null
+check "  in both directions" no "$(has_item "$DISC_OWN")"
+request DELETE "/api/v1/graph/blocks/$ID_OUT" "" "$T_MEM" >/dev/null
+code="$(request POST /api/v1/feed/signals/HIDE_AUTHOR "{\"authorId\":\"$ID_OUT\"}" "$T_MEM")"
+check "the viewer hides the author from their feed" 204 "$code" "$(body)"
+request GET "/api/v1/feed/discover?limit=50" "" "$T_MEM" >/dev/null
+check "  and discover honours it" no "$(has_item "$DISC_OUT")"
+
+# Hidden posts and "not interested" authors. Two posts each, so the effect on the *other* post shows whether
+# the signal acts on the post or on its author.
+H_NI="feedni_${SUFFIX}"; H_HP="feedhp_${SUFFIX}"
+T_NI="$(register_account "$H_NI" "feedni_${SUFFIX}@nexora.test")" || exit 1
+T_HP="$(register_account "$H_HP" "feedhp_${SUFFIX}@nexora.test")" || exit 1
+clear_rate_limits
+DISC_NI_1="$(post_json "$T_NI" "{\"body\":\"Not for me ${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+DISC_NI_2="$(post_json "$T_NI" "{\"body\":\"Also not for me ${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+DISC_HP_1="$(post_json "$T_HP" "{\"body\":\"Hide this one ${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+DISC_HP_2="$(post_json "$T_HP" "{\"body\":\"Keep this one ${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+for p in "$DISC_NI_1" "$DISC_NI_2" "$DISC_HP_1" "$DISC_HP_2"; do
+  request PUT "/api/v1/reactions/POST/$p" '{"reactionType":"LIKE"}' "$TOKEN_C" >/dev/null
+done
+code="$(request GET "/api/v1/feed/discover?limit=50" "" "$T_MEM")"
+check "discover carries two new authors' posts" "yes yes" "$(has_item "$DISC_NI_1") $(has_item "$DISC_HP_1")"
+check "  rankingVersion names the discover formula" 1 "$(json rankingVersion <<<"$(body)")"
+code="$(request POST /api/v1/feed/signals/NOT_INTERESTED "{\"postId\":\"$DISC_NI_1\",\"feedKind\":\"DISCOVER\"}" "$T_MEM")"
+check "the viewer marks one post not interesting" 204 "$code" "$(body)"
+code="$(request POST /api/v1/feed/signals/HIDE_POST "{\"postId\":\"$DISC_HP_1\",\"feedKind\":\"DISCOVER\"}" "$T_MEM")"
+check "and hides another" 204 "$code" "$(body)"
+request GET "/api/v1/feed/discover?limit=50" "" "$T_MEM" >/dev/null
+check "  the not-interesting post leaves discover" no "$(has_item "$DISC_NI_1")"
+check "  and so does the rest of that author's work (an exclusion here, not a demotion)" no "$(has_item "$DISC_NI_2")"
+check "  the hidden post leaves discover" no "$(has_item "$DISC_HP_1")"
+check "  but its author's other post stays" yes "$(has_item "$DISC_HP_2")"
+request GET "/api/v1/feed/discover?limit=50" "" "$T_OUT" >/dev/null
+check "  another viewer is unaffected" yes "$(has_item "$DISC_NI_1")"
+
+# --- hashtag follows --------------------------------------------------------
+
+echo
+echo "hashtag follows"
+TAG="smoketag${SUFFIX}"
+code="$(request PUT "/api/v1/hashtags/$TAG/follow")"
+check "following a tag requires a token" 401 "$code" "$(body)"
+code="$(request PUT "/api/v1/hashtags/Cricket${SUFFIX}x/follow" "" "$T_MEM")"
+check "following normalises case" "cricket${SUFFIX}x" "$(json tag <<<"$(body)")" "$(body)"
+code="$(request PUT "/api/v1/hashtags/$TAG/follow" "" "$T_MEM")"
+check "the viewer follows a tag nobody has used yet" 200 "$code" "$(body)"
+check "  following is true" True "$(json following <<<"$(body)")"
+code="$(request PUT "/api/v1/hashtags/$TAG/follow" "" "$T_MEM")"
+check "  following twice is idempotent" 200 "$code" "$(body)"
+code="$(request PUT "/api/v1/hashtags/2026/follow" "" "$T_MEM")"
+check "a digits-only tag is 400" 400 "$code" "$(body)"
+code="$(request PUT "/api/v1/hashtags/world-cup/follow" "" "$T_MEM")"
+check "a tag the scanner would only partly accept is 400" 400 "$code" "$(body)"
+code="$(request GET "/api/v1/users/me/hashtags?limit=1" "" "$T_MEM")"
+check "the viewer lists their tags" 200 "$code" "$(body)"
+check "  newest first" "$TAG" "$(python3 -c "import json,sys; print(json.load(sys.stdin)['items'][0]['tag'])" <<<"$(body)")"
+HCUR="$(json nextCursor <<<"$(body)")"
+[[ -n "$HCUR" ]] && ok "  a cursor for the second tag" || bad "  no cursor"
+code="$(request GET "/api/v1/users/me/hashtags?limit=1&cursor=$HCUR" "" "$T_MEM")"
+check "  page two" "cricket${SUFFIX}x" "$(python3 -c "import json,sys; print(json.load(sys.stdin)['items'][0]['tag'])" <<<"$(body)")"
+code="$(request GET "/api/v1/users/me/hashtags?limit=1&cursor=$HCUR" "" "$T_OUT")"
+check "  another account cannot use that cursor" 400 "$code" "$(body)"
+request GET "/api/v1/users/me/hashtags" "" "$T_OUT" >/dev/null
+check "  nor sees the viewer's tags" 0 "$(python3 -c "import json,sys; print(len(json.load(sys.stdin)['items']))" <<<"$(body)")"
+nexora_psql_raw -tAq -c "UPDATE posts_hashtag SET blocked = true WHERE tag = 'blocked${SUFFIX}'" >/dev/null
+nexora_psql_raw -tAq -c "INSERT INTO posts_hashtag (tag, blocked) VALUES ('blocked${SUFFIX}', true) ON CONFLICT (tag) DO UPDATE SET blocked = true" >/dev/null
+code="$(request PUT "/api/v1/hashtags/blocked${SUFFIX}/follow" "" "$T_MEM")"
+check "a tag T&S has blocked cannot be followed" 404 "$code" "$(body)"
+code="$(request DELETE "/api/v1/hashtags/cricket${SUFFIX}x/follow" "" "$T_MEM")"
+check "unfollowing answers with the new state" False "$(json following <<<"$(body)")" "$(body)"
+
+# --- interests --------------------------------------------------------------
+
+echo
+echo "interests"
+code="$(request GET /api/v1/interests)"
+check "the vocabulary is readable anonymously" 200 "$code" "$(body)"
+vocab_size="$(python3 -c "import json,sys; print(len(json.load(sys.stdin)))" <<<"$(body)")"
+[[ "$vocab_size" -ge 30 ]] && ok "  it has the seeded topics ($vocab_size)" || bad "  vocabulary too small: $vocab_size"
+cricket_tags="$(python3 -c "import json,sys; print(','.join(next(t['hashtags'] for t in json.load(sys.stdin) if t['key']=='cricket')))" <<<"$(body)")"
+[[ ",$cricket_tags," == *",ipl,"* ]] && ok "  cricket covers #ipl" || bad "  cricket mapping missing: $cricket_tags"
+code="$(request GET /api/v1/users/me/interests)"
+check "the viewer's own interests require a token" 401 "$code" "$(body)"
+code="$(request PUT /api/v1/users/me/interests '{"keys":["cricket","MUSIC","cricket"]}' "$T_MEM")"
+check "the viewer chooses interests" 200 "$code" "$(body)"
+check "  duplicates collapse and case folds" 2 "$(python3 -c "import json,sys; print(len(json.load(sys.stdin)['interests']))" <<<"$(body)")"
+check "  the cap is published" 30 "$(json maxInterests <<<"$(body)")"
+code="$(request PUT /api/v1/users/me/interests '{"keys":["cricket","not-a-topic"]}' "$T_MEM")"
+check "an unknown interest refuses the whole request" 400 "$code" "$(body)"
+request GET /api/v1/users/me/interests "" "$T_MEM" >/dev/null
+check "  and changes nothing" 2 "$(python3 -c "import json,sys; print(len(json.load(sys.stdin)['interests']))" <<<"$(body)")"
+many="$(python3 -c "import json; print(json.dumps({'keys':['k%d'%i for i in range(31)]}))")"
+code="$(request PUT /api/v1/users/me/interests "$many" "$T_MEM")"
+check "more than 30 is 400" 400 "$code" "$(body)"
+request GET /api/v1/users/me/interests "" "$T_OUT" >/dev/null
+check "another account's interests are its own" 0 "$(python3 -c "import json,sys; print(len(json.load(sys.stdin)['interests']))" <<<"$(body)")"
+code="$(request GET /api/v1/recommendations/topics "" "$T_MEM")"
+check "topic suggestions answer instead of 501" 200 "$code" "$(body)"
+suggested_keys="$(python3 -c "
+import json,sys
+print(len(json.load(sys.stdin)))" <<<"$(body)")"
+[[ "$suggested_keys" -ge 1 ]] && ok "  with at least one suggestion" || bad "  no suggestions"
+request PUT /api/v1/hashtags/football/follow "" "$T_OUT" >/dev/null
+request PUT /api/v1/hashtags/isl/follow "" "$T_OUT" >/dev/null
+request GET /api/v1/recommendations/topics "" "$T_OUT" >/dev/null
+check "  a topic whose tags the viewer follows is suggested first" MATCHES_INTEREST "$(python3 -c "import json,sys; print(json.load(sys.stdin)[0]['reasonCode'])" <<<"$(body)")"
+
+# --- the interest term in the ranked feed -----------------------------------
+
+echo
+echo "interest in the ranked home feed"
+code="$(request POST "/api/v1/graph/follows/$ID_OWNER" "" "$T_OUT")"
+TAGGED="$(post_json "$T_OWNER" "{\"body\":\"Match day #interest${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+sleep 1
+PLAIN="$(post_json "$T_OWNER" "{\"body\":\"An ordinary post ${SUFFIX}\",\"audience\":\"PUBLIC\"}")"
+sleep "$DRAIN_WAIT"
+request GET /api/v1/feed "" "$T_OUT" >/dev/null
+before_tagged="$(position_of "$TAGGED")"; before_plain="$(position_of "$PLAIN")"
+[[ "$before_plain" -ge 0 && "$before_tagged" -gt "$before_plain" ]] \
+    && ok "without an interest, the newer post leads ($before_plain before $before_tagged)" \
+    || bad "unexpected baseline order: plain=$before_plain tagged=$before_tagged"
+request PUT "/api/v1/hashtags/interest${SUFFIX}/follow" "" "$T_OUT" >/dev/null
+request GET /api/v1/feed "" "$T_OUT" >/dev/null
+after_tagged="$(position_of "$TAGGED")"; after_plain="$(position_of "$PLAIN")"
+[[ "$after_tagged" -ge 0 && "$after_tagged" -lt "$after_plain" ]] \
+    && ok "following the tag lifts the older tagged post above it ($after_tagged before $after_plain)" \
+    || bad "the interest term did not move the order: tagged=$after_tagged plain=$after_plain"
+
 # --- summary ------------------------------------------------------------
 
 echo

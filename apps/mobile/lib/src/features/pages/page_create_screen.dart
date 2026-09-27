@@ -29,6 +29,7 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
   bool _saving = false;
   bool _slugEdited = false;
 
+  /// Sent to the server verbatim as the category value; only the displayed label is localised.
   static const _categories = [
     'Business',
     'Creator',
@@ -38,6 +39,17 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
     'Community group',
     'Other',
   ];
+
+  static String _categoryLabel(L10n l10n, String category) => switch (category) {
+        'Business' => l10n.pageCreateCategoryBusiness,
+        'Creator' => l10n.pageCreateCategoryCreator,
+        'Public figure' => l10n.pageCreateCategoryPublicFigure,
+        'Organisation' => l10n.pageCreateCategoryOrganisation,
+        'Brand' => l10n.pageCreateCategoryBrand,
+        'Community group' => l10n.pageCreateCategoryCommunityGroup,
+        'Other' => l10n.pageCreateCategoryOther,
+        _ => category,
+      };
 
   @override
   void initState() {
@@ -63,6 +75,7 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
 
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    final l10n = L10n.of(context);
     setState(() => _saving = true);
     try {
       final page = await NexoraScope.of(context).pages.create(
@@ -73,7 +86,7 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
           );
       if (!mounted) return;
       context.pushReplacement('/pages/${page.id}');
-      showMessage(context, 'Page created as a draft');
+      showMessage(context, l10n.pageCreateCreated);
     } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -101,7 +114,7 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : const Text('Create'),
+                  : Text(l10n.communityCreateSubmit),
             ),
           ),
         ],
@@ -116,9 +129,9 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
               maxLength: 80,
               enabled: !_saving,
               textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Page name', counterText: ''),
+              decoration: InputDecoration(labelText: l10n.pageCreateNameLabel, counterText: ''),
               validator: (value) =>
-                  (value?.trim().isEmpty ?? true) ? 'Give the page a name.' : null,
+                  (value?.trim().isEmpty ?? true) ? l10n.pageCreateNameRequired : null,
             ),
             const SizedBox(height: Space.x16),
             TextFormField(
@@ -126,16 +139,16 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
               maxLength: 60,
               enabled: !_saving,
               onChanged: (_) => _slugEdited = true,
-              decoration: const InputDecoration(
-                labelText: 'Address',
+              decoration: InputDecoration(
+                labelText: l10n.communitySettingsAddress,
                 prefixText: 'nexora.app/pages/',
                 counterText: '',
               ),
               validator: (value) {
                 final text = value?.trim() ?? '';
-                if (text.isEmpty) return 'Pick an address.';
+                if (text.isEmpty) return l10n.communityCreateAddressRequired;
                 if (!RegExp(r'^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$').hasMatch(text)) {
-                  return 'Use lowercase letters, numbers and hyphens.';
+                  return l10n.communityCreateAddressInvalid;
                 }
                 return null;
               },
@@ -143,10 +156,10 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
             const SizedBox(height: Space.x16),
             DropdownButtonFormField<String>(
               initialValue: _category,
-              decoration: const InputDecoration(labelText: 'Category'),
+              decoration: InputDecoration(labelText: l10n.pageCreateCategoryLabel),
               items: [
                 for (final category in _categories)
-                  DropdownMenuItem(value: category, child: Text(category)),
+                  DropdownMenuItem(value: category, child: Text(_categoryLabel(l10n, category))),
               ],
               onChanged: _saving ? null : (value) => setState(() => _category = value),
             ),
@@ -157,8 +170,8 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
               maxLength: 500,
               enabled: !_saving,
               textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(
-                labelText: 'What is this page for?',
+              decoration: InputDecoration(
+                labelText: l10n.pageCreateDescriptionLabel,
                 alignLabelWithHint: true,
               ),
             ),
@@ -175,8 +188,7 @@ class _PageCreateScreenState extends State<PageCreateScreen> {
                   const SizedBox(width: Space.x8),
                   Expanded(
                     child: Text(
-                      'Your page starts as a draft. Nobody else can see it — or tell that the address is '
-                      'taken — until you publish it.',
+                      l10n.pageCreateDraftNote,
                       style: TextStyle(color: colors.textMuted, fontSize: 12, height: 1.4),
                     ),
                   ),

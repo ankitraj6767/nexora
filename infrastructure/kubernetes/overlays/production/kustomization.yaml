@@ -16,6 +16,15 @@ images:
   - name: nexora/workers
     newName: nexora/workers
     newTag: placeholder
+  - name: nexora/web
+    newName: nexora/web
+    newTag: placeholder
+  - name: nexora/admin
+    newName: nexora/admin
+    newTag: placeholder
+  - name: nexora/creator-studio
+    newName: nexora/creator-studio
+    newTag: placeholder
 
 # The base already defaults to the production profile, so this overlay is deliberately
 # thin: it sets the IAM role and raises the ceilings. Anything else appearing here
@@ -24,6 +33,16 @@ patches:
   - target:
       kind: HorizontalPodAutoscaler
       name: api
+    patch: |
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+      - op: replace
+        path: /spec/maxReplicas
+        value: 20
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: web
     patch: |
       - op: replace
         path: /spec/minReplicas

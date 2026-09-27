@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/story.dart';
@@ -63,6 +64,7 @@ class _StoriesScreenState extends State<StoriesScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    final dateFormat = DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag());
 
     return Scaffold(
       appBar: AppBar(
@@ -87,8 +89,8 @@ class _StoriesScreenState extends State<StoriesScreen> {
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: Space.x40),
                           child: EmptyStateView(
-                            title: 'No stories right now',
-                            message: 'Stories disappear after a day. Post one and it shows up here.',
+                            title: l10n.storyListEmptyTitle,
+                            message: l10n.storyListEmptyBody,
                             icon: Icons.auto_stories_outlined,
                             action: FilledButton(
                               onPressed: () => context.push('/stories/new'),
@@ -120,8 +122,8 @@ class _StoriesScreenState extends State<StoriesScreen> {
                             ),
                             subtitle: Text(
                               [
-                                entry.storyCount == 1 ? '1 story' : '${entry.storyCount} stories',
-                                if (entry.unwatchedCount > 0) '${entry.unwatchedCount} new',
+                                l10n.storyListStoryCount(entry.storyCount),
+                                if (entry.unwatchedCount > 0) l10n.storyListNewCount(entry.unwatchedCount),
                                 relativeTime(entry.newestAt),
                               ].where((part) => part.isNotEmpty).join(' · '),
                               style: TextStyle(color: colors.textMuted, fontSize: 12),
@@ -129,7 +131,7 @@ class _StoriesScreenState extends State<StoriesScreen> {
                           ),
                       if (_archive.isNotEmpty) ...[
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(
+                          padding: const EdgeInsetsDirectional.fromSTEB(
                               Space.x16, Space.x24, Space.x16, Space.x8),
                           child: Text(
                             l10n.storiesArchive,
@@ -171,11 +173,11 @@ class _StoriesScreenState extends State<StoriesScreen> {
                                       ),
                                       const Spacer(),
                                       Text(
-                                        shortDate(story.createdAt),
+                                        dateFormat.format(story.createdAt.toLocal()),
                                         style: TextStyle(fontSize: 10, color: colors.textMuted),
                                       ),
                                       Text(
-                                        '${story.viewCount} views',
+                                        l10n.storyViewerViewCount(story.viewCount),
                                         style: TextStyle(fontSize: 10, color: colors.textSubtle),
                                       ),
                                     ],

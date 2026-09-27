@@ -31,6 +31,16 @@ const KNOWN_ACTIONS = [
   'moderation.decision.created',
   'moderation.decision.confirmed',
   'moderation.appeal.decided',
+  /*
+   * Fallback rows. Audited routes whose handler writes no row of its own get one from
+   * `AuditEnforcementInterceptor`, named after the route's permission with `.accessed` appended — and
+   * carrying the justification header, which is where the flag editor's audit note lands.
+   */
+  'flags.write.accessed',
+  'pages.verification.decide.any.accessed',
+  'moderation.case.escalate.accessed',
+  'appeals.appeal.assign.accessed',
+  'admin.user.read.accessed',
 ];
 
 export default async function AuditPage({

@@ -73,7 +73,7 @@ public class SearchIndexer implements DomainEventHandler {
 
     @Override
     public Set<String> handles() {
-        return Set.of(PostCreated.TYPE);
+        return Set.of(PostCreated.TYPE, com.nexora.identity.api.IdentityEvents.HandleChanged.TYPE);
     }
 
     @Override
@@ -87,6 +87,12 @@ public class SearchIndexer implements DomainEventHandler {
             UUID postId = uuid(payload, "postId");
             if (postId != null) {
                 indexPost(postId, event.getId());
+            }
+        } else if (com.nexora.identity.api.IdentityEvents.HandleChanged.TYPE.equals(event.getEventType())) {
+            // A pointer, not the handle: the account is re-read, so a delayed event cannot write a stale one.
+            UUID userId = uuid(payload, "userId");
+            if (userId != null) {
+                indexUser(userId);
             }
         }
     }
@@ -198,10 +204,10 @@ public class SearchIndexer implements DomainEventHandler {
                         profile.language(), profile.popularity(),
                         profile.joinedAt() == null ? now : profile.joinedAt(), now));
 
-        // The handle is on the create path only, because it is immutable today. When handle changes ship,
-        // this is the line that has to start updating it — and an index still carrying the old handle would
-        // make the person findable under a name they deliberately stopped using.
+        // The handle is refreshed as well as the display name: handles change (PATCH /users/me/handle), and an index
+        // still carrying the old one would make the person findable under a name they deliberately stopped using.
         document.refresh(profile.displayName(), profile.bio(), null, profile.popularity(), now);
+        document.refreshHandle(profile.handle());
         documents.save(document);
     }
 

@@ -78,6 +78,7 @@ public class AuthController {
     private final WebauthnService webauthn;
     private final NexoraProperties properties;
     private final PhoneService phones;
+    private final com.nexora.auth.domain.DeviceVerificationService devices;
 
     public AuthController(PhoneService phones,
                           RegistrationService registration,
@@ -90,7 +91,9 @@ public class AuthController {
                           AccountDirectory accounts,
                           RateLimiter rateLimiter,
                           WebauthnService webauthn,
-                          NexoraProperties properties) {
+                          NexoraProperties properties,
+                          com.nexora.auth.domain.DeviceVerificationService devices) {
+        this.devices = devices;
         this.registration = registration;
         this.verification = verification;
         this.login = login;
@@ -192,15 +195,7 @@ public class AuthController {
         LoginOutcome outcome = login.login(
                 request.identifier(), request.password(), ClientContexts.from(httpRequest));
 
-        return switch (outcome) {
-            case LoginOutcome.Authenticated authenticated ->
-                    AuthResponses.LoginResponse.authenticated(
-                            authenticated.session(), authenticated.newDevice(),
-                            authenticated.reactivated());
-            case LoginOutcome.MfaRequired challenge ->
-                    AuthResponses.LoginResponse.mfaRequired(
-                            challenge.mfaTicket(), challenge.methods(), challenge.expiresAt());
-        };
+        return AuthResponses.LoginResponse.of(outcome);
     }
 
     @PostMapping("/login/phone")
@@ -220,14 +215,8 @@ public class AuthController {
     public AuthResponses.LoginResponse verifyPhoneSignIn(
             @Valid @RequestBody AuthRequests.PhoneSignInVerifyRequest request,
             HttpServletRequest httpRequest) {
-        return switch (phones.completeSignIn(request.phone(), request.code(), ClientContexts.from(httpRequest))) {
-            case LoginOutcome.Authenticated authenticated ->
-                    AuthResponses.LoginResponse.authenticated(
-                            authenticated.session(), authenticated.newDevice(), authenticated.reactivated());
-            case LoginOutcome.MfaRequired challenge ->
-                    AuthResponses.LoginResponse.mfaRequired(
-                            challenge.mfaTicket(), challenge.methods(), challenge.expiresAt());
-        };
+        return AuthResponses.LoginResponse.of(
+                phones.completeSignIn(request.phone(), request.code(), ClientContexts.from(httpRequest)));
     }
 
     @PostMapping("/mfa")
@@ -241,6 +230,32 @@ public class AuthController {
                 request.mfaTicket(), request.code(), ClientContexts.from(httpRequest));
         return AuthResponses.LoginResponse.authenticated(
                 authenticated.session(), authenticated.newDevice(), authenticated.reactivated());
+    }
+
+    /**
+     * Completes a sign-in that answered {@code DEVICE_VERIFICATION_REQUIRED}.
+     *
+     * <p>Answers like {@code /login}: {@code AUTHENTICATED} with tokens on success. {@code OTP_INVALID} for a wrong
+     * code (the ticket survives until its attempts run out); {@code SESSION_REVOKED} for a ticket that is unknown,
+     * expired, used up or presented from another device.
+     */
+    @PostMapping("/login/device/verify")
+    @PermitAnonymous(reason = "The device ticket from the password step plus the code sent to the account's verified "
+            + "contact are the credential. Single-use, short-lived, attempt-capped, bound to the device that passed "
+            + "the password step, and rate limited per IP and per account (fail-closed).")
+    public AuthResponses.LoginResponse verifyDevice(@Valid @RequestBody AuthRequests.DeviceVerifyRequest request,
+                                                    HttpServletRequest httpRequest) {
+        return AuthResponses.LoginResponse.of(
+                devices.complete(request.deviceTicket(), request.code(), ClientContexts.from(httpRequest)));
+    }
+
+    /** Sends a fresh code on the same ticket. At most three times per ticket, and metered per account. */
+    @PostMapping("/login/device/resend")
+    @PermitAnonymous(reason = "Holds only a live device ticket, which proves the password step passed. Capped per "
+            + "ticket and metered on OTP_SEND per account and OTP_VERIFY per IP, both fail-closed.")
+    public AuthResponses.LoginResponse resendDeviceCode(
+            @Valid @RequestBody AuthRequests.DeviceResendRequest request, HttpServletRequest httpRequest) {
+        return AuthResponses.LoginResponse.of(devices.resend(request.deviceTicket(), ClientContexts.from(httpRequest)));
     }
 
     @PostMapping("/refresh")

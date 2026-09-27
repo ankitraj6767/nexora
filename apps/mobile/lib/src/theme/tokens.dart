@@ -159,7 +159,7 @@ class Radii {
   static const double md = 8;
   static const double lg = 12;
   static const double xl = 16;
-  static const double full = 9999;
+  static const double full = 999;
 }
 
 /// The minimum interactive target, 44px, from WCAG 2.5.5. A floor, not a suggestion.

@@ -1,11 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../core/api_client.dart';
+import '../core/connectivity.dart';
 import '../core/local_store.dart';
 import '../core/realtime_client.dart';
 import '../core/token_store.dart';
 import 'account_service.dart';
 import 'auth_service.dart';
+import 'badges.dart';
 import 'comment_service.dart';
 import 'community_service.dart';
 import 'discovery_service.dart';
@@ -59,7 +66,14 @@ class Services {
     required this.analytics,
     required this.push,
     required this.providers,
-  });
+    required this.network,
+    required this.badges,
+    // Named parameters cannot be private, so the subscriptions are assigned rather than initialised.
+    // ignore_for_file: prefer_initializing_formals
+    required StreamSubscription<bool> connectivitySubscription,
+    required StreamSubscription<void> regainedSubscription,
+  })  : _connectivitySubscription = connectivitySubscription,
+        _regainedSubscription = regainedSubscription;
 
   final NexoraApiClient api;
   final RealtimeClient realtime;
@@ -92,15 +106,43 @@ class Services {
   /// The native Google and Apple sheets.
   final SocialSignIn providers;
 
-  factory Services.create() {
-    final store = LocalStore();
-    final api = NexoraApiClient(tokenStore: TokenStore());
-    final realtime = RealtimeClient(api: api);
+  /// Online/offline, from the device's interfaces and the API's reachability together.
+  final NetworkStatus network;
+
+  /// Unread counts shared by the Messages tab and Home's notification bell.
+  final BadgeCounts badges;
+
+  final StreamSubscription<bool> _connectivitySubscription;
+  final StreamSubscription<void> _regainedSubscription;
+
+  /// Builds the container.
+  ///
+  /// Every parameter is optional and exists for tests: a widget or integration test passes a `MockClient`,
+  /// an in-memory secure store, a fake push platform and a scripted connectivity source, and gets the real
+  /// wiring — the same session listener, the same outbox drain, the same router redirect — rather than a
+  /// hand-assembled imitation of it that could pass while the app is broken.
+  factory Services.create({
+    http.Client? httpClient,
+    FlutterSecureStorage? secureStorage,
+    PushPlatform? pushPlatform,
+    ConnectivitySource? connectivity,
+    WebSocketChannel Function(Uri url)? realtimeConnect,
+    SocialSignIn providers = const SocialSignIn(),
+  }) {
+    final store = LocalStore(secureStorage);
+    final api = NexoraApiClient(tokenStore: TokenStore(secureStorage), httpClient: httpClient);
+    final realtime = RealtimeClient(api: api, connect: realtimeConnect);
     final auth = AuthService(api);
     final session = SessionController(api: api, auth: auth, store: store);
     final posts = PostService(api);
-    final outbox = Outbox(store: store, posts: posts);
-    final push = PushService(api: api);
+    final comments = CommentService(api);
+    final reactions = ReactionService(api);
+    final outbox = Outbox(store: store, posts: posts, comments: comments, reactions: reactions);
+    final push = PushService(api: api, platform: pushPlatform);
+    final network = NetworkStatus();
+    final messages = MessageService(api);
+    final notifications = NotificationService(api);
+    final badges = BadgeCounts(messages: messages, notifications: notifications);
     // Unregistered while the session can still authenticate the request.
     session.beforeSignOut = push.unregister;
 
@@ -113,9 +155,11 @@ class Services {
       previous = session.status;
       if (session.status == AuthStatus.signedIn) {
         realtime.start();
-        // Once per sign-in, not on every profile refresh, and not awaited: the permission prompt and
-        // token fetch must not hold up the feed.
-        if (enteredSignedIn) push.register();
+        // Once per sign-in, not on every profile refresh, and not awaited. `prompt: false` — this only
+        // re-registers a device whose owner already allowed notifications. The OS permission prompt is
+        // shown from onboarding's notifications step or Settings, *after* the app has said what it will
+        // send; a cold prompt at sign-in is the one most people refuse, and a refusal is permanent on iOS.
+        if (enteredSignedIn) push.register(prompt: false);
         // Anything composed offline goes out as soon as there is a validated session. Deliberately not
         // awaited: a queued post must not delay the first frame of the feed.
         outbox.drain();
@@ -124,16 +168,33 @@ class Services {
         // Only on a real sign-out. `unreachable` also lands here in status terms but must keep the queue:
         // a person whose session could not be validated has not signed out, and discarding what they wrote
         // would be the exact loss this queue exists to prevent.
-        if (session.status == AuthStatus.signedOut) outbox.clear();
+        if (session.status == AuthStatus.signedOut) {
+          outbox.clear();
+          badges.reset();
+        }
       }
     });
 
-    // Draining on the connectivity edge is what turns the queue from a graveyard into an outbox. The API
-    // client already detects reachability for its offline banner, so this reuses that signal rather than
-    // adding a second connectivity mechanism that could disagree with it.
-    api.onReachabilityChanged = (reachable) {
-      if (reachable && session.status == AuthStatus.signedIn) outbox.drain();
-    };
+    // Draining on the connectivity edge is what turns the queue from a graveyard into an outbox. Two
+    // signals feed one [NetworkStatus]: the API client's reachability (a request succeeded or failed) and
+    // the device's interfaces (connectivity_plus). The API callback is claimed here and nowhere else — the
+    // shell used to overwrite it for its banner, which silently unhooked this drain.
+    api.onReachabilityChanged = network.reportApi;
+    var wasOnline = network.isOnline;
+    network.addListener(() {
+      final online = network.isOnline;
+      if (online && !wasOnline && session.status == AuthStatus.signedIn) outbox.drain();
+      wasOnline = online;
+    });
+    final source = connectivity ?? PlatformConnectivity();
+    final connectivitySubscription = source.changes.listen(network.reportDevice);
+    // An interface coming back is only a hint. Probe the API so the banner reflects Nexora actually
+    // answering, and drain in the same breath — the drain is itself a request, so on success it also
+    // flips reachability, and on a captive portal it fails harmlessly and leaves everything queued.
+    final regainedSubscription = network.deviceRegained.listen((_) {
+      api.probe().ignore();
+      if (session.status == AuthStatus.signedIn) outbox.drain();
+    });
 
     return Services._(
       api: api,
@@ -146,12 +207,12 @@ class Services {
       feed: FeedService(api),
       posts: posts,
       outbox: outbox,
-      comments: CommentService(api),
-      reactions: ReactionService(api),
+      comments: comments,
+      reactions: reactions,
       social: SocialService(api),
-      profiles: ProfileService(api),
-      notifications: NotificationService(api),
-      messages: MessageService(api),
+      profiles: ProfileService(api, store),
+      notifications: notifications,
+      messages: messages,
       media: MediaService(api),
       stories: StoryService(api),
       communities: CommunityService(api),
@@ -163,11 +224,19 @@ class Services {
       moderation: ModerationService(api),
       analytics: AnalyticsService(api),
       push: push,
-      providers: const SocialSignIn(),
+      providers: providers,
+      network: network,
+      badges: badges,
+      connectivitySubscription: connectivitySubscription,
+      regainedSubscription: regainedSubscription,
     );
   }
 
   void dispose() {
+    _connectivitySubscription.cancel();
+    _regainedSubscription.cancel();
+    network.dispose();
+    badges.dispose();
     analytics.flush();
     realtime.dispose();
     push.dispose();
@@ -184,8 +253,11 @@ class NexoraScope extends InheritedWidget {
 
   final Services services;
 
+  /// A lookup, not a dependency. The container is created once and never replaced, so there is nothing to
+  /// rebuild on — and a *dependency* may not be taken in `initState`, which is exactly where most screens
+  /// start their first load. `dependOn…` there is a debug-mode assertion failure on every such screen.
   static Services of(BuildContext context) {
-    final scope = context.dependOnInheritedWidgetOfExactType<NexoraScope>();
+    final scope = context.getInheritedWidgetOfExactType<NexoraScope>();
     assert(scope != null, 'NexoraScope is missing from the widget tree.');
     return scope!.services;
   }

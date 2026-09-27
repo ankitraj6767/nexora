@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/api_exception.dart';
+import '../../l10n/generated/app_localizations.dart';
 import '../../models/auth.dart';
 import '../../services/services.dart';
 import '../../services/social_sign_in.dart';
@@ -50,6 +51,7 @@ class _LoginScreenState extends State<LoginScreen> {
   /// Google or Apple: nonce from the server, the platform sheet, then the ID token back to the server.
   Future<void> _providerSignIn(String provider) async {
     final services = NexoraScope.of(context);
+    final l10n = L10n.of(context);
     setState(() {
       _busy = true;
       _error = null;
@@ -76,7 +78,7 @@ class _LoginScreenState extends State<LoginScreen> {
       // provider from Security settings.
       setState(() => _error = e.message);
     } catch (_) {
-      setState(() => _error = 'That sign-in did not complete. Please try again.');
+      setState(() => _error = l10n.loginScreenProviderFailed);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -93,8 +95,9 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _submitPassword() async {
     final identifier = _identifier.text.trim();
     final password = _password.text; // not trimmed: whitespace can be part of a password
+    final l10n = L10n.of(context);
     if (identifier.isEmpty || password.isEmpty) {
-      setState(() => _error = 'Enter your email or username and your password.');
+      setState(() => _error = l10n.loginScreenMissingCredentials);
       return;
     }
 
@@ -110,7 +113,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } on ApiException catch (e) {
       setState(() => _error = e.message);
     } catch (_) {
-      setState(() => _error = 'Something went wrong. Please try again.');
+      setState(() => _error = l10n.stateErrorGeneric);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -120,8 +123,9 @@ class _LoginScreenState extends State<LoginScreen> {
     final code = _code.text.trim();
     final ticket = _mfaTicket;
     if (ticket == null) return;
+    final l10n = L10n.of(context);
     if (code.isEmpty) {
-      setState(() => _error = 'Enter the code from your authenticator.');
+      setState(() => _error = l10n.loginScreenMfaCodeRequired);
       return;
     }
 
@@ -137,7 +141,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } on ApiException catch (e) {
       setState(() => _error = e.message);
     } catch (_) {
-      setState(() => _error = 'Something went wrong. Please try again.');
+      setState(() => _error = l10n.stateErrorGeneric);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -150,7 +154,7 @@ class _LoginScreenState extends State<LoginScreen> {
     }
     final tokens = result.tokens;
     if (tokens == null) {
-      setState(() => _error = 'Sign-in did not return a usable session. Try again.');
+      setState(() => _error = L10n.of(context).loginScreenNoSession);
       return;
     }
     // adoptSession drives the SessionController, which flips the root to the signed-in shell.
@@ -199,12 +203,13 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   List<Widget> _passwordFields() {
+    final l10n = L10n.of(context);
     return [
-      Text('Sign in', style: Theme.of(context).textTheme.titleLarge),
+      Text(l10n.authSignIn, style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: Space.x16),
       TextField(
         controller: _identifier,
-        decoration: const InputDecoration(labelText: 'Email or username'),
+        decoration: InputDecoration(labelText: l10n.authEmailOrHandle),
         keyboardType: TextInputType.emailAddress,
         autocorrect: false,
         textInputAction: TextInputAction.next,
@@ -213,7 +218,7 @@ class _LoginScreenState extends State<LoginScreen> {
       const SizedBox(height: Space.x12),
       TextField(
         controller: _password,
-        decoration: const InputDecoration(labelText: 'Password'),
+        decoration: InputDecoration(labelText: l10n.authPassword),
         obscureText: true,
         textInputAction: TextInputAction.done,
         onSubmitted: (_) => _submitPassword(),
@@ -224,7 +229,7 @@ class _LoginScreenState extends State<LoginScreen> {
         onPressed: _busy ? null : _submitPassword,
         child: _busy
             ? const _ButtonSpinner()
-            : const Text('Continue'),
+            : Text(l10n.loginScreenContinue),
       ),
       ..._alternativeSignIns(),
       const SizedBox(height: Space.x8),
@@ -233,16 +238,16 @@ class _LoginScreenState extends State<LoginScreen> {
       // scope, which makes a missing entry point a launch blocker rather than a polish item.
       TextButton(
         onPressed: _busy ? null : () => context.push('/forgot-password'),
-        child: const Text('Forgot password?'),
+        child: Text(l10n.authForgotPassword),
       ),
       const SizedBox(height: Space.x8),
       TextButton(
         onPressed: _busy ? null : () => context.push('/register'),
-        child: const Text('Create an account'),
+        child: Text(l10n.welcomeCreateAccount),
       ),
       TextButton(
         onPressed: _busy ? null : () => context.push('/verify'),
-        child: const Text('I have a verification code'),
+        child: Text(l10n.loginScreenHaveCode),
       ),
     ];
   }
@@ -255,6 +260,7 @@ class _LoginScreenState extends State<LoginScreen> {
     final apple = SocialSignIn.appleAvailable(config);
     final phone = config.capability('phoneSignIn');
     if (!google && !apple && !phone) return const [];
+    final l10n = L10n.of(context);
     return [
       const SizedBox(height: Space.x16),
       Row(
@@ -262,7 +268,7 @@ class _LoginScreenState extends State<LoginScreen> {
           const Expanded(child: Divider()),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: Space.x8),
-            child: Text('or', style: TextStyle(color: context.colors.textSubtle)),
+            child: Text(l10n.loginScreenOr, style: TextStyle(color: context.colors.textSubtle)),
           ),
           const Expanded(child: Divider()),
         ],
@@ -272,7 +278,7 @@ class _LoginScreenState extends State<LoginScreen> {
         OutlinedButton.icon(
           onPressed: _busy ? null : () => _providerSignIn('apple'),
           icon: const Icon(Icons.apple),
-          label: const Text('Continue with Apple'),
+          label: Text(l10n.loginScreenContinueApple),
         ),
         const SizedBox(height: Space.x8),
       ],
@@ -280,7 +286,7 @@ class _LoginScreenState extends State<LoginScreen> {
         OutlinedButton.icon(
           onPressed: _busy ? null : () => _providerSignIn('google'),
           icon: const Icon(Icons.g_mobiledata, size: 28),
-          label: const Text('Continue with Google'),
+          label: Text(l10n.loginScreenContinueGoogle),
         ),
         const SizedBox(height: Space.x8),
       ],
@@ -288,23 +294,24 @@ class _LoginScreenState extends State<LoginScreen> {
         OutlinedButton.icon(
           onPressed: _busy ? null : () => context.push('/login/phone'),
           icon: const Icon(Icons.sms_outlined),
-          label: const Text('Sign in with a text message'),
+          label: Text(l10n.loginScreenSignInWithText),
         ),
     ];
   }
 
   List<Widget> _mfaFields() {
+    final l10n = L10n.of(context);
     return [
-      Text('Confirm it\u2019s you', style: Theme.of(context).textTheme.titleLarge),
+      Text(l10n.loginScreenConfirmItsYou, style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: Space.x8),
       Text(
-        'This account has a second factor enrolled.',
+        l10n.loginScreenSecondFactorEnrolled,
         style: TextStyle(color: context.colors.textMuted),
       ),
       const SizedBox(height: Space.x16),
       TextField(
         controller: _code,
-        decoration: const InputDecoration(labelText: 'Authentication code'),
+        decoration: InputDecoration(labelText: l10n.loginScreenAuthCode),
         keyboardType: TextInputType.number,
         autofocus: true,
         textInputAction: TextInputAction.done,
@@ -313,17 +320,17 @@ class _LoginScreenState extends State<LoginScreen> {
       ),
       const SizedBox(height: Space.x8),
       Text(
-        'Enter the six-digit code from your authenticator, or a recovery code.',
+        l10n.loginScreenMfaHelper,
         style: TextStyle(color: context.colors.textSubtle, fontSize: 12),
       ),
       const SizedBox(height: Space.x20),
       FilledButton(
         onPressed: _busy ? null : _submitMfa,
-        child: _busy ? const _ButtonSpinner() : const Text('Verify'),
+        child: _busy ? const _ButtonSpinner() : Text(l10n.loginScreenVerify),
       ),
       TextButton(
         onPressed: _busy ? null : () => setState(() => _mfaTicket = null),
-        child: const Text('Back'),
+        child: Text(l10n.loginScreenBack),
       ),
     ];
   }

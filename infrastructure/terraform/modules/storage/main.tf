@@ -35,14 +35,18 @@ locals {
       versioning  = false
       description = "Unvalidated inbound uploads. Never public."
     }
+    # media and exports are versioned because AWS Backup refuses an unversioned S3
+    # bucket (see the backup module). Noncurrent versions are expired quickly in the
+    # lifecycle rules below, so versioning buys backup eligibility, not a second
+    # copy of every overwritten object kept for ever.
     media = {
       name        = "${var.name_prefix}-media"
-      versioning  = false
+      versioning  = true
       description = "Processed media derivatives. Served through CloudFront."
     }
     exports = {
       name        = "${var.name_prefix}-exports"
-      versioning  = false
+      versioning  = true
       description = "Account data exports. Short-lived."
     }
   }
@@ -177,6 +181,23 @@ resource "aws_s3_bucket_lifecycle_configuration" "media" {
       days_after_initiation = 1
     }
   }
+
+  # Versioning exists for AWS Backup, not as an undo buffer: a deleted derivative
+  # (account erasure, moderation removal) must actually go. Seven days covers an
+  # operator mistake discovered the same week; the backup vault covers the rest.
+  rule {
+    id     = "expire-noncurrent"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.main]
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "exports" {
@@ -194,7 +215,25 @@ resource "aws_s3_bucket_lifecycle_configuration" "exports" {
     expiration {
       days = 14
     }
+
+    # The bucket is versioned only so AWS Backup accepts it. An expired or erased
+    # export leaves a noncurrent version behind, and that version is the same
+    # complete copy of an account — so it goes after one day, not seven.
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
   }
+
+  rule {
+    id     = "clean-up-delete-markers"
+    status = "Enabled"
+    filter {}
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.main]
 }
 
 ##############################################################################
@@ -270,10 +309,11 @@ resource "aws_cloudfront_distribution" "media" {
   price_class     = var.cloudfront_price_class
   is_ipv6_enabled = true
 
-  # Restricted to the media bucket. Certificate and aliases are account-specific;
-  # TODO(infra) wire var.media_domain_name and an ACM certificate once a hosted
-  # zone exists. Until then the distribution serves its cloudfront.net name, which
-  # works and is not what a product should ship.
+  # Served as var.media_domain_name (media.<domain>) with the us-east-1 ACM
+  # certificate the edge module issues. Both null falls back to the cloudfront.net
+  # name and default certificate, which works and is not what a product ships.
+  aliases = var.media_domain_name == null ? [] : [var.media_domain_name]
+
   origin {
     domain_name              = aws_s3_bucket.main["media"].bucket_regional_domain_name
     origin_id                = "media-s3"
@@ -310,10 +350,15 @@ resource "aws_cloudfront_distribution" "media" {
   }
 
   viewer_certificate {
-    # The default CloudFront certificate, valid only for the *.cloudfront.net name.
-    # TODO(infra): replace with acm_certificate_arn + aliases, minimum_protocol_version
-    # TLSv1.2_2021, once a domain and hosted zone exist in the account.
-    cloudfront_default_certificate = true
+    # With a certificate: SNI only (a dedicated-IP certificate costs $600/month and
+    # serves only clients too old to send SNI), TLS 1.2 minimum. Without one, the
+    # default certificate, valid only for the *.cloudfront.net name — and then
+    # CloudFront pins the protocol floor itself, so minimum_protocol_version must be
+    # left unset.
+    acm_certificate_arn            = var.media_certificate_arn
+    cloudfront_default_certificate = var.media_certificate_arn == null
+    ssl_support_method             = var.media_certificate_arn == null ? null : "sni-only"
+    minimum_protocol_version       = var.media_certificate_arn == null ? null : "TLSv1.2_2021"
   }
 
   logging_config {

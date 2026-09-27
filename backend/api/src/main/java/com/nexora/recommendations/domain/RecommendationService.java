@@ -78,6 +78,12 @@ public class RecommendationService {
     private final PrivacyDecisionService privacy;
     private final com.nexora.socialgraph.api.SocialGraph socialGraph;
     private final java.time.Clock clock;
+    /** Reach-limited short videos are never recommended: a recommendation is reach and nothing else. */
+    private final com.nexora.moderation.api.ReachLimits reachLimits;
+    /** The interest vocabulary and the viewer's chosen topics, for TOPICS. */
+    private final com.nexora.profiles.api.InterestProfile interests;
+    /** Followed hashtags, the strongest signal for which topic to suggest next. */
+    private final com.nexora.posts.api.HashtagFollows hashtagFollows;
 
     public RecommendationService(CandidateRepository candidates,
                                  ImpressionRepository impressions,
@@ -86,7 +92,13 @@ public class RecommendationService {
                                  ShortVideoAccess shortVideos,
                                  PrivacyDecisionService privacy,
                                  com.nexora.socialgraph.api.SocialGraph socialGraph,
-                                 java.time.Clock clock) {
+                                 java.time.Clock clock,
+                                 com.nexora.moderation.api.ReachLimits reachLimits,
+                                 com.nexora.profiles.api.InterestProfile interests,
+                                 com.nexora.posts.api.HashtagFollows hashtagFollows) {
+        this.reachLimits = reachLimits;
+        this.interests = interests;
+        this.hashtagFollows = hashtagFollows;
         this.candidates = candidates;
         this.impressions = impressions;
         this.people = people;
@@ -113,10 +125,10 @@ public class RecommendationService {
         Instant now = clock.instant();
 
         if (domain == RecommendationDomain.TOPICS) {
-            // Topics are a curated vocabulary, not a per-viewer computation. Refused here rather than returning an
-            // empty list, so a client is told to use the interest catalogue instead of concluding there are no
-            // topics.
-            throw NexoraException.notImplemented("recommendations.topics");
+            // Computed directly rather than through the candidate cache: the vocabulary is thirty-odd rows and the
+            // inputs are the viewer's own choices, so there is nothing expensive to cache and a cached set would
+            // keep suggesting a topic for up to a week after the viewer chose it.
+            return topics(viewerId, size);
         }
 
         if (candidates.countLive(viewerId, domain.name(), now) == 0) {
@@ -132,6 +144,20 @@ public class RecommendationService {
         }
 
         List<CandidateEntity> permitted = filter(viewer, domain, live);
+        com.nexora.moderation.api.ContentSafety.ContentType limitType = reachLimitTypeFor(domain);
+        if (limitType != null && !permitted.isEmpty()) {
+            // Checked live as well as at generation, because a cached set outlives the moment a moderator limits
+            // one of its items — and serving it after that is exactly the amplification the limit forbids. A
+            // reach-limited profile is not suggested as a person or creator, a reach-limited community is not
+            // suggested to join, and a reach-limited short video is not recommended.
+            Set<UUID> limited = reachLimits.limitedAmong(limitType,
+                    permitted.stream().map(CandidateEntity::getCandidateId).toList());
+            if (!limited.isEmpty()) {
+                permitted = permitted.stream()
+                        .filter(candidate -> !limited.contains(candidate.getCandidateId()))
+                        .toList();
+            }
+        }
         List<CandidateEntity> diversified = diversify(domain, permitted, size);
 
         record(viewerId, domain, diversified, now);
@@ -211,6 +237,9 @@ public class RecommendationService {
         // because a cached candidate outlives its request.
         Set<UUID> blockedAuthors = socialGraph.blockedAmong(viewerId,
                 raw.stream().map(ShortVideoAccess.Candidate::authorId).toList());
+        Set<UUID> reachLimited = reachLimits.limitedAmong(
+                com.nexora.moderation.api.ContentSafety.ContentType.SHORT_VIDEO,
+                raw.stream().map(ShortVideoAccess.Candidate::itemId).toList());
 
         List<PeopleCandidateGenerator.Scored> out = new ArrayList<>(limit);
         for (ShortVideoAccess.Candidate candidate : raw) {
@@ -218,7 +247,8 @@ public class RecommendationService {
                 break;
             }
             if (suppressed.contains(candidate.itemId())
-                    || blockedAuthors.contains(candidate.authorId())) {
+                    || blockedAuthors.contains(candidate.authorId())
+                    || reachLimited.contains(candidate.itemId())) {
                 continue;
             }
             // Recency and popularity together: a video posted an hour ago with fifty views is a better candidate
@@ -235,6 +265,67 @@ public class RecommendationService {
                     null));
         }
         return List.copyOf(out);
+    }
+
+    /**
+     * Interest topics worth suggesting to this viewer.
+     *
+     * <p>Every active topic the viewer has not chosen and has not dismissed, ordered by how many of the hashtags
+     * the topic covers the viewer already follows — somebody following {@code #ipl} and {@code #t20} is plainly
+     * interested in cricket and has not said so — then by the vocabulary's own curated order. The reason code
+     * tells the two apart: {@code MATCHES_INTEREST} with the number of matching followed tags as its detail, or
+     * {@code FALLBACK_POPULAR} for the curated order, so a client can say "because you follow #ipl" only when that
+     * is true.
+     *
+     * <p>Three reads whatever the vocabulary size: the vocabulary with its tag mapping, the viewer's chosen keys,
+     * and which of the vocabulary's tags the viewer follows.
+     */
+    private List<RecommendationView> topics(UUID viewerId, int size) {
+        List<com.nexora.profiles.api.InterestProfile.Topic> vocabulary = interests.vocabulary();
+        Set<String> chosen = interests.chosenTopicKeys(viewerId);
+        Set<UUID> dismissed = new LinkedHashSet<>(impressions.findDismissed(viewerId,
+                RecommendationDomain.TOPICS.name(), Limit.of(DISMISSAL_SCAN)));
+
+        Set<String> allTags = new LinkedHashSet<>();
+        vocabulary.forEach(topic -> allTags.addAll(topic.hashtags()));
+        Set<String> followed = hashtagFollows.followedAmong(viewerId, allTags);
+
+        record Suggestion(com.nexora.profiles.api.InterestProfile.Topic topic, int matches) {
+        }
+        List<Suggestion> suggestions = new ArrayList<>();
+        for (com.nexora.profiles.api.InterestProfile.Topic topic : vocabulary) {
+            if (chosen.contains(topic.key()) || dismissed.contains(topic.id())) {
+                continue;
+            }
+            int matches = (int) topic.hashtags().stream().filter(followed::contains).count();
+            suggestions.add(new Suggestion(topic, matches));
+        }
+        suggestions.sort((a, b) -> a.matches() != b.matches()
+                ? Integer.compare(b.matches(), a.matches())
+                : Integer.compare(a.topic().sortOrder(), b.topic().sortOrder()));
+
+        List<RecommendationView> out = new ArrayList<>(Math.min(size, suggestions.size()));
+        for (Suggestion suggestion : suggestions.subList(0, Math.min(size, suggestions.size()))) {
+            boolean matched = suggestion.matches() > 0;
+            // Score is the match count plus a small curated-order term, so it is monotonic with the order served.
+            double score = suggestion.matches() + 1.0 / (1 + suggestion.topic().sortOrder());
+            out.add(new RecommendationView(suggestion.topic().id(), RecommendationDomain.TOPICS, score,
+                    matched ? RecommendationView.MATCHES_INTEREST : RecommendationView.FALLBACK_POPULAR,
+                    matched ? suggestion.matches() : null));
+        }
+        return List.copyOf(out);
+    }
+
+    /** Which reach limits apply to a domain's candidates; null for a domain with none (topics). */
+    private static com.nexora.moderation.api.ContentSafety.ContentType reachLimitTypeFor(
+            RecommendationDomain domain) {
+        return switch (domain) {
+            case PEOPLE, CREATORS -> com.nexora.moderation.api.ContentSafety.ContentType.PROFILE;
+            case COMMUNITIES -> com.nexora.moderation.api.ContentSafety.ContentType.COMMUNITY;
+            case SHORT_VIDEOS -> com.nexora.moderation.api.ContentSafety.ContentType.SHORT_VIDEO;
+            case POSTS -> com.nexora.moderation.api.ContentSafety.ContentType.POST;
+            default -> null;
+        };
     }
 
     private static CandidateEntity.CandidateType typeFor(RecommendationDomain domain) {

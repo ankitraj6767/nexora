@@ -211,6 +211,10 @@ k6 against staging. Results committed to `docs/operations/load-results/` with th
 produced them. **Until a stage has a committed result, we do not claim that level of capacity**
 (`SCALING_STRATEGY.md` §8, `PRD.md` P5).
 
+The suite lives in `tests/load/` (profiles `smoke`, `s1`, `s2`, `s3`; S2/S3 need distributed k6). How to run it
+is in [`tests/load/README.md`](../../tests/load/README.md); design and rules are in
+[`LOAD_TESTING.md`](LOAD_TESTING.md).
+
 | Stage | Concurrent VUs     | Mix                                                                                            | Pass criteria                                                                 | Status          |
 | ----- | ------------------ | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------- |
 | S1    | 1 000              | 70 % feed read · 10 % post detail · 8 % reaction · 5 % comment · 4 % post create · 3 % message | p95 < 300 ms, error < 0.1 %, DB CPU < 50 %                                    | **Not yet run** |

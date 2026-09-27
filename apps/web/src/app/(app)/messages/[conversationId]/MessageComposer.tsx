@@ -196,7 +196,7 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
         <button
           type="submit"
           disabled={isPending || uploading || photo.failed || (body.trim() === '' && !attached)}
-          className="nx-btn-primary ml-auto px-16"
+          className="nx-btn-primary ms-auto px-16"
         >
           {isPending ? 'Sending…' : uploading ? 'Uploading…' : 'Send'}
         </button>

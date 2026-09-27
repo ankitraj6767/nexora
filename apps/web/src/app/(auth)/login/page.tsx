@@ -7,8 +7,11 @@ import { signIn } from '../actions';
 import { signInCapabilities } from '@/lib/capabilities';
 import { oauthErrorMessage } from '@/lib/oauth';
 import { ProviderButtons } from '../ProviderButtons';
+import { getT } from '@/i18n/server';
 
-export const metadata: Metadata = { title: 'Sign in' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('auth.signInTitle') };
+}
 
 export default async function LoginPage({
   searchParams,
@@ -21,14 +24,15 @@ export default async function LoginPage({
     redirect('/feed');
   }
   const { reset, expired, oauth } = await searchParams;
+  const t = await getT();
   const capabilities = await signInCapabilities();
   const phone = capabilities.phone;
   const oauthError = oauthErrorMessage(oauth);
 
   return (
     <>
-      <h1 className="mb-4 text-xl">Sign in</h1>
-      <p className="mb-24 text-sm text-text-muted">Welcome back.</p>
+      <h1 className="mb-4 text-xl">{t('auth.signInTitle')}</h1>
+      <p className="mb-24 text-sm text-text-muted">{t('auth.welcomeBack')}</p>
 
       {oauthError ? (
         <div
@@ -44,21 +48,25 @@ export default async function LoginPage({
           role="status"
           className="mb-16 rounded-md border border-border bg-surface-sunken px-12 py-8 text-sm text-text"
         >
-          Your password was changed and every device was signed out. Sign in with your new password.
+          {t('auth.resetDone')}
         </div>
       ) : expired === '1' ? (
         <div
           role="status"
           className="mb-16 rounded-md border border-border bg-surface-sunken px-12 py-8 text-sm text-text"
         >
-          You were signed out on this device. Sign in again to continue.
+          {t('auth.expired')}
         </div>
       ) : null}
 
-      <AuthForm action={signIn} submitLabel="Sign in" pendingLabel="Signing in…">
+      <AuthForm
+        action={signIn}
+        submitLabel={t('auth.signInSubmit')}
+        pendingLabel={t('auth.signingIn')}
+      >
         <div>
           <label className="nx-label" htmlFor="identifier">
-            Email or username
+            {t('auth.identifier')}
           </label>
           <input
             id="identifier"
@@ -75,7 +83,7 @@ export default async function LoginPage({
 
         <div>
           <label className="nx-label" htmlFor="password">
-            Password
+            {t('auth.password')}
           </label>
           <input
             id="password"
@@ -92,12 +100,12 @@ export default async function LoginPage({
             navigates away mid-sign-in. A keyboard user could not complete the form. Caught by
             e2e/accessibility.spec.ts, which is the reason that test exists.
           */}
-          <div className="mt-4 text-right">
+          <div className="mt-4 text-end">
             <Link
               href="/forgot-password"
               className="nx-focusable rounded-sm text-sm text-accent-text hover:underline"
             >
-              Forgot your password?
+              {t('auth.forgot')}
             </Link>
           </div>
         </div>
@@ -107,17 +115,17 @@ export default async function LoginPage({
 
       {phone ? (
         <Link href="/login/phone" className="nx-btn-secondary mt-8 w-full">
-          Sign in with a text message
+          {t('auth.phoneSignIn')}
         </Link>
       ) : null}
 
       <p className="mt-24 text-center text-sm text-text-muted">
-        New here?{' '}
+        {t('auth.newHere')}{' '}
         <Link
           href="/register"
           className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
         >
-          Create an account
+          {t('auth.createAccount')}
         </Link>
       </p>
     </>

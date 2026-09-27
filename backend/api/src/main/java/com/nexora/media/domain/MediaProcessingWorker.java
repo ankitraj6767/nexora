@@ -86,8 +86,11 @@ public class MediaProcessingWorker {
     private final TransactionTemplate transaction;
     private final Clock clock;
     private final NexoraProperties.Storage storageConfig;
-    private final NexoraProperties.Limits limits;
+    /** Limits with runtime overrides applied; read through {@link #limits()} at the point of use. */
+    private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
     private final ObjectProvider<MeterRegistry> meters;
+    private final FileAssetVerifier files;
+    private final com.nexora.media.api.AttachmentLimits attachmentLimits;
 
     public MediaProcessingWorker(MediaAssetRepository assets,
                                  MediaVariantRepository variants,
@@ -98,7 +101,12 @@ public class MediaProcessingWorker {
                                  PlatformTransactionManager transactions,
                                  Clock clock,
                                  NexoraProperties properties,
-                                 ObjectProvider<MeterRegistry> meters) {
+                          com.nexora.platform.config.EffectiveLimits effectiveLimits,
+                                 ObjectProvider<MeterRegistry> meters,
+                                 FileAssetVerifier files,
+                                 com.nexora.media.api.AttachmentLimits attachmentLimits) {
+        this.files = files;
+        this.attachmentLimits = attachmentLimits;
         this.assets = assets;
         this.variants = variants;
         this.tickets = tickets;
@@ -107,7 +115,7 @@ public class MediaProcessingWorker {
         this.scanner = scanner;
         this.clock = clock;
         this.storageConfig = properties.storage();
-        this.limits = properties.limits();
+        this.effectiveLimits = effectiveLimits;
         this.meters = meters;
 
         this.transaction = new TransactionTemplate(transactions);
@@ -163,6 +171,14 @@ public class MediaProcessingWorker {
         try {
             transaction.executeWithoutResult(status -> runPipeline(assetId));
             count("nexora.media.processed", "ok");
+        } catch (FileAssetVerifier.RejectedFileException e) {
+            transaction.executeWithoutResult(status ->
+                    assets.findLive(assetId).ifPresent(asset -> {
+                        asset.markRejected(e.reason());
+                        assets.save(asset);
+                    }));
+            log.info("Asset {} rejected: {} ({})", assetId, e.reason(), e.getMessage());
+            count("nexora.media.processed", "rejected");
         } catch (ImageProcessor.UnsupportedImageException e) {
             // A policy refusal, not a failure. Terminal, and the reason is a stable code the client maps to
             // copy. Recorded in its own transaction so it survives even though the pipeline's rolled back.
@@ -214,12 +230,17 @@ public class MediaProcessingWorker {
             return;
         }
 
+        if (asset.getKind() == MediaAssetEntity.Kind.AUDIO || asset.getKind() == MediaAssetEntity.Kind.DOCUMENT) {
+            runFilePipeline(asset);
+            return;
+        }
+
         String uploadsBucket = storageConfig.uploadsBucket();
         String mediaBucket = storageConfig.mediaBucket();
 
         // Bounded by the configured image ceiling, which completion already verified the object against.
         byte[] original = storage.getBoundedForProcessing(
-                uploadsBucket, asset.getStorageKey(), limits.maxImageBytes());
+                uploadsBucket, asset.getStorageKey(), limits().maxImageBytes());
 
         // Header first. A decompression bomb must be refused before anything allocates for its pixels.
         ImageProcessor.Probe probe = images.probe(original, asset.getContentType());
@@ -280,6 +301,61 @@ public class MediaProcessingWorker {
         log.info("Asset {} ready: {}x{} {}, {} rendition(s), scan={}",
                 assetId, probe.width(), probe.height(), probe.formatName(),
                 renditions.size(), verdict);
+    }
+
+    /**
+     * Voice notes and documents: scan, verify, measure, promote the original.
+     *
+     * <p>The same order as for images and for the same reason — the scan runs before any parser (here, ffprobe)
+     * touches the bytes. There is no re-encode: a voice note or a PDF is served as the file that was sent, which
+     * is exactly why the verification step is not optional. What is promoted is the scanned, sniffed original,
+     * copied into the media bucket under our own key and content type; the client-supplied upload is then
+     * deleted, as for every other kind.
+     */
+    private void runFilePipeline(MediaAssetEntity asset) {
+        String uploadsBucket = storageConfig.uploadsBucket();
+        long ceiling = asset.getKind() == MediaAssetEntity.Kind.AUDIO
+                ? attachmentLimits.maxAudioBytes()
+                : attachmentLimits.maxDocumentBytes();
+        byte[] original = storage.getBoundedForProcessing(uploadsBucket, asset.getStorageKey(), ceiling);
+
+        MalwareScanner.Verdict verdict = scanner.scan(uploadsBucket, asset.getStorageKey());
+        asset.recordScan(verdict, clock.instant());
+        if (verdict == MalwareScanner.Verdict.INFECTED) {
+            asset.markRejected("MALWARE_DETECTED");
+            assets.save(asset);
+            storage.delete(uploadsBucket, asset.getStorageKey());
+            log.warn("Asset {} rejected: malware detected", asset.getId());
+            return;
+        }
+        if (verdict.isRetryable()) {
+            asset.markFailed("SCANNER_UNAVAILABLE");
+            assets.save(asset);
+            log.info("Asset {} deferred: scanner unavailable", asset.getId());
+            return;
+        }
+
+        Integer durationMs = null;
+        if (asset.getKind() == MediaAssetEntity.Kind.AUDIO) {
+            durationMs = files.verifyAudio(original, asset.getContentType(), attachmentLimits.maxAudioSeconds());
+        } else {
+            files.verifyDocument(original, asset.getContentType());
+        }
+        asset.recordProbe(null, null, durationMs, sha256(original), null);
+
+        variants.deleteByAssetId(asset.getId());
+        Instant now = clock.instant();
+        String key = "%s/%s/original.%s".formatted(asset.getOwnerId(), asset.getId(),
+                MediaService.extensionFor(asset.getContentType()));
+        storage.putDerived(storageConfig.mediaBucket(), key, original, asset.getContentType());
+        variants.save(new MediaVariantEntity(Uuid7.generate(), asset.getId(), MediaVariantEntity.Variant.ORIGINAL,
+                key, asset.getContentType(), (long) original.length, null, null, now));
+
+        asset.markReady(now);
+        assets.save(asset);
+        storage.delete(uploadsBucket, asset.getStorageKey());
+        log.info("Asset {} ready: {} {} bytes, duration={}ms, scan={}", asset.getId(), asset.getKind(),
+                original.length, durationMs, verdict);
     }
 
     /**
@@ -370,5 +446,10 @@ public class MediaProcessingWorker {
      * another worker's progress.
      */
     private record AssetRef(java.util.UUID assetId) {
+    }
+
+    /** The limits in effect now, runtime overrides applied ({@code PUT /api/v1/admin/config}). */
+    private NexoraProperties.Limits limits() {
+        return effectiveLimits.current();
     }
 }

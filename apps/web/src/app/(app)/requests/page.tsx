@@ -103,7 +103,7 @@ export default async function RequestsPage() {
                   }
                 />
                 {request.message ? (
-                  <p className="px-12 pb-12 pl-64 text-sm text-text-muted">
+                  <p className="px-12 pb-12 ps-64 text-sm text-text-muted">
                     {/* The requester's own words, at most 300 characters server-side. */}
                     {request.message}
                   </p>

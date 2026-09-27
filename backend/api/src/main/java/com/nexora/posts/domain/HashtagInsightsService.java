@@ -25,10 +25,23 @@ public class HashtagInsightsService implements HashtagInsights {
     /** Hard ceiling on what a caller may ask for, whatever it passes. */
     private static final int MAX_LIMIT = 1_000;
 
-    private final PostEntityRefRepository entities;
+    /**
+     * The most reach-limited posts the exclusion considers. Far above any real number of concurrently active
+     * reach limits; a bound so the {@code NOT IN} list can never grow without one.
+     */
+    private static final int MAX_EXCLUDED = 10_000;
 
-    public HashtagInsightsService(PostEntityRefRepository entities) {
+    private final PostEntityRefRepository entities;
+    /**
+     * Posts under a reach limit do not count toward trending. Trending is a surface whose only function is to
+     * carry content to people who do not follow its author, which is exactly the reach the limit takes away.
+     */
+    private final com.nexora.moderation.api.ReachLimits reachLimits;
+
+    public HashtagInsightsService(PostEntityRefRepository entities,
+                                  com.nexora.moderation.api.ReachLimits reachLimits) {
         this.entities = entities;
+        this.reachLimits = reachLimits;
     }
 
     @Override
@@ -38,7 +51,20 @@ public class HashtagInsightsService implements HashtagInsights {
             return List.of();
         }
         int bounded = Math.min(Math.max(limit, 1), MAX_LIMIT);
-        List<Object[]> rows = entities.countHashtagAuthors(from, to, bounded);
+        java.util.Set<java.util.UUID> excluded;
+        try {
+            excluded = reachLimits.activeLimited(
+                    com.nexora.moderation.api.ContentSafety.ContentType.POST, MAX_EXCLUDED);
+        } catch (RuntimeException e) {
+            // Fail closed, like every other reach-limit read: no trending list is the safe wrong answer, and a
+            // list computed without the exclusion would amplify exactly the posts a moderator limited.
+            org.slf4j.LoggerFactory.getLogger(HashtagInsightsService.class)
+                    .error("Reach-limit lookup failed; serving no trending hashtags this time", e);
+            return List.of();
+        }
+        List<Object[]> rows = excluded.isEmpty()
+                ? entities.countHashtagAuthors(from, to, bounded)
+                : entities.countHashtagAuthorsExcluding(from, to, bounded, excluded);
 
         List<Usage> usage = new ArrayList<>(rows.size());
         for (Object[] row : rows) {

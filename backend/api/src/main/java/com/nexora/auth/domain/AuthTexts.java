@@ -38,4 +38,10 @@ public class AuthTexts {
         sms.send(new SmsSender.SmsMessage(e164, "auth.phone-sign-in",
                 Map.of("code", code, "validForMinutes", String.valueOf(validFor.toMinutes())), locale));
     }
+
+    /** The new-device sign-in code, for an account with no email address to send it to. */
+    public void sendDeviceVerificationCode(String e164, String code, Duration validFor, String locale) {
+        sms.send(new SmsSender.SmsMessage(e164, "auth.device-verification",
+                Map.of("code", code, "validForMinutes", String.valueOf(validFor.toMinutes())), locale));
+    }
 }

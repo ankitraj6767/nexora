@@ -86,18 +86,19 @@ class PageService {
     return PageInsights.fromJson(json as Map<String, dynamic>);
   }
 
-  Future<List<Map<String, dynamic>>> roles(String pageId) async {
+  /// Everybody holding a role on the page. Admin only.
+  Future<List<PageMember>> members(String pageId) async {
     final json = await _api.get('/api/v1/pages/${Uri.encodeComponent(pageId)}/roles');
-    final items = json is List
-        ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items.whereType<Map<String, dynamic>>().toList(growable: false);
+    return PageMember.listFrom(json);
   }
 
-  /// Grants a role. `ANALYST` exists so "let the agency see the numbers" does not require handing over
-  /// the ability to post.
-  Future<void> grantRole(String pageId, {required String userId, required String role}) => _api
-      .post('/api/v1/pages/${Uri.encodeComponent(pageId)}/roles', body: {'userId': userId, 'role': role});
+  /// Grants or changes a role, answering with the whole roster. `ANALYST` exists so "let the agency see
+  /// the numbers" does not require handing over the ability to post.
+  Future<List<PageMember>> assignRole(String pageId, {required String userId, required String role}) async {
+    final json = await _api.post('/api/v1/pages/${Uri.encodeComponent(pageId)}/roles',
+        body: {'userId': userId, 'role': role});
+    return PageMember.listFrom(json);
+  }
 
   Future<void> revokeRole(String pageId, String userId) => _api.delete(
       '/api/v1/pages/${Uri.encodeComponent(pageId)}/roles/${Uri.encodeComponent(userId)}');

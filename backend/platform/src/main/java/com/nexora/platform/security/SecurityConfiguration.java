@@ -154,7 +154,11 @@ public class SecurityConfiguration {
                 "Idempotency-Key"));
         configuration.setExposedHeaders(List.of(
                 "X-Request-Id", "Retry-After",
-                "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"));
+                "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset",
+                // The opaque cursor for list endpoints whose body predates cursors and must stay a bare JSON
+                // array for clients already in the field (GET /posts/{id}/comments). Exposed so a browser
+                // client can read it at all — an unexposed header is invisible to fetch().
+                "X-Next-Cursor"));
         // No credentials: the API is bearer-only, so allowing credentialed cross-origin requests would
         // only widen the surface without enabling anything we use.
         configuration.setAllowCredentials(false);

@@ -86,6 +86,8 @@ public class LoginService {
     private final com.nexora.platform.event.DomainEventPublisher events;
     private final Clock clock;
 
+    private final DeviceChallengeIssuer deviceChallenges;
+
     public LoginService(AccountDirectory accounts,
                         CredentialRepository credentials,
                         PasswordHasher passwordHasher,
@@ -98,7 +100,9 @@ public class LoginService {
                         LoginEventRecorder loginEvents,
                         AuthMailer mailer,
                         com.nexora.platform.event.DomainEventPublisher events,
-                        Clock clock) {
+                        Clock clock,
+                        DeviceChallengeIssuer deviceChallenges) {
+        this.deviceChallenges = deviceChallenges;
         this.accounts = accounts;
         this.credentials = credentials;
         this.passwordHasher = passwordHasher;
@@ -213,6 +217,13 @@ public class LoginService {
         Set<String> availableFactors = availableSecondFactors(account.userId());
         if (!availableFactors.isEmpty()) {
             return beginMfa(account.userId(), firstFactor, availableFactors, client, clock.instant());
+        }
+        // No second factor: an unrecognised device may still need confirming through the account's verified
+        // contact before a session opens. See DeviceChallengeIssuer for the policy.
+        Optional<LoginOutcome.DeviceVerificationRequired> challenge =
+                deviceChallenges.challengeIfNeeded(account, firstFactor, false, client);
+        if (challenge.isPresent()) {
+            return challenge.get();
         }
         return completeLogin(account, Set.of(firstFactor), client);
     }

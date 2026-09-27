@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
@@ -10,6 +11,9 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/paged_list.dart';
+import '../../widgets/post_media.dart';
+import '../media/media_viewer_screen.dart';
 import '../../widgets/states.dart';
 import '../home/post_card.dart';
 import '../moderation/report_sheet.dart';
@@ -41,6 +45,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _loading = true;
   bool _actionBusy = false;
 
+  /// True when the profile came from the on-device LRU because the network was unreachable.
+  bool _fromCache = false;
+
   bool get _isOwnRoute => widget.handle == null;
 
   @override
@@ -58,13 +65,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     try {
       final Profile profile;
+      var fromCache = false;
       if (_isOwnRoute) {
         final me = services.session.me;
         if (me == null) throw StateError('No session');
         profile = me;
       } else {
-        final json = await services.profiles.byHandle(widget.handle!);
-        profile = Profile.fromJson(json);
+        // Falls back to the small on-device cache of recently viewed profiles when offline, and says so.
+        final result = await services.profiles.byHandleCached(widget.handle!);
+        profile = Profile.fromJson(result.json);
+        fromCache = result.fromCache;
       }
 
       final posts = await services.posts.byAuthor(profile.userId, limit: 20).catchError((_) => <Post>[]);
@@ -87,6 +97,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _profile = profile;
         _relationship = relationship;
         _posts = posts;
+        _fromCache = fromCache;
         _loading = false;
       });
       services.analytics.record('profile_viewed', properties: {'userId': profile.userId});
@@ -148,8 +159,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ListTile(
                   leading: Icon(relationship!.closeFriend ? Icons.star : Icons.star_border),
                   title: Text(relationship.closeFriend
-                      ? 'Remove from close friends'
-                      : 'Add to close friends'),
+                      ? l10n.profileRemoveCloseFriend
+                      : l10n.profileAddCloseFriend),
                   onTap: () => Navigator.of(context).pop('closeFriend'),
                 ),
               ListTile(
@@ -157,13 +168,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   relationship?.muted == true ? Icons.volume_up_outlined : Icons.volume_off_outlined,
                 ),
                 title: Text(relationship?.muted == true ? l10n.actionUnmute : l10n.actionMute),
-                subtitle: const Text('You stop seeing them. They aren\u2019t told.'),
+                subtitle: Text(l10n.postMenuMuteBody),
                 onTap: () => Navigator.of(context).pop('mute'),
               ),
               ListTile(
                 leading: const Icon(Icons.speaker_notes_off_outlined),
-                title: const Text('Restrict'),
-                subtitle: const Text('Their comments on your posts become visible only to them.'),
+                title: Text(l10n.profileRestrict),
+                subtitle: Text(l10n.profileRestrictBody),
                 onTap: () => Navigator.of(context).pop('restrict'),
               ),
               ListTile(
@@ -191,8 +202,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       case 'signOut':
         final ok = await confirmDestructive(
           context,
-          title: 'Sign out?',
-          message: 'You\u2019ll need your password to sign back in.',
+          title: l10n.settingsHubSignOutTitle,
+          message: l10n.settingsHubSignOutBody,
           confirmLabel: l10n.actionSignOut,
         );
         if (ok) await services.session.signOut();
@@ -205,23 +216,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
           () => relationship?.muted == true
               ? services.social.unmute(profile.userId)
               : services.social.mute(profile.userId),
-          success: relationship?.muted == true ? 'Unmuted' : 'Muted',
+          success: relationship?.muted == true ? l10n.profileUnmuted : l10n.profileMuted,
         );
       case 'restrict':
-        await _runAction(() => services.social.restrict(profile.userId), success: 'Restricted');
+        await _runAction(() => services.social.restrict(profile.userId), success: l10n.profileRestricted);
       case 'block':
         final ok = await confirmDestructive(
           context,
-          title: 'Block ${profile.title}?',
-          message: 'You won\u2019t see each other anywhere on Nexora. This also removes any follows '
-              'between you, and unblocking does not restore them.',
+          title: l10n.postBlockTitle(profile.title),
+          message: l10n.postBlockBody,
           confirmLabel: l10n.actionBlock,
         );
         if (!ok || !mounted) return;
         try {
           await services.social.block(profile.userId);
           if (!mounted) return;
-          showMessage(context, 'Blocked');
+          showMessage(context, l10n.postBlocked);
           // The profile becomes a 404 for both parties, so staying on it would show an error screen.
           if (context.canPop()) {
             context.pop();
@@ -261,7 +271,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             IconButton(
               onPressed: _actionBusy ? null : _openOverflow,
               icon: const Icon(Icons.more_horiz),
-              tooltip: 'More options',
+              tooltip: l10n.postMoreOptions,
             ),
         ],
       ),
@@ -271,38 +281,83 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ? ErrorStateView(error: _error!, onRetry: _load)
               : profile == null
                   ? EmptyStateView(
-                      title: 'Profile unavailable',
-                      message: 'This account may not exist, or you may not have access to it.',
+                      title: l10n.profileUnavailableTitle,
+                      message: l10n.profileUnavailableBody,
                       icon: Icons.person_off_outlined,
                     )
-                  : RefreshIndicator(
-                      onRefresh: _load,
-                      child: ListView(
-                        children: [
-                          _header(context, profile),
-                          if (_posts.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: Space.x40),
-                              child: EmptyStateView(
-                                title: l10n.profileNothingToShow,
-                                message: profile.isSelf
-                                    ? 'Your posts will appear here.'
-                                    : l10n.profileNothingToShowBody,
-                                icon: Icons.article_outlined,
+                  : DefaultTabController(
+                      length: profileTabs.length,
+                      child: NestedScrollView(
+                        headerSliverBuilder: (context, _) => [
+                          if (_fromCache)
+                            SliverToBoxAdapter(
+                              child: NoticeBanner(
+                                message: l10n.profileSavedCopy,
+                                icon: Icons.cloud_off_outlined,
+                                actionLabel: l10n.actionRetry,
+                                onAction: _load,
                               ),
-                            )
-                          else
-                            for (final post in _posts)
-                              PostCard(
-                                post: post,
-                                onChanged: () => setState(() {}),
-                                onRemoved: () =>
-                                    setState(() => _posts = _posts.where((p) => p.id != post.id).toList()),
+                            ),
+                          SliverToBoxAdapter(child: _header(context, profile)),
+                          SliverPersistentHeader(
+                            pinned: true,
+                            delegate: _TabBarHeader(
+                              TabBar(
+                                key: const Key('profile-tabs'),
+                                isScrollable: profileTabs.length > 3,
+                                tabs: [
+                                  for (final tab in profileTabs)
+                                    Tab(icon: Icon(tab.icon, size: 20), text: tab.label(l10n)),
+                                ],
                               ),
-                          const SizedBox(height: Space.x24),
+                              context.colors.surface,
+                            ),
+                          ),
                         ],
+                        body: TabBarView(
+                          children: [
+                            for (final tab in profileTabs)
+                              switch (tab) {
+                                ProfileTab.posts => _postsTab(context, profile),
+                                ProfileTab.media => _ProfileMediaTab(key: ValueKey('media-${profile.userId}'), profile: profile),
+                                ProfileTab.tagged => _ProfileTaggedTab(key: ValueKey('tagged-${profile.userId}'), profile: profile),
+                              },
+                          ],
+                        ),
                       ),
                     ),
+    );
+  }
+
+  Widget _postsTab(BuildContext context, Profile profile) {
+    final l10n = L10n.of(context);
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          if (_posts.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: Space.x40),
+              child: EmptyStateView(
+                title: l10n.profileNothingToShow,
+                message: profile.isSelf ? l10n.profileOwnPostsEmpty : l10n.profileNothingToShowBody,
+                icon: Icons.article_outlined,
+              ),
+            )
+          else
+            for (final post in _posts)
+              PostCard(
+                post: post,
+                onChanged: () => setState(() {}),
+                onRemoved: () => setState(() => _posts = _posts.where((p) => p.id != post.id).toList()),
+                onEdited: (updated) => setState(() {
+                  _posts = [for (final p in _posts) p.id == updated.id ? updated : p];
+                }),
+              ),
+          const SizedBox(height: Space.x24),
+        ],
+      ),
     );
   }
 
@@ -352,7 +407,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     if (profile.relationshipLabel != null)
                       Padding(
-                        padding: const EdgeInsets.only(top: Space.x6),
+                        padding: const EdgeInsetsDirectional.only(top: Space.x6),
                         child: Pill(label: profile.relationshipLabel!),
                       ),
                   ],
@@ -376,7 +431,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
               if (profile.websiteUrl != null && profile.websiteUrl!.isNotEmpty)
                 _MetaChip(icon: Icons.link, label: profile.websiteUrl!),
               if (profile.joinedAt != null)
-                _MetaChip(icon: Icons.calendar_today_outlined, label: 'Joined ${shortDate(profile.joinedAt)}'),
+                _MetaChip(
+                  icon: Icons.calendar_today_outlined,
+                  label: l10n.profileJoined(DateFormat.yMMMM(Localizations.localeOf(context).toLanguageTag())
+                      .format(profile.joinedAt!.toLocal())),
+                ),
             ],
           ),
           const SizedBox(height: Space.x16),
@@ -459,8 +518,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ? () async {
                         final ok = await confirmDestructive(
                           context,
-                          title: 'Remove friend?',
-                          message: 'You can send another request later.',
+                          title: l10n.profileRemoveFriendTitle,
+                          message: l10n.profileRemoveFriendBody,
                           confirmLabel: l10n.actionRemove,
                         );
                         if (ok) await _runAction(() => services.social.unfriend(profile.userId));
@@ -469,7 +528,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           () => services.social.sendFriendRequest(profile.userId),
                           success: l10n.profileRequestSent,
                         ),
-            child: Text(friends ? 'Friends' : l10n.actionAddFriend),
+            child: Text(friends ? l10n.profileFriends : l10n.actionAddFriend),
           ),
         ),
         const SizedBox(width: Space.x8),
@@ -533,7 +592,7 @@ class _CountStat extends StatelessWidget {
     return Expanded(
       child: Semantics(
         button: !hidden,
-        label: hidden ? '$label hidden' : '${compactCount(value)} $label',
+        label: hidden ? L10n.of(context).profileCountHidden(label) : '${compactCount(value)} $label',
         child: InkWell(
           // Not tappable when hidden: the list behind it would be refused too, so offering the tap would
           // route to a 403 the user cannot do anything about.
@@ -556,6 +615,134 @@ class _CountStat extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The tabs a profile shows, in order: Posts (`GET /posts/by/{id}`), Media (`GET /posts/by/{id}/media`)
+/// and Tagged (`GET /posts/tagged/{id}`). Each tab loads on its own the first time it is shown, so opening
+/// a profile costs one list request rather than three.
+enum ProfileTab {
+  posts(Icons.view_agenda_outlined),
+  media(Icons.grid_on_outlined),
+  tagged(Icons.local_offer_outlined);
+
+  const ProfileTab(this.icon);
+  final IconData icon;
+
+  String label(L10n l10n) => switch (this) {
+        ProfileTab.posts => l10n.profilePosts,
+        ProfileTab.media => l10n.profileTabMedia,
+        ProfileTab.tagged => l10n.profileTabTagged,
+      };
+}
+
+/// The tabs this build offers.
+const profileTabs = ProfileTab.values;
+
+/// Pins the profile's TabBar under the app bar while the header scrolls away.
+class _TabBarHeader extends SliverPersistentHeaderDelegate {
+  _TabBarHeader(this.tabBar, this.background);
+
+  final TabBar tabBar;
+  final Color background;
+
+  @override
+  double get minExtent => tabBar.preferredSize.height;
+
+  @override
+  double get maxExtent => tabBar.preferredSize.height;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) =>
+      ColoredBox(color: background, child: tabBar);
+
+  @override
+  bool shouldRebuild(covariant _TabBarHeader oldDelegate) =>
+      oldDelegate.tabBar != tabBar || oldDelegate.background != background;
+}
+
+/// Photos and videos from the author's posts, as a grid. Tapping one opens the full-screen viewer over
+/// every item on the post, starting at the one tapped.
+class _ProfileMediaTab extends StatelessWidget {
+  const _ProfileMediaTab({super.key, required this.profile});
+
+  final Profile profile;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final posts = NexoraScope.of(context).posts;
+    return PagedListView<Post>(
+      key: const PageStorageKey('profile-media'),
+      pageSize: 24,
+      loader: (cursor) async {
+        final page = await posts.mediaByAuthor(profile.userId, cursor: cursor as String?);
+        return PageResult(page.items.where((post) => post.hasMedia).toList(), nextCursor: page.nextCursor);
+      },
+      emptyTitle: l10n.profileMediaEmptyTitle,
+      emptyMessage: profile.isSelf ? l10n.profileMediaEmptyOwn : l10n.profileMediaEmptyOther,
+      emptyIcon: Icons.photo_library_outlined,
+      itemBuilder: (context, post, index) => _MediaRow(post: post),
+    );
+  }
+}
+
+class _MediaRow extends StatelessWidget {
+  const _MediaRow({required this.post});
+
+  final Post post;
+
+  @override
+  Widget build(BuildContext context) {
+    final prefix = 'profile-media-${post.id}';
+    return Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(Space.x12, Space.x6, Space.x12, Space.x6),
+      child: PostMediaGrid(
+        media: post.media,
+        heroTagPrefix: prefix,
+        onTap: (index) => context.push(
+          '/media-viewer',
+          extra: MediaViewerArgs(media: post.media, initialIndex: index, heroTagPrefix: prefix),
+        ),
+      ),
+    );
+  }
+}
+
+/// Posts the person has been tagged in, as full cards.
+class _ProfileTaggedTab extends StatefulWidget {
+  const _ProfileTaggedTab({super.key, required this.profile});
+
+  final Profile profile;
+
+  @override
+  State<_ProfileTaggedTab> createState() => _ProfileTaggedTabState();
+}
+
+class _ProfileTaggedTabState extends State<_ProfileTaggedTab> {
+  /// Held in state, so a rebuild keeps the loaded list rather than starting it over.
+  final _list = GlobalKey<PagedListViewState<Post>>();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final posts = NexoraScope.of(context).posts;
+    final profile = widget.profile;
+    final list = _list;
+    return PagedListView<Post>(
+      key: list,
+      loader: (cursor) async {
+        final page = await posts.taggedIn(profile.userId, cursor: cursor as String?);
+        return PageResult(page.items, nextCursor: page.nextCursor);
+      },
+      emptyTitle: l10n.profileTaggedEmptyTitle,
+      emptyMessage: profile.isSelf ? l10n.profileTaggedEmptyOwn : l10n.profileTaggedEmptyOther,
+      emptyIcon: Icons.local_offer_outlined,
+      itemBuilder: (context, post, index) => PostCard(
+        post: post,
+        onRemoved: () => list.currentState?.removeWhere((item) => item.id == post.id),
       ),
     );
   }

@@ -3,8 +3,6 @@ package com.nexora.architecture;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaField;
-import com.tngtech.archunit.core.importer.ClassFileImporter;
-import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -33,9 +31,7 @@ class ApiSurfaceArchTest {
 
     @BeforeAll
     static void importProductionClasses() {
-        production = new ClassFileImporter()
-                .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-                .importPackages("com.nexora");
+        production = ProductionClasses.get();
     }
 
     private static boolean isEntity(JavaClass clazz) {
@@ -177,7 +173,15 @@ class ApiSurfaceArchTest {
                 "assigning a role within a single page, gated by that page's admin permission",
                 // Community roles are scoped to one community; the role ladder is enforced server-side.
                 "RoleRequest.role",
-                "changing a member's role within a single community, gated by community moderation");
+                "changing a member's role within a single community, gated by community moderation",
+                // The staff trust override. Gated by security:trust-level:override, time-boxed (≤ 90 days),
+                // refused on one's own account, and audited with before/after in AccountRiskService.
+                "TrustOverrideRequest.trustLevel",
+                "the audited, expiring staff trust-level override",
+                // A two-person role-grant request. Creating it grants nothing: a second, different approver must
+                // approve, and the grant ceiling is applied to both people (ApprovalService).
+                "RoleGrantApprovalRequest.role",
+                "requesting a two-person-approved staff role grant");
 
         @Test
         @DisplayName("no *Request type carries a field that would grant privilege")

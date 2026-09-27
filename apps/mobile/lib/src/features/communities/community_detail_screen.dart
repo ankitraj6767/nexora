@@ -91,6 +91,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   }
 
   Future<void> _join() async {
+    final l10n = L10n.of(context);
     setState(() => _busy = true);
     try {
       await NexoraScope.of(context).communities.join(widget.communityId);
@@ -100,8 +101,8 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
         showMessage(
           context,
           community?.viewerRequestPending == true
-              ? 'Request sent. A moderator will review it.'
-              : 'Joined',
+              ? l10n.communityDetailRequestSent
+              : l10n.communityInvitesJoined,
         );
       }
     } catch (error) {
@@ -112,11 +113,13 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   }
 
   Future<void> _leave() async {
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Leave this community?',
-      message: 'You can ask to join again later.',
-      confirmLabel: L10n.of(context).actionLeave,
+      title: l10n.communityDetailLeaveTitle,
+      message: l10n.communityDetailLeaveBody,
+      confirmLabel: l10n.actionLeave,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok || !mounted) return;
     setState(() => _busy = true);
@@ -168,9 +171,9 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : community == null
-                  ? const EmptyStateView(
-                      title: 'Community unavailable',
-                      message: 'It may not exist, or you may not have access to it.',
+                  ? EmptyStateView(
+                      title: l10n.communityDetailUnavailableTitle,
+                      message: l10n.communityDetailUnavailableBody,
                       icon: Icons.lock_outline,
                     )
                   : RefreshIndicator(
@@ -182,7 +185,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: Space.x32),
                               child: EmptyStateView(
-                                title: 'Members only',
+                                title: l10n.communityDetailMembersOnly,
                                 message: l10n.communitiesRestrictedNotice,
                                 icon: Icons.lock_outline,
                               ),
@@ -193,10 +196,10 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                               Padding(
                                 padding: const EdgeInsets.symmetric(vertical: Space.x40),
                                 child: EmptyStateView(
-                                  title: 'No posts yet',
+                                  title: l10n.communityDetailNoPostsTitle,
                                   message: community.isMember
-                                      ? 'Be the first to post here.'
-                                      : 'Join to post.',
+                                      ? l10n.communityDetailNoPostsMember
+                                      : l10n.communityDetailNoPostsVisitor,
                                   icon: Icons.article_outlined,
                                 ),
                               )
@@ -251,8 +254,12 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                       style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      '${compactCount(community.memberCount)} members · '
-                      '${compactCount(community.postCount)} posts',
+                      [
+                        l10n.communityListMemberCount(
+                            community.memberCount, compactCount(community.memberCount)),
+                        l10n.communityDetailPostCount(
+                            community.postCount, compactCount(community.postCount)),
+                      ].join(' · '),
                       style: TextStyle(color: colors.textMuted, fontSize: 12),
                     ),
                   ],
@@ -271,19 +278,19 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
             children: [
               Pill(
                 label: switch (community.visibility) {
-                  'PUBLIC' => 'Public',
-                  'RESTRICTED' => 'Restricted',
-                  'PRIVATE' => 'Private',
+                  'PUBLIC' => l10n.communitySettingsVisibilityPublic,
+                  'RESTRICTED' => l10n.communitySettingsVisibilityRestricted,
+                  'PRIVATE' => l10n.communitySettingsVisibilityPrivate,
                   _ => community.visibility,
                 },
                 icon: community.visibility == 'PUBLIC' ? Icons.public : Icons.lock_outline,
               ),
               if (community.category != null) Pill(label: community.category!),
               if (community.postApprovalRequired)
-                const Pill(label: 'Posts reviewed', icon: Icons.fact_check_outlined),
+                Pill(label: l10n.communityDetailPostsReviewed, icon: Icons.fact_check_outlined),
               if (community.quarantined)
                 Pill(
-                  label: 'Quarantined',
+                  label: l10n.communityDetailQuarantined,
                   color: colors.warning,
                   background: colors.warningSubtle,
                   icon: Icons.warning_amber_outlined,
@@ -300,7 +307,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                 borderRadius: BorderRadius.circular(Radii.md),
               ),
               child: Text(
-                'You have been banned from this community.',
+                l10n.communityDetailBanned,
                 style: TextStyle(color: colors.danger, fontSize: 13),
               ),
             )
@@ -313,7 +320,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                           // The owner cannot leave — ownership has to be transferred first, which the
                           // server enforces. Disabling the control is clearer than letting it fail.
                           onPressed: _busy || community.isOwner ? null : _leave,
-                          child: Text(community.isOwner ? 'You own this' : l10n.actionLeave),
+                          child: Text(community.isOwner ? l10n.communityDetailYouOwn : l10n.actionLeave),
                         )
                       : community.viewerRequestPending
                           ? OutlinedButton(
@@ -323,7 +330,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                           : FilledButton(
                               onPressed: _busy ? null : _join,
                               child: Text(community.joinNeedsApproval
-                                  ? 'Ask to join'
+                                  ? l10n.communityDetailAskToJoin
                                   : l10n.actionJoin),
                             ),
                 ),
@@ -341,7 +348,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
               tilePadding: EdgeInsets.zero,
               childrenPadding: const EdgeInsets.only(bottom: Space.x8),
               title: Text(
-                '${l10n.communitiesRules} (${_rules.length})',
+                l10n.communityModerationTabWithCount(l10n.communitiesRules, _rules.length),
                 style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
               ),
               children: [

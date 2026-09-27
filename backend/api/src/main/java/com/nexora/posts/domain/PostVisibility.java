@@ -101,6 +101,13 @@ public class PostVisibility {
      * ticket rather than a test failure.
      */
     public com.nexora.privacy.api.CommunityGate communityGateFor(PostEntity post, UUID viewerId) {
+        if (post.isScheduled()) {
+            // Not published yet. Withheld from everybody through the same stage that withholds a held community
+            // post, and for the same reason: the evaluator's author short-circuit runs first, so the author reads
+            // their own scheduled post and nobody else learns it exists. Checked before the community lookup so
+            // no stage below can re-admit it.
+            return com.nexora.privacy.api.CommunityGate.WITHHELD;
+        }
         UUID communityId = post.getCommunityId();
 
         if (communityId == null) {
@@ -151,6 +158,11 @@ public class PostVisibility {
         java.util.Map<UUID, Boolean> moderates = new java.util.HashMap<>();
 
         for (PostEntity post : posts) {
+            if (post.isScheduled()) {
+                // See communityGateFor: a scheduled post is unpublished, and only its author may read it.
+                gates.put(post.getId(), com.nexora.privacy.api.CommunityGate.WITHHELD);
+                continue;
+            }
             UUID communityId = post.getCommunityId();
             if (communityId == null) {
                 gates.put(post.getId(), post.isPendingApproval()

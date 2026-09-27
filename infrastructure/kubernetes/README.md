@@ -36,11 +36,14 @@ kubernetes/
 ├── base/                    Kustomize base. No environment values.
 │   ├── kustomization.yaml
 │   ├── namespace.yaml
-│   ├── serviceaccount.yaml
+│   ├── serviceaccount.yaml  nexora (JVM, IRSA) and nexora-web (web tier, no cloud role)
 │   ├── networkpolicy.yaml   default-deny, then explicit allows
 │   ├── api.yaml             Deployment + Service + HPA + PDB
 │   ├── realtime.yaml        Deployment + Service + HPA + PDB
-│   └── workers.yaml         Deployment only. No Service, no HPA.
+│   ├── workers.yaml         Deployment only. No Service, no HPA.
+│   ├── web.yaml             apps/web: Deployment + Service + HPA + PDB, port 3000
+│   ├── admin.yaml           apps/admin: same shape
+│   └── creator-studio.yaml  apps/creator-studio: same shape
 └── overlays/
     ├── staging/
     └── production/
@@ -53,6 +56,17 @@ kubectl kustomize overlays/staging | kubeconform -strict -summary -
 kubectl kustomize overlays/staging | kubectl apply --dry-run=server -f -   # needs a cluster
 ```
 
+The web tier (`app.kubernetes.io/component: frontend`) runs the `Dockerfile.next` images with the same
+guarantees as the JVM pods — non-root uid 65532, read-only root with `emptyDir` for `/tmp` and
+`.next/cache`, all capabilities dropped, `RuntimeDefault` seccomp. Its probes exec
+`/healthcheck.mjs` (no app ships a favicon, so an `httpGet` would see a 404). Its NetworkPolicies allow
+ingress from the ingress controller on 3000 and egress to api/realtime only — no data tier, no internet.
+The source-IP allow-list for `admin` belongs on the ingress in front of it, as the ALB WAF does on ECS.
+
 Secrets are **not** here. They come from Secrets Manager via External Secrets Operator or the AWS
-Secrets Store CSI driver; a `Secret` manifest in git is a secret in git. The `secretRef` names below
-point at objects a cluster operator creates.
+Secrets Store CSI driver; a `Secret` manifest in git is a secret in git. The Secret names the
+manifests reference — `nexora-secrets` (JVM) and `nexora-web-secrets` (web tier: `edge_bff_shared_secret`,
+`web_session_secret`, `admin_session_secret`) — are objects a cluster operator creates.
+
+`kubectl kustomize` and a standalone `kustomize build` produce the same output; CI uses the former
+because kubectl is preinstalled on the runner.

@@ -36,6 +36,7 @@ public class AuthAccountErasure implements AccountErasure {
             "auth_session",
             "auth_device",
             "auth_mfa_challenge",
+            "auth_device_challenge",
             "auth_otp_challenge",
             "auth_password_reset",
             "auth_recovery_code",

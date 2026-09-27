@@ -46,6 +46,12 @@ public interface AccountDirectory {
     Optional<Account> findById(UUID userId);
 
     /**
+     * When the account was created. For tenure-based decisions (risk scoring's trust levels) only; deliberately
+     * not on {@link Account}, which is rendered to many surfaces that have no business showing account age.
+     */
+    Optional<java.time.Instant> createdAt(UUID userId);
+
+    /**
      * Changes the account's language and/or timezone. {@code null} leaves that value alone.
      *
      * <p>Country and privacy region are deliberately not changeable here — see
@@ -118,6 +124,36 @@ public interface AccountDirectory {
 
     /** Handle availability, including the reserved list and the confusable-skeleton check. */
     HandleAvailability checkHandle(String handle);
+
+    /**
+     * Handle availability for an existing account considering a change — the same rules as {@link #checkHandle},
+     * except that a handle whose only collision is this account itself (its own confusable skeleton, or a handle it
+     * released during the hold) is available to it. The account's current handle reports reason {@code CURRENT}.
+     */
+    HandleAvailability checkHandleFor(UUID userId, String handle);
+
+    /**
+     * Changes an account's handle.
+     *
+     * <p>Validated exactly as registration validates one — format, the reserved list, exact and confusable
+     * collisions — plus two rules that only a change needs: a cooldown between changes, and a hold on recently
+     * released handles ({@link HandlePolicy}). Records {@code identity_handle_history} and invalidates the cached
+     * principal in the same transaction.
+     *
+     * @throws com.nexora.platform.error.NexoraException {@code VALIDATION_FAILED} (format, or unchanged),
+     *         {@code HANDLE_RESERVED}, {@code HANDLE_TAKEN}, or {@code CONTACT_CHANGE_TOO_SOON} with
+     *         {@code retryAfterSeconds} inside the cooldown
+     */
+    HandleChange changeHandle(UUID userId, String newHandle, java.time.Instant now);
+
+    /** When this account may next change its handle; empty when it may now. */
+    Optional<java.time.Instant> nextHandleChangeAt(UUID userId, java.time.Instant now);
+
+    /**
+     * @param nextChangeAt when another change becomes possible
+     */
+    record HandleChange(Account account, String previousHandle, java.time.Instant nextChangeAt) {
+    }
 
     /**
      * Whether the folded form of this address already belongs to a verified account.

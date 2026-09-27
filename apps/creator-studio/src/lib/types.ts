@@ -266,3 +266,42 @@ export interface ReactionType {
   iconKey: string;
   sortOrder: number;
 }
+
+// ---------------------------------------------------------------- communities
+
+/** Mirrors `communities/api/CommunityRole`. Only `MODERATOR` and `OWNER` can moderate. */
+export type CommunityRole = 'MEMBER' | 'MODERATOR' | 'OWNER';
+
+/**
+ * `communities/api/CommunityView`, the fields the studio reads.
+ *
+ * `viewerRole` is absent for a non-member. `memberCount` and `postCount` are maintained counters, not a
+ * live `COUNT(*)`, so they can lag a moment behind a join or a removal.
+ */
+export interface CommunityView {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  visibility: string;
+  category?: string;
+  memberCount: number;
+  postCount: number;
+  approvalRequired: boolean;
+  postApprovalRequired: boolean;
+  viewerRole?: CommunityRole;
+  quarantined: boolean;
+  createdAt: string;
+}
+
+/** `communities/api/JoinRequestView`. `message` is the applicant's own words, shown to moderators only. */
+export interface JoinRequestView {
+  id: string;
+  communityId: string;
+  userId: string;
+  handle?: string;
+  displayName?: string;
+  message?: string;
+  state: string;
+  createdAt: string;
+}

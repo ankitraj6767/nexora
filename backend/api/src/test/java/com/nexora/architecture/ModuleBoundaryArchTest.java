@@ -2,8 +2,6 @@ package com.nexora.architecture;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaClass;
-import com.tngtech.archunit.core.importer.ClassFileImporter;
-import com.tngtech.archunit.core.importer.ImportOption;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -137,8 +135,10 @@ class ModuleBoundaryArchTest {
             // sensitive and it carried on leading the feed, since the label only changed how the post was
             // rendered. Ranking deliberately sees only the two labels that leave content visible — withholding
             // stays with the privacy gate during hydration.
+            // `profiles` for the interest term: `profiles.api.InterestProfile` maps a viewer's chosen interests to the
+            // hashtags they cover, read once per page. One-way — `profiles` imports nothing from `feed`.
             Map.entry("feed", Set.of("posts", "socialgraph", "privacy", "communities", "pages",
-                    "moderation")),
+                    "moderation", "profiles")),
             Map.entry("messaging", Set.of("identity", "privacy", "socialgraph", "media", "reactions")),
             Map.entry("notifications", Set.of("socialgraph")),
             Map.entry("search", Set.of("privacy", "socialgraph", "identity", "moderation", "posts",
@@ -149,7 +149,9 @@ class ModuleBoundaryArchTest {
             // as an unknown id, which is a report button that silently does nothing.
             Map.entry("moderation", Set.of("identity", "privacy", "posts", "messaging",
                     "comments", "stories")),
-            Map.entry("security", Set.of("moderation", "admin")),
+            // `identity` for account tenure and the staff flag in risk scoring (AccountRiskService). identity is the
+            // root of the graph and imports nothing, so the edge cannot close a cycle.
+            Map.entry("security", Set.of("moderation", "admin", "identity")),
             Map.entry("analytics", Set.of("privacy")),
             Map.entry("featureflags", Set.of()),
             Map.entry("admin", Set.of("identity")),
@@ -176,7 +178,11 @@ class ModuleBoundaryArchTest {
             // `recommendations` sits at the leaf of the graph: it depends on four modules and nothing depends on it.
             // That direction is the point — a recommender can be extracted, replaced or switched off without
             // touching anything upstream, which a recommender other modules called into could not be.
-            Map.entry("recommendations", Set.of("communities", "privacy", "shortvideo", "socialgraph")),
+            // `moderation` (ReachLimits: a reach-limited item is never recommended), `profiles` (the interest
+            // vocabulary behind TOPICS) and `posts` (followed hashtags, which rank TOPICS). All through api ports,
+            // all one-way: nothing depends on `recommendations`.
+            Map.entry("recommendations", Set.of("communities", "privacy", "shortvideo", "socialgraph",
+                    "moderation", "posts", "profiles")),
             // `creators` owns no tables and sits at the leaf of the graph like `recommendations`: nothing depends
             // on it, so the whole creator surface can be extracted or switched off without touching either module
             // it reads from.
@@ -186,9 +192,7 @@ class ModuleBoundaryArchTest {
 
     @BeforeAll
     static void importProductionClasses() {
-        production = new ClassFileImporter()
-                .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-                .importPackages("com.nexora");
+        production = ProductionClasses.get();
     }
 
     // ------------------------------------------------------------------ rule 1

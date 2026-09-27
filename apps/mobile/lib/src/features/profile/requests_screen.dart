@@ -93,7 +93,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
               : isEmpty
                   ? EmptyStateView(
                       title: l10n.requestsNone,
-                      message: 'Friend and follow requests will appear here.',
+                      message: l10n.followRequestsEmptyBody,
                       icon: Icons.person_add_alt_outlined,
                     )
                   : RefreshIndicator(
@@ -113,13 +113,13 @@ class _RequestsScreenState extends State<RequestsScreen> {
                                 onPrimary: () => _act(
                                   request.requestId,
                                   () => services.social.acceptFriendRequest(request.requestId),
-                                  'You\u2019re now friends',
+                                  l10n.followRequestsNowFriends,
                                 ),
                                 secondaryLabel: l10n.requestsDecline,
                                 onSecondary: () => _act(
                                   request.requestId,
                                   () => services.social.declineFriendRequest(request.requestId),
-                                  'Request declined',
+                                  l10n.followRequestsDeclined,
                                 ),
                               ),
                           ],
@@ -131,22 +131,22 @@ class _RequestsScreenState extends State<RequestsScreen> {
                                 seed: request.userId,
                                 handle: request.handle,
                                 busy: _busy.contains(request.followId),
-                                primaryLabel: 'Approve',
+                                primaryLabel: l10n.communityModerationApprove,
                                 onPrimary: () => _act(
                                   request.followId,
                                   () => services.social.approveFollowRequest(request.followId),
-                                  'Approved',
+                                  l10n.communityModerationApproved,
                                 ),
-                                secondaryLabel: 'Deny',
+                                secondaryLabel: l10n.communityModerationDeny,
                                 onSecondary: () => _act(
                                   request.followId,
                                   () => services.social.denyFollowRequest(request.followId),
-                                  'Denied',
+                                  l10n.communityModerationDenied,
                                 ),
                               ),
                           ],
                           if (_outgoing.isNotEmpty) ...[
-                            const _SectionHeader(label: 'Requests you sent'),
+                            _SectionHeader(label: l10n.followRequestsSent),
                             for (final request in _outgoing)
                               _RequestRow(
                                 title: request.title,
@@ -157,7 +157,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
                                 onSecondary: () => _act(
                                   request.requestId,
                                   () => services.social.cancelFriendRequest(request.requestId),
-                                  'Request cancelled',
+                                  l10n.followRequestsCancelled,
                                 ),
                               ),
                           ],
@@ -179,9 +179,9 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Space.x16, Space.x20, Space.x16, Space.x8),
+      padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x20, Space.x16, Space.x8),
       child: Text(
-        count == null ? label : '$label ($count)',
+        count == null ? label : L10n.of(context).communityModerationTabWithCount(label, count!),
         style: TextStyle(
           color: colors.textSubtle,
           fontSize: 11,

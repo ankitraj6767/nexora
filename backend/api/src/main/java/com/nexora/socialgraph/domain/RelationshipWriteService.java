@@ -79,6 +79,8 @@ public class RelationshipWriteService {
     private final DomainEventPublisher events;
     private final NexoraProperties.Limits limits;
     private final Clock clock;
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.nexora.platform.security.signal.SecuritySignals> signals;
 
     public RelationshipWriteService(FollowRepository follows,
                                     FriendshipRepository friendships,
@@ -91,7 +93,10 @@ public class RelationshipWriteService {
                                     RateLimiter rateLimiter,
                                     DomainEventPublisher events,
                                     NexoraProperties properties,
-                                    Clock clock) {
+                                    Clock clock,
+                                    org.springframework.beans.factory.ObjectProvider<
+                                            com.nexora.platform.security.signal.SecuritySignals> signals) {
+        this.signals = signals;
         this.follows = follows;
         this.friendships = friendships;
         this.blocks = blocks;
@@ -139,6 +144,7 @@ public class RelationshipWriteService {
 
         if (isChurning(actor.userId(), targetId, now)) {
             log.info("Follow refused for {} -> {}: churn limit", actor.userId(), targetId);
+            reportChurn(actor.userId(), targetId, "refused", now);
             throw new NexoraException(ErrorCode.FOLLOW_CHURN_BLOCKED);
         }
 
@@ -189,6 +195,10 @@ public class RelationshipWriteService {
                     follows.delete(edge);
                     follows.recordChurnCycle(actor.userId(), targetId, now,
                             now.minus(CHURN_WINDOW));
+                    if (isChurning(actor.userId(), targetId, now)) {
+                        // The cycle that reached the limit. The next follow of this account will be refused.
+                        reportChurn(actor.userId(), targetId, "limit-reached", now);
+                    }
                     // cascaded = false: this is a deliberate preference change, not a safety action. The
                     // distinction lets a consumer purge the timeline either way while leaving churn
                     // accounting to this method, which is the only place that knows the difference.
@@ -480,6 +490,24 @@ public class RelationshipWriteService {
                     return inWindow && row.getCycleCount() >= CHURN_CYCLES_ALLOWED;
                 })
                 .orElse(false);
+    }
+
+    /**
+     * Reports follow churn to the security signal sink: the actor, never the target, and aggregated per actor per day
+     * so one account cycling through many targets is one row with a count. The target is not in the detail — who was
+     * being churned at is the victim's business, not the risk score's.
+     */
+    private void reportChurn(UUID actorId, UUID targetId, String stage, Instant now) {
+        com.nexora.platform.security.signal.SecuritySignals sink = signals.getIfAvailable();
+        if (sink == null) {
+            return;
+        }
+        String day = now.toString().substring(0, 10);
+        sink.record(com.nexora.platform.security.signal.SecuritySignals.Signal.about(
+                com.nexora.platform.security.signal.SignalType.FOLLOW_CHURN, actorId,
+                "refused".equals(stage) ? 0.5 : 0.3, "follow-churn",
+                java.util.Map.of("stage", stage, "window", CHURN_WINDOW.toString()),
+                "FOLLOW_CHURN:" + actorId + ":" + day));
     }
 
     private static void requireDistinct(NexoraPrincipal actor, UUID targetId) {

@@ -53,13 +53,18 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
     private final StringRedisTemplate redis;
     private final Clock clock;
     private final java.time.Duration cacheTtl;
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.TrustLevelSource>
+            trustLevels;
 
     public PrincipalLoaderImpl(UserRepository users,
                                UserRoleRepository roles,
                                SessionLookup sessions,
                                StringRedisTemplate redis,
                                Clock clock,
-                               NexoraProperties properties) {
+                               NexoraProperties properties,
+                               org.springframework.beans.factory.ObjectProvider<
+                                       com.nexora.platform.security.TrustLevelSource> trustLevels) {
+        this.trustLevels = trustLevels;
         this.users = users;
         this.roles = roles;
         this.sessions = sessions;
@@ -121,12 +126,7 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
                 activeRoles,
                 permissions,
                 user.getState(),
-                // Trust level is computed by the security module and cached separately. Until that
-                // is wired, a verified account is T1 and an unverified one T0 - which is the
-                // distinction the reach gate actually depends on.
-                user.getState() == NexoraPrincipal.AccountState.ACTIVE
-                        ? NexoraPrincipal.TrustLevel.T1
-                        : NexoraPrincipal.TrustLevel.T0,
+                trustLevelOf(userId, user.getState()),
                 // Unknown age reads as a minor, the protective interpretation, matching
                 // AccountDirectoryService.toAccount, PrivacyDecisionServiceImpl and ConsentPurpose.availableTo.
                 // This was the second copy of the permissive ADULT_18_PLUS default and it was missed when the
@@ -145,6 +145,35 @@ public class PrincipalLoaderImpl implements PrincipalLoader {
         writeCache(toCache);
 
         return Optional.of(toCache.toPrincipal(sessionId, session.get().lastStepUpAt()));
+    }
+
+    /**
+     * The account's trust level.
+     *
+     * <p>Only an {@code ACTIVE} account is assessed. Anything else is {@code T0} whatever its score or override:
+     * an unverified account has proved nothing yet, and a suspended or deactivated one must not carry a trusted
+     * budget into the appeal and export paths it is still allowed to use.
+     *
+     * <p>For an active account the security module's assessment is used — the computed score's level, or a staff
+     * override while one is live ({@code security_account_risk}, {@code security_trust_override}). When no
+     * assessment is available (no module, no row yet, or the read failed) this falls back to {@code T1}, which is
+     * exactly what every account got before scoring existed. That fallback is deliberate: a risk-store outage must
+     * degrade trust decisions to their old default, never refuse authentication.
+     */
+    private NexoraPrincipal.TrustLevel trustLevelOf(UUID userId, NexoraPrincipal.AccountState state) {
+        if (state != NexoraPrincipal.AccountState.ACTIVE) {
+            return NexoraPrincipal.TrustLevel.T0;
+        }
+        com.nexora.platform.security.TrustLevelSource source = trustLevels.getIfAvailable();
+        if (source == null) {
+            return NexoraPrincipal.TrustLevel.T1;
+        }
+        try {
+            return source.trustLevelFor(userId).orElse(NexoraPrincipal.TrustLevel.T1);
+        } catch (RuntimeException e) {
+            log.warn("Trust level unavailable for {}; using the T1 default: {}", userId, e.getMessage());
+            return NexoraPrincipal.TrustLevel.T1;
+        }
     }
 
     @Override

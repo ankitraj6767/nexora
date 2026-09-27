@@ -1,89 +1,51 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
+import { getT } from '@/i18n/server';
+import type { MessageKey } from '@/i18n/translate';
 
-export const metadata: Metadata = { title: 'Settings' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('settings.title') };
+}
 
 /**
  * The settings hub.
  *
  * <h2>Only built sections are linked</h2>
- * Brief §43 lists eleven settings screens. Four exist. The other seven are named at the bottom as not
- * built rather than linked to a 404 or rendered as a greyed-out row that looks like a permissions
- * problem — §69 rules out fake affordances, and a settings screen is precisely where a user goes when
- * they are already worried about something, so a dead end here is worse than an admission.
- *
- * Each unbuilt entry says what is actually missing, because "coming soon" is not information.
+ * Brief §43 lists eleven settings screens. Every one linked here exists and is wired to a real endpoint or,
+ * for the per-device ones (appearance, accessibility), a real cookie the server applies. There used to be a
+ * "Not built yet" list under this one; Accessibility was its last entry, and it moved up when
+ * `/settings/accessibility` landed, so the list is gone rather than kept empty.
  */
-
-const SECTIONS = [
-  {
-    href: '/settings/profile',
-    label: 'Profile',
-    description: 'Your bio, pronouns, location, links, work and education.',
-  },
-  {
-    href: '/settings/privacy',
-    label: 'Privacy',
-    description:
-      'Who can see your profile and posts, who can message you, and how you can be found.',
-  },
-  {
-    href: '/settings/security',
-    label: 'Security',
-    description:
-      'Password, authenticator app, passkeys, email address, and where you’re signed in.',
-  },
+const SECTIONS: { href: string; label: MessageKey; description: MessageKey }[] = [
+  { href: '/settings/profile', label: 'settings.profile', description: 'settings.profileDesc' },
+  { href: '/settings/privacy', label: 'settings.privacy', description: 'settings.privacyDesc' },
+  { href: '/settings/security', label: 'settings.security', description: 'settings.securityDesc' },
   {
     href: '/settings/notifications',
-    label: 'Notifications',
-    description: 'What we tell you about, and where.',
+    label: 'settings.notifications',
+    description: 'settings.notificationsDesc',
   },
-  {
-    href: '/settings/language',
-    label: 'Language and region',
-    description: 'Language, time zone, and the privacy region that applies to you.',
-  },
+  { href: '/settings/language', label: 'settings.language', description: 'settings.languageDesc' },
   {
     href: '/settings/appearance',
-    label: 'Appearance',
-    description: 'Light, dark, or match your device.',
+    label: 'settings.appearance',
+    description: 'settings.appearanceDesc',
   },
   {
-    href: '/settings/standing',
-    label: 'Account standing',
-    description: 'Decisions about your account or posts, and how to appeal them.',
+    href: '/settings/accessibility',
+    label: 'settings.accessibility',
+    description: 'settings.accessibilityDesc',
   },
-  {
-    href: '/settings/blocked',
-    label: 'Blocked accounts',
-    description: 'Everyone you have blocked, and how to unblock them.',
-  },
-  {
-    href: '/settings/account',
-    label: 'Account and data',
-    description: 'Download your data, deactivate, or delete your account.',
-  },
-] as const;
+  { href: '/settings/standing', label: 'settings.standing', description: 'settings.standingDesc' },
+  { href: '/settings/blocked', label: 'settings.blocked', description: 'settings.blockedDesc' },
+  { href: '/settings/account', label: 'settings.account', description: 'settings.accountDesc' },
+];
 
-/**
- * Named, not linked. Each states the real reason, and each maps to a TODO.md entry.
- *
- * The distinction that matters: some of these have a working backend and no screen, and some have
- * neither. Telling a user "not built" when the capability genuinely does not exist is honest; saying it
- * when the API is sitting there working is a note to ourselves.
- */
-const NOT_BUILT = [
-  {
-    label: 'Accessibility',
-    reason:
-      'Reduced motion is already honoured automatically. There are no additional options to choose from yet.',
-  },
-] as const;
-
-export default function SettingsPage() {
+export default async function SettingsPage() {
+  const t = await getT();
   return (
     <div className="space-y-24">
-      <h1 className="text-xl">Settings</h1>
+      <h1 className="text-xl">{t('settings.title')}</h1>
 
       <ul className="nx-card divide-y divide-border">
         {SECTIONS.map((section) => (
@@ -93,33 +55,20 @@ export default function SettingsPage() {
               className="nx-focusable flex items-center justify-between gap-16 p-16 hover:bg-surface-hover"
             >
               <span className="min-w-0">
-                <span className="block text-sm font-semibold text-text">{section.label}</span>
-                <span className="mt-2 block text-xs text-text-muted">{section.description}</span>
+                <span className="block text-sm font-semibold text-text">{t(section.label)}</span>
+                <span className="mt-2 block text-xs text-text-muted">{t(section.description)}</span>
               </span>
-              <span aria-hidden="true" className="shrink-0 text-text-subtle">
+              {/* Points "forward", which is leftwards in a right-to-left layout. */}
+              <span
+                aria-hidden="true"
+                className="inline-block shrink-0 text-text-subtle rtl:-scale-x-100"
+              >
                 →
               </span>
             </Link>
           </li>
         ))}
       </ul>
-
-      <section aria-labelledby="not-built" className="space-y-8">
-        <h2 id="not-built" className="text-base font-semibold">
-          Not built yet
-        </h2>
-        <p className="text-xs text-text-muted">
-          These are listed so you know where they will be, and what is missing. They are not links.
-        </p>
-        <ul className="nx-card divide-y divide-border">
-          {NOT_BUILT.map((section) => (
-            <li key={section.label} className="p-16">
-              <p className="text-sm font-medium text-text-muted">{section.label}</p>
-              <p className="mt-2 text-xs text-text-subtle">{section.reason}</p>
-            </li>
-          ))}
-        </ul>
-      </section>
     </div>
   );
 }

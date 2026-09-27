@@ -14,8 +14,37 @@ output "cluster_name" {
 }
 
 output "service_names" {
-  description = "The three service names."
-  value       = [for s in aws_ecs_service.service : s.name]
+  description = "All six ECS service names. Each is also its container name and its ECR repository name."
+  value       = concat([for s in aws_ecs_service.service : s.name], [for s in aws_ecs_service.web : s.name])
+}
+
+output "task_definition_families" {
+  description = "Task definition family per service, for the deploy workflow's register-task-definition."
+  value = merge(
+    { for k, t in aws_ecs_task_definition.service : k => t.family },
+    { for k, t in aws_ecs_task_definition.web : k => t.family },
+  )
+}
+
+output "alb_arn_suffix" {
+  description = "The LoadBalancer dimension of the ALB's CloudWatch metrics."
+  value       = aws_lb.main.arn_suffix
+}
+
+output "target_group_arn_suffixes" {
+  description = "The TargetGroup dimension per load-balanced service."
+  value = merge(
+    {
+      api      = aws_lb_target_group.api.arn_suffix
+      realtime = aws_lb_target_group.realtime.arn_suffix
+    },
+    { for k, tg in aws_lb_target_group.web : k => tg.arn_suffix },
+  )
+}
+
+output "internal_api_url" {
+  description = "The API's in-VPC address, as the web tier's NEXORA_API_URL."
+  value       = "http://api.${local.internal_domain}:8080"
 }
 
 output "task_role_arn" {
@@ -34,6 +63,6 @@ output "web_acl_arn" {
 }
 
 output "log_group_names" {
-  description = "One log group per service."
+  description = "One log group per service, all six."
   value       = { for k, g in aws_cloudwatch_log_group.services : k => g.name }
 }

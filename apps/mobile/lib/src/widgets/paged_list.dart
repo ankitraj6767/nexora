@@ -205,6 +205,14 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
     setState(() => _items.removeWhere(test));
   }
 
+  /// Swaps one item for a newer copy of itself — for a post the author just edited, so scrolling it off
+  /// screen and back does not resurrect the old text from the list's own copy.
+  void replaceWhere(bool Function(T item) test, T replacement) {
+    final index = _items.indexWhere(test);
+    if (index < 0) return;
+    setState(() => _items[index] = replacement);
+  }
+
   /// Inserts at the top — for a post the user just composed.
   void prepend(T item) {
     setState(() => _items.insert(0, item));

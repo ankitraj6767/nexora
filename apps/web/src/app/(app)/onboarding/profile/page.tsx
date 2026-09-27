@@ -19,7 +19,8 @@ export default async function OnboardingProfile() {
 
   return (
     <OnboardingShell
-      step={1}
+      step="profile"
+      skip={false}
       title="Tell people about you"
       description="A bio helps people recognise you. All optional."
     >

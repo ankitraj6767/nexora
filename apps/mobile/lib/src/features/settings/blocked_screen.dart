@@ -55,12 +55,13 @@ class _BlockedScreenState extends State<BlockedScreen> {
   }
 
   Future<void> _unblock(BlockedAccount account) async {
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Unblock ${account.title}?',
-      message: 'They\u2019ll be able to see your profile and posts again. Any follows you had before '
-          'the block are gone and will not come back.',
-      confirmLabel: L10n.of(context).actionUnblock,
+      title: l10n.blockedScreenUnblockTitle(account.title),
+      message: l10n.blockedScreenUnblockBody,
+      confirmLabel: l10n.actionUnblock,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok || !mounted) return;
 
@@ -69,7 +70,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
       await NexoraScope.of(context).social.unblock(account.userId);
       if (!mounted) return;
       setState(() => _blocked = _blocked.where((a) => a.userId != account.userId).toList());
-      showMessage(context, 'Unblocked');
+      showMessage(context, l10n.blockedScreenUnblocked);
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     } finally {
@@ -89,9 +90,9 @@ class _BlockedScreenState extends State<BlockedScreen> {
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : _blocked.isEmpty
-                  ? const EmptyStateView(
-                      title: 'Nobody blocked',
-                      message: 'Accounts you block will be listed here.',
+                  ? EmptyStateView(
+                      title: l10n.blockedScreenEmptyTitle,
+                      message: l10n.blockedScreenEmptyBody,
                       icon: Icons.block,
                     )
                   : RefreshIndicator(
@@ -101,8 +102,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
                           Padding(
                             padding: const EdgeInsets.all(Space.x16),
                             child: Text(
-                              'Blocked accounts can\u2019t see your profile, posts or comments, and you '
-                              'won\u2019t see theirs. Neither of you can message the other.',
+                              l10n.blockedScreenExplainer,
                               style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.45),
                             ),
                           ),

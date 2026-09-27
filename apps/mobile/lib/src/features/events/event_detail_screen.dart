@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/event.dart';
@@ -87,11 +88,13 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   }
 
   Future<void> _cancel() async {
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Cancel this event?',
-      message: 'Everybody who answered will see it as cancelled. This cannot be undone.',
-      confirmLabel: 'Cancel event',
+      title: l10n.eventDetailCancelTitle,
+      message: l10n.eventDetailCancelBody,
+      confirmLabel: l10n.eventDetailCancelEvent,
+      cancelLabel: l10n.eventDetailKeepEvent,
     );
     if (!ok || !mounted) return;
     setState(() => _busy = true);
@@ -110,6 +113,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final event = _event;
+    final locale = Localizations.localeOf(context).toLanguageTag();
 
     return Scaffold(
       appBar: AppBar(
@@ -119,7 +123,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
             IconButton(
               onPressed: _busy ? null : _cancel,
               icon: const Icon(Icons.event_busy_outlined),
-              tooltip: 'Cancel event',
+              tooltip: l10n.eventDetailCancelEvent,
             ),
         ],
       ),
@@ -128,9 +132,9 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : event == null
-                  ? const EmptyStateView(
-                      title: 'Event unavailable',
-                      message: 'It may have been removed, or you may not have access to it.',
+                  ? EmptyStateView(
+                      title: l10n.eventDetailUnavailableTitle,
+                      message: l10n.eventDetailUnavailableBody,
                       icon: Icons.event_busy_outlined,
                     )
                   : RefreshIndicator(
@@ -141,8 +145,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                           if (event.isCancelled)
                             NoticeBanner(
                               message: event.cancelReason == null
-                                  ? 'This event was cancelled.'
-                                  : 'Cancelled: ${event.cancelReason}',
+                                  ? l10n.eventDetailCancelledNotice
+                                  : l10n.eventDetailCancelledWithReason(event.cancelReason!),
                               icon: Icons.event_busy_outlined,
                               tone: NoticeTone.danger,
                             ),
@@ -153,15 +157,15 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                           const SizedBox(height: Space.x12),
                           _InfoRow(
                             icon: Icons.schedule,
-                            title: _dateRange(event),
+                            title: _dateRange(event, locale),
                             subtitle: event.timezone == null
-                                ? 'Shown in your local time'
-                                : 'Shown in your local time · host time zone ${event.timezone}',
+                                ? l10n.eventDetailLocalTime
+                                : l10n.eventDetailLocalTimeWithHost(event.timezone!),
                           ),
                           if (event.online)
                             _InfoRow(
                               icon: Icons.videocam_outlined,
-                              title: 'Online event',
+                              title: l10n.eventCreateOnline,
                               subtitle: event.hasJoinLink ? null : l10n.eventsJoinLinkGated,
                             )
                           else if (event.locationName != null)
@@ -172,12 +176,12 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                   ? null
                                   // Rounded server-side to about 110 m, and the UI says so rather than
                                   // implying a precise pin.
-                                  : 'Approximate location',
+                                  : l10n.eventDetailApproximateLocation,
                             ),
                           _InfoRow(
                             icon: Icons.people_outline,
-                            title: '${compactCount(event.goingCount)} going · '
-                                '${compactCount(event.interestedCount)} interested',
+                            title: l10n.eventDetailCounts(
+                                compactCount(event.goingCount), compactCount(event.interestedCount)),
                           ),
                           if (event.hasJoinLink) ...[
                             const SizedBox(height: Space.x8),
@@ -204,11 +208,11 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                       await Clipboard.setData(
                                           ClipboardData(text: event.onlineUrl!));
                                       if (context.mounted) {
-                                        showMessage(context, 'Joining link copied');
+                                        showMessage(context, l10n.eventDetailLinkCopied);
                                       }
                                     },
                                     icon: const Icon(Icons.copy, size: 16),
-                                    tooltip: 'Copy link',
+                                    tooltip: l10n.actionCopyLink,
                                   ),
                                 ],
                               ),
@@ -226,7 +230,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                               const SizedBox(width: Space.x8),
                               Expanded(
                                 child: Text(
-                                  'Hosted by ${event.hostTitle}',
+                                  l10n.eventDetailHostedBy(event.hostTitle),
                                   style: TextStyle(color: colors.textMuted, fontSize: 13),
                                 ),
                               ),
@@ -241,14 +245,14 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                           if (!event.isCancelled && !event.hasEnded)
                             Row(
                               children: [
-                                for (final option in const [
-                                  ('GOING', 'Going'),
-                                  ('INTERESTED', 'Interested'),
-                                  ('NOT_GOING', 'Can\u2019t go'),
+                                for (final option in [
+                                  ('GOING', l10n.eventsGoing),
+                                  ('INTERESTED', l10n.eventsInterested),
+                                  ('NOT_GOING', l10n.eventsNotGoing),
                                 ])
                                   Expanded(
                                     child: Padding(
-                                      padding: const EdgeInsets.only(right: Space.x6),
+                                      padding: const EdgeInsetsDirectional.only(end: Space.x6),
                                       child: event.viewerRsvp == option.$1
                                           ? FilledButton(
                                               onPressed: _busy ? null : () => _rsvp(option.$1),
@@ -291,9 +295,9 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                 title: Text(attendee.title, style: const TextStyle(fontSize: 14)),
                                 trailing: Text(
                                   switch (attendee.rsvp) {
-                                    'GOING' => 'Going',
-                                    'INTERESTED' => 'Interested',
-                                    _ => 'Can\u2019t go',
+                                    'GOING' => l10n.eventsGoing,
+                                    'INTERESTED' => l10n.eventsInterested,
+                                    _ => l10n.eventsNotGoing,
                                   },
                                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                                 ),
@@ -306,21 +310,16 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     );
   }
 
-  static String _dateRange(Event event) {
+  static String _dateRange(Event event, String locale) {
     final start = event.startsAt.toLocal();
     final end = event.endsAt?.toLocal();
-    final startLabel = '${shortDate(start)}, ${_time(start)}';
+    final dateTime = DateFormat.yMMMd(locale).add_jm();
+    final startLabel = dateTime.format(start);
     if (end == null) return startLabel;
     final sameDay = start.year == end.year && start.month == end.month && start.day == end.day;
     return sameDay
-        ? '$startLabel – ${_time(end)}'
-        : '$startLabel – ${shortDate(end)}, ${_time(end)}';
-  }
-
-  static String _time(DateTime when) {
-    final hour = when.hour % 12 == 0 ? 12 : when.hour % 12;
-    final minute = when.minute.toString().padLeft(2, '0');
-    return '$hour:$minute${when.hour < 12 ? 'am' : 'pm'}';
+        ? '$startLabel – ${DateFormat.jm(locale).format(end)}'
+        : '$startLabel – ${dateTime.format(end)}';
   }
 }
 

@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -47,7 +48,8 @@ import java.util.UUID;
  * the penalty somebody chose.
  */
 @Service
-public class EnforcementService implements ContentSafety, RestrictionCheck {
+public class EnforcementService implements ContentSafety, RestrictionCheck,
+        com.nexora.moderation.api.ReachLimits {
 
     private static final Logger log = LoggerFactory.getLogger(EnforcementService.class);
 
@@ -89,13 +91,26 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
      */
     private final com.nexora.platform.event.DomainEventPublisher events;
     private final Clock clock;
+    /**
+     * {@code CONTENT_REACH_LIMIT}, keyed by content. The enforcement used to leave nothing behind but a
+     * {@code moderation_decision} row, so no feed could look it up and the action had no effect on anything.
+     */
+    private final com.nexora.moderation.infrastructure.ReachLimitRepository reachLimits;
+
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.nexora.platform.security.signal.SecuritySignals> signals;
 
     public EnforcementService(SafetyLabelRepository labels,
                               RestrictionRepository restrictions,
                               StrikeRepository strikes,
                               EnforcementRepository enforcements,
                               com.nexora.platform.event.DomainEventPublisher events,
-                              Clock clock) {
+                              Clock clock,
+                              com.nexora.moderation.infrastructure.ReachLimitRepository reachLimits,
+                              org.springframework.beans.factory.ObjectProvider<
+                                      com.nexora.platform.security.signal.SecuritySignals> signals) {
+        this.signals = signals;
+        this.reachLimits = reachLimits;
         this.labels = labels;
         this.restrictions = restrictions;
         this.strikes = strikes;
@@ -137,6 +152,19 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
                         now);
                 appliedLabels.add(labelType.name());
             });
+        }
+
+        // A reach limit, keyed by the content so distribution surfaces can find it. It also lifts pre-review
+        // containment, like NO_ACTION does and for the same reason: the reviewer decided the content stays up —
+        // limited in reach, not hidden — and a PENDING_REVIEW label left in place would keep it hidden from
+        // everybody for ever, which is a removal nobody decided on.
+        if (action == DecisionEntity.Action.CONTENT_REACH_LIMIT && moderationCase.getTargetType() != null) {
+            if (applyReachLimit(moderationCase.getTargetType(), moderationCase.getTargetId(), decision,
+                    moderationCase.getId(), expiryFor(action, decision.getDurationSeconds(), now), now)) {
+                appliedLabels.add("REACH_LIMIT");
+            }
+            liftContainment(moderationCase.getTargetType(), moderationCase.getTargetId(),
+                    decision.getDecidedBy(), now);
         }
 
         // Containment that was applied before review must be resolved either way. A NO_ACTION decision on a
@@ -227,6 +255,21 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
                     now));
         }
 
+        // The review surface's record that a report against this account was upheld. Scoring reads strikes and
+        // decisions from AccountStanding instead (the weight for REPORT_UPHELD is 0), because an appeal can reverse
+        // both and a signal row cannot know that it happened.
+        if (subjectId != null && action != DecisionEntity.Action.NO_ACTION) {
+            com.nexora.platform.security.signal.SecuritySignals sink = signals.getIfAvailable();
+            if (sink != null) {
+                sink.record(com.nexora.platform.security.signal.SecuritySignals.Signal.about(
+                        com.nexora.platform.security.signal.SignalType.REPORT_UPHELD, subjectId,
+                        Math.min(1.0, 0.2 * Math.max(1, decision.getStrikeDelta())), "moderation-decision",
+                        java.util.Map.of("action", action.name(), "strike", Boolean.toString(strikeId != null),
+                                "severity", Integer.toString(moderationCase.getSeverity())),
+                        "REPORT_UPHELD:" + decision.getId()));
+            }
+        }
+
         log.info("Enforcement applied for decision {} (action={}, labels={}, restrictions={}, strike={})",
                 decision.getId(), action, appliedLabels, appliedRestrictions, strikeId);
 
@@ -264,6 +307,11 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
         for (EnforcementEntity enforcement : enforcements.findByDecision(decision.getId())) {
             enforcement.reverse(now);
             enforcements.save(enforcement);
+        }
+
+        for (ReachLimitEntity limit : reachLimits.findByDecisionId(decision.getId())) {
+            limit.lift(actorId, now);
+            reachLimits.save(limit);
         }
 
         labels.findByCase(decision.getCaseId()).stream()
@@ -332,6 +380,59 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
             contentIds.forEach(id -> allHidden.put(id, hidden));
             return Map.copyOf(allHidden);
         }
+    }
+
+    // ------------------------------------------------------------------ ReachLimits
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> limitedAmong(ContentType contentType, Collection<UUID> contentIds) {
+        if (contentIds == null || contentIds.isEmpty()) {
+            return Set.of();
+        }
+        try {
+            return Set.copyOf(reachLimits.findActiveAmong(contentType.name(), contentIds, clock.instant()));
+        } catch (RuntimeException e) {
+            // Fail closed, per the port: every item counts as limited. A uniform demotion is harmless to an
+            // ordering, and an empty discovery page is the safe wrong answer.
+            log.error("Reach-limit lookup failed for {} item(s); treating all as limited", contentIds.size(), e);
+            return Set.copyOf(contentIds);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> activeLimited(ContentType contentType, int limit) {
+        int bounded = Math.min(Math.max(limit, 1), 50_000);
+        return Set.copyOf(reachLimits.findActiveIds(contentType.name(), clock.instant(),
+                org.springframework.data.domain.Limit.of(bounded)));
+    }
+
+    /**
+     * Records a reach limit on one item. Idempotent per decision: re-applying the same decision adds no second
+     * row, because two rows would need two lifts and an appeal would only find one of them to undo.
+     *
+     * @return true when a row was written
+     */
+    private boolean applyReachLimit(String targetType, UUID targetId, DecisionEntity decision, UUID caseId,
+                                    Instant expiresAt, Instant now) {
+        SafetyLabelEntity.ContentType contentType;
+        try {
+            contentType = SafetyLabelEntity.ContentType.valueOf(targetType);
+        } catch (IllegalArgumentException e) {
+            log.warn("Cannot reach-limit target type {}; nothing applied", targetType);
+            return false;
+        }
+        boolean already = reachLimits.findByDecisionId(decision.getId()).stream()
+                .anyMatch(existing -> existing.getContentId().equals(targetId));
+        if (already) {
+            return false;
+        }
+        reachLimits.save(new ReachLimitEntity(Uuid7.generate(), contentType, targetId, decision.getId(), caseId,
+                now, expiresAt));
+        log.info("Reach limit on {}/{} from decision {} until {}", contentType, targetId, decision.getId(),
+                expiresAt == null ? "lifted" : expiresAt);
+        return true;
     }
 
     // ------------------------------------------------------------------ RestrictionCheck
@@ -491,9 +592,10 @@ public class EnforcementService implements ContentSafety, RestrictionCheck {
             case CONTENT_LABEL_AGE_RESTRICTED -> Optional.of(SafetyLabelEntity.LabelType.AGE_RESTRICTED);
             case CONTENT_REMOVAL -> Optional.of(SafetyLabelEntity.LabelType.REMOVED);
             case GEO_RESTRICTION -> Optional.of(SafetyLabelEntity.LabelType.GEO_BLOCKED);
-            // CONTENT_REACH_LIMIT deliberately produces no label. Limiting reach is a feed-ranking action, and
-            // the feed's safety penalty is where it belongs; a label would additionally gate the content for
-            // viewers who follow the author, which is not what limiting reach means.
+            // CONTENT_REACH_LIMIT deliberately produces no label. A label would additionally gate the content for
+            // viewers who follow the author, which is not what limiting reach means. It writes a
+            // moderation_reach_limit row instead (applyReachLimit), which the feed ranker's safety term demotes and
+            // the discovery surfaces exclude — see moderation.api.ReachLimits.
             default -> Optional.empty();
         };
     }

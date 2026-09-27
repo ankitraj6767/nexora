@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/comment.dart';
 import '../../models/post.dart';
+import '../../services/outbox.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -42,14 +44,33 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   /// Set when replying to a specific comment, so the composer knows its parent.
   Comment? _replyingTo;
 
+  Outbox? _outbox;
+  int _queuedComments = 0;
+
   @override
   void initState() {
     super.initState();
     _load();
+    final outbox = NexoraScope.of(context).outbox;
+    _outbox = outbox;
+    _queuedComments = outbox.pendingCommentsFor(widget.postId).length;
+    outbox.addListener(_onOutboxChanged);
+  }
+
+  /// A queued comment leaving the outbox means it was sent: the thread is reloaded so it appears with the
+  /// server's labelling (held, or public) rather than as the local placeholder.
+  void _onOutboxChanged() {
+    final now = _outbox?.pendingCommentsFor(widget.postId).length ?? 0;
+    final sent = now < _queuedComments;
+    _queuedComments = now;
+    if (!mounted) return;
+    setState(() {});
+    if (sent) _reloadComments();
   }
 
   @override
   void dispose() {
+    _outbox?.removeListener(_onOutboxChanged);
     _composer.dispose();
     _composerFocus.dispose();
     _scrollController.dispose();
@@ -107,11 +128,13 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
     setState(() => _sending = true);
     final services = NexoraScope.of(context);
+    final l10n = L10n.of(context);
+    final parentId = _replyingTo?.id;
     try {
       final created = await services.comments.create(
         widget.postId,
         body: body,
-        parentCommentId: _replyingTo?.id,
+        parentCommentId: parentId,
       );
       if (!mounted) return;
       _composer.clear();
@@ -127,8 +150,26 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
       // unlabelled copy would tell its author it is public when it is not.
       await _reloadComments();
       if (created.pendingReview && mounted) {
-        showMessage(context, L10n.of(context).postCommentHeld);
+        showMessage(context, l10n.postCommentHeld);
       }
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      if (error.isNetwork) {
+        // No connection: queued with an Idempotency-Key the server honours on this route, so the retry
+        // after the connection returns cannot post it twice. The text leaves the box because it is safe.
+        await services.outbox
+            .enqueueComment(postId: widget.postId, body: body, parentCommentId: parentId);
+        if (!mounted) return;
+        _composer.clear();
+        setState(() {
+          _replyingTo = null;
+          _sending = false;
+        });
+        showMessage(context, l10n.commentQueuedOffline);
+        return;
+      }
+      setState(() => _sending = false);
+      showMessage(context, describeError(error), isError: true);
     } catch (error) {
       if (!mounted) return;
       setState(() => _sending = false);
@@ -154,8 +195,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
               ? ErrorStateView(error: _error!, onRetry: _load)
               : post == null
                   ? EmptyStateView(
-                      title: 'Post unavailable',
-                      message: 'It may have been removed, or you may not have access to it.',
+                      title: l10n.postUnavailableTitle,
+                      message: l10n.postUnavailableBody,
                       icon: Icons.visibility_off_outlined,
                     )
                   : Column(
@@ -173,15 +214,19 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                                   onRemoved: () {
                                     if (context.canPop()) context.pop();
                                   },
+                                  onEdited: (updated) => setState(() => _post = updated),
                                 ),
                                 _sortRow(context),
+                                for (final queued
+                                    in NexoraScope.of(context).outbox.pendingCommentsFor(widget.postId))
+                                  _QueuedCommentTile(entry: queued),
                                 if (_comments.isEmpty)
                                   Padding(
                                     padding: const EdgeInsets.symmetric(vertical: Space.x40),
                                     child: EmptyStateView(
                                       title: l10n.postNoComments,
                                       message: post.canReply
-                                          ? 'Be the first to say something.'
+                                          ? l10n.postFirstComment
                                           : l10n.postRepliesOff,
                                       icon: Icons.mode_comment_outlined,
                                     ),
@@ -218,9 +263,9 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
           const SizedBox(width: Space.x8),
           for (final sort in CommentSort.values)
             Padding(
-              padding: const EdgeInsets.only(right: Space.x6),
+              padding: const EdgeInsetsDirectional.only(end: Space.x6),
               child: ChoiceChip(
-                label: Text(sort.label, style: const TextStyle(fontSize: 12)),
+                label: Text(commentSortLabel(L10n.of(context), sort), style: const TextStyle(fontSize: 12)),
                 selected: _sort == sort,
                 onSelected: (_) => _changeSort(sort),
                 visualDensity: VisualDensity.compact,
@@ -263,19 +308,19 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
           color: colors.surface,
           border: Border(top: BorderSide(color: colors.border)),
         ),
-        padding: const EdgeInsets.fromLTRB(Space.x12, Space.x8, Space.x8, Space.x8),
+        padding: const EdgeInsetsDirectional.fromSTEB(Space.x12, Space.x8, Space.x8, Space.x8),
         child: Column(
           children: [
             if (_replyingTo != null)
               Padding(
-                padding: const EdgeInsets.only(bottom: Space.x8),
+                padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
                 child: Row(
                   children: [
                     Icon(Icons.reply, size: 14, color: colors.textSubtle),
                     const SizedBox(width: Space.x6),
                     Expanded(
                       child: Text(
-                        'Replying to ${_replyingTo!.authorTitle}',
+                        l10n.commentReplyingTo(_replyingTo!.authorTitle),
                         style: TextStyle(color: colors.textMuted, fontSize: 12),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -285,7 +330,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                       icon: const Icon(Icons.close),
                       iconSize: 16,
                       visualDensity: VisualDensity.compact,
-                      tooltip: 'Cancel reply',
+                      tooltip: l10n.commentCancelReply,
                     ),
                   ],
                 ),
@@ -379,6 +424,7 @@ class _CommentTileState extends State<CommentTile> {
 
   Future<void> _openOverflow() async {
     final services = NexoraScope.of(context);
+    final l10n = L10n.of(context);
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
@@ -388,27 +434,27 @@ class _CommentTileState extends State<CommentTile> {
             if (_comment.isOwn)
               ListTile(
                 leading: const Icon(Icons.delete_outline),
-                title: const Text('Delete'),
+                title: Text(l10n.actionDelete),
                 onTap: () => Navigator.of(context).pop('delete'),
               ),
             if (_comment.canModerate && !_comment.isOwn) ...[
               ListTile(
                 leading: const Icon(Icons.visibility_off_outlined),
-                title: const Text('Hide this comment'),
-                subtitle: const Text('Only its author will still see it.'),
+                title: Text(l10n.commentHide),
+                subtitle: Text(l10n.commentHideBody),
                 onTap: () => Navigator.of(context).pop('hide'),
               ),
               if (_comment.pendingReview)
                 ListTile(
                   leading: const Icon(Icons.check_circle_outline),
-                  title: const Text('Approve'),
+                  title: Text(l10n.commentApprove),
                   onTap: () => Navigator.of(context).pop('approve'),
                 ),
             ],
             if (!_comment.isOwn)
               ListTile(
                 leading: const Icon(Icons.flag_outlined),
-                title: const Text('Report'),
+                title: Text(l10n.actionReport),
                 onTap: () => Navigator.of(context).pop('report'),
               ),
           ],
@@ -422,9 +468,9 @@ class _CommentTileState extends State<CommentTile> {
         case 'delete':
           final ok = await confirmDestructive(
             context,
-            title: 'Delete this comment?',
-            message: 'This can\u2019t be undone.',
-            confirmLabel: 'Delete',
+            title: l10n.commentDeleteTitle,
+            message: l10n.postDeleteBody,
+            confirmLabel: l10n.actionDelete,
           );
           if (!ok) return;
           await services.comments.delete(_comment.id);
@@ -460,9 +506,9 @@ class _CommentTileState extends State<CommentTile> {
     return Padding(
       // Indented by server-reported depth, capped so a deep thread does not squeeze text to one word per
       // line on a phone.
-      padding: EdgeInsets.only(
-        left: Space.x16 + (_comment.depth.clamp(0, 3) * Space.x20),
-        right: Space.x8,
+      padding: EdgeInsetsDirectional.only(
+        start: Space.x16 + (_comment.depth.clamp(0, 3) * Space.x20),
+        end: Space.x8,
         top: Space.x12,
       ),
       child: Column(
@@ -504,7 +550,7 @@ class _CommentTileState extends State<CommentTile> {
                     Text(_comment.body, style: const TextStyle(fontSize: 14, height: 1.4)),
                     if (_comment.pendingReview)
                       Padding(
-                        padding: const EdgeInsets.only(top: Space.x6),
+                        padding: const EdgeInsetsDirectional.only(top: Space.x6),
                         child: Pill(
                           label: l10n.postCommentHeld,
                           color: colors.warning,
@@ -518,7 +564,7 @@ class _CommentTileState extends State<CommentTile> {
                           label: _comment.reactionCount == 0 ? '' : '${_comment.reactionCount}',
                           active: reacted,
                           onTap: _toggleReaction,
-                          semanticLabel: 'Like this comment',
+                          semanticLabel: l10n.commentLike,
                         ),
                         if (_comment.canReply)
                           ActionButton(
@@ -535,7 +581,7 @@ class _CommentTileState extends State<CommentTile> {
                 onPressed: _openOverflow,
                 icon: Icon(Icons.more_horiz, size: 16, color: colors.textMuted),
                 visualDensity: VisualDensity.compact,
-                tooltip: 'More options',
+                tooltip: l10n.postMoreOptions,
               ),
             ],
           ),
@@ -543,7 +589,7 @@ class _CommentTileState extends State<CommentTile> {
             CommentTile(comment: reply, onReply: widget.onReply, onChanged: widget.onChanged),
           if (replies.length > 2 && !_expanded)
             Padding(
-              padding: const EdgeInsets.only(left: Space.x40, top: Space.x4),
+              padding: const EdgeInsetsDirectional.only(start: Space.x40, top: Space.x4),
               child: TextButton(
                 onPressed: () => setState(() => _expanded = true),
                 style: TextButton.styleFrom(
@@ -553,6 +599,50 @@ class _CommentTileState extends State<CommentTile> {
                 child: Text('${l10n.postShowMoreReplies} (${replies.length - 2})'),
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The sort's name in the reader's language. The enum's own label stays as the English fallback.
+String commentSortLabel(L10n l10n, CommentSort sort) => switch (sort) {
+      CommentSort.relevant => l10n.commentSortRelevant,
+      CommentSort.newest => l10n.commentSortNewest,
+      CommentSort.oldest => l10n.commentSortOldest,
+      CommentSort.mostLiked => l10n.commentSortMostLiked,
+    };
+
+/// A comment written offline, shown in the thread as waiting rather than missing.
+class _QueuedCommentTile extends StatelessWidget {
+  const _QueuedCommentTile({required this.entry});
+
+  final OutboxEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    return Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x12, Space.x8, 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.schedule_send_outlined, size: 18, color: colors.textSubtle),
+          const SizedBox(width: Space.x8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(entry.body, style: TextStyle(color: colors.textMuted, height: 1.4)),
+                const SizedBox(height: Space.x4),
+                Text(
+                  l10n.commentWaitingToSend,
+                  style: TextStyle(color: colors.textSubtle, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

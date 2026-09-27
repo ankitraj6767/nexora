@@ -4,52 +4,47 @@ import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type { NotificationView } from '@/lib/types';
 import { relativeTime, absoluteTime } from '@/lib/format';
+import { hydratePeople, personName } from '@/lib/people';
+import { getFormatLocale, getT } from '@/i18n/server';
+import type { MessageKey, Translator } from '@/i18n/translate';
 
-export const metadata: Metadata = { title: 'Notifications' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('notifications.title') };
+}
 
 const TABS = [
-  { key: 'all', label: 'All', query: '' },
-  { key: 'mentions', label: 'Mentions', query: '&tab=MENTIONS' },
-  { key: 'requests', label: 'Requests', query: '&tab=REQUESTS' },
-  { key: 'security', label: 'Security', query: '&tab=SECURITY' },
-] as const;
+  { key: 'all', label: 'notifications.tabAll', query: '' },
+  { key: 'mentions', label: 'notifications.tabMentions', query: '&tab=MENTIONS' },
+  { key: 'requests', label: 'notifications.tabRequests', query: '&tab=REQUESTS' },
+  { key: 'security', label: 'notifications.tabSecurity', query: '&tab=SECURITY' },
+] as const satisfies readonly { key: string; label: MessageKey; query: string }[];
+
+const KNOWN = new Set([
+  'FOLLOW',
+  'FOLLOW_REQUEST',
+  'FRIEND_REQUEST',
+  'FRIEND_ACCEPTED',
+  'REACTION',
+  'COMMENT',
+  'REPLY',
+  'MENTION',
+  'SECURITY_ALERT',
+  'ENFORCEMENT_NOTICE',
+]);
 
 /**
- * Human-readable copy per category.
+ * One sentence per category, with the actor's name in it.
  *
- * The actor is rendered as an id, not a name, because the notification payload carries ids only —
- * deliberately, so a notification row cannot outlive and misreport the content it describes. Proper
- * rendering needs a batch profile lookup, which is a real gap noted below rather than papered over
- * with a fabricated name.
+ * The payload carries an `actorId` and nothing else, deliberately (a stored name would drift). The ids are now
+ * hydrated through `/users/summaries`, so a row names the person; "Someone" survives only where it is true —
+ * the summary is absent precisely when the account is blocked, private or gone (see `lib/people.ts`).
+ *
+ * An unknown category is rendered rather than dropped. The server's list is allowed to grow ahead of this
+ * client, and silently hiding a notification is worse than a generic line the user can still tap.
  */
-function describe(notification: NotificationView): string {
-  switch (notification.category) {
-    case 'FOLLOW':
-      return 'started following you';
-    case 'FOLLOW_REQUEST':
-      return 'asked to follow you';
-    case 'FRIEND_REQUEST':
-      return 'sent you a friend request';
-    case 'FRIEND_ACCEPTED':
-      return 'accepted your friend request';
-    case 'REACTION':
-      return 'reacted to your post';
-    case 'COMMENT':
-      return 'commented on your post';
-    case 'REPLY':
-      return 'replied to your comment';
-    case 'MENTION':
-      return 'mentioned you';
-    case 'SECURITY_ALERT':
-      return 'Security alert';
-    case 'ENFORCEMENT_NOTICE':
-      return 'Moderation notice';
-    default:
-      // An unknown category is rendered rather than dropped. The server's category list is allowed
-      // to grow ahead of this client, and silently hiding a notification is worse than a generic
-      // line the user can still tap.
-      return 'New activity';
-  }
+function describe(t: Translator, notification: NotificationView, name: string): string {
+  const category = KNOWN.has(notification.category) ? notification.category : 'OTHER';
+  return t(`notifications.category.${category}` as MessageKey, { name });
 }
 
 async function markAllRead(): Promise<void> {
@@ -68,6 +63,7 @@ export default async function NotificationsPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   const { tab } = await searchParams;
+  const [t, locale] = await Promise.all([getT(), getFormatLocale()]);
   const active = TABS.find((candidate) => candidate.key === tab?.toLowerCase()) ?? TABS[0];
 
   let notifications: NotificationView[] = [];
@@ -83,30 +79,36 @@ export default async function NotificationsPage({
       api<{ unread: number }>('/api/v1/notifications/unread-count').then((r) => r.unread),
     ]);
   } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : 'We could not load your notifications.';
+    error = caught instanceof ApiError ? caught.message : t('notifications.loadError');
   }
+  // One batched call for every actor on the page; a failure leaves names as "Someone", never the page broken.
+  const people = await hydratePeople(
+    notifications.map((notification) => notification.actorId ?? '').filter(Boolean),
+  );
 
   return (
     <div className="space-y-16">
       <div className="flex items-center justify-between gap-16">
         <h1 className="text-xl">
-          Notifications
+          {t('notifications.title')}
           {unread > 0 ? (
-            <span className="ml-8 text-sm text-text-muted">{unread} unread</span>
+            <span className="ms-8 text-sm text-text-muted">
+              {t('notifications.unread', { count: unread })}
+            </span>
           ) : null}
         </h1>
 
         {unread > 0 ? (
           <form action={markAllRead}>
             <button type="submit" className="nx-btn-secondary px-12 text-sm">
-              Mark all read
+              {t('notifications.markAllRead')}
             </button>
           </form>
         ) : null}
       </div>
 
       <nav
-        aria-label="Notification categories"
+        aria-label={t('notifications.categoriesLabel')}
         className="flex gap-4 overflow-x-auto border-b border-border"
       >
         {TABS.map((candidate) => {
@@ -124,7 +126,7 @@ export default async function NotificationsPage({
                   : 'border-transparent text-text-muted hover:text-text'
               }`}
             >
-              {candidate.label}
+              {t(candidate.label)}
             </Link>
           );
         })}
@@ -134,7 +136,7 @@ export default async function NotificationsPage({
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
           <Link href="/notifications" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       ) : null}
@@ -142,12 +144,14 @@ export default async function NotificationsPage({
       {!error && notifications.length === 0 ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">
-            {active.key === 'security' ? 'No security alerts' : 'Nothing here yet'}
+            {active.key === 'security'
+              ? t('notifications.emptySecurity')
+              : t('notifications.empty')}
           </h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
             {active.key === 'security'
-              ? 'Sign-ins from new devices and password changes would appear here.'
-              : 'When someone reacts, comments, mentions you or sends a request, it shows up here.'}
+              ? t('notifications.emptySecurityBody')
+              : t('notifications.emptyBody')}
           </p>
         </div>
       ) : null}
@@ -163,29 +167,34 @@ export default async function NotificationsPage({
             >
               <div className="min-w-0 flex-1">
                 <p className="text-sm text-text">
-                  {notification.actorId ? <span className="font-medium">Someone </span> : null}
-                  {describe(notification)}
+                  {describe(
+                    t,
+                    notification,
+                    notification.actorId
+                      ? personName(people.get(notification.actorId))
+                      : t('common.someone'),
+                  )}
                 </p>
                 <time
                   dateTime={notification.createdAt}
-                  title={absoluteTime(notification.createdAt)}
+                  title={absoluteTime(notification.createdAt, locale)}
                   className="text-xs text-text-muted"
                 >
-                  {relativeTime(notification.createdAt)}
+                  {relativeTime(notification.createdAt, locale)}
                 </time>
               </div>
 
               {notification.category === 'ENFORCEMENT_NOTICE' ? (
                 <Link href="/settings/standing" className="nx-btn-ghost px-12 text-sm">
-                  Review
+                  {t('notifications.review')}
                 </Link>
               ) : notification.category === 'SECURITY_ALERT' ? (
                 <Link href="/settings/security/sessions" className="nx-btn-ghost px-12 text-sm">
-                  Review
+                  {t('notifications.review')}
                 </Link>
               ) : notification.targetType === 'POST' && notification.targetId ? (
                 <Link href={`/p/${notification.targetId}`} className="nx-btn-ghost px-12 text-sm">
-                  View
+                  {t('notifications.view')}
                 </Link>
               ) : null}
             </li>
@@ -193,10 +202,7 @@ export default async function NotificationsPage({
         </ul>
       ) : null}
 
-      <p className="pb-32 text-xs text-text-muted">
-        Notifications appear in the app only. Push and email are not implemented — there is no
-        provider configured, so nothing is sent to a device or an inbox.
-      </p>
+      <p className="pb-32 text-xs text-text-muted">{t('notifications.footer')}</p>
     </div>
   );
 }

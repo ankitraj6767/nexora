@@ -1,11 +1,10 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../l10n/generated/app_localizations.dart';
 import '../models/media.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
-import 'video_view.dart';
-
 /// A post's attachments.
 ///
 /// Three things here are deliberate and each fixes a specific way media grids go wrong on a feed:
@@ -17,9 +16,12 @@ import 'video_view.dart';
 ///  - **Images are cached.** An `Image.network` re-downloads on every rebuild, which on a scrolling feed
 ///    is both the battery and the CDN egress bill (brief §90).
 class PostMediaGrid extends StatelessWidget {
-  const PostMediaGrid({super.key, required this.media, this.onTap});
+  const PostMediaGrid({super.key, required this.media, this.onTap, this.heroTagPrefix});
 
   final List<MediaAsset> media;
+
+  /// When set, each tile is a [Hero] tagged `'$heroTagPrefix-${asset.id}'`, matching `/media-viewer`.
+  final String? heroTagPrefix;
 
   /// Opens the full-screen viewer at an index.
   final void Function(int index)? onTap;
@@ -32,6 +34,7 @@ class PostMediaGrid extends StatelessWidget {
       return _MediaTile(
         asset: media.first,
         aspectRatio: media.first.aspectRatio.clamp(0.6, 1.9),
+        heroTagPrefix: heroTagPrefix,
         onTap: onTap == null ? null : () => onTap!(0),
       );
     }
@@ -65,6 +68,7 @@ class PostMediaGrid extends StatelessWidget {
                               ? _MoreTile(
                                   asset: media[2],
                                   remaining: media.length - 3,
+                                  heroTagPrefix: heroTagPrefix,
                                   onTap: onTap == null ? null : () => onTap!(2),
                                 )
                               : _tile(2),
@@ -81,21 +85,35 @@ class PostMediaGrid extends StatelessWidget {
   Widget _tile(int index) => _MediaTile(
         asset: media[index],
         fill: true,
+        heroTagPrefix: heroTagPrefix,
         onTap: onTap == null ? null : () => onTap!(index),
       );
 }
 
 class _MediaTile extends StatelessWidget {
-  const _MediaTile({required this.asset, this.aspectRatio, this.fill = false, this.onTap});
+  const _MediaTile({
+    required this.asset,
+    this.aspectRatio,
+    this.fill = false,
+    this.onTap,
+    this.heroTagPrefix,
+  });
 
   final MediaAsset asset;
+  final String? heroTagPrefix;
   final double? aspectRatio;
   final bool fill;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final content = _content(context);
+    final l10n = L10n.of(context);
+    final prefix = heroTagPrefix;
+    final raw = _content(context);
+    // Only a ready asset can open the viewer, so only a ready asset needs to fly.
+    final content = prefix == null || !asset.isReady
+        ? raw
+        : Hero(tag: '$prefix-${asset.id}', child: raw);
 
     final wrapped = fill
         ? content
@@ -116,8 +134,8 @@ class _MediaTile extends StatelessWidget {
       label: asset.altText?.isNotEmpty == true
           ? asset.altText
           : asset.isVideo
-              ? 'Video. Opens the player'
-              : 'Image without a description',
+              ? l10n.mediaVideoOpensPlayer
+              : l10n.mediaNoDescription,
       image: !asset.isVideo,
       button: true,
       child: GestureDetector(onTap: onTap, child: wrapped),
@@ -138,7 +156,7 @@ class _MediaTile extends StatelessWidget {
             Icon(Icons.broken_image_outlined, color: colors.danger, size: 22),
             const SizedBox(height: Space.x8),
             Text(
-              'This file could not be processed',
+              L10n.of(context).mediaProcessingFailed,
               textAlign: TextAlign.center,
               style: TextStyle(color: colors.danger, fontSize: 12),
             ),
@@ -162,7 +180,7 @@ class _MediaTile extends StatelessWidget {
             ),
             const SizedBox(height: Space.x8),
             Text(
-              'Still processing',
+              L10n.of(context).mediaStillProcessing,
               style: TextStyle(color: colors.textMuted, fontSize: 12),
             ),
           ],
@@ -216,9 +234,10 @@ class _MediaTile extends StatelessWidget {
 }
 
 class _MoreTile extends StatelessWidget {
-  const _MoreTile({required this.asset, required this.remaining, this.onTap});
+  const _MoreTile({required this.asset, required this.remaining, this.onTap, this.heroTagPrefix});
 
   final MediaAsset asset;
+  final String? heroTagPrefix;
   final int remaining;
   final VoidCallback? onTap;
 
@@ -227,7 +246,7 @@ class _MoreTile extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        _MediaTile(asset: asset, fill: true, onTap: onTap),
+        _MediaTile(asset: asset, fill: true, onTap: onTap, heroTagPrefix: heroTagPrefix),
         IgnorePointer(
           child: Container(
             color: context.colors.overlay,
@@ -239,99 +258,6 @@ class _MoreTile extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// Full-screen media viewer, with alt text shown rather than hidden.
-///
-/// Showing alt text to everybody is a deliberate choice: it is usually the only description of an image
-/// that exists, it is useful on a slow connection, and surfacing it is what makes authors write it.
-class MediaViewerScreen extends StatefulWidget {
-  const MediaViewerScreen({super.key, required this.media, this.initialIndex = 0});
-
-  final List<MediaAsset> media;
-  final int initialIndex;
-
-  @override
-  State<MediaViewerScreen> createState() => _MediaViewerScreenState();
-}
-
-class _MediaViewerScreenState extends State<MediaViewerScreen> {
-  late final PageController _controller =
-      PageController(initialPage: widget.initialIndex.clamp(0, widget.media.length - 1));
-  late int _index = widget.initialIndex;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final asset = widget.media.isEmpty ? null : widget.media[_index.clamp(0, widget.media.length - 1)];
-    final altText = asset?.altText;
-
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: widget.media.length > 1 ? Text('${_index + 1} of ${widget.media.length}') : null,
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: PageView.builder(
-              controller: _controller,
-              itemCount: widget.media.length,
-              onPageChanged: (index) => setState(() => _index = index),
-              itemBuilder: (context, index) {
-                final item = widget.media[index];
-                if (item.isVideo) {
-                  // Plays only while it is the visible page; paging away pauses it.
-                  return AssetVideoPlayer(asset: item, autoplay: index == _index);
-                }
-                final url = item.renditionFor(targetWidth: 2048)?.url;
-                if (url == null) {
-                  return const Center(
-                    child: Icon(Icons.image_not_supported_outlined, color: Colors.white54, size: 32),
-                  );
-                }
-                return InteractiveViewer(
-                  maxScale: 4,
-                  child: Center(
-                    child: CachedNetworkImage(
-                      imageUrl: url,
-                      fit: BoxFit.contain,
-                      placeholder: (context, _) => const Center(
-                        child: CircularProgressIndicator(color: Colors.white24),
-                      ),
-                      errorWidget: (context, _, _) => const Center(
-                        child: Icon(Icons.broken_image_outlined, color: Colors.white54, size: 32),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          if (altText != null && altText.isNotEmpty)
-            SafeArea(
-              top: false,
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(Space.x16),
-                color: Colors.black,
-                child: Text(
-                  altText,
-                  style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
-                ),
-              ),
-            ),
-        ],
-      ),
     );
   }
 }
@@ -398,12 +324,12 @@ class UploadProgressRow extends StatelessWidget {
             ),
           ),
           if (failed && onRetry != null)
-            TextButton(onPressed: onRetry, child: const Text('Retry'))
+            TextButton(onPressed: onRetry, child: Text(L10n.of(context).actionRetry))
           else if (onCancel != null)
             IconButton(
               onPressed: onCancel,
               iconSize: 18,
-              tooltip: 'Cancel upload',
+              tooltip: L10n.of(context).mediaCancelUpload,
               icon: const Icon(Icons.close),
             ),
         ],

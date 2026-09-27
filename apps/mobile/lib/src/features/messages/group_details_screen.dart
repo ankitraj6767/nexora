@@ -75,11 +75,12 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   Future<void> _rename() async {
     final conversation = _conversation;
     if (conversation == null) return;
+    final l10n = L10n.of(context);
     final controller = TextEditingController(text: conversation.title ?? '');
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Group name'),
+        title: Text(l10n.groupDetailsNameTitle),
         content: TextField(controller: controller, autofocus: true, maxLength: 80),
         actions: [
           TextButton(
@@ -97,12 +98,13 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     if (result == null || result.isEmpty || !mounted) return;
     await _run(
       () => NexoraScope.of(context).messages.rename(widget.conversationId, result),
-      success: 'Renamed',
+      success: l10n.groupDetailsRenamed,
     );
   }
 
   Future<void> _memberMenu(Participant member, Conversation conversation) async {
     final services = NexoraScope.of(context);
+    final l10n = L10n.of(context);
     final viewerId = _viewerId;
     if (member.userId == viewerId) return;
 
@@ -118,18 +120,18 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.person_outline),
-              title: const Text('View profile'),
+              title: Text(l10n.communityMembersViewProfile),
               onTap: () => Navigator.of(context).pop('profile'),
             ),
             if (canManage) ...[
               ListTile(
                 leading: const Icon(Icons.shield_outlined),
-                title: const Text('Make admin'),
+                title: Text(l10n.communityMembersMakeAdmin),
                 onTap: () => Navigator.of(context).pop('promote'),
               ),
               ListTile(
                 leading: const Icon(Icons.person_remove_outlined),
-                title: const Text('Remove from group'),
+                title: Text(l10n.groupDetailsRemoveFromGroup),
                 onTap: () => Navigator.of(context).pop('remove'),
               ),
             ],
@@ -145,20 +147,20 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       case 'promote':
         await _run(
           () => services.messages.promote(widget.conversationId, member.userId),
-          success: '${member.title} is now an admin',
+          success: l10n.groupDetailsNowAdmin(member.title),
         );
       case 'remove':
         final ok = await confirmDestructive(
           context,
-          title: 'Remove ${member.title}?',
-          message: 'They lose access to the conversation. Adding them back does not restore the '
-              'messages they missed.',
-          confirmLabel: L10n.of(context).actionRemove,
+          title: l10n.communityMembersRemoveTitle(member.title),
+          message: l10n.groupDetailsRemoveBody,
+          confirmLabel: l10n.actionRemove,
+          cancelLabel: l10n.actionCancel,
         );
         if (ok) {
           await _run(
             () => services.messages.removeMember(widget.conversationId, member.userId),
-            success: 'Removed',
+            success: l10n.groupDetailsRemoved,
           );
         }
     }
@@ -173,13 +175,13 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(conversation?.isGroup == true ? l10n.messagesGroupDetails : 'Details'),
+        title: Text(conversation?.isGroup == true ? l10n.messagesGroupDetails : l10n.groupDetailsTitle),
         actions: [
           if (conversation?.isGroup == true && conversation!.isOwnAdmin)
             IconButton(
               onPressed: _busy ? null : _rename,
               icon: const Icon(Icons.edit_outlined),
-              tooltip: 'Rename',
+              tooltip: l10n.groupDetailsRename,
             ),
         ],
       ),
@@ -188,14 +190,14 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : conversation == null
-                  ? const EmptyStateView(
-                      title: 'Unavailable',
-                      message: 'This conversation could not be loaded.',
+                  ? EmptyStateView(
+                      title: l10n.communitySettingsUnavailableTitle,
+                      message: l10n.groupDetailsUnavailableBody,
                     )
                   : ListView(
                       children: [
                         SettingsSection(
-                          title: 'Notifications',
+                          title: l10n.settingsNotifications,
                           children: [
                             SwitchListTile(
                               value: conversation.muted,
@@ -206,15 +208,16 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                                             .messages
                                             .setMuted(widget.conversationId, muted: value),
                                       ),
-                              title: const Text('Mute this conversation'),
-                              subtitle: const Text('You still receive the messages, just not the alerts.'),
+                              title: Text(l10n.groupDetailsMute),
+                              subtitle: Text(l10n.groupDetailsMuteBody),
                             ),
                           ],
                         ),
                         SettingsSection(
                           title: conversation.isGroup
-                              ? '${conversation.participants.where((p) => !p.left).length} members'
-                              : 'People',
+                              ? l10n.countMembers(
+                                  conversation.participants.where((p) => !p.left).length)
+                              : l10n.searchFilterPeople,
                           children: [
                             for (final member
                                 in conversation.participants.where((p) => !p.left))
@@ -222,7 +225,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                                 onTap: _busy ? null : () => _memberMenu(member, conversation),
                                 leading: Avatar(label: member.title, seed: member.userId, size: 36),
                                 title: Text(
-                                  member.userId == viewerId ? '${member.title} (you)' : member.title,
+                                  member.userId == viewerId ? l10n.groupDetailsYou(member.title) : member.title,
                                   style: const TextStyle(fontSize: 14),
                                 ),
                                 subtitle: member.handle == null
@@ -230,7 +233,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                                     : Text('@${member.handle}',
                                         style: TextStyle(color: colors.textMuted, fontSize: 12)),
                                 trailing: member.admin
-                                    ? const Pill(label: 'Admin')
+                                    ? Pill(label: l10n.pageRoleAdmin)
                                     : null,
                               ),
                             if (conversation.isGroup && conversation.isOwnAdmin)
@@ -245,10 +248,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                           ],
                         ),
                         SettingsSection(
-                          title: 'Privacy',
-                          footnote: 'Nexora protects messages in transit with TLS and stores them '
-                              'encrypted at rest. They are not end-to-end encrypted, which means '
-                              'Nexora can read them — for example when you report one for review.',
+                          title: l10n.settingsPrivacy,
+                          footnote: l10n.groupDetailsPrivacyFootnote,
                           children: [
                             ListTile(
                               leading: Icon(Icons.lock_outline, color: colors.textMuted),
@@ -266,10 +267,10 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                                     : () async {
                                         final ok = await confirmDestructive(
                                           context,
-                                          title: 'Leave this group?',
-                                          message: 'You stop receiving its messages. Somebody would '
-                                              'have to add you back.',
+                                          title: l10n.groupDetailsLeaveTitle,
+                                          message: l10n.groupDetailsLeaveBody,
                                           confirmLabel: l10n.actionLeave,
+                                          cancelLabel: l10n.actionCancel,
                                         );
                                         if (!ok || !context.mounted) return;
                                         final messages = NexoraScope.of(context).messages;

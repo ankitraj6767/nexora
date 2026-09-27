@@ -91,6 +91,24 @@ public class FeedService {
      */
     private static final int MAX_IMPRESSIONS_PER_REPORT = 200;
 
+    /** Communities read per request for the communities feed. Far above what one person is active in. */
+    private static final int MEMBERSHIP_LIMIT = 500;
+
+    /** Followed tags read per page for the interest term. Matches the follow cap. */
+    private static final int FOLLOWED_TAG_LIMIT = 1_000;
+
+    /**
+     * How far back discover looks on its first page. Three days: velocity is about what is moving now, and a
+     * window this size still fills a page on a quiet deployment.
+     */
+    static final Duration DISCOVER_LOOKBACK = Duration.ofDays(3);
+
+    /** Discover's candidate window per requested item — larger than the home feed's, because it excludes more. */
+    private static final int DISCOVER_OVERFETCH = 5;
+
+    /** Most posts one author may occupy on a discover page. */
+    private static final int DISCOVER_PER_AUTHOR = 2;
+
     private final TimelineEntryRepository timeline;
     private final PullAuthorRepository pullAuthors;
     private final NegativeSignalRepository negativeSignals;
@@ -105,6 +123,19 @@ public class FeedService {
     private final NexoraProperties.Feed config;
     private final NexoraProperties.Limits limits;
     private final Clock clock;
+    /** Candidate reads for the two feeds that are not built from materialised timelines. */
+    private final com.nexora.posts.api.PostCandidates postCandidates;
+    /** The viewer's followed hashtags — the explicit half of the interest term. */
+    private final com.nexora.posts.api.HashtagFollows hashtagFollows;
+    /** The hashtags the viewer's chosen interests cover — the implied half. */
+    private final com.nexora.profiles.api.InterestProfile interests;
+    /** Active reach limits: demoted in HOME, excluded from DISCOVER. */
+    private final com.nexora.moderation.api.ReachLimits reachLimits;
+    /** The viewer's community memberships, for COMMUNITIES. */
+    private final com.nexora.communities.api.CommunityAccess communities;
+    /** Authors' computed account risk, for the spam term. */
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
+            riskScores;
 
     public FeedService(TimelineEntryRepository timeline,
                        PullAuthorRepository pullAuthors,
@@ -118,7 +149,20 @@ public class FeedService {
                        FeedRanker ranker,
                        RateLimiter rateLimiter,
                        NexoraProperties properties,
-                       Clock clock) {
+                       Clock clock,
+                       com.nexora.posts.api.PostCandidates postCandidates,
+                       com.nexora.posts.api.HashtagFollows hashtagFollows,
+                       com.nexora.profiles.api.InterestProfile interests,
+                       com.nexora.moderation.api.ReachLimits reachLimits,
+                       com.nexora.communities.api.CommunityAccess communities,
+                       org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
+                               riskScores) {
+        this.riskScores = riskScores;
+        this.postCandidates = postCandidates;
+        this.hashtagFollows = hashtagFollows;
+        this.interests = interests;
+        this.reachLimits = reachLimits;
+        this.communities = communities;
         this.timeline = timeline;
         this.pullAuthors = pullAuthors;
         this.negativeSignals = negativeSignals;
@@ -153,7 +197,207 @@ public class FeedService {
             case HOME -> home(viewer, before, capped);
             case FOLLOWING -> chronological(viewer, before, capped, FeedKind.FOLLOWING);
             case FRIENDS -> chronological(viewer, before, capped, FeedKind.FRIENDS);
+            case COMMUNITIES -> communities(viewer, before, capped);
+            case DISCOVER -> discover(viewer, before, capped);
         };
+    }
+
+    // ------------------------------------------------------------------ COMMUNITIES
+
+    /**
+     * Posts from the communities the viewer is an active member of, newest first. Never ranked.
+     *
+     * <p>Read from {@code posts} through {@link com.nexora.posts.api.PostCandidates} rather than from the
+     * materialised timeline, for two reasons: a member joining a community should see its recent history, which
+     * fan-out never wrote into their timeline, and membership must be <em>current</em> — the viewer's memberships
+     * are resolved on every request, so leaving a community takes its posts out of this feed at once. A left
+     * {@code PUBLIC} community's posts would otherwise still pass the hydration gate, because anybody may read a
+     * public community.
+     *
+     * <p>Every candidate is then hydrated through the full privacy gate, which applies each community's container
+     * rule and each author's audience and blocks — a member still does not see a post its author addressed to their
+     * friends. Hidden posts and hidden authors are dropped first, as on every feed.
+     */
+    private Page communities(NexoraPrincipal viewer, Instant before, int limit) {
+        UUID viewerId = viewer.userId();
+        List<UUID> memberships = communities.membershipsOf(viewerId, MEMBERSHIP_LIMIT);
+        if (memberships.isEmpty()) {
+            return new Page(FeedKind.COMMUNITIES, List.of(), null, 0, 0);
+        }
+
+        Set<UUID> hiddenPosts = new HashSet<>(negativeSignals.hiddenPostIds(viewerId));
+        Set<UUID> hiddenAuthors = new HashSet<>(negativeSignals.hiddenAuthorIds(viewerId));
+
+        List<com.nexora.posts.api.PostCandidates.Candidate> fetched =
+                postCandidates.communityPosts(memberships, before, limit * OVERFETCH_FACTOR);
+
+        Map<UUID, Cand> ordered = new LinkedHashMap<>();
+        for (com.nexora.posts.api.PostCandidates.Candidate candidate : fetched) {
+            if (hiddenPosts.contains(candidate.postId()) || hiddenAuthors.contains(candidate.authorId())) {
+                continue;
+            }
+            ordered.putIfAbsent(candidate.postId(), Cand.of(candidate, TimelineEntryEntity.Source.COMMUNITY));
+        }
+        List<UUID> ids = ordered.keySet().stream().limit(limit).toList();
+        List<PostView> hydrated = hydration.hydrate(viewer, ids);
+
+        // The cursor comes from the last candidate this page *considered*, not the last one hydration kept. A page
+        // whose candidates were all withheld from this viewer (another author's friends-only post in a room they
+        // share) would otherwise have no last item, return a null cursor, and end the feed while older posts
+        // remain. More remain when the candidate read was full or this page did not use every survivor.
+        boolean more = fetched.size() >= limit * OVERFETCH_FACTOR || ordered.size() > ids.size();
+        Instant next = null;
+        if (more && !fetched.isEmpty()) {
+            next = ids.isEmpty()
+                    ? fetched.get(fetched.size() - 1).createdAt()
+                    : ordered.get(ids.get(ids.size() - 1)).createdAt();
+        }
+        // followedSharePercent is 0 by definition: this feed is made of rooms, not follows.
+        return new Page(FeedKind.COMMUNITIES, hydrated, next, 0, 0);
+    }
+
+    // ------------------------------------------------------------------ DISCOVER
+
+    /**
+     * Recommended public posts from accounts the viewer does not follow.
+     *
+     * <h2>What is excluded, before anything is ranked</h2>
+     * <ul>
+     *   <li>the viewer's own posts, and posts by anybody they follow or are friends with — discover is for people
+     *       they have not chosen, and a followed account's post is already in their other feeds;</li>
+     *   <li>authors they have blocked or who have blocked them, and authors they have muted (a mute is a request
+     *       not to be shown somebody, which a recommendation would ignore by definition);</li>
+     *   <li>posts and authors they have hidden from their feed, and authors they recently marked
+     *       "not interested";</li>
+     *   <li>anything carrying a moderation label at all — sensitive, age-restricted, removed or under review — and
+     *       anything under a reach limit. On the home feed those are demotions; here they are exclusions, because
+     *       every appearance on this surface is pure reach and a demotion would still be amplification.</li>
+     * </ul>
+     *
+     * <h2>Paging is by window</h2>
+     * Candidates are the recent public posts in a window below {@code before} (the {@link #DISCOVER_LOOKBACK}
+     * before the first page), ranked by {@link DiscoverRanker}. {@code nextCursor} is the oldest candidate the
+     * window reached, so the next page ranks the next-older window. Posts the ranking left below the page cut in
+     * one window are not revisited — this is a sample of what is moving, not an exhaustive list, and it is the
+     * one feed where that is the right trade.
+     *
+     * <p>Every survivor is hydrated through the privacy gate like any other feed.
+     */
+    private Page discover(NexoraPrincipal viewer, Instant before, int limit) {
+        UUID viewerId = viewer.userId();
+        Instant now = clock.instant();
+        Instant upper = before == null || before.isAfter(now) ? now : before;
+        Instant since = upper.minus(DISCOVER_LOOKBACK);
+
+        List<com.nexora.posts.api.PostCandidates.Candidate> window =
+                postCandidates.discoverPosts(upper, since, limit * DISCOVER_OVERFETCH);
+        if (window.isEmpty()) {
+            return new Page(FeedKind.DISCOVER, List.of(), null, 0, DiscoverRanker.VERSION);
+        }
+        // The window's lower edge is the next cursor only when the window was full; a short window means the
+        // lookback is exhausted and the feed ends.
+        Instant nextCursor = window.size() >= limit * DISCOVER_OVERFETCH
+                ? window.get(window.size() - 1).createdAt()
+                : null;
+
+        Set<UUID> hiddenPosts = new HashSet<>(negativeSignals.hiddenPostIds(viewerId));
+        Set<UUID> hiddenAuthors = new HashSet<>(negativeSignals.hiddenAuthorIds(viewerId));
+
+        Set<UUID> authorIds = new LinkedHashSet<>();
+        window.forEach(candidate -> authorIds.add(candidate.authorId()));
+        Map<UUID, Relationship> relationships = socialGraph.relationships(viewerId, authorIds);
+        Set<UUID> blocked = socialGraph.blockedAmong(viewerId, authorIds);
+        // "Not interested" is a demotion on the home feed and an exclusion here, for the reason labels are: every
+        // appearance on discover is pure reach. Any recent signal against an author, one query for the window.
+        Set<UUID> notInterested = new HashSet<>();
+        for (Object[] row : negativeSignals.notInterestedCounts(
+                viewerId, authorIds, now.minus(NEGATIVE_SIGNAL_WINDOW))) {
+            notInterested.add((UUID) row[0]);
+        }
+
+        List<com.nexora.posts.api.PostCandidates.Candidate> eligible = new ArrayList<>(window.size());
+        for (com.nexora.posts.api.PostCandidates.Candidate candidate : window) {
+            UUID authorId = candidate.authorId();
+            Relationship relationship = relationships.get(authorId);
+            boolean chosen = relationship != null && (relationship.self() || relationship.viewerFollowsTarget()
+                    || relationship.friends() || relationship.viewerMutedTarget() || relationship.blocked());
+            if (authorId.equals(viewerId) || chosen || blocked.contains(authorId)
+                    || hiddenPosts.contains(candidate.postId()) || hiddenAuthors.contains(authorId)
+                    || notInterested.contains(authorId)) {
+                continue;
+            }
+            eligible.add(candidate);
+        }
+        if (eligible.isEmpty()) {
+            return new Page(FeedKind.DISCOVER, List.of(), nextCursor, 0, DiscoverRanker.VERSION);
+        }
+
+        List<UUID> eligibleIds = eligible.stream().map(com.nexora.posts.api.PostCandidates.Candidate::postId)
+                .toList();
+        Map<UUID, ContentSafety.Label> labels = contentSafety.labelsFor(ContentSafety.ContentType.POST, eligibleIds);
+        Set<UUID> limited = reachLimits.limitedAmong(ContentSafety.ContentType.POST, eligibleIds);
+        Map<UUID, Double> interest = interestFor(viewerId, eligibleIds);
+
+        record Scored(com.nexora.posts.api.PostCandidates.Candidate candidate, double score) {
+        }
+        List<Scored> scored = new ArrayList<>(eligible.size());
+        Map<UUID, Integer> perAuthor = new HashMap<>();
+        for (com.nexora.posts.api.PostCandidates.Candidate candidate : eligible) {
+            if (labels.containsKey(candidate.postId()) || limited.contains(candidate.postId())) {
+                continue;
+            }
+            scored.add(new Scored(candidate, DiscoverRanker.score(candidate.reactionCount(),
+                    candidate.commentCount(), candidate.shareCount(), candidate.createdAt(), now,
+                    interest.getOrDefault(candidate.postId(), 0.0))));
+        }
+        scored.sort((a, b) -> {
+            int byScore = Double.compare(b.score(), a.score());
+            return byScore != 0 ? byScore : b.candidate().createdAt().compareTo(a.candidate().createdAt());
+        });
+
+        // At most two posts per author on a page: a surface for discovering people should show several of them.
+        Map<UUID, Cand> ordered = new LinkedHashMap<>();
+        for (Scored entry : scored) {
+            if (ordered.size() >= limit) {
+                break;
+            }
+            UUID authorId = entry.candidate().authorId();
+            if (perAuthor.merge(authorId, 1, Integer::sum) > DISCOVER_PER_AUTHOR) {
+                continue;
+            }
+            ordered.put(entry.candidate().postId(),
+                    Cand.of(entry.candidate(), TimelineEntryEntity.Source.RECOMMENDED));
+        }
+
+        List<PostView> hydrated = hydration.hydrate(viewer, List.copyOf(ordered.keySet()));
+        return new Page(FeedKind.DISCOVER, hydrated, nextCursor, 0, DiscoverRanker.VERSION);
+    }
+
+    /**
+     * Normalised tag overlap between each post and the viewer's followed and implied hashtags.
+     *
+     * <p>Three reads for the whole candidate set whatever its size — the viewer's followed tags, the tags their
+     * interests imply, and every candidate's tags in one batched query — which is the property that keeps the
+     * interest term off the per-candidate path.
+     */
+    private Map<UUID, Double> interestFor(UUID viewerId, java.util.Collection<UUID> postIds) {
+        if (postIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> followed = hashtagFollows.followedTags(viewerId, FOLLOWED_TAG_LIMIT);
+        Set<String> implied = interests.impliedHashtags(viewerId);
+        if (followed.isEmpty() && implied.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Set<String>> tags = postCandidates.hashtagsOf(postIds);
+        Map<UUID, Double> interest = new HashMap<>();
+        tags.forEach((postId, postTags) -> {
+            double overlap = FeedInterest.overlap(postTags, followed, implied);
+            if (overlap > 0) {
+                interest.put(postId, overlap);
+            }
+        });
+        return interest;
     }
 
     // ------------------------------------------------------------------ HOME
@@ -258,6 +502,17 @@ public class FeedService {
                 ? Map.of()
                 : contentSafety.labelsFor(ContentSafety.ContentType.POST, postIds);
 
+        // Reach limits and interest, each one batched read for the whole candidate set like everything above.
+        Set<UUID> reachLimited = postIds.isEmpty()
+                ? Set.of()
+                : reachLimits.limitedAmong(ContentSafety.ContentType.POST, postIds);
+        Map<UUID, Double> interest = interestFor(viewerId, postIds);
+
+        // The spam term's two inputs, each one batched read for the whole candidate set: the authors' computed
+        // account risk and which posts link to a SUSPICIOUS domain. Both fail soft to "no evidence".
+        Map<UUID, Double> authorRisk = authorRisk(authorIds);
+        Set<UUID> suspiciousLinks = suspiciousLinks(postIds);
+
         Instant now = clock.instant();
         Map<UUID, Integer> perAuthorInPage = new HashMap<>();
 
@@ -288,7 +543,10 @@ public class FeedService {
                     notInterested.getOrDefault(candidate.authorId(), 0),
                     seen.contains(candidate.postId()),
                     alreadyFromAuthor,
-                    safetyOf(labels.get(candidate.postId())));
+                    safetyOf(labels.get(candidate.postId()), reachLimited.contains(candidate.postId())),
+                    interest.getOrDefault(candidate.postId(), 0.0),
+                    FeedRanker.spamOf(authorRisk.getOrDefault(candidate.authorId(), 0.0),
+                            suspiciousLinks.contains(candidate.postId())));
 
             scored.add(new Scored(candidate.postId(), ranker.score(input, now), candidate.createdAt()));
             perAuthorInPage.merge(candidate.authorId(), 1, Integer::sum);
@@ -315,11 +573,30 @@ public class FeedService {
      * hydration; a demotion is not a substitute for withholding, and treating it as one would be a weaker control
      * in the place a reader actually sees the content.
      */
-    private static FeedRanker.Safety safetyOf(ContentSafety.Label label) {
-        if (label == null) {
-            return FeedRanker.Safety.NONE;
+    private Map<UUID, Double> authorRisk(Set<UUID> authorIds) {
+        com.nexora.platform.security.RiskScores source = riskScores.getIfAvailable();
+        if (source == null || authorIds.isEmpty()) {
+            return Map.of();
         }
-        return new FeedRanker.Safety(label.interstitial(), label.requiresAdult());
+        return source.riskOf(authorIds);
+    }
+
+    private Set<UUID> suspiciousLinks(Set<UUID> postIds) {
+        if (postIds.isEmpty()) {
+            return Set.of();
+        }
+        try {
+            return postCandidates.suspiciousLinkAmong(postIds);
+        } catch (RuntimeException e) {
+            return Set.of();
+        }
+    }
+
+    private static FeedRanker.Safety safetyOf(ContentSafety.Label label, boolean reachLimited) {
+        if (label == null) {
+            return reachLimited ? new FeedRanker.Safety(false, false, true) : FeedRanker.Safety.NONE;
+        }
+        return new FeedRanker.Safety(label.interstitial(), label.requiresAdult(), reachLimited);
     }
 
     // ------------------------------------------------------------------ FOLLOWING / FRIENDS
@@ -511,7 +788,11 @@ public class FeedService {
         // Measured, not asserted. The floor in PRD.md is only real if a page that violates it produces a
         // signal an operator can see; today every entry is FOLLOW-sourced, and this is the check that will
         // catch it when recommendations start being injected.
-        if (percent < config.minFollowedSharePercent() && !items.isEmpty()) {
+        //
+        // HOME only. The floor is a promise about the ranked mixed feed (FeedKind.HOME's own comment); the
+        // communities feed is made of rooms rather than follows, and warning on every page of it would bury the
+        // one breach that matters under ones that are the feed working as designed.
+        if (kind == FeedKind.HOME && percent < config.minFollowedSharePercent() && !items.isEmpty()) {
             log.warn("Feed composition floor breached for {}: {}% followed, floor is {}%",
                     kind, percent, config.minFollowedSharePercent());
         }
@@ -534,6 +815,11 @@ public class FeedService {
         static Cand of(TimelineEntryEntity entry) {
             return new Cand(entry.getPostId(), entry.getAuthorId(), entry.getPostCreatedAt(),
                     entry.getSource(), entry.getReactionCount(), entry.getCommentCount());
+        }
+
+        static Cand of(com.nexora.posts.api.PostCandidates.Candidate candidate, TimelineEntryEntity.Source source) {
+            return new Cand(candidate.postId(), candidate.authorId(), candidate.createdAt(), source,
+                    candidate.reactionCount(), candidate.commentCount());
         }
     }
 

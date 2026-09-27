@@ -41,4 +41,21 @@ public sealed interface LoginOutcome {
             return "MfaRequired[methods=%s, expiresAt=%s]".formatted(methods, expiresAt);
         }
     }
+
+    /**
+     * The password was right, the device is not recognised, and policy asks for a code sent to the account's
+     * verified contact before a session opens. See {@code DeviceVerificationService}.
+     *
+     * @param ticket          redeemed with the code at {@code POST /api/v1/auth/login/device/verify}. Never
+     *                        accepted by the MFA endpoint, and the MFA ticket is never accepted here
+     * @param channel         {@code EMAIL} or {@code SMS}
+     * @param destinationHint a mask of where the code went
+     */
+    record DeviceVerificationRequired(String ticket, String channel, String destinationHint, Instant expiresAt)
+            implements LoginOutcome {
+        @Override
+        public String toString() {
+            return "DeviceVerificationRequired[channel=%s, expiresAt=%s]".formatted(channel, expiresAt);
+        }
+    }
 }

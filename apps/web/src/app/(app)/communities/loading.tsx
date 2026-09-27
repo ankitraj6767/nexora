@@ -15,7 +15,7 @@ export default function CommunitiesLoading() {
 
       <div className="flex items-center gap-12">
         <div className="nx-skeleton h-24 w-96" />
-        <div className="nx-skeleton ml-auto h-tap w-80 rounded-md" />
+        <div className="nx-skeleton ms-auto h-tap w-80 rounded-md" />
       </div>
 
       <div className="nx-skeleton h-tap w-full rounded-md" />

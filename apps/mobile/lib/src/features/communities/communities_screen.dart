@@ -90,9 +90,9 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
                   child: TextField(
                     controller: _search,
                     onChanged: _onSearchChanged,
-                    decoration: const InputDecoration(
-                      hintText: 'Search communities',
-                      prefixIcon: Icon(Icons.search),
+                    decoration: InputDecoration(
+                      hintText: l10n.communityListSearchHint,
+                      prefixIcon: const Icon(Icons.search),
                       isDense: true,
                     ),
                   ),
@@ -108,10 +108,11 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
                           : await services.communities.search(_query, cursor: cursor as String?);
                       return PageResult(page.items, nextCursor: page.nextCursor);
                     },
-                    emptyTitle: _query.isEmpty ? 'No communities yet' : 'No matches',
+                    emptyTitle:
+                        _query.isEmpty ? l10n.communityListEmptyTitle : l10n.communityListNoMatchesTitle,
                     emptyMessage: _query.isEmpty
-                        ? 'Communities people create will show up here.'
-                        : 'Try a different search.',
+                        ? l10n.communityListEmptyBody
+                        : l10n.communityListNoMatchesBody,
                     emptyIcon: Icons.groups_outlined,
                     itemBuilder: (context, community, index) => CommunityTile(community: community),
                   ),
@@ -123,8 +124,8 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
                 final page = await services.communities.mine(cursor: cursor as String?);
                 return PageResult(page.items, nextCursor: page.nextCursor);
               },
-              emptyTitle: 'Not in any communities',
-              emptyMessage: 'Join one from Discover, or create your own.',
+              emptyTitle: l10n.communityListMineEmptyTitle,
+              emptyMessage: l10n.communityListMineEmptyBody,
               emptyIcon: Icons.groups_outlined,
               emptyAction: FilledButton(
                 onPressed: () => context.push('/communities/new'),
@@ -148,6 +149,7 @@ class CommunityTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
 
     return ListTile(
@@ -181,7 +183,7 @@ class CommunityTile extends StatelessWidget {
           ),
           if (community.viewerRole != null) ...[
             const SizedBox(width: Space.x6),
-            Pill(label: _roleLabel(community.viewerRole!)),
+            Pill(label: _roleLabel(l10n, community.viewerRole!)),
           ],
         ],
       ),
@@ -190,9 +192,10 @@ class CommunityTile extends StatelessWidget {
         children: [
           Text(
             [
-              '${compactCount(community.memberCount)} members',
-              _visibilityLabel(community.visibility),
-              if (community.viewerRequestPending) 'Request pending',
+              l10n.communityListMemberCount(
+                  community.memberCount, compactCount(community.memberCount)),
+              _visibilityLabel(l10n, community.visibility),
+              if (community.viewerRequestPending) l10n.communitiesRequestPending,
             ].join(' · '),
             style: TextStyle(color: colors.textMuted, fontSize: 12),
           ),
@@ -209,18 +212,18 @@ class CommunityTile extends StatelessWidget {
     );
   }
 
-  static String _roleLabel(String role) => switch (role) {
-        'OWNER' => 'Owner',
-        'ADMIN' => 'Admin',
-        'MODERATOR' => 'Mod',
-        'MEMBER' => 'Member',
+  static String _roleLabel(L10n l10n, String role) => switch (role) {
+        'OWNER' => l10n.communityMembersRoleOwner,
+        'ADMIN' => l10n.communityMembersRoleAdmin,
+        'MODERATOR' => l10n.communityMembersRoleModerator,
+        'MEMBER' => l10n.communityListRoleMember,
         _ => role,
       };
 
-  static String _visibilityLabel(String visibility) => switch (visibility) {
-        'PUBLIC' => 'Public',
-        'RESTRICTED' => 'Restricted',
-        'PRIVATE' => 'Private',
+  static String _visibilityLabel(L10n l10n, String visibility) => switch (visibility) {
+        'PUBLIC' => l10n.communitySettingsVisibilityPublic,
+        'RESTRICTED' => l10n.communitySettingsVisibilityRestricted,
+        'PRIVATE' => l10n.communitySettingsVisibilityPrivate,
         _ => visibility,
       };
 }

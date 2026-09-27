@@ -136,7 +136,9 @@ class ReactionSummary {
 
   factory ReactionSummary.fromJson(Map<String, dynamic> json) {
     final counts = <String, int>{};
-    final raw = json['counts'] ?? json['byType'];
+    // `breakdown` is the contract's name (ReactionStateResponse); the other two are accepted so an older
+    // server, or a test fixture written against one, still parses.
+    final raw = json['breakdown'] ?? json['counts'] ?? json['byType'];
     if (raw is Map<String, dynamic>) {
       raw.forEach((key, value) {
         final count = (value as num?)?.toInt();
@@ -153,7 +155,7 @@ class ReactionSummary {
       total: (json['total'] as num?)?.toInt() ??
           counts.values.fold<int>(0, (sum, value) => sum + value),
       byType: counts,
-      viewerReaction: json['viewerReaction'] as String?,
+      viewerReaction: json['ownReaction'] as String? ?? json['viewerReaction'] as String?,
     );
   }
 }

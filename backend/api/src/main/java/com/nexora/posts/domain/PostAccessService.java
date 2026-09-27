@@ -34,7 +34,12 @@ public class PostAccessService implements PostAccess {
     @Override
     @Transactional(readOnly = true)
     public Optional<PostFacts> resolveForActor(NexoraPrincipal actor, UUID postId) {
+        // Not while scheduled. This resolves a post for somebody about to act on it — comment, react, report, signal —
+        // and a scheduled post has not been posted yet, so there is no conversation to join, even for its author,
+        // whose short-circuit through the gate would otherwise admit them. (A post held for a community's approval
+        // keeps its existing behaviour: its author and moderators may act on it.)
         return posts.findLive(postId)
+                .filter(post -> !post.isScheduled())
                 .filter(post -> visibility.decide(actor, post).isAllowed())
                 .map(post -> new PostFacts(post.getId(), post.getAuthorId(), post.getReplySettings()));
     }

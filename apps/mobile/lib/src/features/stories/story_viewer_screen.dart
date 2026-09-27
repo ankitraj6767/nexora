@@ -130,13 +130,14 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     try {
       final viewers = await NexoraScope.of(context).stories.viewers(story.id);
       if (!mounted) return;
+      final l10n = L10n.of(context);
       await showModalBottomSheet<void>(
         context: context,
         builder: (context) => SafeArea(
           child: viewers.isEmpty
               ? Padding(
                   padding: const EdgeInsets.all(Space.x32),
-                  child: Text(L10n.of(context).storiesNoViewers, textAlign: TextAlign.center),
+                  child: Text(l10n.storiesNoViewers, textAlign: TextAlign.center),
                 )
               : ListView(
                   shrinkWrap: true,
@@ -144,7 +145,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                     Padding(
                       padding: const EdgeInsets.all(Space.x16),
                       child: Text(
-                        '${viewers.length} ${viewers.length == 1 ? 'view' : 'views'}',
+                        l10n.storyViewerViewCount(viewers.length),
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
@@ -169,11 +170,13 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
 
   Future<void> _delete(Story story) async {
     _progress.stop();
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Delete this story?',
-      message: 'It disappears for everyone straight away.',
-      confirmLabel: 'Delete',
+      title: l10n.storyViewerDeleteTitle,
+      message: l10n.storyViewerDeleteBody,
+      confirmLabel: l10n.actionDelete,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok) {
       if (mounted) _progress.forward();
@@ -202,6 +205,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     if (_loading) {
       return const Scaffold(backgroundColor: Colors.black, body: LoadingState());
     }
@@ -216,9 +220,9 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       return Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
-        body: const EmptyStateView(
-          title: 'No stories',
-          message: 'These stories have expired or are not visible to you.',
+        body: EmptyStateView(
+          title: l10n.storyViewerEmptyTitle,
+          message: l10n.storyViewerEmptyBody,
           icon: Icons.auto_stories_outlined,
         ),
       );
@@ -232,7 +236,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       body: GestureDetector(
         onTapDown: (details) {
           final width = MediaQuery.of(context).size.width;
-          if (details.globalPosition.dx < width * 0.3) {
+          // "Back" is the leading edge, which is the right-hand side in a right-to-left language.
+          final rtl = Directionality.of(context) == TextDirection.rtl;
+          final dx = details.globalPosition.dx;
+          if (rtl ? dx > width * 0.7 : dx < width * 0.3) {
             _back();
           } else {
             _advance();
@@ -272,7 +279,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                                       ? AnimatedBuilder(
                                           animation: _progress,
                                           builder: (context, _) => FractionallySizedBox(
-                                            alignment: Alignment.centerLeft,
+                                            alignment: AlignmentDirectional.centerStart,
                                             widthFactor: _progress.value,
                                             child: Container(
                                               decoration: BoxDecoration(
@@ -317,12 +324,12 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                           IconButton(
                             onPressed: () => _showViewers(story),
                             icon: const Icon(Icons.visibility_outlined, color: Colors.white),
-                            tooltip: L10n.of(context).storiesViewers,
+                            tooltip: l10n.storiesViewers,
                           ),
                           IconButton(
                             onPressed: () => _delete(story),
                             icon: const Icon(Icons.delete_outline, color: Colors.white),
-                            tooltip: 'Delete',
+                            tooltip: l10n.actionDelete,
                           ),
                         ],
                         IconButton(
@@ -334,7 +341,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                             }
                           },
                           icon: const Icon(Icons.close, color: Colors.white),
-                          tooltip: 'Close',
+                          tooltip: l10n.actionClose,
                         ),
                       ],
                     ),
@@ -343,15 +350,15 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
               ),
             ),
             if (isOwn)
-              Positioned(
+              PositionedDirectional(
                 bottom: 0,
-                left: 0,
-                right: 0,
+                start: 0,
+                end: 0,
                 child: SafeArea(
                   child: Padding(
                     padding: const EdgeInsets.all(Space.x16),
                     child: Text(
-                      '${story.viewCount} ${story.viewCount == 1 ? 'view' : 'views'}',
+                      l10n.storyViewerViewCount(story.viewCount),
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: Colors.white70, fontSize: 12),
                     ),
@@ -396,12 +403,15 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         color: Colors.black,
         alignment: Alignment.center,
         child: story.media?.isPending == true
-            ? const Column(
+            ? Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  CircularProgressIndicator(color: Colors.white24),
-                  SizedBox(height: Space.x12),
-                  Text('Still processing', style: TextStyle(color: Colors.white54, fontSize: 13)),
+                  const CircularProgressIndicator(color: Colors.white24),
+                  const SizedBox(height: Space.x12),
+                  Text(
+                    L10n.of(context).mediaStillProcessing,
+                    style: const TextStyle(color: Colors.white54, fontSize: 13),
+                  ),
                 ],
               )
             : const Icon(Icons.broken_image_outlined, color: Colors.white38, size: 36),

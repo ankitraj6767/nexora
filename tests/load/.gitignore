@@ -1,0 +1,4 @@
+# Provisioned test accounts: passwords and live tokens. Never commit.
+.accounts/
+# Raw k6 output (--summary-export / --out json). Curated results go to docs/operations/load-results/.
+results/

@@ -2,12 +2,14 @@
 
 import { useState } from 'react';
 import { useRealtimeEvents } from './RealtimeProvider';
+import { useT } from '@/i18n/client';
 
 /**
  * "Notifications" with the unread count, kept current by the realtime stream: every `NOTIFICATION` event carries the
  * recipient's new `unreadCount`, so the badge updates the moment something arrives without polling.
  */
-export function NotificationsLabel({ initial }: { initial: number }) {
+export function NotificationsLabel({ initial, label }: { initial: number; label: string }) {
+  const t = useT();
   const [count, setCount] = useState(initial);
   useRealtimeEvents((event) => {
     const unread = event.type === 'NOTIFICATION' ? event.d?.unreadCount : undefined;
@@ -17,14 +19,14 @@ export function NotificationsLabel({ initial }: { initial: number }) {
   });
   return (
     <>
-      Notifications
+      {label}
       {count > 0 ? (
         <span
           data-testid="unread-badge"
-          className="ml-6 inline-flex min-w-20 items-center justify-center rounded-full bg-accent px-6 text-2xs font-semibold text-text-on-accent"
+          className="ms-6 inline-flex min-w-20 items-center justify-center rounded-full bg-accent px-6 text-2xs font-semibold text-text-on-accent"
         >
           <span aria-hidden="true">{count > 99 ? '99+' : count}</span>
-          <span className="sr-only">, {count} new</span>
+          <span className="sr-only">, {t('nav.unread', { count })}</span>
         </span>
       ) : null}
     </>

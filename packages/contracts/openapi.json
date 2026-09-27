@@ -275,6 +275,39 @@
         ],
         "type": "object"
       },
+      "AttachmentConfig": {
+        "properties": {
+          "allowedAudioTypes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowedDocumentTypes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxAudioBytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxAudioSeconds": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "maxDocumentBytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxPerMessage": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "AuditEntry": {
         "properties": {
           "action": {
@@ -396,6 +429,30 @@
           "redirectUri",
           "state"
         ],
+        "type": "object"
+      },
+      "Availability": {
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "nextChangeAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "suggestions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "BanRequest": {
@@ -674,6 +731,19 @@
         ],
         "type": "object"
       },
+      "ChangeHandleRequest": {
+        "properties": {
+          "handle": {
+            "maxLength": 64,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle"
+        ],
+        "type": "object"
+      },
       "ChangePasswordRequest": {
         "properties": {
           "currentPassword": {
@@ -719,6 +789,44 @@
         ],
         "type": "object"
       },
+      "Changed": {
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "nextChangeAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "previousHandle": {
+            "type": "string"
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ChosenInterest": {
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "chosenAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "topicId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ClaimedCase": {
         "properties": {
           "detail": {
@@ -752,6 +860,9 @@
           "altTextMaxChars": {
             "format": "int32",
             "type": "integer"
+          },
+          "attachments": {
+            "$ref": "#/components/schemas/AttachmentConfig"
           },
           "bioMaxChars": {
             "format": "int32",
@@ -1592,10 +1703,18 @@
             },
             "type": "array"
           },
+          "feeling": {
+            "maxLength": 40,
+            "minLength": 0,
+            "type": "string"
+          },
           "language": {
             "maxLength": 10,
             "minLength": 0,
             "type": "string"
+          },
+          "location": {
+            "$ref": "#/components/schemas/LocationRequest"
           },
           "mediaAssetIds": {
             "items": {
@@ -1617,6 +1736,10 @@
               "MENTIONED",
               "NO_ONE"
             ],
+            "type": "string"
+          },
+          "scheduledFor": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -1945,11 +2068,22 @@
             "maxLength": 5000,
             "minLength": 0,
             "type": "string"
+          },
+          "clearFeeling": {
+            "type": "boolean"
+          },
+          "clearLocation": {
+            "type": "boolean"
+          },
+          "feeling": {
+            "maxLength": 40,
+            "minLength": 0,
+            "type": "string"
+          },
+          "location": {
+            "$ref": "#/components/schemas/LocationRequest"
           }
         },
-        "required": [
-          "body"
-        ],
         "type": "object"
       },
       "EntitySpan": {
@@ -2281,6 +2415,24 @@
         },
         "type": "object"
       },
+      "FeelingOption": {
+        "properties": {
+          "emoji": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "FileAppealRequest": {
         "properties": {
           "decisionId": {
@@ -2392,6 +2544,29 @@
         },
         "type": "object"
       },
+      "FollowState": {
+        "properties": {
+          "following": {
+            "type": "boolean"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "FollowedHashtag": {
+        "properties": {
+          "followedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ForgotPasswordRequest": {
         "properties": {
           "email": {
@@ -2408,6 +2583,34 @@
         "required": [
           "email"
         ],
+        "type": "object"
+      },
+      "ForwardRequest": {
+        "properties": {
+          "conversationIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "conversationIds"
+        ],
+        "type": "object"
+      },
+      "ForwardResult": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "FriendView": {
@@ -2655,6 +2858,31 @@
         },
         "type": "object"
       },
+      "InterestTopic": {
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "hashtags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "InviteCount": {
         "properties": {
           "pending": {
@@ -2704,6 +2932,31 @@
         "required": [
           "inviteeIds"
         ],
+        "type": "object"
+      },
+      "Item": {
+        "properties": {
+          "conversationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "delivered": {
+            "type": "boolean"
+          },
+          "errorCode": {
+            "type": "string"
+          },
+          "message": {
+            "$ref": "#/components/schemas/MessageView"
+          },
+          "requestId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "sent": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "JoinOutcome": {
@@ -2833,6 +3086,48 @@
         "required": [
           "nonce"
         ],
+        "type": "object"
+      },
+      "Location": {
+        "properties": {
+          "lat": {
+            "format": "double",
+            "type": "number"
+          },
+          "lon": {
+            "format": "double",
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "LocationRequest": {
+        "properties": {
+          "lat": {
+            "exclusiveMaximum": false,
+            "exclusiveMinimum": false,
+            "format": "double",
+            "maximum": 90,
+            "minimum": -90,
+            "type": "number"
+          },
+          "lon": {
+            "exclusiveMaximum": false,
+            "exclusiveMinimum": false,
+            "format": "double",
+            "maximum": 180,
+            "minimum": -180,
+            "type": "number"
+          },
+          "name": {
+            "maxLength": 320,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "LogEntryView": {
@@ -2972,6 +3267,12 @@
       },
       "MessageView": {
         "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/MediaView"
+            },
+            "type": "array"
+          },
           "body": {
             "type": "string"
           },
@@ -2986,6 +3287,9 @@
             "type": "boolean"
           },
           "editedFlag": {
+            "type": "boolean"
+          },
+          "forwarded": {
             "type": "boolean"
           },
           "id": {
@@ -3202,6 +3506,21 @@
           "until": {
             "format": "date-time",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MyInterests": {
+        "properties": {
+          "interests": {
+            "items": {
+              "$ref": "#/components/schemas/ChosenInterest"
+            },
+            "type": "array"
+          },
+          "maxInterests": {
+            "format": "int32",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -3614,6 +3933,27 @@
         },
         "type": "object"
       },
+      "PageFollowedHashtag": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FollowedHashtag"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PageInsights": {
         "properties": {
           "followerCount": {
@@ -3737,6 +4077,27 @@
           "userId": {
             "format": "uuid",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PageMessageView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MessageView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -4233,6 +4594,9 @@
           "language": {
             "type": "string"
           },
+          "location": {
+            "$ref": "#/components/schemas/Location"
+          },
           "locationName": {
             "type": "string"
           },
@@ -4258,9 +4622,16 @@
           "replySettings": {
             "type": "string"
           },
+          "scheduledFor": {
+            "format": "date-time",
+            "type": "string"
+          },
           "shareCount": {
             "format": "int32",
             "type": "integer"
+          },
+          "state": {
+            "type": "string"
           },
           "viewerBookmarked": {
             "type": "boolean"
@@ -4413,6 +4784,9 @@
           "incomingFriendRequestId": {
             "format": "uuid",
             "type": "string"
+          },
+          "indexable": {
+            "type": "boolean"
           },
           "isSelf": {
             "type": "boolean"
@@ -4960,6 +5334,24 @@
         },
         "type": "object"
       },
+      "ReplaceInterestsRequest": {
+        "properties": {
+          "keys": {
+            "items": {
+              "maxLength": 48,
+              "minLength": 0,
+              "type": "string"
+            },
+            "maxItems": 60,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "type": "object"
+      },
       "ReportedDetail": {
         "properties": {
           "createdAt": {
@@ -5133,6 +5525,18 @@
             "type": "object"
           }
         },
+        "type": "object"
+      },
+      "RescheduleRequest": {
+        "properties": {
+          "scheduledFor": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scheduledFor"
+        ],
         "type": "object"
       },
       "ResendVerificationRequest": {
@@ -5426,6 +5830,15 @@
           "mediaAssetId": {
             "format": "uuid",
             "type": "string"
+          },
+          "mediaAssetIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
           },
           "replyToMessageId": {
             "format": "uuid",
@@ -5770,7 +6183,9 @@
             "enum": [
               "HOME",
               "FOLLOWING",
-              "FRIENDS"
+              "FRIENDS",
+              "COMMUNITIES",
+              "DISCOVER"
             ],
             "type": "string"
           },
@@ -6902,7 +7317,7 @@
     },
     "/api/v1/admin/audit": {
       "get": {
-        "operationId": "search_3",
+        "operationId": "search_4",
         "parameters": [
           {
             "in": "query",
@@ -7379,7 +7794,7 @@
     },
     "/api/v1/admin/users": {
       "get": {
-        "operationId": "search_2",
+        "operationId": "search_3",
         "parameters": [
           {
             "in": "query",
@@ -7828,7 +8243,7 @@
     },
     "/api/v1/appeals": {
       "get": {
-        "operationId": "mine_1",
+        "operationId": "mine_2",
         "parameters": [
           {
             "in": "query",
@@ -9802,7 +10217,7 @@
     },
     "/api/v1/communities/mine": {
       "get": {
-        "operationId": "mine_6",
+        "operationId": "mine_7",
         "parameters": [
           {
             "in": "query",
@@ -9841,7 +10256,7 @@
     },
     "/api/v1/communities/search": {
       "get": {
-        "operationId": "search_1",
+        "operationId": "search_2",
         "parameters": [
           {
             "in": "query",
@@ -11360,6 +11775,56 @@
         ]
       }
     },
+    "/api/v1/conversations/{conversationId}/messages/{messageId}/forward": {
+      "post": {
+        "operationId": "forward",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "messageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForwardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
     "/api/v1/conversations/{conversationId}/messages/{messageId}/hide": {
       "post": {
         "operationId": "deleteForSelf",
@@ -11770,7 +12235,7 @@
     },
     "/api/v1/events/mine": {
       "get": {
-        "operationId": "mine_5",
+        "operationId": "mine_6",
         "parameters": [
           {
             "in": "query",
@@ -12145,6 +12610,88 @@
     "/api/v1/feed": {
       "get": {
         "operationId": "home",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "feed-controller"
+        ]
+      }
+    },
+    "/api/v1/feed/communities": {
+      "get": {
+        "operationId": "communities_1",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "feed-controller"
+        ]
+      }
+    },
+    "/api/v1/feed/discover": {
+      "get": {
+        "operationId": "discover_3",
         "parameters": [
           {
             "in": "query",
@@ -12718,7 +13265,7 @@
     },
     "/api/v1/graph/follows/{targetId}": {
       "delete": {
-        "operationId": "unfollow_1",
+        "operationId": "unfollow_2",
         "parameters": [
           {
             "in": "path",
@@ -12740,7 +13287,7 @@
         ]
       },
       "post": {
-        "operationId": "follow_1",
+        "operationId": "follow_2",
         "parameters": [
           {
             "in": "path",
@@ -13201,6 +13748,87 @@
         ]
       }
     },
+    "/api/v1/hashtags/{tag}/follow": {
+      "delete": {
+        "operationId": "unfollow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tag",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/FollowState"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "hashtag-follow-controller"
+        ]
+      },
+      "put": {
+        "operationId": "follow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tag",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/FollowState"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "hashtag-follow-controller"
+        ]
+      }
+    },
+    "/api/v1/interests": {
+      "get": {
+        "operationId": "vocabulary",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InterestTopic"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "interest-controller"
+        ]
+      }
+    },
     "/api/v1/media/tickets": {
       "post": {
         "operationId": "createTicket",
@@ -13617,6 +14245,63 @@
         ]
       }
     },
+    "/api/v1/messages/search": {
+      "get": {
+        "operationId": "search_1",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "conversationId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageMessageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
     "/api/v1/meta/config": {
       "get": {
         "operationId": "config",
@@ -13626,6 +14311,29 @@
               "*/*": {
                 "schema": {
                   "$ref": "#/components/schemas/ClientConfig"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "meta-controller"
+        ]
+      }
+    },
+    "/api/v1/meta/feelings": {
+      "get": {
+        "operationId": "feelings",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FeelingOption"
+                  },
+                  "type": "array"
                 }
               }
             },
@@ -13805,7 +14513,7 @@
     },
     "/api/v1/moderation/cases/mine": {
       "get": {
-        "operationId": "mine_4",
+        "operationId": "mine_5",
         "responses": {
           "200": {
             "content": {
@@ -14482,7 +15190,7 @@
     },
     "/api/v1/pages/mine": {
       "get": {
-        "operationId": "mine_3",
+        "operationId": "mine_4",
         "parameters": [
           {
             "in": "query",
@@ -14655,7 +15363,7 @@
     },
     "/api/v1/pages/{pageId}/followers": {
       "delete": {
-        "operationId": "unfollow",
+        "operationId": "unfollow_1",
         "parameters": [
           {
             "in": "path",
@@ -14684,7 +15392,7 @@
         ]
       },
       "post": {
-        "operationId": "follow",
+        "operationId": "follow_1",
         "parameters": [
           {
             "in": "path",
@@ -15131,6 +15839,55 @@
         ]
       }
     },
+    "/api/v1/posts/by/{authorId}/media": {
+      "get": {
+        "operationId": "authorMedia",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "authorId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagePostView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
     "/api/v1/posts/community/{communityId}": {
       "get": {
         "operationId": "communityTimeline",
@@ -15296,7 +16053,7 @@
     },
     "/api/v1/posts/mine": {
       "get": {
-        "operationId": "mine_2",
+        "operationId": "mine_3",
         "parameters": [
           {
             "in": "query",
@@ -15459,6 +16216,95 @@
                     "$ref": "#/components/schemas/PostView"
                   },
                   "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/scheduled": {
+      "get": {
+        "operationId": "scheduled",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagePostView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/tagged/{userId}": {
+      "get": {
+        "operationId": "tagged",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagePostView"
                 }
               }
             },
@@ -15689,6 +16535,28 @@
           },
           {
             "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "enum": [
+                "RELEVANT",
+                "NEWEST",
+                "OLDEST",
+                "MOST_LIKED"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -15788,6 +16656,78 @@
         },
         "tags": [
           "comment-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/{postId}/publish-now": {
+      "post": {
+        "operationId": "publishNow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "postId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/{postId}/schedule": {
+      "patch": {
+        "operationId": "reschedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "postId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RescheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
         ]
       }
     },
@@ -16321,6 +17261,40 @@
         ]
       }
     },
+    "/api/v1/recommendations/topics": {
+      "get": {
+        "operationId": "topics",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RecommendationView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "recommendation-controller"
+        ]
+      }
+    },
     "/api/v1/recommendations/{domain}/{candidateId}/accept": {
       "post": {
         "operationId": "accept",
@@ -16403,7 +17377,7 @@
     },
     "/api/v1/reports": {
       "get": {
-        "operationId": "mine",
+        "operationId": "mine_1",
         "parameters": [
           {
             "in": "query",
@@ -17265,6 +18239,36 @@
         ]
       }
     },
+    "/api/v1/users/handles/{handle}/availability": {
+      "get": {
+        "operationId": "availability",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "handle",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Availability"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "handle-controller"
+        ]
+      }
+    },
     "/api/v1/users/me": {
       "get": {
         "operationId": "me",
@@ -17436,6 +18440,124 @@
         },
         "tags": [
           "account-lifecycle-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/handle": {
+      "patch": {
+        "operationId": "change",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeHandleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Changed"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "handle-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/hashtags": {
+      "get": {
+        "operationId": "followed",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageFollowedHashtag"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "hashtag-follow-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/interests": {
+      "get": {
+        "operationId": "mine",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyInterests"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "interest-controller"
+        ]
+      },
+      "put": {
+        "operationId": "replace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceInterestsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyInterests"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "interest-controller"
         ]
       }
     },

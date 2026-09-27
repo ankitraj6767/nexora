@@ -61,6 +61,32 @@ public class AuthMailer {
     }
 
     /**
+     * Sends the new-device sign-in code.
+     *
+     * <p>Names the device the attempt came from (platform and app version only — no address, no city) so the owner
+     * can tell "that's my new phone" from "that's not me", and tells them what to do in the second case. Unlike the
+     * new-device alert this one throws on failure: without the mail there is no way to finish signing in, and the
+     * caller needs to know.
+     */
+    public void sendDeviceVerificationCode(String address, String code, Duration validFor, ClientContext client,
+                                           String locale) {
+        Map<String, String> variables = new LinkedHashMap<>();
+        variables.put("code", code);
+        variables.put("validForMinutes", String.valueOf(validFor.toMinutes()));
+        variables.put("productName", branding.productName());
+        variables.put("supportEmail", branding.supportEmail());
+        variables.put("platform", client.platform() == null ? "an unknown device" : client.platform());
+        variables.put("appVersion", client.appVersion() == null ? "" : client.appVersion());
+
+        mail.send(new MailSender.MailMessage(
+                address,
+                "auth.device-verification",
+                "Confirm it's you signing in to %s".formatted(branding.productName()),
+                variables,
+                locale));
+    }
+
+    /**
      * Sends the confirmation code to the address somebody wants to move <em>to</em>.
      *
      * <p>Distinct from {@link #sendEmailVerificationCode} despite carrying the same code, because the two

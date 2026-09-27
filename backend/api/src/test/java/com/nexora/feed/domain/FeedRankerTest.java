@@ -44,10 +44,10 @@ class FeedRankerTest {
                 weight(term, "freshness"),
                 weight(term, "relationship"),
                 weight(term, "engagement"),
-                0.0,
+                weight(term, "interest"),
                 0.0,
                 weight(term, "contentQuality"),
-                0.0,
+                weight(term, "spam"),
                 weight(term, "repetition"),
                 weight(term, "safety"),
                 Duration.ofHours(8));
@@ -556,6 +556,129 @@ class FeedRankerTest {
         }
     }
 
+    // ------------------------------------------------------------------ interest
+
+    @Nested
+    @DisplayName("user interest")
+    class UserInterest {
+
+        private final FeedRanker ranker = rankerWithOnly("interest");
+
+        private FeedRanker.Candidate withInterest(double interest) {
+            return new FeedRanker.Candidate(UUID.randomUUID(), UUID.randomUUID(), NOW, null, 0, 0, 0, false, 0,
+                    FeedRanker.Safety.NONE, interest);
+        }
+
+        @Test
+        @DisplayName("contributes nothing without a signal, which is the shape every existing caller had")
+        void isZeroWithoutASignal() {
+            assertThat(ranker.score(plain(), NOW)).isZero();
+            assertThat(ranker.score(withInterest(0), NOW)).isZero();
+        }
+
+        @Test
+        @DisplayName("is the overlap itself under a unit weight, and monotonic in it")
+        void isMonotonicInOverlap() {
+            assertThat(ranker.score(withInterest(0.5), NOW)).isEqualTo(0.5);
+            assertThat(ranker.score(withInterest(1.0), NOW)).isGreaterThan(ranker.score(withInterest(0.5), NOW));
+        }
+
+        @Test
+        @DisplayName("is clamped at the boundary, so no caller can make the term exceed its weight")
+        void isClampedToItsWeight() {
+            // The same 0..1 discipline noTermCanContributeMoreThanItsWeight protects for engagement.
+            assertThat(ranker.score(withInterest(7.5), NOW)).isEqualTo(1.0);
+            assertThat(ranker.score(withInterest(-3), NOW)).isZero();
+            assertThat(ranker.score(withInterest(Double.NaN), NOW)).isZero();
+        }
+
+        @Test
+        @DisplayName("under the shipped weights, a full match lifts a post above an identical one without it")
+        void liftsAMatchingPostUnderTheShippedWeights() {
+            FeedRanker shipped = new FeedRanker(PropertiesFixture.defaults());
+            Relationship followed = relationship(builder -> builder.follows = true);
+            FeedRanker.Candidate matching = new FeedRanker.Candidate(UUID.randomUUID(), UUID.randomUUID(), NOW,
+                    followed, 0, 0, 0, false, 0, FeedRanker.Safety.NONE, 1.0);
+            FeedRanker.Candidate not = candidate(NOW, followed, 0, 0, 0, false, 0);
+            assertThat(shipped.score(matching, NOW)).isGreaterThan(shipped.score(not, NOW));
+        }
+
+        @Test
+        @DisplayName("cannot outweigh a moderator's label: interest is a preference, the label is a decision")
+        void doesNotOutweighALabel() {
+            FeedRanker shipped = new FeedRanker(PropertiesFixture.defaults());
+            FeedRanker.Candidate labelledButMatching = new FeedRanker.Candidate(UUID.randomUUID(),
+                    UUID.randomUUID(), NOW, null, 0, 0, 0, false, 0, new FeedRanker.Safety(true, false), 1.0);
+            FeedRanker.Candidate plain = candidate(NOW, null, 0, 0, 0, false, 0);
+            assertThat(shipped.score(labelledButMatching, NOW)).isLessThan(shipped.score(plain, NOW));
+        }
+    }
+
+    // ------------------------------------------------------------------ reach limit
+
+    @Nested
+    @DisplayName("reach limit")
+    class ReachLimit {
+
+        private final FeedRanker ranker = rankerWithOnly("safety");
+
+        private FeedRanker.Candidate limited(Relationship relationship, int reactions, int comments) {
+            return new FeedRanker.Candidate(UUID.randomUUID(), UUID.randomUUID(), NOW, relationship, reactions,
+                    comments, 0, false, 0, new FeedRanker.Safety(false, false, true), 0);
+        }
+
+        @Test
+        @DisplayName("demotes by its documented magnitude")
+        void demotes() {
+            assertThat(ranker.score(limited(null, 0, 0), NOW)).isEqualTo(-FeedRanker.REACH_LIMIT_PENALTY);
+        }
+
+        @Test
+        @DisplayName("sits between SENSITIVE and AGE_RESTRICTED")
+        void isOrderedAmongTheLabels() {
+            double sensitive = ranker.score(labelled(new FeedRanker.Safety(true, false)), NOW);
+            double ageRestricted = ranker.score(labelled(new FeedRanker.Safety(false, true)), NOW);
+            double reach = ranker.score(limited(null, 0, 0), NOW);
+            assertThat(reach).isLessThan(sensitive).isGreaterThan(ageRestricted);
+        }
+
+        @Test
+        @DisplayName("stacks with a label but stays capped at the term's weight")
+        void isCapped() {
+            FeedRanker.Candidate everything = new FeedRanker.Candidate(UUID.randomUUID(), UUID.randomUUID(), NOW,
+                    null, 0, 0, 0, false, 0, new FeedRanker.Safety(true, true, true), 0);
+            assertThat(ranker.score(everything, NOW)).isEqualTo(-1.0);
+        }
+
+        @Test
+        @DisplayName("outweighs popularity: a viral limited post ranks below a quiet unlimited one")
+        void outweighsPopularity() {
+            FeedRanker shipped = new FeedRanker(PropertiesFixture.defaults());
+            double limitedPopular = shipped.score(limited(null, 50_000, 9_000), NOW);
+            double quiet = shipped.score(candidate(NOW, null, 0, 0, 0, false, 0), NOW);
+            assertThat(limitedPopular).isLessThan(quiet);
+        }
+
+        @Test
+        @DisplayName("is a demotion, not a removal: a close friend's engaged limited post beats a stranger's idle one")
+        void isNotRemoval() {
+            FeedRanker shipped = new FeedRanker(PropertiesFixture.defaults());
+            Relationship close = relationship(builder -> builder.closeFriend = true);
+            FeedRanker.Candidate friendsLimited = new FeedRanker.Candidate(UUID.randomUUID(), UUID.randomUUID(),
+                    NOW, close, 200, 150, 0, false, 0, new FeedRanker.Safety(false, false, true), 1.0);
+            FeedRanker.Candidate strangersIdle = candidate(NOW.minus(Duration.ofDays(2)), null, 0, 0, 0, true, 3);
+            assertThat(shipped.score(friendsLimited, NOW)).isGreaterThan(shipped.score(strangersIdle, NOW));
+        }
+
+        @Test
+        @DisplayName("the two-argument Safety is exactly the shape before reach limits: not limited")
+        void legacySafetyIsNotLimited() {
+            assertThat(new FeedRanker.Safety(true, false).reachLimited()).isFalse();
+            assertThat(FeedRanker.Safety.NONE.isNone()).isTrue();
+            assertThat(new FeedRanker.Safety(false, false, true).isNone()).isFalse();
+        }
+    }
+
     // ------------------------------------------------------------------ composite
 
     @Nested
@@ -659,5 +782,67 @@ class FeedRankerTest {
                 flags.muted,
                 false,
                 flags.friendOfFriend ? 3 : -1);
+    }
+
+    // ------------------------------------------------------------------ spam
+
+    @org.junit.jupiter.api.Nested
+    class SpamTerm {
+
+        private FeedRanker.Candidate withSpam(double spam) {
+            return new FeedRanker.Candidate(UUID.randomUUID(), UUID.randomUUID(), NOW, null, 0, 0, 0, false, 0,
+                    FeedRanker.Safety.NONE, 0, spam);
+        }
+
+        @Test
+        void noEvidenceCostsNothing() {
+            FeedRanker spamOnly = rankerWithOnly("spam");
+            assertThat(spamOnly.score(withSpam(0), NOW)).isZero();
+            assertThat(spamOnly.score(plain(), NOW))
+                    .as("the legacy constructors carry no spam evidence")
+                    .isZero();
+        }
+
+        @Test
+        void isClampedToItsWeight() {
+            FeedRanker spamOnly = rankerWithOnly("spam");
+            assertThat(spamOnly.score(withSpam(1), NOW)).isEqualTo(-1.0);
+            assertThat(spamOnly.score(withSpam(7.5), NOW))
+                    .as("a caller cannot make the term exceed its weight")
+                    .isEqualTo(-1.0);
+            assertThat(spamOnly.score(withSpam(Double.NaN), NOW)).isZero();
+            assertThat(spamOnly.score(withSpam(-3), NOW)).isZero();
+        }
+
+        @Test
+        void combinesAuthorRiskAndSuspiciousLinksByMaxNotSum() {
+            assertThat(FeedRanker.spamOf(0, false)).isZero();
+            assertThat(FeedRanker.spamOf(0, true)).isEqualTo(FeedRanker.SUSPICIOUS_LINK_SPAM);
+            assertThat(FeedRanker.spamOf(0.9, true)).isEqualTo(0.9);
+            assertThat(FeedRanker.spamOf(0.2, true)).isEqualTo(FeedRanker.SUSPICIOUS_LINK_SPAM);
+            assertThat(FeedRanker.spamOf(5, false)).isEqualTo(1.0);
+        }
+
+        @Test
+        void aHighRiskAuthorRanksBelowAnOtherwiseIdenticalPost() {
+            FeedRanker ranker = new FeedRanker(PropertiesFixture.defaults());
+            double clean = ranker.score(withSpam(0), NOW);
+            double risky = ranker.score(withSpam(0.8), NOW);
+            assertThat(risky).isLessThan(clean);
+            assertThat(clean - risky)
+                    .as("demotion, bounded by the configured weight")
+                    .isLessThanOrEqualTo(PropertiesFixture.feedWeights().spamPenalty());
+        }
+
+        @Test
+        void isADemotionNotARemoval() {
+            // A close friend's fresh, discussed post by a maximally risky author still scores above zero under the
+            // shipped weights: spam lowers reach, and the visibility gate is the only thing that hides content.
+            FeedRanker ranker = new FeedRanker(PropertiesFixture.defaults());
+            FeedRanker.Candidate strong = new FeedRanker.Candidate(UUID.randomUUID(), UUID.randomUUID(), NOW,
+                    relationship(builder -> builder.closeFriend = true), 40, 20, 0, false, 0,
+                    FeedRanker.Safety.NONE, 1.0, 1.0);
+            assertThat(ranker.score(strong, NOW)).isGreaterThan(0);
+        }
     }
 }

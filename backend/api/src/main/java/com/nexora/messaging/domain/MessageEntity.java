@@ -136,6 +136,23 @@ public class MessageEntity {
     }
 
     /**
+     * A message forwarded from another message.
+     *
+     * <p>A separate factory because {@code forwarded_from_message_id} is {@code updatable = false} and must be set
+     * at construction. The column existed since {@code V1007} and nothing wrote it. It records the immediate
+     * source, not the root of a chain: that is what the forwarder actually saw, and walking a chain would reach
+     * into conversations the forwarder is not in.
+     */
+    public static MessageEntity forwarded(UUID id, UUID conversationId, UUID senderId, Kind kind, String body,
+                                          UUID mediaAssetId, UUID forwardedFromMessageId, Long simhash,
+                                          Instant now) {
+        MessageEntity message = new MessageEntity(id, conversationId, senderId, kind, body, null, mediaAssetId,
+                null, simhash, now);
+        message.forwardedFromMessageId = forwardedFromMessageId;
+        return message;
+    }
+
+    /**
      * A system message: "Ankit added Priya", "Priya left".
      *
      * <p>Stored as a message rather than rendered from membership history, because it has to appear in the right

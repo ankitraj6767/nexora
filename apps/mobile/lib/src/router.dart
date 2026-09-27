@@ -8,6 +8,7 @@ import 'features/auth/phone_sign_in_screen.dart';
 import 'features/auth/register_screen.dart';
 import 'features/auth/reset_password_screen.dart';
 import 'features/auth/verify_screen.dart';
+import 'features/auth/welcome_screen.dart';
 import 'features/communities/community_create_screen.dart';
 import 'features/communities/community_detail_screen.dart';
 import 'features/communities/community_invites_screen.dart';
@@ -23,6 +24,7 @@ import 'features/home/composer_screen.dart';
 import 'features/home/feed_screen.dart';
 import 'features/home/home_shell.dart';
 import 'features/home/post_detail_screen.dart';
+import 'features/media/media_viewer_screen.dart';
 import 'features/home/saved_screen.dart';
 import 'features/messages/conversation_screen.dart';
 import 'features/messages/group_details_screen.dart';
@@ -34,6 +36,7 @@ import 'features/onboarding/onboarding_screen.dart';
 import 'features/pages/page_create_screen.dart';
 import 'features/pages/page_detail_screen.dart';
 import 'features/pages/page_insights_screen.dart';
+import 'features/pages/page_roles_screen.dart';
 import 'features/pages/pages_screen.dart';
 import 'features/profile/edit_profile_screen.dart';
 import 'features/profile/people_list_screen.dart';
@@ -52,6 +55,7 @@ import 'features/settings/notification_settings_screen.dart';
 import 'features/settings/privacy_settings_screen.dart';
 import 'features/settings/security_screen.dart';
 import 'features/settings/sessions_screen.dart';
+import 'features/settings/standing_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/stories/story_create_screen.dart';
 import 'features/stories/story_viewer_screen.dart';
@@ -71,8 +75,9 @@ import 'widgets/splash.dart';
 ///    there is no sequence of navigations that leaves a signed-out user behind the shell — the class of
 ///    bug where a stale stack survives a sign-out.
 ///
-/// The shell keeps its five tabs alive across switches (`StatefulShellRoute`), so returning to the feed
-/// does not reload it and lose the scroll position.
+/// The shell keeps its four tab branches alive across switches (`StatefulShellRoute`), so returning to the
+/// feed does not reload it and lose the scroll position. The bar shows five destinations; Create is the
+/// fifth and is intercepted by the shell rather than being a branch (see `kShellDestinationBranches`).
 GoRouter buildRouter(Services services) {
   final rootNavigatorKey = GlobalKey<NavigatorState>();
 
@@ -85,7 +90,10 @@ GoRouter buildRouter(Services services) {
     redirect: (context, state) {
       final status = services.session.status;
       final location = state.matchedLocation;
-      final isAuthRoute = location.startsWith('/login') ||
+      // `/welcome` counts as an auth route: it is where a signed-out person lands, and it must be left for
+      // the feed the moment a session appears.
+      final isAuthRoute = location == '/welcome' ||
+          location.startsWith('/login') ||
           location.startsWith('/register') ||
           location.startsWith('/verify') ||
           location.startsWith('/forgot-password') ||
@@ -100,7 +108,10 @@ GoRouter buildRouter(Services services) {
         case AuthStatus.unreachable:
           return location == '/unreachable' ? null : '/unreachable';
         case AuthStatus.signedOut:
-          return isAuthRoute ? null : '/login';
+          // The pre-auth welcome screen first, rather than dropping straight onto a sign-in form: a
+          // first-time visitor has not decided to sign in yet, and a returning one is a tap away from it.
+          // Anyone already inside the auth flow — a reset link, a verify link — stays where they are.
+          return isAuthRoute ? null : '/welcome';
         case AuthStatus.signedIn:
           if (isAuthRoute || location == '/splash' || location == '/unreachable') {
             return '/feed';
@@ -113,6 +124,7 @@ GoRouter buildRouter(Services services) {
       GoRoute(path: '/unreachable', builder: (context, state) => const UnreachableScreen()),
 
       // ------------------------------------------------------------------ auth
+      GoRoute(path: '/welcome', builder: (context, state) => const WelcomeScreen()),
       GoRoute(path: '/login', builder: (context, state) => const LoginScreen()),
       GoRoute(path: '/login/phone', builder: (context, state) => const PhoneSignInScreen()),
       GoRoute(
@@ -145,9 +157,6 @@ GoRouter buildRouter(Services services) {
             GoRoute(path: '/discover', builder: (context, state) => const DiscoverScreen()),
           ]),
           StatefulShellBranch(routes: [
-            GoRoute(path: '/activity', builder: (context, state) => const NotificationsScreen()),
-          ]),
-          StatefulShellBranch(routes: [
             GoRoute(path: '/messages', builder: (context, state) => const MessagesScreen()),
           ]),
           StatefulShellBranch(routes: [
@@ -156,6 +165,19 @@ GoRouter buildRouter(Services services) {
         ],
       ),
 
+      // ---------------------------------------------------------- notifications
+      // Out of the shell since notifications moved to Home's bell. Still a real URL, because a tapped push
+      // with an unplaceable path opens here (pushTargetRoute), and still pushed with a back button.
+      GoRoute(path: '/activity', builder: (context, state) => const NotificationsScreen()),
+      // ------------------------------------------------------------------ media
+      // A dedicated route so the viewer is reachable from any surface — posts, messages, a deep link —
+      // on the root navigator, above the tab bar. `extra` carries already-loaded assets (and the hero tags
+      // they animate from); `?asset=` is the replayable form and fetches the one asset by id.
+      GoRoute(
+        path: '/media-viewer',
+        parentNavigatorKey: rootNavigatorKey,
+        pageBuilder: (context, state) => mediaViewerPage(state),
+      ),
       // ------------------------------------------------------------- composing
       GoRoute(
         path: '/compose',
@@ -305,6 +327,10 @@ GoRouter buildRouter(Services services) {
             builder: (context, state) =>
                 PageInsightsScreen(pageId: state.pathParameters['pageId']!),
           ),
+          GoRoute(
+            path: 'roles',
+            builder: (context, state) => PageRolesScreen(pageId: state.pathParameters['pageId']!),
+          ),
         ],
       ),
 
@@ -316,6 +342,7 @@ GoRouter buildRouter(Services services) {
           GoRoute(path: 'privacy', builder: (context, state) => const PrivacySettingsScreen()),
           GoRoute(path: 'security', builder: (context, state) => const SecurityScreen()),
           GoRoute(path: 'sessions', builder: (context, state) => const SessionsScreen()),
+          GoRoute(path: 'standing', builder: (context, state) => const StandingScreen()),
           GoRoute(
             path: 'notifications',
             builder: (context, state) => const NotificationSettingsScreen(),

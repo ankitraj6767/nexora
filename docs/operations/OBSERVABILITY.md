@@ -62,6 +62,9 @@ Naming: `nexora_<subsystem>_<measure>_<unit>`. Micrometer conventions, Prometheu
 
 ### 3.1 What is instrumented
 
+> **Status:** this section is the target design. What is actually exposed, alerted on and
+> dashboarded today is in [§10](#10-what-is-wired-today-local-stack); names below that §10 does not list do not exist yet.
+
 | Subsystem     | Key metrics                                                                                                                                                                         |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | HTTP          | `http_server_requests_seconds` {method, uri-template, status, outcome} — **uri-template, never the raw path**, or cardinality explodes                                              |
@@ -123,6 +126,9 @@ freezes non-essential deploys for that subsystem until the budget recovers — a
 
 ## 6. Dashboards
 
+> **Status:** this section is the target design. What is actually exposed, alerted on and
+> dashboarded today is in [§10](#10-what-is-wired-today-local-stack); names below that §10 does not list do not exist yet.
+
 | Dashboard            | Audience         | Panels                                                                                                                                                                     |
 | -------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `service-health`     | On-call          | Request rate, error rate by code class, p50/p95/p99 by route class, saturation (CPU, memory, connections), deploy markers                                                  |
@@ -142,6 +148,9 @@ The `product` dashboard deliberately places counter-metrics beside primaries so 
 present a win without its cost visible in the same glance (`PRD.md` §8.3).
 
 ## 7. Alerts
+
+> **Status:** this section is the target design. What is actually exposed, alerted on and
+> dashboarded today is in [§10](#10-what-is-wired-today-local-stack); names below that §10 does not list do not exist yet.
 
 Severity maps to `THREAT_MODEL.md` §10.1. Every row has a runbook entry in `RUNBOOKS.md`.
 
@@ -221,3 +230,127 @@ Required by `adr/0003`. Every cache appears here or it does not ship.
 
 Separating liveness from readiness matters: conflating them turns a 30-second database failover into
 a full pod-recycle storm.
+
+## 10. What is wired today (local stack)
+
+Everything below lives in `infrastructure/docker/` and runs only in the local compose stack.
+
+### 10.1 Files
+
+| File                                              | Purpose                                                                                  |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `prometheus.yml`                                  | Scrape config; `rule_files: [prometheus/alerts.yml]`                                     |
+| `prometheus/alerts.yml`                           | 13 alert rules (§10.3)                                                                   |
+| `prometheus/alerts.test.yml`                      | `promtool test rules` cases for the error-ratio, outbox, audit-chain and realtime alerts |
+| `grafana/provisioning/datasources/prometheus.yml` | Prometheus datasource, `uid: prometheus`, `http://prometheus:9090`                       |
+| `grafana/provisioning/dashboards/nexora.yml`      | File provider for `grafana/dashboards/` (folder "Nexora", read-only)                     |
+| `grafana/dashboards/*.json`                       | Six dashboards (§10.4)                                                                   |
+
+There is no Alertmanager. Alerts show in Prometheus (`http://localhost:9090/alerts`) and notify nobody.
+
+### 10.2 Running it
+
+```sh
+docker compose -f infrastructure/docker/docker-compose.yml up -d prometheus grafana
+# Prometheus  http://localhost:9090   (scrapes host.docker.internal:8080/8081/8082)
+# Grafana     http://localhost:3001   anonymous Viewer; admin = GRAFANA_ADMIN_USER / GRAFANA_ADMIN_PASSWORD,
+#                                     default admin / nexora_grafana_local_only
+```
+
+The admin password applies only when the `grafana-data` volume is first created; an existing volume
+keeps its old password. Validate rules after an edit (from `infrastructure/docker`):
+
+```sh
+docker run --rm -v "$PWD":/etc/prometheus:ro --entrypoint promtool prom/prometheus:v3.0.1 check config /etc/prometheus/prometheus.yml
+docker run --rm -v "$PWD":/etc/prometheus:ro --entrypoint promtool prom/prometheus:v3.0.1 test rules /etc/prometheus/prometheus/alerts.test.yml
+```
+
+Rules group by `job` (`nexora-api`, `nexora-realtime`, `nexora-workers`). All three processes share
+`application.yml` and so all export `service="nexora-api"`; that collides with the scrape target's
+`service` label and arrives in Prometheus as `exported_service`. Do not group on it.
+
+### 10.3 Alerts
+
+`http.server.requests` has server-side histogram buckets (`ObservabilityConfiguration.latencyHistograms`,
+with explicit 50 ms–5 s boundaries), so `histogram_quantile` works. Other timers
+(media, Hikari, Lettuce) have no buckets: mean and decaying `_max` only.
+
+| Alert                               | Severity | Condition                                                                                                         | Runbook                                     |
+| ----------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `NexoraTargetDown`                  | page     | `up{job=~"nexora-.*"} == 0` for 2 m                                                                               | RB-02                                       |
+| `NexoraApiHighErrorRatio`           | page     | 5xx (excluding deliberate 501s and `/actuator`) / all > 1 % and > 0.5 rps, for 5 m                                | RB-01                                       |
+| `NexoraApiHighLatencyP99`           | ticket   | p99 of `http_server_requests_seconds_bucket` > 2 s and > 0.5 rps, for 10 m                                        | first-five-minutes (no latency runbook yet) |
+| `NexoraOutboxStalled`               | page     | `max(nexora_outbox_oldest_age) > 300` for 5 m                                                                     | RB-15                                       |
+| `NexoraOutboxBacklogHigh`           | ticket   | `max(nexora_outbox_depth) > 5000` for 15 m                                                                        | RB-15                                       |
+| `NexoraOutboxDeadLetters`           | ticket   | `max(nexora_outbox_dead_letter_unresolved) > 0` for 15 m                                                          | RB-15                                       |
+| `NexoraDbPoolSaturated`             | page     | `hikaricp_connections_active / _max >= 0.9` and `hikaricp_connections_pending > 0`, for 5 m                       | RB-04                                       |
+| `NexoraDbConnectionTimeouts`        | ticket   | `increase(hikaricp_connections_timeout_total[5m]) > 0` for 5 m                                                    | RB-04                                       |
+| `NexoraRedisDegraded`               | page     | Rate of Redis fallback counters (cache, rate limiter, flags, session revocation, realtime notice) > 0.2/s for 3 m | RB-06                                       |
+| `NexoraMediaProcessingFailures`     | ticket   | > 5 `outcome="failed"` image/video jobs in 30 m, for 15 m                                                         | RB-27                                       |
+| `NexoraRealtimeConnectionCollapse`  | page     | `nexora_realtime_connections` < 40 % of 5 m ago, with > 100 connections 5 m ago, for 2 m                          | RB-16                                       |
+| `NexoraAuditChainBroken`            | page     | `nexora_security_audit_chain_intact == 0` for 1 m                                                                 | RB-07                                       |
+| `NexoraAuditChainVerificationStale` | ticket   | `min(nexora_security_audit_chain_last_success_age_seconds) > 26 h` for 30 m                                       | RB-07                                       |
+
+Outbox gauges are computed from the shared database, so every process reports the same value;
+those rules use `max()` to produce one alert, not one per process. There is no message broker, so
+"consumer lag" is `nexora_outbox_oldest_age`.
+
+### 10.4 Dashboards (folder "Nexora")
+
+| Dashboard                 | Contents                                                                                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| API overview              | Target health, rate by outcome, 5xx ratio, p50/p95/p99, top routes, 5xx by route/exception, rate-limit denials, authz, idempotency, mail/SMS           |
+| Feed & posting            | Feed and post/comment/reaction routes (rate, latency), feed/search outbox handlers, write rate limits, timeline maintenance                            |
+| Messaging & realtime      | Gateway connections/channels, connect lifecycle, frames, Redis notice bus, conversations routes, message fan-out handler                               |
+| Media pipeline            | Image/video jobs by outcome, mean/max processing time, malware verdicts, upload tickets, media routes                                                  |
+| Moderation & trust-safety | Audit chain status and age, verifications, audit enforcement outcomes, authz denials, session revocations, abuse rate limits, moderation/report routes |
+| JVM, database & Redis     | Hikari pool, acquire/usage time, repository timings, outbox, Lettuce latency, Redis fallbacks, cache ops, heap, GC, threads, CPU, log levels           |
+
+### 10.5 Metric provenance
+
+**Confirmed live** on a scrape of the API (`:8080`) and realtime gateway (`:8081`): `up`,
+`http_server_requests_seconds_*`, `http_server_requests_active_seconds_gcount`, `hikaricp_connections_*`,
+`jvm_*`, `process_*`, `system_cpu_usage`, `logback_events_total`, `lettuce_command_completion_seconds_*`,
+`spring_data_repository_invocations_seconds_*`, `nexora_outbox_{depth,oldest_age,exhausted,dead_letter_unresolved,dead_letter_oldest_age,handled_total}`,
+`nexora_security_audit_chain_{intact,last_success_age_seconds,verifications_total}`, all `nexora_realtime_*`,
+`nexora_media_{processed,video_processed}_total`, `nexora_media_{processing,video}_duration_seconds_*`,
+`nexora_malware_scan_total`, `nexora_ratelimit_decisions_total`, `nexora_authz_decisions_total`,
+`nexora_audit_enforcement_total`, `nexora_idempotency_total`, `nexora_mail_total`, `nexora_sms_total`,
+`nexora_session_revoked_total`.
+
+**From source only** (registered on first increment, so absent until something happens):
+`nexora_outbox_failed_total`, `nexora_cache_degraded_total`, `nexora_cache_operations_total`,
+`nexora_ratelimit_fail_mode_total`, `nexora_featureflag_degraded_total`,
+`nexora_session_revocation_check_degraded_total`, `nexora_authz_guard_denials_total`,
+`nexora_feed_timeline_pruned_total`, `nexora_feed_seen_markers_expired_total`,
+`nexora_moderation_locks_released_total`, and the `outcome="failed"` value of the media counters.
+The workers process (`:8082`) was not running, so nothing was confirmed against it.
+
+### 10.6 Validated
+
+- `promtool check rules` (13 rules) and `promtool check config` pass, using `prom/prometheus:v3.0.1`.
+- `promtool test rules prometheus/alerts.test.yml` passes.
+- Prometheus and Grafana started from compose: all rules load with `health: ok`; Grafana provisions the
+  datasource (health check OK) and all six dashboards; every panel query parses against live Prometheus.
+- `docker compose config` passes; every dashboard passes `jq empty`.
+
+### 10.7 Gaps — not alertable yet
+
+| Wanted                                            | Missing                                                                                                                                                                                         |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Media backlog above 5 min (RB-27)                 | A backlog gauge (e.g. pending-asset count and oldest pending age). Only failures are alertable                                                                                                  |
+| WebSocket drops by close code                     | A close/disconnect counter tagged by code. Collapse is inferred from the connection gauge                                                                                                       |
+| Redis error ratio (RB-06 "> 25 %")                | Lettuce timers carry no error tag; the alert uses fallback rate, not a ratio                                                                                                                    |
+| Audit write failure (RB-08)                       | `nexora_audit_write_failures_total` does not exist                                                                                                                                              |
+| Moderation queue depth / SLA (RB-09)              | No queue metrics. `nexora_moderation_containment_{active,stale}` exist but use `registry.gauge(name, long)`, which pins the first value, so they are left off dashboards and alerts until fixed |
+| Database unreachable (RB-03), replica lag (RB-05) | No connection-failure or replica-lag metric; pool timeouts and target-down cover part of it                                                                                                     |
+| Series count > 50 000 per job (§3.2)              | Not implemented                                                                                                                                                                                 |
+| Latency runbook                                   | No RUNBOOKS.md entry; the p99 alert links to "the first five minutes"                                                                                                                           |
+| Notification delivery                             | No alert added here                                                                                                                                                                             |
+
+### 10.8 Not wired in AWS
+
+`infrastructure/terraform` provisions no Prometheus, Grafana, Amazon Managed Prometheus or Managed
+Grafana, and no CloudWatch alarms yet, only log groups. Production alerting is planned as CloudWatch
+alarms in Terraform, which another engineer is adding separately. None of the rules or dashboards
+above run outside the local stack.

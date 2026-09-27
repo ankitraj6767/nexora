@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/api_exception.dart';
+import '../../l10n/generated/app_localizations.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -42,7 +43,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       initialDate: DateTime(now.year - 18, now.month, now.day),
       firstDate: DateTime(1905),
       lastDate: now,
-      helpText: 'Your date of birth',
+      helpText: L10n.of(context).registerScreenBirthDateHelp,
     );
     if (picked != null) setState(() => _birthDate = picked);
   }
@@ -53,13 +54,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final email = _email.text.trim();
     final password = _password.text;
     final birthDate = _birthDate;
+    final l10n = L10n.of(context);
 
     if (handle.isEmpty || displayName.isEmpty || email.isEmpty || password.isEmpty) {
-      setState(() => _error = 'Fill in every field.');
+      setState(() => _error = l10n.registerScreenFillAll);
       return;
     }
     if (birthDate == null) {
-      setState(() => _error = 'Choose your date of birth.');
+      setState(() => _error = l10n.registerScreenBirthDateRequired);
       return;
     }
 
@@ -84,7 +86,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     } on ApiException catch (e) {
       setState(() => _error = e.message);
     } catch (_) {
-      setState(() => _error = 'Something went wrong. Please try again.');
+      setState(() => _error = l10n.stateErrorGeneric);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -93,8 +95,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = L10n.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Create account')),
+      appBar: AppBar(title: Text(l10n.authCreateAccount)),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(Space.x24),
@@ -116,17 +119,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   ),
                 TextField(
                   controller: _displayName,
-                  decoration: const InputDecoration(labelText: 'Name'),
+                  decoration: InputDecoration(labelText: l10n.registerScreenName),
                   textInputAction: TextInputAction.next,
                   enabled: !_busy,
                 ),
                 const SizedBox(height: Space.x12),
                 TextField(
                   controller: _handle,
-                  decoration: const InputDecoration(
-                    labelText: 'Username',
+                  decoration: InputDecoration(
+                    labelText: l10n.registerScreenUsername,
                     prefixText: '@',
-                    helperText: '3–24 lowercase letters, numbers, dots or underscores',
+                    helperText: l10n.registerScreenUsernameHelper,
                   ),
                   autocorrect: false,
                   textInputAction: TextInputAction.next,
@@ -135,7 +138,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 const SizedBox(height: Space.x12),
                 TextField(
                   controller: _email,
-                  decoration: const InputDecoration(labelText: 'Email'),
+                  decoration: InputDecoration(labelText: l10n.registerScreenEmail),
                   keyboardType: TextInputType.emailAddress,
                   autocorrect: false,
                   textInputAction: TextInputAction.next,
@@ -144,7 +147,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 const SizedBox(height: Space.x12),
                 TextField(
                   controller: _password,
-                  decoration: const InputDecoration(labelText: 'Password'),
+                  decoration: InputDecoration(labelText: l10n.authPassword),
                   obscureText: true,
                   enabled: !_busy,
                 ),
@@ -153,10 +156,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   onTap: _busy ? null : _pickBirthDate,
                   borderRadius: BorderRadius.circular(Radii.md),
                   child: InputDecorator(
-                    decoration: const InputDecoration(labelText: 'Date of birth'),
+                    decoration: InputDecoration(labelText: l10n.registerScreenBirthDate),
                     child: Text(
                       _birthDate == null
-                          ? 'Tap to choose'
+                          ? l10n.registerScreenTapToChoose
                           : '${_birthDate!.day}/${_birthDate!.month}/${_birthDate!.year}',
                       style: TextStyle(
                         color: _birthDate == null ? colors.textSubtle : colors.text,
@@ -173,11 +176,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           width: 18,
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
-                      : const Text('Create account'),
+                      : Text(l10n.authCreateAccount),
                 ),
                 const SizedBox(height: Space.x12),
                 Text(
-                  'You must be old enough to use Nexora in your country. We\u2019ll send a code to your email to confirm it\u2019s you.',
+                  l10n.registerScreenAgeNote,
                   style: TextStyle(color: colors.textSubtle, fontSize: 12),
                 ),
               ],

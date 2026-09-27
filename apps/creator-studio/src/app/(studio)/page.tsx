@@ -1,9 +1,28 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { api, apiOrForbidden } from '@/lib/api';
-import { compactCount, shortDate } from '@/lib/format';
+import { compactCount, exactCount, percent, shortDate } from '@/lib/format';
 import { PageHeader, StatTile, VerifiedBadge } from '@/components/ui';
-import type { Page, PageView, PostView, ProfileView } from '@/lib/types';
+import { DailyBars } from '@/components/DailyBars';
+import type {
+  CreatorDashboard,
+  Page,
+  PageInsights,
+  PageView,
+  PostView,
+  ProfileView,
+} from '@/lib/types';
+
+/** The windows the page-engagement comparison reads. Each is a real total from the server. */
+const WINDOWS = [7, 30, 90] as const;
+
+/**
+ * How many pages' insights are summed into the daily chart.
+ *
+ * One request per page, so bounded. A creator with more pages than this sees the chart labelled with how
+ * many it covers rather than a silently partial total.
+ */
+const INSIGHT_PAGES_MAX = 10;
 
 export const metadata: Metadata = { title: 'Overview' };
 
@@ -15,6 +34,19 @@ export const metadata: Metadata = { title: 'Overview' };
  * summary is computed from the posts the API already returns rather than a separate analytics call —
  * `GET /posts/mine` carries `reactionCount`, `commentCount` and `shareCount` on every row, so the
  * numbers here are the same ones a viewer would count, not an estimate.
+ *
+ * <h2>Engagement over time, from what the server actually measures</h2>
+ * There is no per-day engagement series for anybody. What exists:
+ *
+ *   - `GET /creators/me/dashboard?days=N` — page engagement *totals* over a trailing window. Read at 7,
+ *     30 and 90 days, those are three real measurements a creator can compare ("is the last week better
+ *     than the monthly rate?") without the studio inventing a daily breakdown between them;
+ *   - `GET /pages/{id}/insights` — the only genuinely daily series: gross new followers per page. Summed
+ *     across the creator's pages by date.
+ *
+ * For the personal account there is neither: `/posts/mine` counts are lifetime totals per post, and
+ * there is no follower-growth series for a person. The screen says so rather than spreading lifetime
+ * totals across the dates the posts were written, which would draw engagement on days it did not happen.
  */
 export default async function OverviewPage() {
   const me = await api<ProfileView>('/api/v1/users/me');
@@ -36,6 +68,43 @@ export default async function OverviewPage() {
   );
 
   const pageFollowers = pages.reduce((sum, page) => sum + page.followerCount, 0);
+
+  // Page engagement at three windows. `null` when the account holds no creator permission, which is
+  // the same answer for every window, so the section is omitted rather than shown three times refused.
+  const windows = await Promise.all(
+    WINDOWS.map(async (days) => ({
+      days,
+      dashboard: await apiOrForbidden<CreatorDashboard>(
+        `/api/v1/creators/me/dashboard?days=${days}`,
+      ),
+    })),
+  );
+  const hasDashboard = windows.some((entry) => entry.dashboard !== null);
+
+  // Daily follower gains, summed by date across the pages whose insights this account may read.
+  const insightPages = pages.slice(0, INSIGHT_PAGES_MAX);
+  const insights = await Promise.all(
+    insightPages.map(async (page) => {
+      try {
+        return await apiOrForbidden<PageInsights>(
+          `/api/v1/pages/${encodeURIComponent(page.id)}/insights?days=30`,
+        );
+      } catch {
+        // A page deleted or unpublished between the two reads. One page must not take down the overview.
+        return null;
+      }
+    }),
+  );
+  const readable = insights.filter((entry): entry is PageInsights => entry !== null);
+  const gainsByDate = new Map<string, number>();
+  for (const entry of readable) {
+    for (const point of entry.series) {
+      gainsByDate.set(point.date, (gainsByDate.get(point.date) ?? 0) + point.gained);
+    }
+  }
+  const followerGains = [...gainsByDate.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, value]) => ({ date, value }));
 
   return (
     <>
@@ -93,6 +162,83 @@ export default async function OverviewPage() {
         <StatTile value={engagement.comments} label="Comments" />
         <StatTile value={engagement.shares} label="Shares" />
       </div>
+
+      <p className="-mt-12 mb-24 text-xs text-text-subtle">
+        Lifetime totals of those posts. Your personal account has no per-day engagement or follower
+        growth series yet, so there is no chart for it here.
+      </p>
+
+      {hasDashboard ? (
+        <>
+          <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
+            Page engagement over time
+          </h2>
+          <div className="nx-card mb-24 overflow-x-auto">
+            <table className="nx-table">
+              <caption className="sr-only">
+                Engagement across all your pages, over the last 7, 30 and 90 days
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Window</th>
+                  <th scope="col">Posts</th>
+                  <th scope="col">Reactions</th>
+                  <th scope="col">Comments</th>
+                  <th scope="col">Shares</th>
+                  <th scope="col">Impressions</th>
+                  <th scope="col">Engagement rate</th>
+                </tr>
+              </thead>
+              <tbody>
+                {windows.map(({ days, dashboard }) => (
+                  <tr key={days}>
+                    <th scope="row" className="font-medium">
+                      Last {days} days
+                    </th>
+                    {dashboard ? (
+                      <>
+                        <td className="nx-num">{exactCount(dashboard.totals.posts)}</td>
+                        <td className="nx-num">{exactCount(dashboard.totals.reactions)}</td>
+                        <td className="nx-num">{exactCount(dashboard.totals.comments)}</td>
+                        <td className="nx-num">{exactCount(dashboard.totals.shares)}</td>
+                        <td className="nx-num">{exactCount(dashboard.totals.impressions)}</td>
+                        {/* Absent means nothing was seen — not that nobody engaged. "—", never 0%. */}
+                        <td className="nx-num">{percent(dashboard.totals.engagementRate)}</td>
+                      </>
+                    ) : (
+                      <td colSpan={6} className="text-text-muted">
+                        Not available to this account.
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="-mt-12 mb-24 text-xs text-text-subtle">
+            Totals over each trailing window, across every page you hold a role on. Impressions are
+            reconciled rather than counted exactly; the engagement rate is blank when nothing was
+            seen.
+          </p>
+        </>
+      ) : null}
+
+      {readable.length > 0 ? (
+        <div className="mb-24">
+          <DailyBars
+            label={`New page followers per day, last 30 days${
+              readable.length > 1 ? ` (${readable.length} pages combined)` : ''
+            }`}
+            points={followerGains}
+          />
+          <p className="mt-8 text-xs text-text-subtle">
+            Gross additions — unfollows are not counted, because an unfollow leaves no row to count.
+            {pages.length > INSIGHT_PAGES_MAX
+              ? ` Covers your first ${INSIGHT_PAGES_MAX} of ${pages.length} pages.`
+              : ''}
+          </p>
+        </div>
+      ) : null}
 
       {/* Pages summary */}
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">Pages</h2>

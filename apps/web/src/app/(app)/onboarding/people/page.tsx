@@ -26,7 +26,8 @@ export default async function OnboardingPeople() {
 
   return (
     <OnboardingShell
-      step={2}
+      step="people"
+      skip={false}
       title="Follow a few people"
       description="Following accounts is what fills your home feed."
     >
@@ -56,10 +57,10 @@ export default async function OnboardingPeople() {
       )}
 
       <div className="mt-16 flex items-center justify-between gap-8">
-        <Link href="/onboarding/done" className="nx-btn-ghost px-12">
+        <Link href="/onboarding/communities" className="nx-btn-ghost px-12">
           Skip
         </Link>
-        <Link href="/onboarding/done" className="nx-btn-primary">
+        <Link href="/onboarding/communities" className="nx-btn-primary">
           Continue
         </Link>
       </div>

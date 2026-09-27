@@ -2,16 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
+import '../../core/system_share.dart';
+import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
+import '../../util/l10n_format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/post_body.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/reaction_bar.dart';
+import '../../widgets/reactions_sheet.dart';
 import '../../widgets/states.dart';
+import '../media/media_viewer_screen.dart';
 import '../moderation/report_sheet.dart';
 
 /// One post, everywhere it appears.
@@ -21,15 +27,20 @@ import '../moderation/report_sheet.dart';
 /// them subtly wrong — the feed would roll back a failed reaction and the profile would not.
 ///
 /// **Optimistic where it is safe, and only there.** Reactions, bookmarks and shares flip locally and roll
-/// back on refusal (brief §81). Nothing that changes visibility or safety does: a block, a report and an
-/// audience change wait for the server, because showing those as done before they are is a lie about the
-/// user's own safety.
+/// back on refusal (brief §81). Nothing that changes visibility or safety does: a block, a report, an
+/// edit and an audience change wait for the server, because showing those as done before they are is a
+/// lie about the user's own safety — or, for an edit, about what other people are reading.
+///
+/// **A reaction made offline is queued, not rolled back.** `PUT /reactions/…` is a state set, so the outbox
+/// can send it later without risk of doubling; rolling it back would throw away a decision the person made
+/// only because the train went into a tunnel.
 class PostCard extends StatefulWidget {
   const PostCard({
     super.key,
     required this.post,
     this.onChanged,
     this.onRemoved,
+    this.onEdited,
     this.isDetail = false,
     this.showThreadLine = false,
   });
@@ -41,6 +52,10 @@ class PostCard extends StatefulWidget {
 
   /// Called when the post should leave the list — deleted, hidden, or its author blocked.
   final VoidCallback? onRemoved;
+
+  /// Called with the server's copy after an edit or audience change, so a list can replace its own copy
+  /// (see `PagedListViewState.replaceWhere`) instead of resurrecting the old text on the next scroll.
+  final ValueChanged<Post>? onEdited;
 
   /// In detail mode the body is never truncated and the card does not navigate on tap.
   final bool isDetail;
@@ -54,9 +69,27 @@ class PostCard extends StatefulWidget {
 class _PostCardState extends State<PostCard> {
   bool _busy = false;
 
-  Post get _post => widget.post;
+  /// The server's answer to an edit, until the parent hands down a newer post.
+  Post? _edited;
+
+  Post get _post => _edited ?? widget.post;
 
   Services get _services => NexoraScope.of(context);
+
+  /// Unique per card *instance*, so the same post alive in two tabs cannot produce two heroes with one tag.
+  late final String _heroPrefix = 'post-${widget.post.id}-${identityHashCode(this)}';
+
+  @override
+  void didUpdateWidget(covariant PostCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.post, widget.post)) _edited = null;
+  }
+
+  void _adopt(Post updated) {
+    setState(() => _edited = updated);
+    widget.onEdited?.call(updated);
+    widget.onChanged?.call();
+  }
 
   // ------------------------------------------------------------------ actions
 
@@ -73,6 +106,7 @@ class _PostCardState extends State<PostCard> {
   }
 
   Future<void> _openReactionPicker() async {
+    HapticFeedback.mediumImpact();
     final types = await _services.reactions.types();
     if (!mounted) return;
     final chosen = await showReactionPicker(context, types: types, current: _post.viewerReaction);
@@ -81,19 +115,23 @@ class _PostCardState extends State<PostCard> {
     await _applyReaction(chosen.isEmpty ? null : chosen);
   }
 
+  void _setReaction(String? previous, String? next) {
+    _post.viewerReaction = next;
+    // Changing type *moves* the reaction rather than adding one, so the count only shifts when the
+    // viewer's participation changes.
+    if (previous == null && next != null) _post.reactionCount += 1;
+    if (previous != null && next == null) {
+      _post.reactionCount = (_post.reactionCount - 1).clamp(0, 1 << 31);
+    }
+  }
+
   Future<void> _applyReaction(String? next) async {
     final previous = _post.viewerReaction;
     if (previous == next) return;
+    final l10n = L10n.of(context);
 
-    setState(() {
-      _post.viewerReaction = next;
-      // Changing type *moves* the reaction rather than adding one, so the count only shifts when the
-      // viewer's participation changes.
-      if (previous == null && next != null) _post.reactionCount += 1;
-      if (previous != null && next == null) {
-        _post.reactionCount = (_post.reactionCount - 1).clamp(0, 1 << 31);
-      }
-    });
+    HapticFeedback.selectionClick();
+    setState(() => _setReaction(previous, next));
     widget.onChanged?.call();
 
     try {
@@ -107,21 +145,36 @@ class _PostCardState extends State<PostCard> {
         'postId': _post.id,
         'reactionType': next,
       });
+    } on ApiException catch (error) {
+      if (error.isNetwork) {
+        // Kept, and queued. The outbox replaces any earlier queued reaction on this post, so only the
+        // final state is sent when the connection returns.
+        await _services.outbox
+            .enqueueReaction(targetType: 'POST', targetId: _post.id, reactionType: next);
+        if (mounted) showMessage(context, l10n.postReactionQueued);
+        return;
+      }
+      _rollbackReaction(previous, next, describeError(error));
     } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _post.viewerReaction = previous;
-        if (previous == null && next != null) {
-          _post.reactionCount = (_post.reactionCount - 1).clamp(0, 1 << 31);
-        }
-        if (previous != null && next == null) _post.reactionCount += 1;
-      });
-      widget.onChanged?.call();
-      showMessage(context, describeError(error), isError: true);
+      _rollbackReaction(previous, next, describeError(error));
     }
   }
 
+  void _rollbackReaction(String? previous, String? next, String message) {
+    if (!mounted) return;
+    // A distinct buzz for the undo, so a person who reacted without looking still feels it did not stick.
+    HapticFeedback.heavyImpact();
+    setState(() => _setReaction(next, previous));
+    widget.onChanged?.call();
+    showMessage(context, message, isError: true);
+  }
+
+  void _openReactions() {
+    showReactionsSheet(context, targetType: 'POST', targetId: _post.id);
+  }
+
   Future<void> _toggleBookmark() async {
+    final l10n = L10n.of(context);
     final wasSaved = _post.viewerBookmarked;
     setState(() => _post.viewerBookmarked = !wasSaved);
     widget.onChanged?.call();
@@ -132,7 +185,7 @@ class _PostCardState extends State<PostCard> {
         await _services.posts.bookmark(_post.id);
       }
       if (mounted) {
-        showMessage(context, wasSaved ? 'Removed from saved' : 'Saved');
+        showMessage(context, wasSaved ? l10n.postUnsaved : l10n.postSaved);
       }
     } catch (error) {
       if (!mounted) return;
@@ -160,7 +213,15 @@ class _PostCardState extends State<PostCard> {
     context.push(route);
   }
 
-  Future<void> _share() async {
+  void _openMedia(int index) {
+    context.push(
+      '/media-viewer',
+      extra: MediaViewerArgs(media: _post.media, initialIndex: index, heroTagPrefix: _heroPrefix),
+    );
+  }
+
+  Future<void> _share(BuildContext anchor) async {
+    final l10n = L10n.of(context);
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
@@ -170,28 +231,33 @@ class _PostCardState extends State<PostCard> {
             if (_post.allowReshare) ...[
               ListTile(
                 leading: const Icon(Icons.repeat),
-                title: const Text('Repost'),
-                subtitle: const Text('Share this with your followers'),
+                title: Text(l10n.postRepost),
+                subtitle: Text(l10n.postRepostBody),
                 onTap: () => Navigator.of(context).pop('repost'),
               ),
               ListTile(
                 leading: const Icon(Icons.format_quote),
-                title: const Text('Quote'),
-                subtitle: const Text('Add your own words'),
+                title: Text(l10n.postQuote),
+                subtitle: Text(l10n.postQuoteBody),
                 onTap: () => Navigator.of(context).pop('quote'),
               ),
             ] else
-              const ListTile(
-                leading: Icon(Icons.repeat),
+              ListTile(
+                leading: const Icon(Icons.repeat),
                 // Stated rather than silently absent: the author turned resharing off, and that is
                 // information, not a missing feature.
-                title: Text('Resharing is off'),
-                subtitle: Text('The author turned off reposts for this post.'),
+                title: Text(l10n.postReshareOff),
+                subtitle: Text(l10n.postReshareOffBody),
                 enabled: false,
               ),
             ListTile(
+              leading: const Icon(Icons.ios_share),
+              title: Text(l10n.postShareVia),
+              onTap: () => Navigator.of(context).pop('system'),
+            ),
+            ListTile(
               leading: const Icon(Icons.link),
-              title: const Text('Copy link'),
+              title: Text(l10n.actionCopyLink),
               onTap: () => Navigator.of(context).pop('copy'),
             ),
           ],
@@ -203,25 +269,37 @@ class _PostCardState extends State<PostCard> {
     switch (action) {
       case 'copy':
         await _copyLink();
-        break;
+      case 'system':
+        if (anchor.mounted) await _systemShare(anchor);
       case 'repost':
         await _repost();
-        break;
       case 'quote':
         if (!mounted) return;
         context.push('/compose', extra: {'quotePostId': _post.id});
-        break;
+    }
+  }
+
+  /// The platform share sheet with the post's web link. Only the link: the body may be narrower-audience
+  /// than wherever it is pasted, and the web page applies the audience check the paste cannot.
+  Future<void> _systemShare(BuildContext anchor) async {
+    final origin = SystemShare.originOf(anchor);
+    try {
+      await SystemShare.shareUri(postWebUri(_post.id), subject: _authorTitle, origin: origin);
+      _services.analytics.record('post_shared_external', properties: {'postId': _post.id});
+    } catch (error) {
+      if (mounted) showMessage(context, describeError(error), isError: true);
     }
   }
 
   Future<void> _repost() async {
+    final l10n = L10n.of(context);
     setState(() {
       _busy = true;
       _post.shareCount += 1;
     });
     try {
       await _services.posts.share(_post.id);
-      if (mounted) showMessage(context, 'Reposted');
+      if (mounted) showMessage(context, l10n.postReposted);
       widget.onChanged?.call();
     } catch (error) {
       if (!mounted) return;
@@ -233,24 +311,45 @@ class _PostCardState extends State<PostCard> {
   }
 
   Future<void> _copyLink() async {
-    // A canonical web URL rather than a deep link, because this is pasted into other apps and a
-    // custom scheme would be dead everywhere but this phone. The web client serves /p/{id}.
-    await Clipboard.setData(ClipboardData(text: 'https://nexora.app/p/${_post.id}'));
-    if (mounted) showMessage(context, 'Link copied');
+    final l10n = L10n.of(context);
+    await Clipboard.setData(ClipboardData(text: postWebUri(_post.id).toString()));
+    if (mounted) showMessage(context, l10n.postLinkCopied);
+  }
+
+  /// Whether the edit option is worth offering. The server enforces the window; this only avoids a control
+  /// that can do nothing but fail. Reposts have no body of their own to edit.
+  bool get _canEdit {
+    if (!_post.isOwn || _post.kind == 'REPOST') return false;
+    final window = _services.config.config.postEditWindowSeconds;
+    if (window <= 0) return true;
+    return DateTime.now().toUtc().difference(_post.createdAt.toUtc()).inSeconds < window;
+  }
+
+  Future<void> _edit() async {
+    final l10n = L10n.of(context);
+    final updated = await showModalBottomSheet<Post>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => EditPostSheet(post: _post),
+    );
+    if (updated == null || !mounted) return;
+    _adopt(updated);
+    showMessage(context, l10n.postEditSaved);
   }
 
   Future<void> _delete() async {
+    final l10n = L10n.of(context);
     final confirmed = await confirmDestructive(
       context,
-      title: 'Delete this post?',
-      message: 'This can\u2019t be undone.',
-      confirmLabel: 'Delete',
+      title: l10n.postDeleteTitle,
+      message: l10n.postDeleteBody,
+      confirmLabel: l10n.actionDelete,
     );
     if (!confirmed || !mounted) return;
     try {
       await _services.posts.delete(_post.id);
       if (!mounted) return;
-      showMessage(context, 'Post deleted');
+      showMessage(context, l10n.postDeleted);
       widget.onRemoved?.call();
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -258,48 +357,53 @@ class _PostCardState extends State<PostCard> {
   }
 
   Future<void> _changeAudience() async {
+    final l10n = L10n.of(context);
     final chosen = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(Space.x16),
-              child: Text(
-                'Who can see this? Narrowing it removes the post from feeds it has already reached.',
-                style: TextStyle(fontSize: 13),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(Space.x16),
+                child: Text(l10n.postAudienceExplainer, style: const TextStyle(fontSize: 13)),
               ),
-            ),
-            for (final value in const ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE'])
-              ListTile(
-                title: Text(audienceLabel(value)),
-                trailing: _post.audience == value ? const Icon(Icons.check) : null,
-                onTap: () => Navigator.of(context).pop(value),
-              ),
-          ],
+              for (final value in postAudiences)
+                ListTile(
+                  title: Text(audienceLabelOf(l10n, value)),
+                  trailing: _post.audience == value ? const Icon(Icons.check) : null,
+                  onTap: () => Navigator.of(context).pop(value),
+                ),
+            ],
+          ),
         ),
       ),
     );
     if (chosen == null || chosen == _post.audience || !mounted) return;
     try {
-      await _services.posts.changeAudience(_post.id, chosen);
+      // The server's answer is adopted rather than the requested value: an account-level ceiling may
+      // narrow it further than asked.
+      final updated = await _services.posts.changeAudience(_post.id, chosen);
       if (!mounted) return;
-      showMessage(context, 'Audience updated');
-      widget.onChanged?.call();
-      // Reloaded by the parent rather than patched locally: the server may narrow further than asked
-      // (an account-level ceiling applies), so the requested value is not necessarily the result.
-      widget.onRemoved?.call();
+      _adopt(updated);
+      showMessage(
+        context,
+        updated.audience == chosen
+            ? l10n.postAudienceUpdated
+            : l10n.postAudienceNarrowed(audienceLabelOf(l10n, updated.audience)),
+      );
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
   }
 
   Future<void> _notInterested() async {
+    final l10n = L10n.of(context);
     try {
       await _services.discovery.feedSignal('NOT_INTERESTED', postId: _post.id);
       if (!mounted) return;
-      showMessage(context, 'We\u2019ll show you less like this');
+      showMessage(context, l10n.postNotInterestedDone);
       widget.onRemoved?.call();
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -317,10 +421,11 @@ class _PostCardState extends State<PostCard> {
   }
 
   Future<void> _muteAuthor() async {
+    final l10n = L10n.of(context);
     try {
       await _services.social.mute(_post.authorId);
       if (!mounted) return;
-      showMessage(context, 'Muted. They won\u2019t know.');
+      showMessage(context, l10n.postMutedDone);
       widget.onRemoved?.call();
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -328,19 +433,19 @@ class _PostCardState extends State<PostCard> {
   }
 
   Future<void> _blockAuthor() async {
+    final l10n = L10n.of(context);
     final name = _authorTitle;
     final confirmed = await confirmDestructive(
       context,
-      title: 'Block $name?',
-      message: 'You won\u2019t see each other anywhere on Nexora. This also removes any follows '
-          'between you, and unblocking does not restore them.',
-      confirmLabel: 'Block',
+      title: l10n.postBlockTitle(name),
+      message: l10n.postBlockBody,
+      confirmLabel: l10n.actionBlock,
     );
     if (!confirmed || !mounted) return;
     try {
       await _services.social.block(_post.authorId);
       if (!mounted) return;
-      showMessage(context, 'Blocked');
+      showMessage(context, l10n.postBlocked);
       widget.onRemoved?.call();
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -358,64 +463,79 @@ class _PostCardState extends State<PostCard> {
     if (filed == true && mounted) widget.onRemoved?.call();
   }
 
-  Future<void> _openOverflow() async {
+  Future<void> _openOverflow(BuildContext anchor) async {
+    final l10n = L10n.of(context);
     final isOwn = _post.isOwn;
+    final canEdit = _canEdit;
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(_post.viewerBookmarked ? Icons.bookmark : Icons.bookmark_border),
-              title: Text(_post.viewerBookmarked ? 'Remove from saved' : 'Save'),
-              onTap: () => Navigator.of(context).pop('bookmark'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.link),
-              title: const Text('Copy link'),
-              onTap: () => Navigator.of(context).pop('copy'),
-            ),
-            if (isOwn) ...[
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: const Icon(Icons.visibility_outlined),
-                title: const Text('Change who can see this'),
-                onTap: () => Navigator.of(context).pop('audience'),
+                leading: Icon(_post.viewerBookmarked ? Icons.bookmark : Icons.bookmark_border),
+                title: Text(_post.viewerBookmarked ? l10n.actionUnsaveItem : l10n.actionSaveItem),
+                onTap: () => Navigator.of(context).pop('bookmark'),
               ),
               ListTile(
-                leading: const Icon(Icons.delete_outline),
-                title: const Text('Delete'),
-                onTap: () => Navigator.of(context).pop('delete'),
-              ),
-            ] else ...[
-              ListTile(
-                leading: const Icon(Icons.thumb_down_outlined),
-                title: const Text('Not interested'),
-                onTap: () => Navigator.of(context).pop('notInterested'),
+                leading: const Icon(Icons.link),
+                title: Text(l10n.actionCopyLink),
+                onTap: () => Navigator.of(context).pop('copy'),
               ),
               ListTile(
-                leading: const Icon(Icons.visibility_off_outlined),
-                title: const Text('Hide this post'),
-                onTap: () => Navigator.of(context).pop('hide'),
+                leading: const Icon(Icons.ios_share),
+                title: Text(l10n.postShareVia),
+                onTap: () => Navigator.of(context).pop('system'),
               ),
-              ListTile(
-                leading: const Icon(Icons.volume_off_outlined),
-                title: Text('Mute $_authorTitle'),
-                subtitle: const Text('You stop seeing them. They aren\u2019t told.'),
-                onTap: () => Navigator.of(context).pop('mute'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.block),
-                title: Text('Block $_authorTitle'),
-                onTap: () => Navigator.of(context).pop('block'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.flag_outlined),
-                title: const Text('Report'),
-                onTap: () => Navigator.of(context).pop('report'),
-              ),
+              if (isOwn) ...[
+                if (canEdit)
+                  ListTile(
+                    leading: const Icon(Icons.edit_outlined),
+                    title: Text(l10n.postMenuEdit),
+                    onTap: () => Navigator.of(context).pop('edit'),
+                  ),
+                ListTile(
+                  leading: const Icon(Icons.visibility_outlined),
+                  title: Text(l10n.postMenuChangeAudience),
+                  onTap: () => Navigator.of(context).pop('audience'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.delete_outline),
+                  title: Text(l10n.actionDelete),
+                  onTap: () => Navigator.of(context).pop('delete'),
+                ),
+              ] else ...[
+                ListTile(
+                  leading: const Icon(Icons.thumb_down_outlined),
+                  title: Text(l10n.postMenuNotInterested),
+                  onTap: () => Navigator.of(context).pop('notInterested'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.visibility_off_outlined),
+                  title: Text(l10n.postMenuHide),
+                  onTap: () => Navigator.of(context).pop('hide'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.volume_off_outlined),
+                  title: Text(l10n.postMenuMute(_authorTitle)),
+                  subtitle: Text(l10n.postMenuMuteBody),
+                  onTap: () => Navigator.of(context).pop('mute'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.block),
+                  title: Text(l10n.postMenuBlock(_authorTitle)),
+                  onTap: () => Navigator.of(context).pop('block'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.flag_outlined),
+                  title: Text(l10n.actionReport),
+                  onTap: () => Navigator.of(context).pop('report'),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -426,6 +546,10 @@ class _PostCardState extends State<PostCard> {
         await _toggleBookmark();
       case 'copy':
         await _copyLink();
+      case 'system':
+        if (anchor.mounted) await _systemShare(anchor);
+      case 'edit':
+        await _edit();
       case 'audience':
         await _changeAudience();
       case 'delete':
@@ -449,6 +573,7 @@ class _PostCardState extends State<PostCard> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final reacted = _post.viewerReaction != null;
     final reactionKey = _post.viewerReaction;
@@ -458,7 +583,7 @@ class _PostCardState extends State<PostCard> {
         color: colors.surface,
         border: Border(bottom: BorderSide(color: colors.border)),
       ),
-      padding: const EdgeInsets.fromLTRB(Space.x16, Space.x16, Space.x8, Space.x4),
+      padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x16, Space.x8, Space.x4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -466,7 +591,7 @@ class _PostCardState extends State<PostCard> {
           if (_post.body.isNotEmpty) ...[
             const SizedBox(height: Space.x12),
             Padding(
-              padding: const EdgeInsets.only(right: Space.x8),
+              padding: const EdgeInsetsDirectional.only(end: Space.x8),
               child: PostBody(
                 body: _post.body,
                 entities: _post.entities,
@@ -480,21 +605,18 @@ class _PostCardState extends State<PostCard> {
           if (_post.hasMedia) ...[
             const SizedBox(height: Space.x12),
             Padding(
-              padding: const EdgeInsets.only(right: Space.x8),
+              padding: const EdgeInsetsDirectional.only(end: Space.x8),
               child: PostMediaGrid(
                 media: _post.media,
-                onTap: (index) => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => MediaViewerScreen(media: _post.media, initialIndex: index),
-                  ),
-                ),
+                heroTagPrefix: _heroPrefix,
+                onTap: _openMedia,
               ),
             ),
           ],
           if (_post.poll != null) ...[
             const SizedBox(height: Space.x12),
             Padding(
-              padding: const EdgeInsets.only(right: Space.x8),
+              padding: const EdgeInsetsDirectional.only(end: Space.x8),
               child: PollView(poll: _post.poll!),
             ),
           ],
@@ -508,14 +630,32 @@ class _PostCardState extends State<PostCard> {
               children: [
                 Icon(Icons.place_outlined, size: 14, color: colors.textSubtle),
                 const SizedBox(width: Space.x4),
-                Text(
-                  _post.locationName!,
-                  style: TextStyle(color: colors.textSubtle, fontSize: 12),
+                Flexible(
+                  child: Text(
+                    _post.locationName!,
+                    style: TextStyle(color: colors.textSubtle, fontSize: 12),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ],
             ),
           ],
-          const SizedBox(height: Space.x4),
+          if (_post.reactionCount > 0)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                onPressed: _openReactions,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 36),
+                  padding: const EdgeInsetsDirectional.only(start: 0, end: Space.x8),
+                  foregroundColor: colors.textMuted,
+                  textStyle: const TextStyle(fontSize: 12),
+                ),
+                child: Text(l10n.countReactions(_post.reactionCount)),
+              ),
+            )
+          else
+            const SizedBox(height: Space.x4),
           _actions(context, reacted, reactionKey),
         ],
       ),
@@ -525,12 +665,13 @@ class _PostCardState extends State<PostCard> {
 
     return Semantics(
       button: true,
-      label: 'Post by $_authorTitle',
+      label: l10n.postSemantics(_authorTitle),
       child: InkWell(onTap: _openComments, child: card),
     );
   }
 
   Widget _header(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -560,19 +701,19 @@ class _PostCardState extends State<PostCard> {
                       // Semantic label rather than a bare glyph: a tick is meaningless to a screen reader,
                       // and verification is exactly the kind of claim a non-sighted reader needs to hear.
                       Semantics(
-                        label: 'Verified page',
+                        label: l10n.postVerifiedPage,
                         child: Icon(Icons.verified, size: 14, color: colors.accent),
                       ),
                     ],
                     const SizedBox(width: Space.x6),
                     Text(
-                      relativeTime(_post.createdAt),
+                      relativeTimeOf(context, _post.createdAt),
                       style: TextStyle(color: colors.textSubtle, fontSize: 12),
                     ),
                     if (_post.editedAt != null) ...[
                       const SizedBox(width: Space.x4),
                       Text(
-                        '· edited',
+                        '· ${l10n.postEditedSuffix}',
                         style: TextStyle(color: colors.textSubtle, fontSize: 12),
                       ),
                     ],
@@ -581,7 +722,7 @@ class _PostCardState extends State<PostCard> {
                 Text(
                   // The subtitle is null when the server withheld the identity, and the audience alone is
                   // then the whole line rather than a stray leading separator.
-                  [_post.bylineSubtitle, audienceLabel(_post.audience)]
+                  [_post.bylineSubtitle, audienceLabelOf(l10n, _post.audience)]
                       .whereType<String>()
                       .join(' · '),
                   style: TextStyle(color: colors.textMuted, fontSize: 12),
@@ -593,22 +734,25 @@ class _PostCardState extends State<PostCard> {
         ),
         if (_post.pendingApproval)
           Pill(
-            label: 'Under review',
+            label: l10n.postUnderReview,
             color: colors.warning,
             background: colors.warningSubtle,
           ),
-        IconButton(
-          onPressed: _busy ? null : _openOverflow,
-          iconSize: 18,
-          visualDensity: VisualDensity.compact,
-          tooltip: 'More options',
-          icon: Icon(Icons.more_horiz, color: colors.textMuted),
+        Builder(
+          builder: (anchor) => IconButton(
+            onPressed: _busy ? null : () => _openOverflow(anchor),
+            iconSize: 18,
+            visualDensity: VisualDensity.compact,
+            tooltip: l10n.postMoreOptions,
+            icon: Icon(Icons.more_horiz, color: colors.textMuted),
+          ),
         ),
       ],
     );
   }
 
   Widget _actions(BuildContext context, bool reacted, String? reactionKey) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     return Row(
       children: [
@@ -620,20 +764,22 @@ class _PostCardState extends State<PostCard> {
           onTap: _busy ? null : _toggleDefaultReaction,
           onLongPress: _busy ? null : _openReactionPicker,
           semanticLabel: reacted
-              ? 'Your reaction: ${ReactionVisuals.label(reactionKey!)}. Long press to change.'
-              : 'React. Long press for more reactions.',
+              ? l10n.postYourReaction(ReactionVisuals.label(l10n, reactionKey!))
+              : l10n.postReactHint,
         ),
         ActionButton(
           icon: Icons.mode_comment_outlined,
           label: compactCount(_post.commentCount),
           onTap: _openComments,
-          semanticLabel: 'Comments',
+          semanticLabel: l10n.postCommentsTitle,
         ),
-        ActionButton(
-          icon: Icons.repeat,
-          label: compactCount(_post.shareCount),
-          onTap: _busy ? null : _share,
-          semanticLabel: 'Share',
+        Builder(
+          builder: (anchor) => ActionButton(
+            icon: Icons.repeat,
+            label: compactCount(_post.shareCount),
+            onTap: _busy ? null : () => _share(anchor),
+            semanticLabel: l10n.actionShare,
+          ),
         ),
         const Spacer(),
         ActionButton(
@@ -641,13 +787,13 @@ class _PostCardState extends State<PostCard> {
           label: '',
           active: _post.viewerBookmarked,
           onTap: _busy ? null : _toggleBookmark,
-          semanticLabel: _post.viewerBookmarked ? 'Remove from saved' : 'Save',
+          semanticLabel: _post.viewerBookmarked ? l10n.actionUnsaveItem : l10n.actionSaveItem,
         ),
         if (_post.hasPendingMedia)
           Padding(
-            padding: const EdgeInsets.only(right: Space.x8),
+            padding: const EdgeInsetsDirectional.only(end: Space.x8),
             child: Tooltip(
-              message: 'Media still processing',
+              message: l10n.postMediaProcessing,
               child: Icon(Icons.hourglass_top, size: 14, color: colors.textSubtle),
             ),
           ),
@@ -656,11 +802,117 @@ class _PostCardState extends State<PostCard> {
   }
 
   Future<void> _copyExternal(String url) async {
+    final l10n = L10n.of(context);
     // Deliberately copies rather than launching. Opening an arbitrary URL from user content needs
     // `url_launcher` plus a decision about what to do with non-http schemes; copying is useful today and
     // makes no promise the app cannot keep.
     await Clipboard.setData(ClipboardData(text: url));
-    if (mounted) showMessage(context, 'Link copied');
+    if (mounted) showMessage(context, l10n.postLinkCopied);
+  }
+}
+
+/// Editing a post's text: `PATCH /posts/{id}` with `{body}`, popping with the server's copy.
+///
+/// Not optimistic. An edit changes what other people read, and "saved" must mean the server accepted it
+/// — within the edit window, under the length cap, past the content checks. On refusal the text stays.
+class EditPostSheet extends StatefulWidget {
+  const EditPostSheet({super.key, required this.post});
+
+  final Post post;
+
+  @override
+  State<EditPostSheet> createState() => _EditPostSheetState();
+}
+
+class _EditPostSheetState extends State<EditPostSheet> {
+  late final TextEditingController _body = TextEditingController(text: widget.post.body);
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _body.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final l10n = L10n.of(context);
+    final text = _body.text.trim();
+    // A post with media or a poll may legitimately lose its text; a text-only post may not.
+    if (text.isEmpty && !widget.post.hasMedia && widget.post.poll == null) {
+      setState(() => _error = l10n.postEditEmpty);
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final updated = await NexoraScope.of(context).posts.edit(widget.post.id, body: text);
+      if (mounted) Navigator.of(context).pop(updated);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = describeError(error);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    final max = NexoraScope.of(context).config.config.postBodyMaxChars;
+    return Padding(
+      padding: EdgeInsetsDirectional.only(
+        start: Space.x16,
+        end: Space.x16,
+        top: Space.x16,
+        bottom: MediaQuery.of(context).viewInsets.bottom + Space.x16,
+      ),
+      child: SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(l10n.postEditTitle, style: Theme.of(context).textTheme.titleLarge),
+            ),
+            const SizedBox(height: Space.x8),
+            Text(l10n.postEditNote, style: TextStyle(color: colors.textMuted, fontSize: 13)),
+            const SizedBox(height: Space.x12),
+            TextField(
+              key: const Key('edit-post-body'),
+              controller: _body,
+              enabled: !_saving,
+              autofocus: true,
+              minLines: 3,
+              maxLines: 10,
+              maxLength: max > 0 ? max : null,
+              textCapitalization: TextCapitalization.sentences,
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
+                child: Text(_error!, style: TextStyle(color: colors.danger)),
+              ),
+            FilledButton(
+              onPressed: _saving ? null : _save,
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+              child: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(l10n.actionSave),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -673,13 +925,14 @@ class _QuotedPost extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     final colors = context.colors;
     final title = post.bylineTitle;
 
     return GestureDetector(
       onTap: () => context.push('/p/${post.id}'),
       child: Container(
-        margin: const EdgeInsets.only(right: Space.x8),
+        margin: const EdgeInsetsDirectional.only(end: Space.x8),
         padding: const EdgeInsets.all(Space.x12),
         decoration: BoxDecoration(
           border: Border.all(color: colors.border),
@@ -701,7 +954,7 @@ class _QuotedPost extends StatelessWidget {
                 ),
                 const SizedBox(width: Space.x6),
                 Text(
-                  relativeTime(post.createdAt),
+                  relativeTimeOf(context, post.createdAt),
                   style: TextStyle(color: colors.textSubtle, fontSize: 11),
                 ),
               ],
@@ -722,7 +975,7 @@ class _QuotedPost extends StatelessWidget {
                   Icon(Icons.image_outlined, size: 13, color: colors.textSubtle),
                   const SizedBox(width: Space.x4),
                   Text(
-                    post.media.length == 1 ? '1 photo' : '${post.media.length} photos',
+                    l10n.postPhotoCount(post.media.length),
                     style: TextStyle(color: colors.textSubtle, fontSize: 12),
                   ),
                 ],

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/generated/app_localizations.dart';
 import '../models/comment.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
@@ -21,13 +22,14 @@ class ReactionVisuals {
         _ => Icons.emoji_emotions_rounded,
       };
 
-  static String label(String key) => switch (key) {
-        'LIKE' => 'Like',
-        'LOVE' => 'Love',
-        'LAUGH' => 'Laugh',
-        'WOW' => 'Wow',
-        'SAD' => 'Sad',
-        'SUPPORT' => 'Support',
+  static String label(L10n l10n, String key) => switch (key) {
+        'LIKE' => l10n.reactionsLike,
+        'LOVE' => l10n.reactionsLove,
+        'LAUGH' => l10n.reactionsLaugh,
+        'WOW' => l10n.reactionsWow,
+        'SAD' => l10n.reactionsSad,
+        'SUPPORT' => l10n.reactionsSupport,
+        // A type the server added after this build: its key, title-cased, rather than nothing.
         _ => key
             .split('_')
             .map((word) => word.isEmpty
@@ -84,7 +86,7 @@ Future<String?> showReactionPicker(
                 // dismissing the sheet and "remove my reaction" must be a decision, not a cancellation.
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(''),
-                  child: const Text('Remove reaction'),
+                  child: Text(L10n.of(context).reactionsRemove),
                 ),
               ],
             ],
@@ -109,7 +111,7 @@ class _PickerButton extends StatelessWidget {
     return Semantics(
       selected: selected,
       button: true,
-      label: ReactionVisuals.label(reaction),
+      label: ReactionVisuals.label(L10n.of(context), reaction),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(Radii.lg),
@@ -125,7 +127,7 @@ class _PickerButton extends StatelessWidget {
               Icon(ReactionVisuals.icon(reaction), color: tint, size: 26),
               const SizedBox(height: Space.x6),
               Text(
-                ReactionVisuals.label(reaction),
+                ReactionVisuals.label(L10n.of(context), reaction),
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 11, color: colors.textMuted),
                 maxLines: 1,

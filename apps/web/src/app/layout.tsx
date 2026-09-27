@@ -2,13 +2,22 @@ import type { Metadata, Viewport } from 'next';
 import { brand } from '@nexora/design-tokens';
 import { cookies } from 'next/headers';
 import { THEME_COOKIE, dataTheme } from '@/lib/theme';
+import { accessibilityAttributes, readAccessibility } from '@/lib/accessibility';
+import { siteUrl } from '@/lib/seo';
+import { getFormatLocale, getLocaleInfo, getMessages, getT } from '@/i18n/server';
+import { I18nProvider } from '@/i18n/client';
 import './globals.css';
 
 /**
  * The product name comes from the token package, never a literal. Brief §2: one place to change
  * branding, so a rename does not leave residue in the least-visited screens.
+ *
+ * `metadataBase` makes every relative canonical and OpenGraph URL absolute. It comes from
+ * `NEXT_PUBLIC_SITE_URL` (see `lib/seo.ts`) because a crawler needs the public origin, which the server
+ * cannot infer from a request that may have arrived through a proxy.
  */
 export const metadata: Metadata = {
+  metadataBase: siteUrl(),
   title: {
     default: brand.name,
     template: `%s ${brand.titleSeparator} ${brand.name}`,
@@ -19,6 +28,8 @@ export const metadata: Metadata = {
   // metadata. Defaulting to indexable and opting out per page is the wrong way round for a social
   // product, so the authenticated layout segment overrides this rather than relying on it.
   robots: { index: true, follow: true },
+  openGraph: { siteName: brand.name, type: 'website' },
+  twitter: { card: 'summary' },
 };
 
 export const viewport: Viewport = {
@@ -35,18 +46,38 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   // Server-side, so the chosen theme is in the first byte of HTML and there is no flash of the wrong one.
   // Absent means "follow the system", which the tokens' prefers-color-scheme rule handles on its own.
-  const theme = dataTheme((await cookies()).get(THEME_COOKIE)?.value);
+  // The accessibility attributes work the same way — see `lib/accessibility.ts`.
+  const jar = await cookies();
+  const theme = dataTheme(jar.get(THEME_COOKIE)?.value);
+  const a11y = accessibilityAttributes(readAccessibility((name) => jar.get(name)?.value));
+
+  // `lang` is the catalogue actually rendered and `dir` follows the language the reader asked for; the
+  // reasoning for splitting them is in `i18n/config.ts`.
+  const [locale, messages, t, formatLocale] = await Promise.all([
+    getLocaleInfo(),
+    getMessages(),
+    getT(),
+    getFormatLocale(),
+  ]);
+
   return (
-    <html lang="en" data-theme={theme} suppressHydrationWarning>
+    <html lang={locale.ui} dir={locale.dir} data-theme={theme} {...a11y} suppressHydrationWarning>
       <body>
         {/*
           A skip link is the first focusable element on every page. Without it a keyboard user tabs
           through the whole navigation rail on every single navigation.
         */}
         <a href="#main" className="nx-skip-link">
-          Skip to content
+          {t('common.skipToContent')}
         </a>
-        {children}
+        <I18nProvider
+          locale={locale.ui}
+          formatLocale={formatLocale}
+          dir={locale.dir}
+          messages={messages}
+        >
+          {children}
+        </I18nProvider>
       </body>
     </html>
   );

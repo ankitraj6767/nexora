@@ -27,7 +27,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["search_3"];
+        readonly get: operations["search_4"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -235,7 +235,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["search_2"];
+        readonly get: operations["search_3"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -379,7 +379,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["mine_1"];
+        readonly get: operations["mine_2"];
         readonly put?: never;
         readonly post: operations["file_1"];
         readonly delete?: never;
@@ -1371,7 +1371,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["mine_6"];
+        readonly get: operations["mine_7"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -1387,7 +1387,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["search_1"];
+        readonly get: operations["search_2"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -1892,6 +1892,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/conversations/{conversationId}/messages/{messageId}/forward": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["forward"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/conversations/{conversationId}/messages/{messageId}/hide": {
         readonly parameters: {
             readonly query?: never;
@@ -2043,7 +2059,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["mine_5"];
+        readonly get: operations["mine_6"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -2172,6 +2188,38 @@ export interface paths {
             readonly cookie?: never;
         };
         readonly get: operations["home"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/feed/communities": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["communities_1"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/feed/discover": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["discover_3"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -2429,8 +2477,8 @@ export interface paths {
         };
         readonly get?: never;
         readonly put?: never;
-        readonly post: operations["follow_1"];
-        readonly delete: operations["unfollow_1"];
+        readonly post: operations["follow_2"];
+        readonly delete: operations["unfollow_2"];
         readonly options?: never;
         readonly head?: never;
         readonly patch?: never;
@@ -2612,6 +2660,38 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/hashtags/{tag}/follow": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["follow"];
+        readonly post?: never;
+        readonly delete: operations["unfollow"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/interests": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["vocabulary"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/media/tickets": {
         readonly parameters: {
             readonly query?: never;
@@ -2788,6 +2868,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/messages/search": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["search_1"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/meta/config": {
         readonly parameters: {
             readonly query?: never;
@@ -2796,6 +2892,22 @@ export interface paths {
             readonly cookie?: never;
         };
         readonly get: operations["config"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/meta/feelings": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["feelings"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -2907,7 +3019,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["mine_4"];
+        readonly get: operations["mine_5"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -3227,7 +3339,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["mine_3"];
+        readonly get: operations["mine_4"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -3277,8 +3389,8 @@ export interface paths {
         };
         readonly get?: never;
         readonly put?: never;
-        readonly post: operations["follow"];
-        readonly delete: operations["unfollow"];
+        readonly post: operations["follow_1"];
+        readonly delete: operations["unfollow_1"];
         readonly options?: never;
         readonly head?: never;
         readonly patch?: never;
@@ -3428,6 +3540,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/posts/by/{authorId}/media": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["authorMedia"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/posts/community/{communityId}": {
         readonly parameters: {
             readonly query?: never;
@@ -3499,7 +3627,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["mine_2"];
+        readonly get: operations["mine_3"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -3548,6 +3676,38 @@ export interface paths {
             readonly cookie?: never;
         };
         readonly get: operations["publicRecent"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/posts/scheduled": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["scheduled"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/posts/tagged/{userId}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["tagged"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -3634,6 +3794,38 @@ export interface paths {
         readonly options?: never;
         readonly head?: never;
         readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/posts/{postId}/publish-now": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["publishNow"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/posts/{postId}/schedule": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch: operations["reschedule"];
         readonly trace?: never;
     };
     readonly "/api/v1/posts/{postId}/share": {
@@ -3828,6 +4020,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/recommendations/topics": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["topics"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/recommendations/{domain}/{candidateId}/accept": {
         readonly parameters: {
             readonly query?: never;
@@ -3867,7 +4075,7 @@ export interface paths {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get: operations["mine"];
+        readonly get: operations["mine_1"];
         readonly put?: never;
         readonly post: operations["file"];
         readonly delete?: never;
@@ -4212,6 +4420,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/users/handles/{handle}/availability": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["availability"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/users/me": {
         readonly parameters: {
             readonly query?: never;
@@ -4302,6 +4526,54 @@ export interface paths {
         readonly get?: never;
         readonly put?: never;
         readonly post: operations["downloadExport"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/users/me/handle": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch: operations["change"];
+        readonly trace?: never;
+    };
+    readonly "/api/v1/users/me/hashtags": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["followed"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/users/me/interests": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["mine"];
+        readonly put: operations["replace"];
+        readonly post?: never;
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -4477,6 +4749,18 @@ export interface components {
             /** Format: uuid */
             readonly userId: string;
         };
+        readonly AttachmentConfig: {
+            readonly allowedAudioTypes?: readonly string[];
+            readonly allowedDocumentTypes?: readonly string[];
+            /** Format: int64 */
+            readonly maxAudioBytes?: number;
+            /** Format: int32 */
+            readonly maxAudioSeconds?: number;
+            /** Format: int64 */
+            readonly maxDocumentBytes?: number;
+            /** Format: int32 */
+            readonly maxPerMessage?: number;
+        };
         readonly AuditEntry: {
             readonly action?: string;
             /** Format: uuid */
@@ -4521,6 +4805,14 @@ export interface components {
             readonly codeChallenge: string;
             readonly redirectUri: string;
             readonly state: string;
+        };
+        readonly Availability: {
+            readonly available?: boolean;
+            readonly handle?: string;
+            /** Format: date-time */
+            readonly nextChangeAt?: string;
+            readonly reason?: string;
+            readonly suggestions?: readonly string[];
         };
         readonly BanRequest: {
             /** Format: date-time */
@@ -4622,6 +4914,9 @@ export interface components {
             readonly audience: "PUBLIC" | "FOLLOWERS" | "FRIENDS" | "CLOSE_FRIENDS" | "PRIVATE" | "CUSTOM";
             readonly customAudienceUserIds?: readonly string[];
         };
+        readonly ChangeHandleRequest: {
+            readonly handle: string;
+        };
         readonly ChangePasswordRequest: {
             readonly currentPassword: string;
             readonly newPassword: string;
@@ -4630,6 +4925,22 @@ export interface components {
             readonly reason: string;
             /** @enum {string} */
             readonly state: "PENDING_VERIFICATION" | "ACTIVE" | "DEACTIVATED" | "SUSPENDED" | "BANNED" | "DELETION_PENDING" | "DELETED";
+        };
+        readonly Changed: {
+            readonly handle?: string;
+            /** Format: date-time */
+            readonly nextChangeAt?: string;
+            readonly previousHandle?: string;
+            /** Format: uuid */
+            readonly userId?: string;
+        };
+        readonly ChosenInterest: {
+            readonly category?: string;
+            /** Format: date-time */
+            readonly chosenAt?: string;
+            readonly key?: string;
+            /** Format: uuid */
+            readonly topicId?: string;
         };
         readonly ClaimedCase: {
             readonly detail?: components["schemas"]["CaseDetail"];
@@ -4643,6 +4954,7 @@ export interface components {
             readonly allowedVideoTypes?: readonly string[];
             /** Format: int32 */
             readonly altTextMaxChars?: number;
+            readonly attachments?: components["schemas"]["AttachmentConfig"];
             /** Format: int32 */
             readonly bioMaxChars?: number;
             readonly capabilities?: components["schemas"]["Capabilities"];
@@ -4942,11 +5254,15 @@ export interface components {
             /** Format: uuid */
             readonly communityId?: string;
             readonly customAudienceUserIds?: readonly string[];
+            readonly feeling?: string;
             readonly language?: string;
+            readonly location?: components["schemas"]["LocationRequest"];
             readonly mediaAssetIds?: readonly string[];
             readonly poll?: components["schemas"]["PollRequest"];
             /** @enum {string} */
             readonly replySettings?: "EVERYONE" | "FOLLOWERS" | "FRIENDS" | "MENTIONED" | "NO_ONE";
+            /** Format: date-time */
+            readonly scheduledFor?: string;
         };
         readonly CreateStoryRequest: {
             /** @enum {string} */
@@ -5053,7 +5369,11 @@ export interface components {
             readonly body: string;
         };
         readonly EditPostRequest: {
-            readonly body: string;
+            readonly body?: string;
+            readonly clearFeeling?: boolean;
+            readonly clearLocation?: boolean;
+            readonly feeling?: string;
+            readonly location?: components["schemas"]["LocationRequest"];
         };
         readonly EntitySpan: {
             /** Format: int32 */
@@ -5177,6 +5497,13 @@ export interface components {
             /** Format: int32 */
             readonly rankingVersion?: number;
         };
+        readonly FeelingOption: {
+            readonly emoji?: string;
+            readonly group?: string;
+            readonly key?: string;
+            /** Format: int32 */
+            readonly sortOrder?: number;
+        };
         readonly FileAppealRequest: {
             /** Format: uuid */
             readonly decisionId: string;
@@ -5213,9 +5540,24 @@ export interface components {
             readonly following?: boolean;
             readonly pending?: boolean;
         };
+        readonly FollowState: {
+            readonly following?: boolean;
+            readonly tag?: string;
+        };
+        readonly FollowedHashtag: {
+            /** Format: date-time */
+            readonly followedAt?: string;
+            readonly tag?: string;
+        };
         readonly ForgotPasswordRequest: {
             readonly email: string;
             readonly locale?: string;
+        };
+        readonly ForwardRequest: {
+            readonly conversationIds: readonly string[];
+        };
+        readonly ForwardResult: {
+            readonly items?: readonly components["schemas"]["Item"][];
         };
         readonly FriendView: {
             /** Format: date-time */
@@ -5295,6 +5637,15 @@ export interface components {
             readonly duplicates?: number;
             readonly rejected?: readonly components["schemas"]["Rejection"][];
         };
+        readonly InterestTopic: {
+            readonly category?: string;
+            readonly hashtags?: readonly string[];
+            /** Format: uuid */
+            readonly id?: string;
+            readonly key?: string;
+            /** Format: int32 */
+            readonly sortOrder?: number;
+        };
         readonly InviteCount: {
             /** Format: int64 */
             readonly pending?: number;
@@ -5310,6 +5661,16 @@ export interface components {
         };
         readonly InviteRequest: {
             readonly inviteeIds: readonly string[];
+        };
+        readonly Item: {
+            /** Format: uuid */
+            readonly conversationId?: string;
+            readonly delivered?: boolean;
+            readonly errorCode?: string;
+            readonly message?: components["schemas"]["MessageView"];
+            /** Format: uuid */
+            readonly requestId?: string;
+            readonly sent?: boolean;
         };
         readonly JoinOutcome: {
             readonly community?: components["schemas"]["CommunityView"];
@@ -5350,6 +5711,20 @@ export interface components {
             readonly idToken?: string;
             readonly nonce: string;
             readonly redirectUri?: string;
+        };
+        readonly Location: {
+            /** Format: double */
+            readonly lat?: number;
+            /** Format: double */
+            readonly lon?: number;
+            readonly name?: string;
+        };
+        readonly LocationRequest: {
+            /** Format: double */
+            readonly lat?: number;
+            /** Format: double */
+            readonly lon?: number;
+            readonly name?: string;
         };
         readonly LogEntryView: {
             readonly action?: string;
@@ -5401,12 +5776,14 @@ export interface components {
             readonly width?: number;
         };
         readonly MessageView: {
+            readonly attachments?: readonly components["schemas"]["MediaView"][];
             readonly body?: string;
             readonly clientId?: string;
             /** Format: uuid */
             readonly conversationId?: string;
             readonly deletedForEveryone?: boolean;
             readonly editedFlag?: boolean;
+            readonly forwarded?: boolean;
             /** Format: uuid */
             readonly id?: string;
             readonly kind?: string;
@@ -5484,6 +5861,11 @@ export interface components {
         readonly MuteRequest: {
             /** Format: date-time */
             readonly until?: string;
+        };
+        readonly MyInterests: {
+            readonly interests?: readonly components["schemas"]["ChosenInterest"][];
+            /** Format: int32 */
+            readonly maxInterests?: number;
         };
         readonly NexoraPrincipal: {
             /** @enum {string} */
@@ -5624,6 +6006,13 @@ export interface components {
             /** Format: int64 */
             readonly totalCount?: number;
         };
+        readonly PageFollowedHashtag: {
+            readonly empty?: boolean;
+            readonly items?: readonly components["schemas"]["FollowedHashtag"][];
+            readonly nextCursor?: string;
+            /** Format: int64 */
+            readonly totalCount?: number;
+        };
         readonly PageInsights: {
             /** Format: int32 */
             readonly followerCount?: number;
@@ -5672,6 +6061,13 @@ export interface components {
             readonly since?: string;
             /** Format: uuid */
             readonly userId?: string;
+        };
+        readonly PageMessageView: {
+            readonly empty?: boolean;
+            readonly items?: readonly components["schemas"]["MessageView"][];
+            readonly nextCursor?: string;
+            /** Format: int64 */
+            readonly totalCount?: number;
         };
         readonly PagePageView: {
             readonly empty?: boolean;
@@ -5848,6 +6244,7 @@ export interface components {
             readonly isOwn?: boolean;
             readonly kind?: string;
             readonly language?: string;
+            readonly location?: components["schemas"]["Location"];
             readonly locationName?: string;
             readonly media?: readonly components["schemas"]["MediaView"][];
             readonly originalPost?: components["schemas"]["SharedPost"];
@@ -5856,8 +6253,11 @@ export interface components {
             /** Format: int32 */
             readonly reactionCount?: number;
             readonly replySettings?: string;
+            /** Format: date-time */
+            readonly scheduledFor?: string;
             /** Format: int32 */
             readonly shareCount?: number;
+            readonly state?: string;
             readonly viewerBookmarked?: boolean;
             readonly viewerReaction?: string;
         };
@@ -5915,6 +6315,7 @@ export interface components {
             readonly handle?: string;
             /** Format: uuid */
             readonly incomingFriendRequestId?: string;
+            readonly indexable?: boolean;
             readonly isSelf?: boolean;
             /** Format: date-time */
             readonly joinedAt?: string;
@@ -6106,6 +6507,9 @@ export interface components {
             /** Format: int32 */
             readonly width?: number;
         };
+        readonly ReplaceInterestsRequest: {
+            readonly keys: readonly string[];
+        };
         readonly ReportedDetail: {
             /** Format: date-time */
             readonly createdAt?: string;
@@ -6170,6 +6574,10 @@ export interface components {
                 }[];
                 readonly zero?: boolean;
             };
+        };
+        readonly RescheduleRequest: {
+            /** Format: date-time */
+            readonly scheduledFor: string;
         };
         readonly ResendVerificationRequest: {
             readonly email: string;
@@ -6252,6 +6660,7 @@ export interface components {
             readonly clientId?: string;
             /** Format: uuid */
             readonly mediaAssetId?: string;
+            readonly mediaAssetIds?: readonly string[];
             /** Format: uuid */
             readonly replyToMessageId?: string;
         };
@@ -6377,7 +6786,7 @@ export interface components {
             /** Format: uuid */
             readonly authorId?: string;
             /** @enum {string} */
-            readonly feedKind?: "HOME" | "FOLLOWING" | "FRIENDS";
+            readonly feedKind?: "HOME" | "FOLLOWING" | "FRIENDS" | "COMMUNITIES" | "DISCOVER";
             /** Format: uuid */
             readonly postId?: string;
         };
@@ -6769,10 +7178,12 @@ export type SchemaAnnouncementRequest = components['schemas']['AnnouncementReque
 export type SchemaAssertionOptions = components['schemas']['AssertionOptions'];
 export type SchemaAssertionRequest = components['schemas']['AssertionRequest'];
 export type SchemaAssignRoleRequest = components['schemas']['AssignRoleRequest'];
+export type SchemaAttachmentConfig = components['schemas']['AttachmentConfig'];
 export type SchemaAuditEntry = components['schemas']['AuditEntry'];
 export type SchemaAuthorPage = components['schemas']['AuthorPage'];
 export type SchemaAuthorizationResponse = components['schemas']['AuthorizationResponse'];
 export type SchemaAuthorizeRequest = components['schemas']['AuthorizeRequest'];
+export type SchemaAvailability = components['schemas']['Availability'];
 export type SchemaBanRequest = components['schemas']['BanRequest'];
 export type SchemaBanView = components['schemas']['BanView'];
 export type SchemaBlockedView = components['schemas']['BlockedView'];
@@ -6784,8 +7195,11 @@ export type SchemaCategoryView = components['schemas']['CategoryView'];
 export type SchemaChainBreak = components['schemas']['ChainBreak'];
 export type SchemaChainVerification = components['schemas']['ChainVerification'];
 export type SchemaChangeAudienceRequest = components['schemas']['ChangeAudienceRequest'];
+export type SchemaChangeHandleRequest = components['schemas']['ChangeHandleRequest'];
 export type SchemaChangePasswordRequest = components['schemas']['ChangePasswordRequest'];
 export type SchemaChangeStateRequest = components['schemas']['ChangeStateRequest'];
+export type SchemaChanged = components['schemas']['Changed'];
+export type SchemaChosenInterest = components['schemas']['ChosenInterest'];
 export type SchemaClaimedCase = components['schemas']['ClaimedCase'];
 export type SchemaClientConfig = components['schemas']['ClientConfig'];
 export type SchemaCodeRequest = components['schemas']['CodeRequest'];
@@ -6838,12 +7252,17 @@ export type SchemaExportDownloadRequest = components['schemas']['ExportDownloadR
 export type SchemaExportDownloadResponse = components['schemas']['ExportDownloadResponse'];
 export type SchemaExportResponse = components['schemas']['ExportResponse'];
 export type SchemaFeedResponse = components['schemas']['FeedResponse'];
+export type SchemaFeelingOption = components['schemas']['FeelingOption'];
 export type SchemaFileAppealRequest = components['schemas']['FileAppealRequest'];
 export type SchemaFileReportRequest = components['schemas']['FileReportRequest'];
 export type SchemaFiled = components['schemas']['Filed'];
 export type SchemaFlagView = components['schemas']['FlagView'];
 export type SchemaFollowResponse = components['schemas']['FollowResponse'];
+export type SchemaFollowState = components['schemas']['FollowState'];
+export type SchemaFollowedHashtag = components['schemas']['FollowedHashtag'];
 export type SchemaForgotPasswordRequest = components['schemas']['ForgotPasswordRequest'];
+export type SchemaForwardRequest = components['schemas']['ForwardRequest'];
+export type SchemaForwardResult = components['schemas']['ForwardResult'];
 export type SchemaFriendView = components['schemas']['FriendView'];
 export type SchemaGrantRequest = components['schemas']['GrantRequest'];
 export type SchemaGraphMemberView = components['schemas']['GraphMemberView'];
@@ -6855,15 +7274,19 @@ export type SchemaIdTokenRequest = components['schemas']['IdTokenRequest'];
 export type SchemaImpressionRequest = components['schemas']['ImpressionRequest'];
 export type SchemaIngestRequest = components['schemas']['IngestRequest'];
 export type SchemaIngestResult = components['schemas']['IngestResult'];
+export type SchemaInterestTopic = components['schemas']['InterestTopic'];
 export type SchemaInviteCount = components['schemas']['InviteCount'];
 export type SchemaInviteCreated = components['schemas']['InviteCreated'];
 export type SchemaInviteReceipt = components['schemas']['InviteReceipt'];
 export type SchemaInviteRequest = components['schemas']['InviteRequest'];
+export type SchemaItem = components['schemas']['Item'];
 export type SchemaJoinOutcome = components['schemas']['JoinOutcome'];
 export type SchemaJoinRequest = components['schemas']['JoinRequest'];
 export type SchemaJoinRequestView = components['schemas']['JoinRequestView'];
 export type SchemaLinkAuthorizeRequest = components['schemas']['LinkAuthorizeRequest'];
 export type SchemaLinkRequest = components['schemas']['LinkRequest'];
+export type SchemaLocation = components['schemas']['Location'];
+export type SchemaLocationRequest = components['schemas']['LocationRequest'];
 export type SchemaLogEntryView = components['schemas']['LogEntryView'];
 export type SchemaLoginRequest = components['schemas']['LoginRequest'];
 export type SchemaLoginResponse = components['schemas']['LoginResponse'];
@@ -6879,6 +7302,7 @@ export type SchemaMfaStatusResponse = components['schemas']['MfaStatusResponse']
 export type SchemaMine = components['schemas']['Mine'];
 export type SchemaMinimumVersion = components['schemas']['MinimumVersion'];
 export type SchemaMuteRequest = components['schemas']['MuteRequest'];
+export type SchemaMyInterests = components['schemas']['MyInterests'];
 export type SchemaNexoraPrincipal = components['schemas']['NexoraPrincipal'];
 export type SchemaNotice = components['schemas']['Notice'];
 export type SchemaNotificationLevelRequest = components['schemas']['NotificationLevelRequest'];
@@ -6892,10 +7316,12 @@ export type SchemaPageCommunityMemberView = components['schemas']['PageCommunity
 export type SchemaPageCommunityView = components['schemas']['PageCommunityView'];
 export type SchemaPageEventAttendeeView = components['schemas']['PageEventAttendeeView'];
 export type SchemaPageEventView = components['schemas']['PageEventView'];
+export type SchemaPageFollowedHashtag = components['schemas']['PageFollowedHashtag'];
 export type SchemaPageInsights = components['schemas']['PageInsights'];
 export type SchemaPageJoinRequestView = components['schemas']['PageJoinRequestView'];
 export type SchemaPageLine = components['schemas']['PageLine'];
 export type SchemaPageMemberView = components['schemas']['PageMemberView'];
+export type SchemaPageMessageView = components['schemas']['PageMessageView'];
 export type SchemaPagePageView = components['schemas']['PagePageView'];
 export type SchemaPagePostView = components['schemas']['PagePostView'];
 export type SchemaPageShortVideoView = components['schemas']['PageShortVideoView'];
@@ -6947,6 +7373,7 @@ export type SchemaRemovePhoneRequest = components['schemas']['RemovePhoneRequest
 export type SchemaRenameRequest = components['schemas']['RenameRequest'];
 export type SchemaRenamedResponse = components['schemas']['RenamedResponse'];
 export type SchemaRendition = components['schemas']['Rendition'];
+export type SchemaReplaceInterestsRequest = components['schemas']['ReplaceInterestsRequest'];
 export type SchemaReportedDetail = components['schemas']['ReportedDetail'];
 export type SchemaRequestEmailChangeRequest = components['schemas']['RequestEmailChangeRequest'];
 export type SchemaRequestPhoneRequest = components['schemas']['RequestPhoneRequest'];
@@ -6954,6 +7381,7 @@ export type SchemaRequestResponse = components['schemas']['RequestResponse'];
 export type SchemaRequestState = components['schemas']['RequestState'];
 export type SchemaRequestView = components['schemas']['RequestView'];
 export type SchemaRequested = components['schemas']['Requested'];
+export type SchemaRescheduleRequest = components['schemas']['RescheduleRequest'];
 export type SchemaResendVerificationRequest = components['schemas']['ResendVerificationRequest'];
 export type SchemaResetPasswordRequest = components['schemas']['ResetPasswordRequest'];
 export type SchemaResponseOnlyRequest = components['schemas']['ResponseOnlyRequest'];
@@ -7046,7 +7474,7 @@ export interface operations {
             };
         };
     };
-    readonly search_3: {
+    readonly search_4: {
         readonly parameters: {
             readonly query?: {
                 readonly actorId?: string;
@@ -7341,7 +7769,7 @@ export interface operations {
             };
         };
     };
-    readonly search_2: {
+    readonly search_3: {
         readonly parameters: {
             readonly query: {
                 readonly q: string;
@@ -7588,7 +8016,7 @@ export interface operations {
             };
         };
     };
-    readonly mine_1: {
+    readonly mine_2: {
         readonly parameters: {
             readonly query?: {
                 readonly limit?: number;
@@ -9144,7 +9572,7 @@ export interface operations {
             };
         };
     };
-    readonly mine_6: {
+    readonly mine_7: {
         readonly parameters: {
             readonly query?: {
                 readonly limit?: number;
@@ -9167,7 +9595,7 @@ export interface operations {
             };
         };
     };
-    readonly search_1: {
+    readonly search_2: {
         readonly parameters: {
             readonly query: {
                 readonly q: string;
@@ -10131,6 +10559,33 @@ export interface operations {
             };
         };
     };
+    readonly forward: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly conversationId: string;
+                readonly messageId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ForwardRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["ForwardResult"];
+                };
+            };
+        };
+    };
     readonly deleteForSelf: {
         readonly parameters: {
             readonly query?: never;
@@ -10408,7 +10863,7 @@ export interface operations {
             };
         };
     };
-    readonly mine_5: {
+    readonly mine_6: {
         readonly parameters: {
             readonly query?: {
                 readonly limit?: number;
@@ -10633,6 +11088,52 @@ export interface operations {
         };
     };
     readonly home: {
+        readonly parameters: {
+            readonly query?: {
+                readonly before?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["FeedResponse"];
+                };
+            };
+        };
+    };
+    readonly communities_1: {
+        readonly parameters: {
+            readonly query?: {
+                readonly before?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["FeedResponse"];
+                };
+            };
+        };
+    };
+    readonly discover_3: {
         readonly parameters: {
             readonly query?: {
                 readonly before?: string;
@@ -11026,7 +11527,7 @@ export interface operations {
             };
         };
     };
-    readonly follow_1: {
+    readonly follow_2: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -11048,7 +11549,7 @@ export interface operations {
             };
         };
     };
-    readonly unfollow_1: {
+    readonly unfollow_2: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -11369,6 +11870,70 @@ export interface operations {
             };
         };
     };
+    readonly follow: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly tag: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["FollowState"];
+                };
+            };
+        };
+    };
+    readonly unfollow: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly tag: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["FollowState"];
+                };
+            };
+        };
+    };
+    readonly vocabulary: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["InterestTopic"][];
+                };
+            };
+        };
+    };
     readonly createTicket: {
         readonly parameters: {
             readonly query?: never;
@@ -11641,6 +12206,31 @@ export interface operations {
             };
         };
     };
+    readonly search_1: {
+        readonly parameters: {
+            readonly query: {
+                readonly q: string;
+                readonly conversationId?: string;
+                readonly cursor?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageMessageView"];
+                };
+            };
+        };
+    };
     readonly config: {
         readonly parameters: {
             readonly query?: never;
@@ -11657,6 +12247,26 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["ClientConfig"];
+                };
+            };
+        };
+    };
+    readonly feelings: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["FeelingOption"][];
                 };
             };
         };
@@ -11791,7 +12401,7 @@ export interface operations {
             };
         };
     };
-    readonly mine_4: {
+    readonly mine_5: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -12276,7 +12886,7 @@ export interface operations {
             };
         };
     };
-    readonly mine_3: {
+    readonly mine_4: {
         readonly parameters: {
             readonly query?: {
                 readonly limit?: number;
@@ -12390,7 +13000,7 @@ export interface operations {
             };
         };
     };
-    readonly follow: {
+    readonly follow_1: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -12412,7 +13022,7 @@ export interface operations {
             };
         };
     };
-    readonly unfollow: {
+    readonly unfollow_1: {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -12698,6 +13308,31 @@ export interface operations {
             };
         };
     };
+    readonly authorMedia: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly authorId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PagePostView"];
+                };
+            };
+        };
+    };
     readonly communityTimeline: {
         readonly parameters: {
             readonly query?: {
@@ -12789,7 +13424,7 @@ export interface operations {
             };
         };
     };
-    readonly mine_2: {
+    readonly mine_3: {
         readonly parameters: {
             readonly query?: {
                 readonly before?: string;
@@ -12878,6 +13513,54 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": readonly components["schemas"]["PostView"][];
+                };
+            };
+        };
+    };
+    readonly scheduled: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PagePostView"];
+                };
+            };
+        };
+    };
+    readonly tagged: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly userId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PagePostView"];
                 };
             };
         };
@@ -13026,6 +13709,8 @@ export interface operations {
         readonly parameters: {
             readonly query?: {
                 readonly after?: string;
+                readonly sort?: "RELEVANT" | "NEWEST" | "OLDEST" | "MOST_LIKED";
+                readonly cursor?: string;
                 readonly limit?: number;
             };
             readonly header?: never;
@@ -13091,6 +13776,54 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": readonly components["schemas"]["CommentView"][];
+                };
+            };
+        };
+    };
+    readonly publishNow: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly postId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PostView"];
+                };
+            };
+        };
+    };
+    readonly reschedule: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly postId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RescheduleRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PostView"];
                 };
             };
         };
@@ -13453,6 +14186,28 @@ export interface operations {
             };
         };
     };
+    readonly topics: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["RecommendationView"][];
+                };
+            };
+        };
+    };
     readonly accept: {
         readonly parameters: {
             readonly query?: never;
@@ -13495,7 +14250,7 @@ export interface operations {
             };
         };
     };
-    readonly mine: {
+    readonly mine_1: {
         readonly parameters: {
             readonly query?: {
                 readonly before?: string;
@@ -14078,6 +14833,28 @@ export interface operations {
             };
         };
     };
+    readonly availability: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly handle: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Availability"];
+                };
+            };
+        };
+    };
     readonly me: {
         readonly parameters: {
             readonly query?: never;
@@ -14226,6 +15003,97 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["ExportDownloadResponse"];
+                };
+            };
+        };
+    };
+    readonly change: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ChangeHandleRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Changed"];
+                };
+            };
+        };
+    };
+    readonly followed: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageFollowedHashtag"];
+                };
+            };
+        };
+    };
+    readonly mine: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["MyInterests"];
+                };
+            };
+        };
+    };
+    readonly replace: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ReplaceInterestsRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["MyInterests"];
                 };
             };
         };

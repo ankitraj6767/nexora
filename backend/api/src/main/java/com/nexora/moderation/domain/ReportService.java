@@ -74,6 +74,10 @@ public class ReportService {
     private final RateLimiter rateLimiter;
     private final Clock clock;
 
+    private final AccountStandingService standing;
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
+            riskScores;
+
     public ReportService(ReportRepository reports,
                          CaseRepository cases,
                          SafetyLabelRepository labels,
@@ -82,7 +86,12 @@ public class ReportService {
                          ReportableTargetResolver targets,
                          MessageAccess messages,
                          RateLimiter rateLimiter,
-                         Clock clock) {
+                         Clock clock,
+                         AccountStandingService standing,
+                         org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
+                                 riskScores) {
+        this.standing = standing;
+        this.riskScores = riskScores;
         this.reports = reports;
         this.cases = cases;
         this.labels = labels;
@@ -293,19 +302,38 @@ public class ReportService {
         TriageScorer.Signals signals = new TriageScorer.Signals(
                 Math.max(1, distinctReporters),
                 target.ownerIsMinor(),
-                // Subject strike weight, reach and risk are left at zero. Each needs a cross-module read this
-                // module deliberately does not have, and a zero is honest: the score is driven by severity and
-                // reporter count, which is what we actually know at intake.
-                0.0,
+                // The subject's decayed active strike weight, from this module's own strikes.
+                subjectStrikeWeight(target.ownerId()),
                 credibility(filed, withdrawn),
                 target.impressions(),
                 target.ownerId() != null && target.reporterIsSubject(),
-                0.0,
+                // The subject's computed account risk (security_account_risk, 0..1) through the platform port.
+                // Absent — no assessment, no module, or a failed read — is 0, which is what "no evidence" means.
+                subjectRisk(target.ownerId()),
                 false,
                 abuseScore(filed, withdrawn));
 
         moderationCase.setPriorityScore(scorer.score(reason, policy, signals));
         cases.save(moderationCase);
+    }
+
+    private double subjectStrikeWeight(UUID subjectId) {
+        if (subjectId == null) {
+            return 0.0;
+        }
+        try {
+            return standing.standingOf(subjectId).activeStrikeWeight();
+        } catch (RuntimeException e) {
+            return 0.0;
+        }
+    }
+
+    private double subjectRisk(UUID subjectId) {
+        com.nexora.platform.security.RiskScores source = riskScores.getIfAvailable();
+        if (subjectId == null || source == null) {
+            return 0.0;
+        }
+        return source.riskOf(java.util.Set.of(subjectId)).getOrDefault(subjectId, 0.0);
     }
 
     /**

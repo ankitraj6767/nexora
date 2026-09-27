@@ -267,6 +267,121 @@ export interface QueuedAppeal {
   createdAt: string;
 }
 
+/** `DecisionService.Pending` — a severe decision applied and waiting for a second approver. */
+export interface PendingDecision {
+  decisionId: string;
+  caseId: string;
+  action: string;
+  policyRule: string;
+  createdAt: string;
+}
+
+/** Mirrors `AppealEntity.Outcome`. */
+export type AppealOutcome = 'UPHELD' | 'OVERTURNED' | 'MODIFIED' | 'INVALID';
+
+/** `AppealService.Decided`. */
+export interface AppealDecided {
+  appealId: string;
+  outcome: AppealOutcome;
+  originalReversed: boolean;
+}
+
+/** `AdminUserService.ContactDetails`. `email` is absent for a tombstone with no primary address. */
+export interface ContactDetails {
+  userId: string;
+  email?: string;
+}
+
+/** `AdminStaffController.RevokedResponse`. */
+export interface RoleRevoked {
+  role: Role;
+  revoked: boolean;
+}
+
+// ---------------------------------------------------------------- operations
+
+/**
+ * `FeatureFlagController.FlagView`.
+ *
+ * Carries the rule *count*, not the rules: there is no endpoint that returns a flag's targeting rules, so
+ * the console can say whether targeting explains a flag's answer but not what the targeting is.
+ */
+export interface FlagView {
+  key: string;
+  type: string;
+  enabled: boolean;
+  rolloutPercent: number;
+  killSwitch: boolean;
+  ruleCount: number;
+  fullyRolledOut: boolean;
+}
+
+/** `featureflags.api.StaleFlag`. `fullyRolledOutAt` is an ISO instant sent as a string. */
+export interface StaleFlag {
+  key: string;
+  description?: string;
+  fullyRolledOutAt?: string;
+}
+
+/** `PageService.VerificationRequestView`. Carries no page name; the page is read separately. */
+export interface VerificationRequest {
+  id: string;
+  pageId: string;
+  requestedBy: string;
+  state: string;
+  decisionNote?: string;
+  createdAt: string;
+  decidedAt?: string;
+}
+
+/** The fields of the public `PageView` this console reads. */
+export interface PageSummary {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  state: string;
+  verified: boolean;
+  followerCount: number;
+}
+
+// ---------------------------------------------------------------- analytics
+
+/**
+ * `analytics.api.MetricPoint`.
+ *
+ * `sampleSize` is absent for a metric that is not actor-scoped. `dimension` is `"all"` for the
+ * undifferentiated total, never null.
+ */
+export interface MetricPoint {
+  date: string;
+  dimension: string;
+  value: number;
+  sampleSize?: number;
+}
+
+/**
+ * `AnalyticsController.MetricResponse`.
+ *
+ * `counterMetrics` is always populated for a primary metric — the server has no parameter to omit it —
+ * and empty when the requested metric is itself a counter-metric.
+ */
+export interface MetricResponse {
+  metric: string;
+  kind: 'PRIMARY' | 'COUNTER';
+  series: MetricPoint[];
+  counterMetrics: Record<string, MetricPoint[]>;
+}
+
+/** `AnalyticsController.CohortView`. Cohorts under the minimum bucket size are filtered server-side. */
+export interface CohortView {
+  cohortDate: string;
+  dayOffset: number;
+  cohortSize: number;
+  retained: number;
+  retentionRate: number;
+}
+
 /** Mirrors `DecisionEntity.Action`. Ordered least to most severe, which is how the form renders. */
 export const DECISION_ACTIONS = [
   'NO_ACTION',

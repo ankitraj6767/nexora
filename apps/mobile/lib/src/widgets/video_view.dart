@@ -2,7 +2,12 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import '../l10n/generated/app_localizations.dart';
 import '../models/media.dart';
+
+/// Why a video cannot be shown. Kept as a value rather than text because it can be decided before a
+/// [BuildContext] is usable (from [State.initState]); the build method maps it to localised text.
+enum _VideoError { processing, unplayable }
 
 /// Plays one video asset from its HLS master playlist.
 ///
@@ -42,7 +47,7 @@ class AssetVideoPlayer extends StatefulWidget {
 
 class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
   VideoPlayerController? _player;
-  String? _error;
+  _VideoError? _error;
   bool _completed = false;
 
   @override
@@ -71,8 +76,8 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
     if (url == null) {
       setState(() {
         _error = widget.asset.isPending
-            ? 'This video is still being processed.'
-            : 'This video can\u2019t be played.';
+            ? _VideoError.processing
+            : _VideoError.unplayable;
       });
       return;
     }
@@ -88,7 +93,7 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
       if (widget.autoplay) await player.play();
     } catch (_) {
       if (!mounted) return;
-      setState(() => _error = 'This video can\u2019t be played.');
+      setState(() => _error = _VideoError.unplayable);
     }
   }
 
@@ -120,8 +125,10 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
     final player = _player;
     final ready = player != null && player.value.isInitialized;
     final poster = widget.asset.poster?.url;
+    final l10n = L10n.of(context);
 
-    if (_error != null) {
+    final error = _error;
+    if (error != null) {
       return Stack(
         fit: StackFit.expand,
         children: [
@@ -133,7 +140,13 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
                 color: Colors.black54,
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: Text(_error!, style: const TextStyle(color: Colors.white, fontSize: 13)),
+              child: Text(
+                switch (error) {
+                  _VideoError.processing => l10n.reelViewerProcessing,
+                  _VideoError.unplayable => l10n.reelViewerUnplayable,
+                },
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
             ),
           ),
         ],
@@ -143,7 +156,7 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
     final playing = ready && player.value.isPlaying;
     if (!widget.interactive) {
       return Semantics(
-        label: widget.asset.altText?.isNotEmpty == true ? widget.asset.altText : 'Video',
+        label: widget.asset.altText?.isNotEmpty == true ? widget.asset.altText : l10n.composerVideoLabel,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -166,9 +179,9 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
       );
     }
     return Semantics(
-      label: widget.asset.altText?.isNotEmpty == true ? widget.asset.altText : 'Video',
+      label: widget.asset.altText?.isNotEmpty == true ? widget.asset.altText : l10n.composerVideoLabel,
       button: true,
-      hint: playing ? 'Double tap to pause' : 'Double tap to play',
+      hint: playing ? l10n.videoPlayerHintPause : l10n.videoPlayerHintPlay,
       child: GestureDetector(
         onTap: _toggle,
         child: Stack(

@@ -20,6 +20,15 @@ images:
   - name: nexora/workers
     newName: nexora/workers
     newTag: placeholder
+  - name: nexora/web
+    newName: nexora/web
+    newTag: placeholder
+  - name: nexora/admin
+    newName: nexora/admin
+    newTag: placeholder
+  - name: nexora/creator-studio
+    newName: nexora/creator-studio
+    newTag: placeholder
 
 # Staging runs the staging Spring profile. Everything security-bearing is left at the
 # base's value on purpose — staging that is more permissive than production is staging
@@ -30,6 +39,10 @@ configMapGenerator:
     literals:
       - SPRING_PROFILES_ACTIVE=staging
       - NEXORA_ENV=STAGING
+  - name: nexora-web-config
+    behavior: merge
+    literals:
+      - NEXORA_WEB_ORIGIN=https://staging.nexora.app
 
 patches:
   # Smaller everywhere, and one replica of each. Note this only lowers resources and
@@ -71,6 +84,24 @@ patches:
       - op: replace
         path: /spec/replicas
         value: 1
+  # Staging's VPC is 10.30.0.0/16 (environments/staging/variables.tf), not the base's
+  # production range. Without this the JVM pods' route to RDS and Redis is denied.
+  - target:
+      kind: NetworkPolicy
+      name: allow-egress-data-and-https
+    patch: |
+      - op: replace
+        path: /spec/egress/0/to/0/ipBlock/cidr
+        value: 10.30.0.0/16
+  # The web tier keeps two replicas even here, so its PodDisruptionBudget
+  # (minAvailable 1) can always be satisfied and a node drain never stalls on it.
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: (web|admin|creator-studio)
+    patch: |
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3
   - target:
       kind: ServiceAccount
       name: nexora

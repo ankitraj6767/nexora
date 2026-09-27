@@ -1,4 +1,9 @@
+'use client';
+
+import { useState } from 'react';
 import type { MediaRendition, MediaView } from '@/lib/types';
+import { useT } from '@/i18n/client';
+import { Lightbox, type LightboxImage } from '../_ui/Lightbox';
 import { VideoPlayer } from './VideoPlayer';
 
 /**
@@ -11,6 +16,10 @@ import { VideoPlayer } from './VideoPlayer';
  * States are distinct: a photo still processing shows its placeholder and says so; one that failed or was
  * removed says that, rather than rendering a broken image or silently vanishing from a gallery whose count
  * the author can see.
+ *
+ * A ready photo is a button that opens the full-screen viewer (`_ui/Lightbox`) at that photo, with every
+ * ready photo in the post — including the ones a feed card folds into "+N" — so the viewer's arrows cover
+ * the whole gallery.
  */
 
 /**
@@ -50,7 +59,48 @@ function best(renditions: MediaRendition[]): MediaRendition | undefined {
   );
 }
 
-function Tile({ media, single, sizes }: { media: MediaView; single: boolean; sizes: string }) {
+/** The largest non-original rendition, for the viewer. */
+function largest(renditions: MediaRendition[]): MediaRendition | undefined {
+  return (
+    renditions.find((rendition) => rendition.variant === 'LARGE') ??
+    renditions.find((rendition) => rendition.variant === 'MEDIUM') ??
+    renditions[renditions.length - 1]
+  );
+}
+
+export function lightboxImages(media: MediaView[]): { images: LightboxImage[]; ids: string[] } {
+  const images: LightboxImage[] = [];
+  const ids: string[] = [];
+  for (const item of media) {
+    const chosen =
+      item.status === 'READY' && item.kind !== 'VIDEO' ? largest(item.renditions ?? []) : undefined;
+    if (chosen) {
+      images.push({
+        src: chosen.url,
+        srcSet: srcSet(item.renditions ?? []) || undefined,
+        alt: item.altText ?? '',
+        width: chosen.width,
+        height: chosen.height,
+      });
+      ids.push(item.id);
+    }
+  }
+  return { images, ids };
+}
+
+function Tile({
+  media,
+  single,
+  sizes,
+  onOpen,
+  openLabel,
+}: {
+  media: MediaView;
+  single: boolean;
+  sizes: string;
+  onOpen?: () => void;
+  openLabel?: string;
+}) {
   const renditions = media.renditions ?? [];
   const chosen = best(renditions);
   const ratio =
@@ -81,9 +131,22 @@ function Tile({ media, single, sizes }: { media: MediaView; single: boolean; siz
           className="h-full w-full object-cover"
         />
         {media.altText ? (
-          <span className="absolute bottom-4 left-4 rounded-sm bg-surface/90 px-4 text-2xs font-semibold text-text">
+          <span className="absolute bottom-4 start-4 rounded-sm bg-surface/90 px-4 text-2xs font-semibold text-text">
             ALT
           </span>
+        ) : null}
+        {/*
+          The opener is a transparent button laid over the photo rather than a button wrapped around it: a
+          button's children are presentational, so wrapping would hide the image — and its description — from
+          assistive technology. This way the photo keeps its alt text and the button has its own name.
+        */}
+        {onOpen ? (
+          <button
+            type="button"
+            onClick={onOpen}
+            aria-label={openLabel}
+            className="nx-focusable absolute inset-0 cursor-zoom-in rounded-md"
+          />
         ) : null}
       </div>
     );
@@ -112,6 +175,8 @@ export function PostMedia({
   /** The post page shows every photo; a feed card shows four and a count. */
   all?: boolean;
 }) {
+  const t = useT();
+  const [open, setOpen] = useState<number | null>(null);
   if (!media || media.length === 0) {
     return null;
   }
@@ -123,28 +188,62 @@ export function PostMedia({
     );
   }
 
+  const gallery = lightboxImages(media);
+  const opener = (item: MediaView) => {
+    const position = gallery.ids.indexOf(item.id);
+    return position === -1
+      ? {}
+      : {
+          onOpen: () => setOpen(position),
+          openLabel: t('post.openImage', { n: position + 1, total: gallery.ids.length }),
+        };
+  };
+  const viewer = (
+    <Lightbox
+      images={gallery.images}
+      index={open}
+      onIndex={setOpen}
+      onClose={() => setOpen(null)}
+    />
+  );
+
   if (media.length === 1 && media[0]) {
     return (
       <div className="mt-12">
-        <Tile media={media[0]} single={true} sizes="(min-width: 1024px) 600px, 100vw" />
+        <Tile
+          media={media[0]}
+          single={true}
+          sizes="(min-width: 1024px) 600px, 100vw"
+          {...opener(media[0])}
+        />
+        {viewer}
       </div>
     );
   }
   const shown = all ? media : media.slice(0, 4);
   const extra = media.length - shown.length;
   return (
-    <ul aria-label={`${media.length} photos`} className="mt-12 grid grid-cols-2 gap-4">
-      {shown.map((item, index) => (
-        <li key={item.id} className="relative">
-          <Tile media={item} single={false} sizes="(min-width: 1024px) 300px, 50vw" />
-          {index === shown.length - 1 && extra > 0 ? (
-            <span className="absolute inset-0 flex items-center justify-center rounded-md bg-surface/70 text-lg font-semibold text-text">
-              +{extra}
-              <span className="sr-only"> more photos, open the post to see them</span>
-            </span>
-          ) : null}
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul aria-label={`${media.length} photos`} className="mt-12 grid grid-cols-2 gap-4">
+        {shown.map((item, index) => (
+          <li key={item.id} className="relative">
+            <Tile
+              media={item}
+              single={false}
+              sizes="(min-width: 1024px) 300px, 50vw"
+              {...opener(item)}
+            />
+            {index === shown.length - 1 && extra > 0 ? (
+              // pointer-events-none so a tap on the "+N" still lands on the photo button beneath it.
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-md bg-surface/70 text-lg font-semibold text-text">
+                +{extra}
+                <span className="sr-only"> more photos, open the post to see them</span>
+              </span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {viewer}
+    </>
   );
 }

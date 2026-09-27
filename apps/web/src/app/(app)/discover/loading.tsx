@@ -21,7 +21,7 @@ export default function DiscoverLoading() {
           {[0, 1, 2, 3, 4].map((row) => (
             <div key={row} className="flex items-center gap-12 p-12">
               <div className={`nx-skeleton h-16 ${row % 2 === 0 ? 'w-96' : 'w-80'}`} />
-              <div className="nx-skeleton ml-auto h-12 w-64" />
+              <div className="nx-skeleton ms-auto h-12 w-64" />
             </div>
           ))}
         </div>

@@ -1,5 +1,5 @@
 ##############################################################################
-# Compute — ALB, ECS Fargate cluster, three services, IAM, WAF.
+# Compute — ALB, ECS Fargate cluster, six services, IAM, WAF, service discovery.
 #
 # ECS Fargate and not EKS. adr/0001 keeps the system a modular monolith and brief
 # §98 says not to run Kubernetes without a need; Fargate removes node management
@@ -8,10 +8,23 @@
 # infrastructure/kubernetes exist for Phase 4 and are validated in CI without being
 # deployed.
 #
-# Three services from one image set:
-#   api       behind the ALB, autoscaled on request count
-#   realtime  behind the ALB on a separate target group, sticky
-#   workers   no load balancer at all
+# Six services, two families:
+#
+#   JVM (Dockerfile.api/.realtime/.workers), security group `tasks`
+#     api             ALB default action (api.<domain>), autoscaled on requests
+#     realtime        ALB path rule /ws, separate target group, sticky
+#     workers         no load balancer at all
+#
+#   Next.js (Dockerfile.next), security group `web_tasks`
+#     web             ALB host rule <domain>, www.<domain>
+#     creator-studio  ALB host rule studio.<domain>
+#     admin           ALB host rule admin.<domain>, source-IP allow-list in WAF
+#
+# The web tier's server side reaches the API over the VPC by a Cloud Map name
+# (api.<name_prefix>.internal), never back out through the public ALB: that would
+# put every server-rendered request through the WAF's per-IP rate limit as the
+# NAT gateway's single address, and it would need internet egress the web tier
+# deliberately does not have.
 ##############################################################################
 
 terraform {
@@ -28,6 +41,9 @@ data "aws_region" "current" {}
 
 locals {
   tags = merge(var.tags, { Module = "compute" })
+
+  # Private DNS namespace for in-VPC service-to-service calls. See the header.
+  internal_domain = "${var.name_prefix}.internal"
 }
 
 ##############################################################################
@@ -35,7 +51,7 @@ locals {
 ##############################################################################
 
 resource "aws_cloudwatch_log_group" "services" {
-  for_each = toset(["api", "realtime", "workers"])
+  for_each = toset(["api", "realtime", "workers", "web", "admin", "creator-studio"])
 
   name              = "/nexora/${var.name_prefix}/${each.key}"
   retention_in_days = var.log_retention_days
@@ -307,6 +323,83 @@ resource "aws_lb_listener_rule" "realtime" {
   }
 }
 
+# ---- Web tier target groups and host rules
+#
+# One target group per app, keyed by the ECS service name. `short` is only for the
+# target group's own name, which AWS caps at 32 characters: "<prefix>-creator-studio"
+# overflows it for any name_prefix longer than 16.
+locals {
+  web_apps = {
+    web = {
+      short    = "web"
+      hosts    = [var.domain_name, "www.${var.domain_name}"]
+      priority = 10
+    }
+    "creator-studio" = {
+      short    = "studio"
+      hosts    = ["studio.${var.domain_name}"]
+      priority = 20
+    }
+    admin = {
+      short    = "admin"
+      hosts    = ["admin.${var.domain_name}"]
+      priority = 30
+    }
+  }
+}
+
+resource "aws_lb_target_group" "web" {
+  for_each = local.web_apps
+
+  name        = "${var.name_prefix}-${each.value.short}"
+  port        = 3000
+  protocol    = "HTTP"
+  vpc_id      = var.vpc_id
+  target_type = "ip"
+
+  health_check {
+    # The same probe as infrastructure/docker/next-healthcheck.mjs, and for the same
+    # reason: /favicon.ico is outside every app's middleware matcher and renders
+    # nothing that calls the API. A readiness probe that went through the API would
+    # take every web task out of the target group during an API incident, turning a
+    # degraded site into no site. Any status below 500 — including the 404 of an app
+    # without a favicon — means the Node server is answering.
+    path                = "/favicon.ico"
+    matcher             = "200-499"
+    interval            = 15
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  }
+
+  # Server-rendered pages are short requests; streaming responses finish well
+  # inside this.
+  deregistration_delay = 30
+
+  tags = local.tags
+}
+
+# Host rules sit before the /ws path rule (priority 100), so the web hostnames serve
+# only their app — /ws on <domain> reaches Next, not the gateway. The browser never
+# talks to the gateway directly; apps/web relays it as server-sent events.
+resource "aws_lb_listener_rule" "web" {
+  for_each = local.web_apps
+
+  listener_arn = aws_lb_listener.https.arn
+  priority     = each.value.priority
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.web[each.key].arn
+  }
+
+  condition {
+    host_header {
+      values = each.value.hosts
+    }
+  }
+}
+
 resource "aws_lb_listener" "http_redirect" {
   load_balancer_arn = aws_lb.main.arn
   port              = 80
@@ -334,11 +427,68 @@ resource "aws_lb_listener" "http_redirect" {
 
 resource "aws_wafv2_web_acl" "alb" {
   name        = "${var.name_prefix}-alb"
-  description = "Baseline protection for the Nexora API."
+  description = "Baseline protection for the Nexora ALB: API, web tier and staff console."
   scope       = "REGIONAL"
 
   default_action {
     allow {}
+  }
+
+  # The staff console answers only to the allow-list. Evaluated first, so a request
+  # from anywhere else is refused before it costs a rate-limit slot or reaches Next.
+  #
+  # In the WAF rather than as an ALB rule condition because a listener rule allows
+  # five condition values in total, and an office, a VPN and a break-glass address
+  # already use most of them. STARTS_WITH rather than EXACTLY so "admin.<domain>:443"
+  # cannot slip past on a technicality; the listener's host rule decides routing.
+  #
+  # An empty list blocks the console entirely — the safe default, and the state of
+  # an environment nobody has decided about yet.
+  rule {
+    name     = "admin-source-ip-allow-list"
+    priority = 0
+
+    action {
+      block {}
+    }
+
+    statement {
+      and_statement {
+        statement {
+          byte_match_statement {
+            search_string         = "admin.${var.domain_name}"
+            positional_constraint = "STARTS_WITH"
+
+            field_to_match {
+              single_header {
+                name = "host"
+              }
+            }
+
+            text_transformation {
+              priority = 0
+              type     = "LOWERCASE"
+            }
+          }
+        }
+
+        statement {
+          not_statement {
+            statement {
+              ip_set_reference_statement {
+                arn = aws_wafv2_ip_set.admin.arn
+              }
+            }
+          }
+        }
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${var.name_prefix}-admin-allow-list"
+      sampled_requests_enabled   = true
+    }
   }
 
   # Rate limiting here is per-IP and coarse, and it is not a substitute for
@@ -435,6 +585,56 @@ resource "aws_wafv2_web_acl" "alb" {
 resource "aws_wafv2_web_acl_association" "alb" {
   resource_arn = aws_lb.main.arn
   web_acl_arn  = aws_wafv2_web_acl.alb.arn
+}
+
+resource "aws_wafv2_ip_set" "admin" {
+  name               = "${var.name_prefix}-admin-allow-list"
+  description        = "Source addresses permitted to reach the staff console."
+  scope              = "REGIONAL"
+  ip_address_version = "IPV4"
+  addresses          = var.admin_allowed_cidrs
+
+  tags = local.tags
+}
+
+##############################################################################
+# Service discovery
+#
+# A private DNS namespace inside the VPC, with api and realtime registered in it.
+# Tasks register and deregister themselves as ECS starts and stops them, so the
+# name always resolves to healthy task addresses and never to the ALB.
+##############################################################################
+
+resource "aws_service_discovery_private_dns_namespace" "internal" {
+  name        = local.internal_domain
+  description = "In-VPC names for Nexora ${var.name_prefix} services."
+  vpc         = var.vpc_id
+  tags        = local.tags
+}
+
+resource "aws_service_discovery_service" "internal" {
+  for_each = toset(["api", "realtime"])
+
+  name = each.key
+
+  dns_config {
+    namespace_id = aws_service_discovery_private_dns_namespace.internal.id
+
+    # Ten seconds: a replaced task's address must stop resolving quickly, and the
+    # query volume at this TTL is negligible.
+    dns_records {
+      ttl  = 10
+      type = "A"
+    }
+
+    routing_policy = "MULTIVALUE"
+  }
+
+  # ECS reports task health to Cloud Map, so an unhealthy task is withdrawn from
+  # the name without Route53 health checks (which cannot reach private addresses).
+  health_check_custom_config {}
+
+  tags = local.tags
 }
 
 ##############################################################################
@@ -591,6 +791,9 @@ resource "aws_ecs_task_definition" "service" {
       { name = "NEXORA_CONTACT_LOOKUP_PEPPER", valueFrom = "${var.application_secret_arn}:contact_lookup_pepper::" },
       { name = "NEXORA_PSEUDONYMISATION_KEY", valueFrom = "${var.application_secret_arn}:pseudonymisation_key::" },
       { name = "NEXORA_ANALYTICS_SALT", valueFrom = "${var.application_secret_arn}:analytics_salt::" },
+      # The same value the web tier sends as X-Nexora-Edge-Secret. The API honours an
+      # asserted client address only when they match (TrustedClientAddressFilter).
+      { name = "NEXORA_EDGE_BFF_SHARED_SECRET", valueFrom = "${var.application_secret_arn}:edge_bff_shared_secret::" },
     ]
 
     logConfiguration = {
@@ -648,6 +851,14 @@ resource "aws_ecs_service" "service" {
     }
   }
 
+  # api and realtime are reachable by name from the web tier; workers serve nothing.
+  dynamic "service_registries" {
+    for_each = contains(keys(aws_service_discovery_service.internal), each.key) ? [aws_service_discovery_service.internal[each.key].arn] : []
+    content {
+      registry_arn = service_registries.value
+    }
+  }
+
   # Gives a task time to boot before its first health check counts against it.
   # Flyway applies migrations at startup, so a cold start on a fresh database is
   # legitimately slow — without this the circuit breaker rolls back a deployment
@@ -672,6 +883,186 @@ resource "aws_ecs_service" "service" {
 }
 
 ##############################################################################
+# Web tier — apps/web, apps/admin, apps/creator-studio
+#
+# Separate resources from the JVM services rather than three more entries in
+# local.services: almost nothing is shared. Different security group, different
+# port, different writable paths, a different environment, and no task role at
+# all. Folding them into one map would mean every JVM-specific setting grows a
+# conditional, which is how a security setting ends up applied to one family and
+# silently skipped on the other.
+##############################################################################
+
+locals {
+  web_services = {
+    for name, app in local.web_apps : name => merge(app, {
+      cpu           = var.web_sizing[name].cpu
+      memory        = var.web_sizing[name].memory
+      desired_count = var.web_sizing[name].desired_count
+      # Next writes exactly two places at runtime (Dockerfile.next): /tmp, and the
+      # app's own .next/cache for the fetch cache and optimised images.
+      writable_paths = ["/tmp", "/app/apps/${name}/.next/cache"]
+      # Per-app session secret, where the app declares one (.env.example).
+      session_secret = {
+        web              = { name = "NEXORA_WEB_SESSION_SECRET", key = "web_session_secret" }
+        admin            = { name = "NEXORA_ADMIN_SESSION_SECRET", key = "admin_session_secret" }
+        "creator-studio" = null
+      }[name]
+    })
+  }
+}
+
+resource "aws_ecs_task_definition" "web" {
+  for_each = local.web_services
+
+  family                   = "${var.name_prefix}-${each.key}"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = each.value.cpu
+  memory                   = each.value.memory
+  execution_role_arn       = aws_iam_role.execution.arn
+
+  # No task_role_arn, deliberately. The Next.js server calls the API and nothing in
+  # AWS, so it gets no credentials at all — the metadata endpoint has nothing to
+  # hand an SSRF in server-rendered code.
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "ARM64"
+  }
+
+  dynamic "volume" {
+    for_each = each.value.writable_paths
+    content {
+      name = replace(trimprefix(volume.value, "/"), "/", "-")
+    }
+  }
+
+  container_definitions = jsonencode([{
+    name      = each.key
+    image     = "${var.image_repository}/${each.key}:${var.image_tag}"
+    essential = true
+
+    portMappings = [{
+      containerPort = 3000
+      protocol      = "tcp"
+    }]
+
+    readonlyRootFilesystem = true
+    user                   = "65532:65532"
+
+    linuxParameters = {
+      capabilities = {
+        drop = ["ALL"]
+      }
+      initProcessEnabled = true
+    }
+
+    mountPoints = [
+      for path in each.value.writable_paths : {
+        sourceVolume  = replace(trimprefix(path, "/"), "/", "-")
+        containerPath = path
+        readOnly      = false
+      }
+    ]
+
+    # The image's own HEALTHCHECK, restated because ECS ignores Dockerfile
+    # HEALTHCHECK instructions. Exec form: the runtime is distroless and has no shell.
+    healthCheck = {
+      command     = ["CMD", "/nodejs/bin/node", "/healthcheck.mjs"]
+      interval    = 30
+      timeout     = 5
+      retries     = 3
+      startPeriod = 20
+    }
+
+    environment = concat(
+      [
+        # Server-side only, read by Server Components and Server Actions (adr/0012).
+        { name = "NEXORA_API_URL", value = "http://api.${local.internal_domain}:8080" },
+        # The ALB appends exactly one X-Forwarded-For entry, so the client is the
+        # rightmost one.
+        { name = "NEXORA_CLIENT_IP_HOPS", value = "1" },
+      ],
+      each.key == "web" ? [
+        { name = "NEXORA_WEB_ORIGIN", value = "https://${var.domain_name}" },
+        { name = "NEXORA_REALTIME_URL", value = "ws://realtime.${local.internal_domain}:8081/ws" },
+      ] : [],
+    )
+
+    secrets = concat(
+      [
+        { name = "NEXORA_EDGE_BFF_SHARED_SECRET", valueFrom = "${var.application_secret_arn}:edge_bff_shared_secret::" },
+      ],
+      each.value.session_secret == null ? [] : [
+        { name = each.value.session_secret.name, valueFrom = "${var.application_secret_arn}:${each.value.session_secret.key}::" },
+      ],
+    )
+
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        "awslogs-group"         = aws_cloudwatch_log_group.services[each.key].name
+        "awslogs-region"        = data.aws_region.current.name
+        "awslogs-stream-prefix" = each.key
+        "mode"                  = "non-blocking"
+        "max-buffer-size"       = "4m"
+      }
+    }
+  }])
+
+  tags = local.tags
+}
+
+resource "aws_ecs_service" "web" {
+  for_each = local.web_services
+
+  name            = each.key
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.web[each.key].arn
+  desired_count   = each.value.desired_count
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  deployment_maximum_percent         = 200
+  deployment_minimum_healthy_percent = 100
+
+  network_configuration {
+    subnets          = var.private_subnet_ids
+    security_groups  = [var.web_tasks_security_group_id]
+    assign_public_ip = false
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.web[each.key].arn
+    container_name   = each.key
+    container_port   = 3000
+  }
+
+  # Next's standalone server is listening within a few seconds; no migrations run.
+  health_check_grace_period_seconds = 30
+
+  # Never, in either environment. The runtime has no shell, and without a task
+  # role there are no credentials for the SSM agent to use.
+  enable_execute_command = false
+
+  propagate_tags = "SERVICE"
+  tags           = local.tags
+
+  lifecycle {
+    ignore_changes = [
+      task_definition,
+      desired_count,
+    ]
+  }
+
+  depends_on = [aws_lb_listener_rule.web]
+}
+
+##############################################################################
 # Autoscaling
 #
 # Request count per target, not CPU. A JVM serving mostly IO-bound requests does
@@ -684,14 +1075,41 @@ resource "aws_ecs_service" "service" {
 # yet publish, so their count is fixed. TODO(infra) once the metric exists.
 ##############################################################################
 
+locals {
+  # Every service behind a target group, JVM and web alike, with the target group's
+  # ARN suffix for the request-count metric.
+  scaled_services = merge(
+    {
+      api = {
+        desired_count = var.api_desired_count
+        tg_arn_suffix = aws_lb_target_group.api.arn_suffix
+      }
+      realtime = {
+        desired_count = var.realtime_desired_count
+        tg_arn_suffix = aws_lb_target_group.realtime.arn_suffix
+      }
+    },
+    {
+      for k, v in local.web_services : k => {
+        desired_count = v.desired_count
+        tg_arn_suffix = aws_lb_target_group.web[k].arn_suffix
+      }
+    },
+  )
+}
+
 resource "aws_appautoscaling_target" "service" {
-  for_each = { for k, v in local.services : k => v if v.target_group_arn != null }
+  for_each = local.scaled_services
 
   service_namespace  = "ecs"
-  resource_id        = "service/${aws_ecs_cluster.main.name}/${aws_ecs_service.service[each.key].name}"
+  resource_id        = "service/${aws_ecs_cluster.main.name}/${each.key}"
   scalable_dimension = "ecs:service:DesiredCount"
   min_capacity       = each.value.desired_count
   max_capacity       = each.value.desired_count * var.max_scale_factor
+
+  # The resource_id names the service rather than referencing it, so the ordering
+  # has to be stated.
+  depends_on = [aws_ecs_service.service, aws_ecs_service.web]
 }
 
 resource "aws_appautoscaling_policy" "requests" {
@@ -706,14 +1124,11 @@ resource "aws_appautoscaling_policy" "requests" {
   target_tracking_scaling_policy_configuration {
     predefined_metric_specification {
       predefined_metric_type = "ALBRequestCountPerTarget"
-      resource_label = join("/", [
-        # The ALB portion of the ARN with the leading "loadbalancer/" stripped, then
-        # the target group's. This exact format is required and is not documented
-        # anywhere obvious; getting it wrong produces a policy that silently never
-        # scales.
-        join("/", slice(split("/", aws_lb.main.arn), 1, 4)),
-        join("/", slice(split("/", each.key == "api" ? aws_lb_target_group.api.arn : aws_lb_target_group.realtime.arn), 1, 3)),
-      ])
+      # app/<alb-name>/<id>/targetgroup/<tg-name>/<id> — both resources' arn_suffix.
+      # This exact format is required; getting it wrong produces a policy that
+      # silently never scales. The previous hand-rolled split dropped the
+      # "targetgroup/" segment, which is precisely that failure.
+      resource_label = "${aws_lb.main.arn_suffix}/${local.scaled_services[each.key].tg_arn_suffix}"
     }
 
     target_value = var.requests_per_target

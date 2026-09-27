@@ -45,12 +45,28 @@ public record MessageView(
         boolean editedFlag,
         boolean deletedForEveryone,
         boolean pendingReview,
-        Instant sentAt
+        Instant sentAt,
+        /*
+         * Every attachment, in the order the sender arranged them: up to ten photos, videos or GIFs, or one voice
+         * note, or one document. What new clients render.
+         *
+         * `media` above is the pre-multi-attachment field and keeps its old meaning exactly — the message's first
+         * attachment, or empty — so a client that has not upgraded still shows one image rather than none. For a
+         * message with one attachment the two carry the same element.
+         */
+        List<MediaView> attachments,
+        /*
+         * True when this message was forwarded from another message. Only the flag: the source message's id,
+         * conversation and sender are deliberately not exposed, because they belong to a conversation this
+         * reader may not be in.
+         */
+        boolean forwarded
 ) {
 
     public MessageView {
         media = media == null ? List.of() : List.copyOf(media);
         readBy = readBy == null ? List.of() : List.copyOf(readBy);
+        attachments = attachments == null ? List.of() : List.copyOf(attachments);
     }
 
     /**
@@ -63,7 +79,7 @@ public record MessageView(
     public static MessageView tombstone(UUID id, UUID conversationId, UUID senderId, Instant sentAt) {
         return new MessageView(id, conversationId, senderId, null, null,
                 "TEXT", null, null, null, List.of(), 0, null, List.of(), null,
-                false, true, false, sentAt);
+                false, true, false, sentAt, List.of(), false);
     }
 
     /** Never prints the body. */

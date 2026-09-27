@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
@@ -59,12 +60,13 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   }
 
   Future<void> _request() async {
+    final l10n = L10n.of(context);
     setState(() => _requesting = true);
     try {
       await NexoraScope.of(context).account.requestExport();
       await _load();
       if (mounted) {
-        showMessage(context, 'Export requested. Come back in a few minutes.');
+        showMessage(context, l10n.accountDataScreenRequestedMessage);
       }
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -74,37 +76,37 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   }
 
   Future<void> _download(DataRequest request) async {
+    final l10n = L10n.of(context);
     final controller = TextEditingController();
     final password = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Confirm your password'),
+        title: Text(l10n.accountDataScreenConfirmPassword),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'This archive contains everything on your account. Enter your password to get a '
-              'download link.',
-              style: TextStyle(fontSize: 13, height: 1.4),
+            Text(
+              l10n.accountDataScreenPasswordBody,
+              style: const TextStyle(fontSize: 13, height: 1.4),
             ),
             const SizedBox(height: Space.x12),
             TextField(
               controller: controller,
               obscureText: true,
               autofocus: true,
-              decoration: const InputDecoration(labelText: 'Password'),
+              decoration: InputDecoration(labelText: l10n.authPassword),
             ),
           ],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: Text(L10n.of(context).actionCancel),
+            child: Text(l10n.actionCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('Get link'),
+            child: Text(l10n.accountDataScreenGetLink),
           ),
         ],
       ),
@@ -118,14 +120,14 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
           .exportDownloadUrl(request.requestId, password: password);
       if (!mounted) return;
       if (url == null) {
-        showMessage(context, 'No download link was returned. Try again.', isError: true);
+        showMessage(context, l10n.accountDataScreenNoLink, isError: true);
         return;
       }
       // Copied rather than opened. Opening needs a browser launcher, and the link is short-lived and
       // large — pasting it into a browser or a desktop is the realistic way somebody uses a data export.
       await Clipboard.setData(ClipboardData(text: url));
       if (mounted) {
-        showMessage(context, 'Download link copied. Paste it into a browser — it expires shortly.');
+        showMessage(context, l10n.accountDataScreenLinkCopied);
       }
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -136,6 +138,7 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    final dateFormat = DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag());
     final exports = _requests.where((request) => request.kind == 'EXPORT').toList();
 
     return Scaffold(
@@ -151,9 +154,7 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
                       Padding(
                         padding: const EdgeInsets.all(Space.x16),
                         child: Text(
-                          'You can download a copy of your Nexora data: your profile, posts, comments, '
-                          'reactions, messages, communities and settings. We build it in the background '
-                          'and it takes a few minutes.',
+                          l10n.accountDataScreenIntro,
                           style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.45),
                         ),
                       ),
@@ -163,15 +164,14 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
                           onPressed: _requesting ? null : _request,
                           icon: const Icon(Icons.download_outlined, size: 18),
                           label: Text(
-                            _requesting ? 'Requesting…' : l10n.settingsExportData,
+                            _requesting ? l10n.accountDataScreenRequesting : l10n.settingsExportData,
                           ),
                         ),
                       ),
                       if (exports.isNotEmpty)
                         SettingsSection(
-                          title: 'Your requests',
-                          footnote: 'A finished archive stays available for a limited time, then is '
-                              'deleted.',
+                          title: l10n.accountDataScreenYourRequests,
+                          footnote: l10n.accountDataScreenRequestsFootnote,
                           children: [
                             for (final request in exports)
                               ListTile(
@@ -188,22 +188,24 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
                                           : colors.textMuted,
                                 ),
                                 title: Text(
-                                  _statusLabel(request.status),
+                                  _statusLabel(l10n, request.status),
                                   style: const TextStyle(fontSize: 14),
                                 ),
                                 subtitle: Text(
                                   [
                                     if (request.requestedAt != null)
-                                      'Requested ${relativeTime(request.requestedAt)}',
+                                      l10n.accountDataScreenRequestedAgo(relativeTime(request.requestedAt)),
                                     if (request.expiresAt != null)
-                                      'Available until ${shortDate(request.expiresAt)}',
+                                      l10n.accountDataScreenAvailableUntil(
+                                        dateFormat.format(request.expiresAt!.toLocal()),
+                                      ),
                                   ].join(' · '),
                                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                                 ),
                                 trailing: request.isReady
                                     ? TextButton(
                                         onPressed: () => _download(request),
-                                        child: const Text('Download'),
+                                        child: Text(l10n.accountDataScreenDownload),
                                       )
                                     : null,
                               ),
@@ -216,12 +218,12 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
     );
   }
 
-  static String _statusLabel(String status) => switch (status) {
-        'PENDING' => 'Queued',
-        'RUNNING' => 'Being prepared',
-        'READY' => 'Ready to download',
-        'FAILED' => 'Could not be prepared',
-        'EXPIRED' => 'Expired',
+  static String _statusLabel(L10n l10n, String status) => switch (status) {
+        'PENDING' => l10n.accountDataScreenStatusQueued,
+        'RUNNING' => l10n.accountDataScreenStatusRunning,
+        'READY' => l10n.accountDataScreenStatusReady,
+        'FAILED' => l10n.accountDataScreenStatusFailed,
+        'EXPIRED' => l10n.accountDataScreenStatusExpired,
         _ => status,
       };
 }

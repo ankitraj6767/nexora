@@ -80,4 +80,35 @@ public interface PostEntityRefRepository extends JpaRepository<PostEntityRef, UU
     List<Object[]> countHashtagAuthors(@Param("from") java.time.Instant from,
                                        @Param("to") java.time.Instant to,
                                        @Param("max") int max);
+
+    /**
+     * {@link #countHashtagAuthors}, excluding a set of posts — the ones under an active reach limit.
+     *
+     * <p>A separate query rather than an optional clause, for the untyped-parameter reason the timeline queries
+     * give: an empty collection bound into {@code NOT IN} is refused, and a nullable one cannot be typed. The
+     * caller uses this form only when the set is non-empty.
+     */
+    @Query(value = """
+            SELECT e.hashtag, COUNT(DISTINCT p.author_id) AS authors
+              FROM posts_entity e
+              JOIN posts_post p ON p.id = e.post_id
+              JOIN posts_hashtag h ON h.tag = e.hashtag
+             WHERE e.kind = 'HASHTAG'
+               AND e.hashtag IS NOT NULL
+               AND h.blocked = false
+               AND p.deleted_at IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.audience = 'PUBLIC'
+               AND p.community_id IS NULL
+               AND p.created_at >= :from
+               AND p.created_at < :to
+               AND p.id NOT IN (:excluded)
+             GROUP BY e.hashtag
+             ORDER BY authors DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<Object[]> countHashtagAuthorsExcluding(@Param("from") java.time.Instant from,
+                                                @Param("to") java.time.Instant to,
+                                                @Param("max") int max,
+                                                @Param("excluded") Collection<UUID> excluded);
 }

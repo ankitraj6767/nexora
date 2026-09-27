@@ -37,3 +37,7 @@ packages/contracts/openapi.json
 # Flutter and Gradle output.
 apps/mobile/.dart_tool/
 apps/mobile/build/
+
+# k6 provisioned accounts (secrets) and raw run output; both git-ignored in tests/load/.gitignore.
+tests/load/.accounts/
+tests/load/results/

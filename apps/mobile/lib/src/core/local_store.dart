@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Durable local state that is not a credential: the last-known profile, the chosen appearance, the
-/// chosen language, and the cached feed page.
+/// chosen language, the cached feed page, and a small LRU of other people's profiles.
 ///
 /// Held in the platform secure store rather than `shared_preferences` for one reason that is worth
 /// stating, because on its face it looks like over-engineering: the cached profile and the cached feed
@@ -34,6 +34,7 @@ class LocalStore {
   static const _queueKey = 'nx_mutation_queue';
   static const _draftKey = 'nx_composer_draft';
   static const _recentSearchKey = 'nx_recent_searches';
+  static const _profileCacheKey = 'nx_cached_profiles';
 
   // ---------------------------------------------------------------- profile
 
@@ -134,6 +135,73 @@ class LocalStore {
   Future<void> writeRecentSearches(List<String> queries) =>
       _storage.write(key: _recentSearchKey, value: jsonEncode(queries));
 
+  // ------------------------------------------------------- other profiles
+
+  /// How many other people's profiles are kept. Small on purpose: this is "the few profiles you looked at
+  /// recently open offline", not a directory, and every entry is somebody else's PII on this device.
+  static const profileCacheCapacity = 20;
+
+  /// A recently viewed profile, keyed by the handle *or* user id it was opened with.
+  Future<Map<String, dynamic>?> readCachedProfile(String handleOrId) async {
+    final cache = await _readProfileCache();
+    final key = handleOrId.toLowerCase();
+    for (final entry in cache) {
+      if (entry['key'] == key) {
+        final profile = entry['profile'];
+        return profile is Map<String, dynamic> ? profile : null;
+      }
+    }
+    return null;
+  }
+
+  /// Stores a profile as most recently used, evicting the least recently used beyond the capacity.
+  ///
+  /// A least-recently-*used* order rather than insertion order, so a profile somebody keeps returning to is
+  /// the one that survives. The whole list is one secure-store value: a key per profile would leave no
+  /// cheap way to enumerate and evict them, and twenty small profiles is a few kilobytes.
+  Future<void> writeCachedProfile(String handleOrId, Map<String, dynamic> profile) =>
+      _serialProfiles(() async {
+        final key = handleOrId.toLowerCase();
+        final cache = await _readProfileCache();
+        final next = [
+          {'key': key, 'profile': profile},
+          ...cache.where((entry) => entry['key'] != key),
+        ].take(profileCacheCapacity).toList(growable: false);
+        await _storage.write(key: _profileCacheKey, value: jsonEncode(next));
+      });
+
+  /// Drops one cached profile — used when the person turns out to be blocked or gone.
+  Future<void> forgetCachedProfile(String handleOrId) => _serialProfiles(() async {
+        final key = handleOrId.toLowerCase();
+        final cache = await _readProfileCache();
+        final next = cache.where((entry) => entry['key'] != key).toList(growable: false);
+        if (next.length == cache.length) return;
+        await _storage.write(key: _profileCacheKey, value: jsonEncode(next));
+      });
+
+  /// The LRU is one value rewritten whole, so two writes in flight would each read the old list and the
+  /// second would silently drop the first's entry — which is exactly what writing a profile under both its
+  /// handle and its id does. Chaining them makes each read see the previous write.
+  Future<void> _profileQueue = Future.value();
+
+  Future<void> _serialProfiles(Future<void> Function() operation) {
+    final next = _profileQueue.then((_) => operation());
+    _profileQueue = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<List<Map<String, dynamic>>> _readProfileCache() async {
+    final raw = await _read(_profileCacheKey);
+    if (raw == null) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded.whereType<Map<String, dynamic>>().toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
   // ---------------------------------------------------------------- lifecycle
 
   /// Clears everything that describes a signed-in person, leaving device preferences alone.
@@ -147,6 +215,7 @@ class LocalStore {
     await _storage.delete(key: _queueKey);
     await _storage.delete(key: _draftKey);
     await _storage.delete(key: _recentSearchKey);
+    await _storage.delete(key: _profileCacheKey);
     for (final name in const ['home', 'following', 'friends']) {
       await _storage.delete(key: '$_feedPrefix$name');
     }

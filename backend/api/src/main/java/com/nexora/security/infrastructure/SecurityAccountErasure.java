@@ -73,6 +73,10 @@ public class SecurityAccountErasure implements AccountErasure {
                 "security_login_event",
                 "security_trust_override",
                 "security_sensitive_account",
+                "security_account_risk",
+                "security_signal",
+                "security_link_reputation",
+                "security_approval",
                 "security_audit_event");
     }
 
@@ -83,6 +87,14 @@ public class SecurityAccountErasure implements AccountErasure {
         removed += eraser.eraseBy("security_login_event", "user_id", userId);
         removed += eraser.eraseBy("security_trust_override", "user_id", userId);
         removed += eraser.eraseBy("security_sensitive_account", "user_id", userId);
+        // The computed score is derived data about the person and goes with them.
+        removed += eraser.eraseBy("security_account_risk", "user_id", userId);
+        // Signals are unlinked, not deleted: the security_signal table comment (V1008) keeps them as pseudonymous
+        // abuse evidence for the rest of their 180-day retention, so a cluster of fake accounts stays visible as a
+        // cluster after its members are deleted.
+        removed += eraser.nullifyBy("security_signal", "subject_id", userId);
+        // security_signal.triaged_by, security_link_reputation.created_by and security_approval's requester/approver
+        // are staff attribution, kept for the same reason the audit log is: they record what staff did.
 
         long auditRows = eraser.countBy("security_audit_event", "target_id", userId);
         if (auditRows == 0) {

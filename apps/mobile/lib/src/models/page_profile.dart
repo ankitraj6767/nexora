@@ -164,3 +164,48 @@ class InsightPoint {
 
 DateTime? _date(Object? value) =>
     value is String && value.isNotEmpty ? DateTime.tryParse(value) : null;
+
+/// One person holding a role on a page — the API's `PageMemberView`.
+class PageMember {
+  const PageMember({
+    required this.userId,
+    required this.role,
+    this.handle,
+    this.displayName,
+    this.avatarMediaId,
+    this.since,
+  });
+
+  final String userId;
+
+  /// `ADMIN` | `EDITOR` | `ANALYST`.
+  final String role;
+  final String? handle;
+  final String? displayName;
+  final String? avatarMediaId;
+  final DateTime? since;
+
+  String get title => (displayName != null && displayName!.isNotEmpty)
+      ? displayName!
+      : (handle != null && handle!.isNotEmpty ? '@$handle' : 'Someone');
+
+  factory PageMember.fromJson(Map<String, dynamic> json) => PageMember(
+        userId: json['userId'] as String? ?? '',
+        role: json['role'] as String? ?? 'ANALYST',
+        handle: json['handle'] as String?,
+        displayName: json['displayName'] as String?,
+        avatarMediaId: json['avatarMediaId'] as String?,
+        since: DateTime.tryParse(json['since'] as String? ?? ''),
+      );
+
+  static List<PageMember> listFrom(Object? json) {
+    final items = json is List
+        ? json
+        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+    return items
+        .whereType<Map<String, dynamic>>()
+        .map(PageMember.fromJson)
+        .where((member) => member.userId.isNotEmpty)
+        .toList(growable: false);
+  }
+}

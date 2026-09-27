@@ -16,7 +16,7 @@ export default function MessagesLoading() {
 
       <div className="flex items-center gap-12">
         <div className="nx-skeleton h-24 w-96" />
-        <div className="nx-skeleton ml-auto h-tap w-96 rounded-md" />
+        <div className="nx-skeleton ms-auto h-tap w-96 rounded-md" />
       </div>
 
       <div className="nx-card divide-y divide-border">
@@ -26,7 +26,7 @@ export default function MessagesLoading() {
             <div className="min-w-0 flex-1 space-y-6">
               <div className="flex items-center gap-8">
                 <div className="nx-skeleton h-16 w-96" />
-                <div className="nx-skeleton ml-auto h-12 w-24" />
+                <div className="nx-skeleton ms-auto h-12 w-24" />
               </div>
               {/* Varying widths so the block reads as text rather than as a table. */}
               <div

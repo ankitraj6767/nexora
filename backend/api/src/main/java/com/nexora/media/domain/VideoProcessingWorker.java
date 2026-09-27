@@ -69,7 +69,8 @@ public class VideoProcessingWorker {
     private final MalwareScanner scanner;
     private final VideoProperties video;
     private final NexoraProperties.Storage storageConfig;
-    private final NexoraProperties.Limits limits;
+    /** Limits with runtime overrides applied; read through {@link #limits()} at the point of use. */
+    private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
     private final TransactionTemplate transaction;
     private final Clock clock;
     private final ObjectProvider<MeterRegistry> meters;
@@ -79,6 +80,7 @@ public class VideoProcessingWorker {
     public VideoProcessingWorker(MediaAssetRepository assets, MediaVariantRepository variants,
                                  ObjectStoragePort storage, VideoTranscoder transcoder, ImageProcessor images,
                                  MalwareScanner scanner, VideoProperties video, NexoraProperties properties,
+                          com.nexora.platform.config.EffectiveLimits effectiveLimits,
                                  PlatformTransactionManager transactions, Clock clock,
                                  ObjectProvider<MeterRegistry> meters) {
         this.assets = assets;
@@ -89,7 +91,7 @@ public class VideoProcessingWorker {
         this.scanner = scanner;
         this.video = video;
         this.storageConfig = properties.storage();
-        this.limits = properties.limits();
+        this.effectiveLimits = effectiveLimits;
         this.clock = clock;
         this.meters = meters;
         this.transaction = new TransactionTemplate(transactions);
@@ -183,7 +185,7 @@ public class VideoProcessingWorker {
     private Result transcode(Job job, Path workDir) throws IOException {
         String uploads = storageConfig.uploadsBucket();
         Path original = workDir.resolve("original");
-        storage.downloadForProcessing(uploads, job.storageKey(), original, limits.maxVideoBytes());
+        storage.downloadForProcessing(uploads, job.storageKey(), original, limits().maxVideoBytes());
 
         // Scanned before any parser runs over the bytes, as for images.
         MalwareScanner.Verdict verdict = scanner.scan(uploads, job.storageKey());
@@ -206,9 +208,9 @@ public class VideoProcessingWorker {
         }
 
         VideoTranscoder.Probe probe = transcoder.probe(original, job.contentType());
-        if (probe.durationMs() > limits.maxVideoSeconds() * 1000L) {
+        if (probe.durationMs() > limits().maxVideoSeconds() * 1000L) {
             throw new VideoTranscoder.UnsupportedVideoException("VIDEO_TOO_LONG",
-                    "longer than " + limits.maxVideoSeconds() + "s");
+                    "longer than " + limits().maxVideoSeconds() + "s");
         }
 
         List<VideoTranscoder.EncodedRung> rungs = transcoder.encodeLadder(original, job.contentType(), probe,
@@ -333,5 +335,10 @@ public class VideoProcessingWorker {
     /** For diagnostics and tests. */
     int inFlightCount() {
         return inFlight.size();
+    }
+
+    /** The limits in effect now, runtime overrides applied ({@code PUT /api/v1/admin/config}). */
+    private NexoraProperties.Limits limits() {
+        return effectiveLimits.current();
     }
 }

@@ -37,9 +37,18 @@ class CommentService {
     return _decode(json);
   }
 
-  Future<Comment> create(String postId, {required String body, String? parentCommentId}) async {
+  /// [idempotencyKey] is set by the outbox when a comment written offline is retried. The server honours
+  /// `Idempotency-Key` on every authenticated mutating route (IdempotencyInterceptor has no allow-list), so
+  /// a replay after a lost response returns the first comment instead of posting a second one.
+  Future<Comment> create(
+    String postId, {
+    required String body,
+    String? parentCommentId,
+    String? idempotencyKey,
+  }) async {
     final json = await _api.post(
       '/api/v1/posts/${Uri.encodeComponent(postId)}/comments',
+      idempotencyKey: idempotencyKey,
       body: {'body': body, 'parentCommentId': ?parentCommentId},
     );
     return Comment.fromJson(json as Map<String, dynamic>);
@@ -130,20 +139,21 @@ class ReactionService {
     return ReactionSummary.fromJson(json as Map<String, dynamic>);
   }
 
-  /// Who reacted, for the "and 14 others" sheet.
-  Future<List<Map<String, dynamic>>> actors({
+  /// Who reacted, as user ids, optionally narrowed to one reaction [type].
+  ///
+  /// The server answers **ids only** (`List<UUID>`) and the filter parameter is `type`. Both matter: the
+  /// ids are hydrated through `GET /users/summaries`, which withholds anybody the viewer may not see, so the
+  /// reactions sheet can never become a directory of accounts the privacy gate would otherwise hide.
+  Future<List<String>> actorIds({
     required String targetType,
     required String targetId,
-    String? reactionType,
-    int limit = 30,
+    String? type,
   }) async {
     final json = await _api.get(
       '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}/actors',
-      query: {'limit': limit, 'reactionType': reactionType},
+      query: {'type': type},
     );
-    final items = json is List
-        ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items.whereType<Map<String, dynamic>>().toList(growable: false);
+    final items = json is List ? json : const <dynamic>[];
+    return items.whereType<String>().where((id) => id.isNotEmpty).toList(growable: false);
   }
 }

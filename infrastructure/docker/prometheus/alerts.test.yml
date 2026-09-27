@@ -1,0 +1,122 @@
+# promtool unit tests for the alerts that page. Run from infrastructure/docker:
+#   docker run --rm -v "$PWD":/etc/prometheus:ro --entrypoint promtool \
+#     prom/prometheus:v3.0.1 test rules /etc/prometheus/prometheus/alerts.test.yml
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  # 5 of every 155 requests fail. 501s count as answered requests, not as
+  # errors, so the ratio is 5/155 (~3.2 %) rather than 55/155.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="nexora-api", uri="/api/v1/feed", status="200"}'
+        values: '0+100x30'
+      - series: 'http_server_requests_seconds_count{job="nexora-api", uri="/api/v1/posts", status="500"}'
+        values: '0+5x30'
+      - series: 'http_server_requests_seconds_count{job="nexora-api", uri="/api/v1/auth/login/phone", status="501"}'
+        values: '0+50x30'
+    alert_rule_test:
+      # Condition true from ~1m; `for: 5m` means still pending at 4m.
+      - eval_time: 4m
+        alertname: NexoraApiHighErrorRatio
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: NexoraApiHighErrorRatio
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: nexora-api
+            exp_annotations:
+              summary: 'API 5xx ratio 3.226% over 5 minutes'
+              description: >-
+                More than 1 % of API requests (excluding 501 and actuator) returned 5xx for 5 minutes.
+                Break down by uri and exception on the API overview dashboard.
+              runbook_url: docs/operations/RUNBOOKS.md#rb-01--api-5xx-rate-above-1-
+
+  # Only 501s failing: must stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="nexora-api", uri="/api/v1/feed", status="200"}'
+        values: '0+100x30'
+      - series: 'http_server_requests_seconds_count{job="nexora-api", uri="/api/v1/auth/login/phone", status="501"}'
+        values: '0+50x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: NexoraApiHighErrorRatio
+        exp_alerts: []
+
+  # Outbox: oldest event age climbs past 300 s at minute 5 and stays there.
+  - interval: 1m
+    input_series:
+      - series: 'nexora_outbox_oldest_age{job="nexora-api", instance="a"}'
+        values: '0 60 120 180 240 300 360 420 480 540 600 660 720 780 840'
+      - series: 'nexora_outbox_oldest_age{job="nexora-realtime", instance="b"}'
+        values: '0 60 120 180 240 300 360 420 480 540 600 660 720 780 840'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: NexoraOutboxStalled
+        exp_alerts: []
+      # Two processes report the same gauge; max() must yield ONE alert.
+      - eval_time: 12m
+        alertname: NexoraOutboxStalled
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: 'Oldest outbox event is 12m 0s old'
+              description: >-
+                The drain runs every second, so an event older than 5 minutes is stuck, not slow.
+                Feed fan-out, notifications and realtime delivery are all behind.
+              runbook_url: docs/operations/RUNBOOKS.md#rb-15--outbox-stalled-lag-above-5-minutes
+
+  # Audit chain: one process sees a broken chain; a never-run process (-1)
+  # must not page, and a fresh verifier keeps the staleness alert quiet.
+  - interval: 1m
+    input_series:
+      - series: 'nexora_security_audit_chain_intact{job="nexora-api", instance="a"}'
+        values: '1 1 0 0 0 0'
+      - series: 'nexora_security_audit_chain_intact{job="nexora-realtime", instance="b"}'
+        values: '-1 -1 -1 -1 -1 -1'
+      - series: 'nexora_security_audit_chain_last_success_age_seconds{job="nexora-api", instance="a"}'
+        values: '0+60x60'
+      - series: 'nexora_security_audit_chain_last_success_age_seconds{job="nexora-realtime", instance="b"}'
+        values: '315360000x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: NexoraAuditChainBroken
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: nexora-api
+            exp_annotations:
+              summary: 'Audit chain verification FAILED on nexora-api'
+              description: >-
+                The last verification pass found the audit hash chain broken. SEV1 candidate by
+                definition: treat as possible tampering until proven otherwise.
+              runbook_url: docs/operations/RUNBOOKS.md#rb-07--audit-chain-verification-failure
+      - eval_time: 60m
+        alertname: NexoraAuditChainVerificationStale
+        exp_alerts: []
+
+  # Realtime: 1000 connections collapse to 200 at 11m; `for: 2m` fires at 13m.
+  - interval: 1m
+    input_series:
+      - series: 'nexora_realtime_connections{job="nexora-realtime", instance="a"}'
+        values: '1000x10 200x10'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: NexoraRealtimeConnectionCollapse
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: nexora-realtime
+            exp_annotations:
+              summary: 'Realtime connections fell more than 60 % in 5 minutes (now 200)'
+              description: >-
+                Active WebSocket connections dropped by over 60 % against 5 minutes ago. Clients
+                reconnect with backoff, so expect a reconnect storm when the cause clears.
+              runbook_url: docs/operations/RUNBOOKS.md#rb-16--realtime-connection-collapse
+      # Five minutes after the drop the baseline has caught up: auto-resolves.
+      - eval_time: 18m
+        alertname: NexoraRealtimeConnectionCollapse
+        exp_alerts: []

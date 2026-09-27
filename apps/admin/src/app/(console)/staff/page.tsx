@@ -15,10 +15,12 @@ export const metadata: Metadata = { title: 'Staff & roles' };
  * a periodic review is looking for: access that outlived its reason, and access that was never given an
  * end date. A roster that showed only live, current grants would hide both.
  *
- * <h2>Granting is not offered here yet, and that is stated rather than implied</h2>
- * `admin:role:grant` is held only by `ADMIN`, which requires a hardware factor. The endpoint exists and
- * works; a grant form on this page would be a control that 403s for every role that can currently reach
- * the console with an authenticator code, so it is named as missing instead. Brief §69: no fake buttons.
+ * <h2>Granting lives on the account, not here</h2>
+ * A grant is about one person, and the account screen is where the reviewer can see that person's
+ * state, sessions and existing grants before adding another — so the grant and revoke controls are there.
+ * `admin:role:grant` is held only by `ADMIN`, which requires a passkey, so for every role that can reach
+ * the console with an authenticator code today those controls return the server's refusal; that refusal
+ * is the honest answer, and it names the permission.
  */
 export default async function StaffPage() {
   const [roster, matrix] = await Promise.all([
@@ -94,9 +96,9 @@ export default async function StaffPage() {
         )}
       </Panel>
 
-      <Panel title="Granting and revoking" description="Not available from the console yet.">
-        <Empty hint="POST /api/v1/admin/users/{id}/roles and DELETE …/roles/{role} exist and enforce the grant ceiling, the self-grant refusal and a 365-day cap. They need admin:role:grant, held only by ADMIN, which requires a passkey.">
-          A grant form is deliberately not shown here.
+      <Panel title="Granting and revoking" description="On each account's page.">
+        <Empty hint="Open an account from the roster or from Accounts. The server enforces the grant ceiling, the self-grant refusal and a 365-day cap; granting needs admin:role:grant (ADMIN, which requires a passkey) and revoking admin:role:revoke.">
+          Roles are granted and revoked from the account they belong to.
         </Empty>
       </Panel>
 

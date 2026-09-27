@@ -41,6 +41,11 @@ output "tasks_security_group_id" {
   value       = aws_security_group.tasks.id
 }
 
+output "web_tasks_security_group_id" {
+  description = "Next.js web tier tasks. Inbound from the ALB on 3000; outbound to the API tier and VPC endpoints only."
+  value       = aws_security_group.web_tasks.id
+}
+
 output "database_security_group_id" {
   description = "RDS. Ingress from the task tier only, and deliberately no egress rule at all."
   value       = aws_security_group.database.id

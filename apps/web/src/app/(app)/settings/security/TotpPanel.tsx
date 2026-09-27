@@ -139,7 +139,7 @@ export function TotpPanel({
         </>
       ) : enrolment ? (
         <div className="mt-12 space-y-12">
-          <ol className="list-decimal space-y-8 pl-20 text-sm text-text">
+          <ol className="list-decimal space-y-8 ps-20 text-sm text-text">
             <li>
               Open your authenticator app, add an account and scan this code.
               <div className="mt-8 inline-block rounded-md border border-border bg-white p-8">

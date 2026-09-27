@@ -44,7 +44,7 @@ export default function ConversationLoading() {
         <div className="nx-skeleton h-48 w-full rounded-md" />
         <div className="flex items-center gap-8">
           <div className="nx-skeleton h-12 w-96" />
-          <div className="nx-skeleton ml-auto h-tap w-80 rounded-md" />
+          <div className="nx-skeleton ms-auto h-tap w-80 rounded-md" />
         </div>
       </div>
     </div>

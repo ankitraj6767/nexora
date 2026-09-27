@@ -139,6 +139,31 @@ public class AdminUserService {
     public AccountAdministration.AdminAccount changeState(NexoraPrincipal actor, UUID userId,
                                                           NexoraPrincipal.AccountState target,
                                                           String reason) {
+        if (target == NexoraPrincipal.AccountState.BANNED) {
+            AccountAdministration.AdminAccount current = accounts.adminView(userId)
+                    .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+            if (current.state() != NexoraPrincipal.AccountState.BANNED) {
+                // A ban from the console is permanent and bypasses moderation's own two-person confirmation, so it
+                // takes a second person here too: request it at POST /api/v1/admin/approvals (ACCOUNT_BAN).
+                throw new NexoraException(ErrorCode.APPROVAL_REQUIRED,
+                        "Banning an account needs a second approver. Request it at /api/v1/admin/approvals.");
+            }
+        }
+        return transition(actor, userId, target, reason);
+    }
+
+    /**
+     * Applies a ban that a second person approved ({@code ApprovalService}). The approver is the actor: theirs is the
+     * decision that made it take effect, and the approval row records the requester.
+     */
+    @Transactional
+    AccountAdministration.AdminAccount applyApprovedBan(NexoraPrincipal approver, UUID userId, String reason) {
+        return transition(approver, userId, NexoraPrincipal.AccountState.BANNED, reason);
+    }
+
+    private AccountAdministration.AdminAccount transition(NexoraPrincipal actor, UUID userId,
+                                                          NexoraPrincipal.AccountState target,
+                                                          String reason) {
         if (!ADMINISTRABLE_STATES.contains(target)) {
             throw new NexoraException(ErrorCode.UNPROCESSABLE,
                     "That account state cannot be set from here.");

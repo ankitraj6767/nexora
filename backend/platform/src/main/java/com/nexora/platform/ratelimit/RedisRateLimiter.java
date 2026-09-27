@@ -8,9 +8,18 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 
+import com.nexora.platform.config.EffectiveLimits;
+import com.nexora.platform.config.RuntimeSettings;
+import com.nexora.platform.security.signal.SecuritySignals;
+import com.nexora.platform.security.signal.SignalType;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * Redis-backed token bucket, evaluated atomically in Lua.
@@ -30,6 +39,17 @@ import java.util.List;
  * On any Redis error the policy's {@link RateLimitPolicy.FailMode} decides, and either way the
  * degradation is counted in {@code nexora_ratelimit_fail_mode_total} so an operator can see that
  * limits are not currently being enforced ({@code adr/0003}).
+ *
+ * <h2>Runtime budgets</h2>
+ * A policy's capacity may be overridden at runtime through {@code ratelimit.<name>.capacity}
+ * ({@code PUT /api/v1/admin/config}, {@code config:ratelimit:write}). The override is read from the in-memory
+ * {@link RuntimeSettings} snapshot on each call and bound-checked against {@link EffectiveLimits#rateLimitDefinitions},
+ * so a security policy can never be raised beyond twice its baseline or lowered to zero from the console.
+ *
+ * <h2>Refusals are signals</h2>
+ * Every denial is reported to {@link SecuritySignals} as {@link SignalType#RATE_LIMIT_VIOLATION}, keyed by policy,
+ * bucket and hour. The sink aggregates on that key and samples writes, so a flood of refusals becomes one row with a
+ * large {@code occurrences} count rather than a flood of rows — see {@code SecuritySignalService}.
  */
 @Component
 public class RedisRateLimiter implements RateLimiter {
@@ -104,11 +124,24 @@ public class RedisRateLimiter implements RateLimiter {
     private final RedisScript<List<Long>> tokenBucketScript;
     private final RedisScript<Long> refundScript;
 
-    @SuppressWarnings("unchecked")
+    private final ObjectProvider<RuntimeSettings> settings;
+    private final ObjectProvider<SecuritySignals> signals;
+
+    /** For tests and tools that need a limiter with no overrides and no signal sink. */
     public RedisRateLimiter(StringRedisTemplate redis, Clock clock, MeterRegistry meterRegistry) {
+        this(redis, clock, meterRegistry, null, null);
+    }
+
+    @Autowired
+    @SuppressWarnings("unchecked")
+    public RedisRateLimiter(StringRedisTemplate redis, Clock clock, MeterRegistry meterRegistry,
+                            ObjectProvider<RuntimeSettings> settings,
+                            ObjectProvider<SecuritySignals> signals) {
         this.redis = redis;
         this.clock = clock;
         this.meterRegistry = meterRegistry;
+        this.settings = settings;
+        this.signals = signals;
         // Redis returns a Lua table as a List; the element type is erased on the wire, so the cast is
         // unavoidable and is contained to this one line.
         this.tokenBucketScript =
@@ -117,7 +150,8 @@ public class RedisRateLimiter implements RateLimiter {
     }
 
     @Override
-    public Decision tryConsume(RateLimitPolicy policy, String key, long cost) {
+    public Decision tryConsume(RateLimitPolicy configured, String key, long cost) {
+        RateLimitPolicy policy = effective(configured);
         String redisKey = KEY_PREFIX + policy.name() + ":" + key;
         long nowMillis = clock.millis();
         long ttlSeconds = Math.max(60, policy.window().toSeconds() * 2);
@@ -145,6 +179,9 @@ public class RedisRateLimiter implements RateLimiter {
                     "scope", policy.name(),
                     "outcome", allowed ? "ALLOWED" : "DENIED").increment();
 
+            if (!allowed) {
+                reportRefusal(policy, key);
+            }
             return allowed
                     ? Decision.allowed(remaining, retryAfter)
                     : Decision.denied(retryAfter);
@@ -159,7 +196,7 @@ public class RedisRateLimiter implements RateLimiter {
         String redisKey = KEY_PREFIX + policy.name() + ":" + key;
         try {
             redis.execute(refundScript, List.of(redisKey),
-                    String.valueOf(policy.capacity()), String.valueOf(cost));
+                    String.valueOf(effective(policy).capacity()), String.valueOf(cost));
         } catch (RuntimeException e) {
             // A lost refund only means the actor keeps a slightly smaller budget for the window.
             // Not worth failing the request that is already succeeding.
@@ -174,6 +211,82 @@ public class RedisRateLimiter implements RateLimiter {
         } catch (RuntimeException e) {
             log.debug("Rate limit reset failed for {}: {}", policy.name(), e.getMessage());
         }
+    }
+
+    /**
+     * The policy with any runtime capacity override applied.
+     *
+     * <p>The bound check is {@code RuntimeSettings.intValue}'s, against the definition {@link EffectiveLimits}
+     * declares; {@code withCapacity} re-checks the 10× ceiling as a second line. Either failing leaves the configured
+     * policy in force, never a looser one.
+     */
+    private RateLimitPolicy effective(RateLimitPolicy policy) {
+        RuntimeSettings source = settings == null ? null : settings.getIfAvailable();
+        if (source == null) {
+            return policy;
+        }
+        long capacity = source.intValue(EffectiveLimits.rateLimitKey(policy), policy.capacity());
+        if (capacity == policy.capacity()) {
+            return policy;
+        }
+        try {
+            return policy.withCapacity(capacity);
+        } catch (IllegalArgumentException outOfBounds) {
+            log.warn("Ignoring rate-limit override for {}: {}", policy.name(), outOfBounds.getMessage());
+            return policy;
+        }
+    }
+
+    /**
+     * Reports a denial to the signal sink.
+     *
+     * <p>The bucket key is passed as the subject key and hashed by the sink, because it can be an address or a
+     * login identifier. An account-scoped key ({@code u:<id>} or {@code pair:<actor>:<target>}) is attributed to the
+     * account instead, since that is who the violation is about.
+     */
+    private void reportRefusal(RateLimitPolicy policy, String key) {
+        SecuritySignals sink = signals == null ? null : signals.getIfAvailable();
+        if (sink == null) {
+            return;
+        }
+        try {
+            UUID account = accountOf(key);
+            long hour = clock.millis() / 3_600_000L;
+            sink.record(new SecuritySignals.Signal(
+                    SignalType.RATE_LIMIT_VIOLATION,
+                    account,
+                    account == null ? key : null,
+                    policy.failMode() == RateLimitPolicy.FailMode.CLOSED ? 0.4 : 0.2,
+                    "rate-limiter",
+                    Map.of("policy", policy.name(), "scope", scopeOf(key)),
+                    "RATE_LIMIT:" + policy.name() + ":" + key + ":" + hour));
+        } catch (RuntimeException e) {
+            // The refusal stands whatever happens here; a lost signal is a lost observation, not a lost limit.
+            log.debug("Could not report a rate-limit refusal for {}: {}", policy.name(), e.getMessage());
+        }
+    }
+
+    private static UUID accountOf(String key) {
+        String candidate = null;
+        if (key.startsWith("u:") || key.startsWith("pair:")) {
+            String rest = key.substring(key.indexOf(':') + 1);
+            int end = rest.indexOf(':');
+            candidate = end > 0 ? rest.substring(0, end) : rest;
+        }
+        if (candidate == null) {
+            return null;
+        }
+        try {
+            return UUID.fromString(candidate);
+        } catch (IllegalArgumentException notAUuid) {
+            return null;
+        }
+    }
+
+    /** The key's kind ({@code u}, {@code ip}, {@code net}, {@code acct} …) — a label, never the value. */
+    private static String scopeOf(String key) {
+        int colon = key.indexOf(':');
+        return colon > 0 && colon <= 8 ? key.substring(0, colon) : "other";
     }
 
     /**

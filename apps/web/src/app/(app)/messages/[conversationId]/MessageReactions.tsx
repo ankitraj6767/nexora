@@ -64,7 +64,7 @@ export function MessageReactions({
         <span className="text-2xs text-text-subtle">
           <span aria-hidden="true">· </span>
           {current ? (
-            <span aria-hidden="true" className="mr-2">
+            <span aria-hidden="true" className="me-2">
               {current.glyph}
             </span>
           ) : null}

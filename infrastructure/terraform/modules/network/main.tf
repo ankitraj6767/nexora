@@ -343,6 +343,16 @@ resource "aws_vpc_security_group_ingress_rule" "vpc_endpoints_https" {
   ip_protocol                  = "tcp"
 }
 
+# The web tier pulls its image and reads its secrets through the same endpoints.
+resource "aws_vpc_security_group_ingress_rule" "vpc_endpoints_https_web" {
+  security_group_id            = aws_security_group.vpc_endpoints.id
+  description                  = "HTTPS from the web tier tasks"
+  referenced_security_group_id = aws_security_group.web_tasks.id
+  from_port                    = 443
+  to_port                      = 443
+  ip_protocol                  = "tcp"
+}
+
 resource "aws_vpc_endpoint" "interface" {
   for_each = toset(local.interface_endpoints)
 
@@ -405,6 +415,15 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_tasks" {
   referenced_security_group_id = aws_security_group.tasks.id
   from_port                    = 8080
   to_port                      = 8090
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "alb_to_web_tasks" {
+  security_group_id            = aws_security_group.alb.id
+  description                  = "To the Next.js web tier"
+  referenced_security_group_id = aws_security_group.web_tasks.id
+  from_port                    = 3000
+  to_port                      = 3000
   ip_protocol                  = "tcp"
 }
 
@@ -472,6 +491,89 @@ resource "aws_vpc_security_group_egress_rule" "tasks_dns_udp" {
 
 resource "aws_vpc_security_group_egress_rule" "tasks_dns_tcp" {
   security_group_id = aws_security_group.tasks.id
+  description       = "DNS over TCP, for responses above 512 bytes"
+  cidr_ipv4         = var.vpc_cidr
+  from_port         = 53
+  to_port           = 53
+  ip_protocol       = "tcp"
+}
+
+# The web tier's server side calls the API and the realtime gateway directly over
+# the VPC (Cloud Map names, see the compute module) rather than back out through
+# the public ALB. 8080-8081 only: the workers' management port is not reachable.
+resource "aws_vpc_security_group_ingress_rule" "tasks_from_web" {
+  security_group_id            = aws_security_group.tasks.id
+  description                  = "API and realtime from the web tier's server side"
+  referenced_security_group_id = aws_security_group.web_tasks.id
+  from_port                    = 8080
+  to_port                      = 8081
+  ip_protocol                  = "tcp"
+}
+
+# ---- Web tier (apps/web, apps/admin, apps/creator-studio)
+#
+# Its own group rather than a second port on `tasks`, because the web tier's
+# reachable set is much smaller: it talks to the API and the realtime gateway and
+# to nothing else. Sharing `tasks` would hand every Next.js server — the most
+# exposed code in the system, rendering attacker-supplied content — a direct route
+# to PostgreSQL and Redis, which it has no reason to hold.
+resource "aws_security_group" "web_tasks" {
+  name        = "${var.name_prefix}-web-tasks"
+  description = "Next.js web tier tasks. Inbound from the ALB only; outbound to the API tier and AWS endpoints."
+  vpc_id      = aws_vpc.main.id
+  tags        = merge(local.tags, { Name = "${var.name_prefix}-web-tasks" })
+}
+
+resource "aws_vpc_security_group_ingress_rule" "web_tasks_from_alb" {
+  security_group_id            = aws_security_group.web_tasks.id
+  description                  = "Next.js from the load balancer only"
+  referenced_security_group_id = aws_security_group.alb.id
+  from_port                    = 3000
+  to_port                      = 3000
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "web_tasks_to_api" {
+  security_group_id            = aws_security_group.web_tasks.id
+  description                  = "API (8080) and realtime gateway (8081)"
+  referenced_security_group_id = aws_security_group.tasks.id
+  from_port                    = 8080
+  to_port                      = 8081
+  ip_protocol                  = "tcp"
+}
+
+# HTTPS inside the VPC only (the interface endpoints), plus S3 through the gateway
+# endpoint's prefix list for image layers. No internet egress: nothing on the web
+# tier's server side calls a third party, so an SSRF there reaches nothing outside.
+resource "aws_vpc_security_group_egress_rule" "web_tasks_endpoints" {
+  security_group_id = aws_security_group.web_tasks.id
+  description       = "HTTPS to interface VPC endpoints (ECR, Secrets Manager, logs, KMS)"
+  cidr_ipv4         = var.vpc_cidr
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "web_tasks_s3" {
+  security_group_id = aws_security_group.web_tasks.id
+  description       = "HTTPS to S3 via the gateway endpoint (ECR image layers)"
+  prefix_list_id    = aws_vpc_endpoint.s3.prefix_list_id
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "web_tasks_dns_udp" {
+  security_group_id = aws_security_group.web_tasks.id
+  description       = "DNS to the VPC resolver (Cloud Map names included)"
+  cidr_ipv4         = var.vpc_cidr
+  from_port         = 53
+  to_port           = 53
+  ip_protocol       = "udp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "web_tasks_dns_tcp" {
+  security_group_id = aws_security_group.web_tasks.id
   description       = "DNS over TCP, for responses above 512 bytes"
   cidr_ipv4         = var.vpc_cidr
   from_port         = 53

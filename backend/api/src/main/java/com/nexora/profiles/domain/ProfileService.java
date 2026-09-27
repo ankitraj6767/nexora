@@ -260,7 +260,23 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                 canMessage(settings, relationship, isSelf),
                 isSelf,
                 avatarId == null ? null : rendered.get(avatarId),
-                coverId == null ? null : rendered.get(coverId));
+                coverId == null ? null : rendered.get(coverId),
+                indexable(account, settings));
+    }
+
+    /**
+     * {@link ProfileView#indexable()}: the rule {@code PrivacySettingsService#isSearchEngineIndexable} states, plus
+     * account state, computed from the settings this view already loaded rather than with a second read.
+     *
+     * <p>The minor check is explicit and not left to the settings defaults. A minor's defaults already keep
+     * {@code search_engine_indexing} off, but a default is a starting point, and "never index a minor" is a rule.
+     */
+    static boolean indexable(AccountDirectory.Account account, PrivacySettings settings) {
+        return account.state() == com.nexora.platform.security.NexoraPrincipal.AccountState.ACTIVE
+                && account.ageBand() != null
+                && !account.ageBand().isMinor()
+                && settings.flag(PrivacySetting.SEARCH_ENGINE_INDEXING)
+                && settings.level(PrivacySetting.PROFILE_VISIBILITY) == com.nexora.privacy.api.PrivacyLevel.EVERYONE;
     }
 
     /**

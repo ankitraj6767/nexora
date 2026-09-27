@@ -32,7 +32,7 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
   if (confirming) {
     return (
       <div className="flex flex-col items-end gap-4">
-        <p aria-live="polite" className="max-w-56 text-right text-xs text-text">
+        <p aria-live="polite" className="max-w-56 text-end text-xs text-text">
           Unblock? They will be able to see your public posts and contact you again.
         </p>
         <div className="flex items-center gap-4">

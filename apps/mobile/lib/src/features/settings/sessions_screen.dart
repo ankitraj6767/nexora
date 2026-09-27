@@ -54,11 +54,13 @@ class _SessionsScreenState extends State<SessionsScreen> {
   }
 
   Future<void> _revoke(SessionInfo session) async {
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'End this session?',
-      message: 'Whoever is using ${session.deviceLabel} will be signed out immediately.',
-      confirmLabel: 'End session',
+      title: l10n.sessionsScreenEndTitle,
+      message: l10n.sessionsScreenEndBody(session.deviceLabel),
+      confirmLabel: l10n.sessionsScreenEndConfirm,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok || !mounted) return;
 
@@ -66,7 +68,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
     try {
       await NexoraScope.of(context).account.revokeSession(session.sessionId);
       await _load();
-      if (mounted) showMessage(context, 'Session ended');
+      if (mounted) showMessage(context, l10n.sessionsScreenEnded);
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     } finally {
@@ -75,17 +77,19 @@ class _SessionsScreenState extends State<SessionsScreen> {
   }
 
   Future<void> _revokeOthers() async {
+    final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
-      title: 'Sign out everywhere else?',
-      message: 'Every other signed-in device will be signed out. This one stays signed in.',
-      confirmLabel: 'Sign out others',
+      title: l10n.sessionsScreenOthersTitle,
+      message: l10n.sessionsScreenOthersBody,
+      confirmLabel: l10n.sessionsScreenOthersConfirm,
+      cancelLabel: l10n.actionCancel,
     );
     if (!ok || !mounted) return;
     try {
       await NexoraScope.of(context).account.revokeOtherSessions();
       await _load();
-      if (mounted) showMessage(context, 'Other sessions ended');
+      if (mounted) showMessage(context, l10n.sessionsScreenOthersEnded);
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
@@ -108,8 +112,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
                   child: ListView(
                     children: [
                       SettingsSection(
-                        footnote: 'Locations are approximate and come from the network address, not from '
-                            'your phone\u2019s location.',
+                        footnote: l10n.sessionsScreenFootnote,
                         children: [
                           for (final session in _sessions)
                             ListTile(
@@ -140,11 +143,11 @@ class _SessionsScreenState extends State<SessionsScreen> {
                                 [
                                   if (session.approximateCity != null) session.approximateCity!,
                                   if (session.lastSeenAt != null)
-                                    'Active ${relativeTime(session.lastSeenAt)}',
+                                    l10n.sessionsScreenActive(relativeTime(session.lastSeenAt)),
                                   // Shown so a password-only session is distinguishable from one backed by
                                   // a hardware key — which is the whole reason `amr` is surfaced at all.
                                   if (session.authMethods.isNotEmpty)
-                                    session.authMethods.map(_methodLabel).join(' + '),
+                                    session.authMethods.map((method) => _methodLabel(l10n, method)).join(' + '),
                                 ].join(' · '),
                                 style: TextStyle(color: colors.textMuted, fontSize: 12),
                               ),
@@ -159,7 +162,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
                                           onPressed: () => _revoke(session),
                                           icon: const Icon(Icons.logout),
                                           iconSize: 18,
-                                          tooltip: 'End this session',
+                                          tooltip: l10n.sessionsScreenEndTooltip,
                                           color: colors.danger,
                                         ),
                             ),
@@ -190,11 +193,11 @@ class _SessionsScreenState extends State<SessionsScreen> {
         _ => Icons.devices_other,
       };
 
-  static String _methodLabel(String method) => switch (method) {
-        'pwd' => 'Password',
-        'otp' => 'Authenticator code',
-        'webauthn' => 'Passkey',
-        'recovery' => 'Recovery code',
+  static String _methodLabel(L10n l10n, String method) => switch (method) {
+        'pwd' => l10n.authPassword,
+        'otp' => l10n.sessionsScreenMethodOtp,
+        'webauthn' => l10n.sessionsScreenMethodPasskey,
+        'recovery' => l10n.sessionsScreenMethodRecovery,
         _ => method,
       };
 }

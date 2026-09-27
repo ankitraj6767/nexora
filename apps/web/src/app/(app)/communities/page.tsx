@@ -237,7 +237,7 @@ function Header() {
       <h1 id="communities-heading" className="text-xl font-bold text-text">
         Communities
       </h1>
-      <Link href="/communities/new" className="nx-btn-primary ml-auto">
+      <Link href="/communities/new" className="nx-btn-primary ms-auto">
         Create
       </Link>
     </div>

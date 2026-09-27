@@ -56,11 +56,11 @@ class PeopleListScreen extends StatelessWidget {
             nextCursor: people.length >= 30 ? people.last.userId : null,
           );
         },
-        emptyTitle: 'Nobody yet',
+        emptyTitle: l10n.peopleListEmptyTitle,
         emptyMessage: switch (kind) {
-          PeopleListKind.followers => 'No followers to show.',
-          PeopleListKind.following => 'Not following anyone yet.',
-          PeopleListKind.friends => 'No friends to show.',
+          PeopleListKind.followers => l10n.peopleListNoFollowers,
+          PeopleListKind.following => l10n.peopleListNoFollowing,
+          PeopleListKind.friends => l10n.peopleListNoFriends,
         },
         emptyIcon: Icons.people_outline,
         itemBuilder: (context, person, index) => PersonTile(person: person),
