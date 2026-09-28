@@ -237,6 +237,9 @@ fi
 # writing an audit row inside that window would land in the middle of the walk. It restores every
 # row it alters and re-enables the trigger, and asserts both.
 run admin   bash "$REPO_ROOT/scripts/smoke-admin.sh"   "$BASE" "$APP_LOG"
+# Growth surfaces: polls, hashtags, graph paging, invites, staff moderation browse, transparency
+# reports and export notifications. Last, because it grants staff roles to its own accounts.
+run growth  bash "$REPO_ROOT/scripts/smoke-growth.sh"  "$BASE" "$APP_LOG"
 
 echo
 total_pass=0

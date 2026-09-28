@@ -10,15 +10,19 @@ import {
   follow,
   mute,
   removeCloseFriend,
+  restrict,
   sendFriendRequest,
   unfollow,
   unfriend,
   unmute,
+  unrestrict,
   acceptFriendRequest,
   cancelFriendRequest,
   declineFriendRequest,
 } from '@/app/(app)/graph-actions';
 import { openDirect } from '@/app/(app)/messages/messaging-actions';
+import { useAnalytics } from '@/app/_analytics/AnalyticsProvider';
+import { useT } from '@/i18n/client';
 
 /**
  * The relationship controls on a profile.
@@ -79,8 +83,10 @@ export function ProfileActions({
    */
   reasons: ReasonOption[];
 }) {
+  const t = useT();
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
+  const { track } = useAnalytics();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -109,6 +115,15 @@ export function ProfileActions({
   const [closeFriendState, setCloseFriendState] = useState(closeFriend);
   const [mutedState, setMutedState] = useState(muted);
 
+  /*
+   * Restriction has no readable state: the API deliberately never reports it (see graph-actions.ts). So it
+   * starts unknown and both actions are offered; after one succeeds on this page, only its opposite is. The
+   * restricted person's own view of this profile never shows any of it — these controls exist only in the
+   * viewer's menu of somebody else.
+   */
+  const [restrictedState, setRestrictedState] = useState<boolean | null>(null);
+  const [restrictPrompt, setRestrictPrompt] = useState<'restrict' | 'unrestrict' | null>(null);
+
   /** Runs an action, surfacing the server's own message on failure. */
   function run(action: () => Promise<{ ok: boolean; error?: string }>, onSuccess?: () => void) {
     setError(null);
@@ -118,7 +133,7 @@ export function ProfileActions({
       if (result.ok) {
         onSuccess?.();
       } else {
-        setError(result.error ?? 'That did not work. Try again.');
+        setError(result.error ?? t('profile.publicActions.failed'));
       }
     });
   }
@@ -133,7 +148,7 @@ export function ProfileActions({
         if (result.ok) {
           setPendingFollow(false);
         } else {
-          setError(result.error ?? 'We could not unfollow that account.');
+          setError(result.error ?? t('profile.publicActions.unfollowFailed'));
         }
         return;
       }
@@ -143,25 +158,30 @@ export function ProfileActions({
       if (!result.ok) {
         // No manual rollback needed: useOptimistic discards the optimistic value when the transition
         // ends. Reporting why is the part that needs doing.
-        setError(result.error ?? 'We could not follow that account.');
+        setError(result.error ?? t('profile.publicActions.followFailed'));
         return;
       }
+      track('follow_created', {
+        targetUserId: targetId,
+        source: 'profile',
+        requiredApproval: result.pending === true,
+      });
       if (result.pending) {
         // Not a failure. The edge exists and grants nothing until approved, so the button must say so
         // rather than claiming a follow that is not yet in force.
         setPendingFollow(true);
-        setNotice(`${displayName} approves followers, so your request is waiting.`);
+        setNotice(t('profile.publicActions.followPending', { name: displayName }));
       }
     });
   }
 
   const followLabel = pendingFollow
-    ? 'Requested'
+    ? t('profile.publicActions.requested')
     : optimisticFollowing
-      ? 'Following'
+      ? t('profile.publicActions.following')
       : relationshipLabel === 'FOLLOWS_YOU'
-        ? 'Follow back'
-        : 'Follow';
+        ? t('profile.publicActions.followBack')
+        : t('profile.publicActions.follow');
 
   return (
     <div className="flex flex-col items-end gap-8">
@@ -210,7 +230,7 @@ export function ProfileActions({
           disabled={isPending}
           className="nx-btn-secondary"
         >
-          Message
+          {t('profile.publicActions.message')}
         </button>
 
         {/* --- friendship, which is a separate relationship with its own lifecycle --- */}
@@ -232,7 +252,7 @@ export function ProfileActions({
             disabled={isPending}
             className="nx-btn-secondary"
           >
-            Friends
+            {t('profile.publicActions.friends')}
           </button>
         ) : friendState.incomingRequestId ? (
           // They asked first. Accept and decline, rather than an "Add friend" button that would
@@ -259,7 +279,7 @@ export function ProfileActions({
               disabled={isPending}
               className="nx-btn-primary"
             >
-              Accept request
+              {t('profile.publicActions.acceptRequest')}
             </button>
             <button
               type="button"
@@ -281,7 +301,7 @@ export function ProfileActions({
               disabled={isPending}
               className="nx-btn-secondary"
             >
-              Decline
+              {t('profile.publicActions.decline')}
             </button>
           </>
         ) : friendState.outgoingRequestId ? (
@@ -305,7 +325,7 @@ export function ProfileActions({
             disabled={isPending}
             className="nx-btn-secondary"
           >
-            Requested
+            {t('profile.publicActions.requested')}
           </button>
         ) : (
           <button
@@ -314,6 +334,7 @@ export function ProfileActions({
               run(async () => {
                 const result = await sendFriendRequest(targetId, handle);
                 if (result.ok) {
+                  track('friend_request_sent', { targetUserId: targetId, source: 'profile' });
                   // ACCEPTED means the target had already sent one and this call completed the
                   // friendship, so the button becomes "Friends" rather than "Requested".
                   setFriendState(
@@ -336,7 +357,7 @@ export function ProfileActions({
             disabled={isPending}
             className="nx-btn-secondary"
           >
-            Add friend
+            {t('profile.publicActions.addFriend')}
           </button>
         )}
 
@@ -347,7 +368,7 @@ export function ProfileActions({
         <details className="relative">
           <summary
             className="nx-btn-secondary cursor-pointer list-none px-12 marker:content-none"
-            aria-label={`More actions for ${displayName}`}
+            aria-label={t('profile.publicActions.moreActions', { name: displayName })}
           >
             <span aria-hidden="true">···</span>
           </summary>
@@ -364,7 +385,7 @@ export function ProfileActions({
               disabled={isPending}
               className="nx-btn-ghost w-full justify-start px-12 text-xs"
             >
-              {mutedState ? 'Unmute' : 'Mute'}
+              {mutedState ? t('profile.publicActions.unmute') : t('profile.publicActions.mute')}
             </button>
 
             {/*
@@ -386,9 +407,79 @@ export function ProfileActions({
                 disabled={isPending}
                 className="nx-btn-ghost w-full justify-start px-12 text-xs"
               >
-                {closeFriendState ? 'Remove from close friends' : 'Add to close friends'}
+                {closeFriendState
+                  ? t('profile.publicActions.removeCloseFriend')
+                  : t('profile.publicActions.addCloseFriend')}
               </button>
             ) : null}
+
+            {restrictPrompt ? (
+              <div className="space-y-8 rounded-md bg-surface-sunken p-8">
+                <p aria-live="polite" className="text-xs text-text">
+                  {restrictPrompt === 'restrict'
+                    ? t('profile.publicActions.restrictBody', { name: displayName })
+                    : t('profile.publicActions.unrestrictBody', { name: displayName })}
+                </p>
+                <div className="flex items-center justify-end gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setRestrictPrompt(null)}
+                    disabled={isPending}
+                    className="nx-btn-ghost px-12 text-xs"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const restricting = restrictPrompt === 'restrict';
+                      run(
+                        () =>
+                          restricting ? restrict(targetId, handle) : unrestrict(targetId, handle),
+                        () => {
+                          setRestrictedState(restricting);
+                          setRestrictPrompt(null);
+                          setNotice(
+                            restricting
+                              ? t('profile.publicActions.restricted', { name: displayName })
+                              : t('profile.publicActions.unrestricted', { name: displayName }),
+                          );
+                        },
+                      );
+                    }}
+                    disabled={isPending}
+                    className="nx-btn-secondary px-12 text-xs"
+                  >
+                    {restrictPrompt === 'restrict'
+                      ? t('profile.publicActions.restrict')
+                      : t('profile.publicActions.unrestrict')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {restrictedState !== true ? (
+                  <button
+                    type="button"
+                    onClick={() => setRestrictPrompt('restrict')}
+                    disabled={isPending}
+                    className="nx-btn-ghost w-full justify-start px-12 text-xs"
+                  >
+                    {t('profile.publicActions.restrictEllipsis')}
+                  </button>
+                ) : null}
+                {restrictedState !== false ? (
+                  <button
+                    type="button"
+                    onClick={() => setRestrictPrompt('unrestrict')}
+                    disabled={isPending}
+                    className="nx-btn-ghost w-full justify-start px-12 text-xs"
+                  >
+                    {t('profile.publicActions.unrestrictEllipsis')}
+                  </button>
+                ) : null}
+              </>
+            )}
 
             <ReportDialog
               targetType="PROFILE"
@@ -413,7 +504,7 @@ export function ProfileActions({
               disabled={isPending}
               className="nx-btn-ghost w-full justify-start px-12 text-xs text-danger hover:text-danger"
             >
-              Block
+              {t('profile.publicActions.block')}
             </button>
           </div>
         </details>

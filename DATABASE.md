@@ -28,6 +28,21 @@ database/migrations/V1NNN__snake_case_description.sql
 Forward-only. **Never edit an applied migration** — Flyway checksums will reject it and, worse, the
 environments that already ran it will silently differ.
 
+### Roles: who runs migrations, who runs queries
+
+Flyway runs as the schema **owner** (`NEXORA_DB_MIGRATION_USER`, defaulting to the datasource login).
+The application connects as **`nexora_api`**, a login that is a member of the `nexora_app` group role
+and owns nothing (`SPRING_DATASOURCE_USERNAME`). V1050 grants `nexora_app` DML on every table and
+sequence and sets `ALTER DEFAULT PRIVILEGES`, so a new migration's tables are writable by the
+application without a `GRANT` in the migration. Two things a migration author must still do:
+
+- **An append-only table** goes into `nexora_append_only_policy()` (`CREATE OR REPLACE` in the new
+  migration) and then `SELECT nexora_apply_append_only_grants('<table>'::regclass);`. Default
+  privileges would otherwise give the application `UPDATE`/`DELETE` on it.
+- **Runtime DDL** does not exist outside the two `SECURITY DEFINER` partition functions. Code that
+  needs another DDL statement at runtime needs a new narrow definer function, not the migration
+  credentials. [DATABASE_ACCESS.md §2](docs/operations/DATABASE_ACCESS.md).
+
 ### Every migration must be safe on a live table
 
 During a rolling deploy both application versions run at once, so a migration must be compatible with
@@ -109,16 +124,16 @@ months ahead; its failure is a paged alert
 
 ## Performance discipline
 
-| Practice                             | Mechanism                                                                                                                         |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| No N+1                               | `QueryCountAssertion` in integration tests: a 20-item feed page must execute **≤ 6 queries** and the test fails on the 7th        |
-| Batch relationship resolution        | `RelationshipSnapshotBatchLoader` — one query per page, never per item                                                            |
-| No lazy association crosses a module | There are none, so a lazy load cannot fan out                                                                                     |
-| Statement timeouts                   | 3 s reads, 10 s writes, `idle_in_transaction_session_timeout` 30 s                                                                |
-| Explain plans                        | Required in the PR description for any new query on a table over 1 M rows                                                         |
-| Slow-query alerting                  | `nexora_db_slow_queries_total`, with `pg_stat_statements` for attribution                                                         |
-| Connection pooling                   | HikariCP max 20 per API task, leak detection on. Connections, not CPU, are the first ceiling                                      |
-| Read replica                         | `@Transactional(readOnly = true)` routes to the replica; a request that has written is pinned to the primary for read-your-writes |
+| Practice                             | Mechanism                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No N+1                               | `QueryCountAssertion` in integration tests: a 20-item feed page must execute **≤ 6 queries** and the test fails on the 7th                                                                                                                                                                                                                                                                                                                    |
+| Batch relationship resolution        | `RelationshipSnapshotBatchLoader` — one query per page, never per item                                                                                                                                                                                                                                                                                                                                                                        |
+| No lazy association crosses a module | There are none, so a lazy load cannot fan out                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Statement timeouts                   | 3 s reads, 10 s writes, `idle_in_transaction_session_timeout` 30 s                                                                                                                                                                                                                                                                                                                                                                            |
+| Explain plans                        | Required in the PR description for any new query on a table over 1 M rows                                                                                                                                                                                                                                                                                                                                                                     |
+| Slow-query alerting                  | `nexora_db_slow_queries_total`, with `pg_stat_statements` for attribution                                                                                                                                                                                                                                                                                                                                                                     |
+| Connection pooling                   | HikariCP max 20 per API task, leak detection on. Connections, not CPU, are the first ceiling                                                                                                                                                                                                                                                                                                                                                  |
+| Read replica                         | Optional (`NEXORA_DB_REPLICA_URL`). `@Transactional(readOnly = true)` on request threads reads the replica; after a write commits, the rest of the request and the principal (user id / device) are pinned to the primary for 5 s via Redis, fail-safe to primary; replica lag above 2 s routes everything to the primary; schedulers, workers and Flyway always use the primary. [DATABASE_ACCESS.md §3](docs/operations/DATABASE_ACCESS.md) |
 
 ## Local commands
 

@@ -161,6 +161,14 @@ public class PresenceService {
             }
 
             Relationship relationship = privacy.relationshipFor(actor, targetId);
+            if (relationship.targetRestrictsViewer()) {
+                // A restricted account does not see the restrictor's online status or last-active time. hidden() is
+                // exactly what an account with presence switched off looks like, so the restriction itself is not
+                // disclosed. This is also what the realtime presence-channel guard reads, so the subscription is
+                // refused the same way.
+                result.put(targetId, Presence.hidden());
+                continue;
+            }
             boolean maySeeOnline = targetSettings.level(PrivacySetting.SHOW_ONLINE_STATUS)
                     .satisfiedBy(relationship);
             boolean maySeeLastActive = targetSettings.level(PrivacySetting.SHOW_LAST_ACTIVE)

@@ -1,6 +1,7 @@
 import '../core/api_client.dart';
 import '../models/cursor_page.dart';
 import '../models/post.dart';
+import '../models/post_insights.dart';
 
 /// Posts: composing, reading, saving and sharing.
 ///
@@ -37,6 +38,9 @@ class PostService {
     Map<String, Object?>? poll,
     String? idempotencyKey,
     String? authorPageId,
+    PostLocation? location,
+    String? feeling,
+    DateTime? scheduledFor,
   }) async {
     final json = await _api.post('/api/v1/posts', idempotencyKey: idempotencyKey, body: {
       'body': body,
@@ -53,6 +57,11 @@ class PostService {
       if (customAudienceUserIds != null && customAudienceUserIds.isNotEmpty)
         'customAudienceUserIds': customAudienceUserIds,
       'poll': ?poll,
+      if (location != null && !location.isEmpty) 'location': location.toJson(),
+      'feeling': ?feeling,
+      // Refused with 403 for accounts without the creator scheduling permission, and with a field error
+      // for page, community and poll posts; the composer reports either rather than guessing.
+      if (scheduledFor != null) 'scheduledFor': scheduledFor.toUtc().toIso8601String(),
     });
     return Post.fromJson(json as Map<String, dynamic>);
   }
@@ -62,8 +71,90 @@ class PostService {
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
-  Future<Post> edit(String postId, {required String body}) async {
-    final json = await _api.patch('/api/v1/posts/${Uri.encodeComponent(postId)}', body: {'body': body});
+  /// One post's numbers: `GET /posts/{id}/insights`. Author only (or a role holder on the page it was
+  /// published as); everybody else gets `404 POST_NOT_FOUND`, the same as for a post that does not exist.
+  Future<PostInsights> insights(String postId) async {
+    final json = await _api.get('/api/v1/posts/${Uri.encodeComponent(postId)}/insights');
+    return PostInsights.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Edits a post: `PATCH /posts/{id}`. Every field is optional and a null one is left unchanged, so only
+  /// what actually changed is sent. [clearLocation] / [clearFeeling] remove them; sending a value *and* its
+  /// clear flag is refused by the server, so the two are never combined here.
+  ///
+  /// Inside the edit window only (`postEditWindowSeconds`, 24 h by default); past it the server answers
+  /// `410 GONE` with a message written for the user. A scheduled post can always be edited.
+  Future<Post> edit(
+    String postId, {
+    String? body,
+    PostLocation? location,
+    bool clearLocation = false,
+    String? feeling,
+    bool clearFeeling = false,
+  }) async {
+    final json = await _api.patch('/api/v1/posts/${Uri.encodeComponent(postId)}', body: {
+      'body': ?body,
+      if (clearLocation) 'clearLocation': true else if (location != null) 'location': location.toJson(),
+      if (clearFeeling) 'clearFeeling': true else 'feeling': ?feeling,
+    });
+    return Post.fromJson(json as Map<String, dynamic>);
+  }
+
+  // -------------------------------------------------------------------- polls
+
+  /// Casts or replaces the viewer's whole ballot and returns the poll as they now see it.
+  ///
+  /// One id for a single-choice poll. Refused with `410 POLL_CLOSED` once voting has ended.
+  Future<Poll> vote(String postId, String pollId, List<String> optionIds) async {
+    final json = await _api.put(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/polls/${Uri.encodeComponent(pollId)}/vote',
+      body: {'optionIds': optionIds},
+    );
+    return Poll.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Withdraws the viewer's ballot. Idempotent while the poll is open; `410 POLL_CLOSED` after.
+  Future<Poll> withdrawVote(String postId, String pollId) async {
+    final json = await _api.delete(
+        '/api/v1/posts/${Uri.encodeComponent(postId)}/polls/${Uri.encodeComponent(pollId)}/vote');
+    return Poll.fromJson(json as Map<String, dynamic>);
+  }
+
+  // ----------------------------------------------------------------- feelings
+
+  List<FeelingOption>? _feelings;
+
+  /// The feeling catalogue, in picker order. Fetched once per process: it is a static product list.
+  Future<List<FeelingOption>> feelings() async {
+    final cached = _feelings;
+    if (cached != null) return cached;
+    final json = await _api.get('/api/v1/meta/feelings');
+    final list = (json is List ? json : const [])
+        .whereType<Map<String, dynamic>>()
+        .map(FeelingOption.fromJson)
+        .where((option) => option.key.isNotEmpty)
+        .toList()
+      ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+    return _feelings = List.unmodifiable(list);
+  }
+
+  // ---------------------------------------------------------- scheduled posts
+
+  /// The caller's own scheduled posts, soonest first. Readable even after losing the creator role, so what is
+  /// queued can still be seen and deleted.
+  Future<CursorPage<Post>> scheduled({String? cursor, int limit = 20}) =>
+      _page('/api/v1/posts/scheduled', cursor: cursor, limit: limit);
+
+  /// Moves a scheduled post. The same bounds as scheduling: at least five minutes, at most 90 days ahead.
+  Future<Post> reschedule(String postId, DateTime scheduledFor) async {
+    final json = await _api.patch('/api/v1/posts/${Uri.encodeComponent(postId)}/schedule',
+        body: {'scheduledFor': scheduledFor.toUtc().toIso8601String()});
+    return Post.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Publishes a scheduled post now; it then behaves exactly as if it had been posted at this moment.
+  Future<Post> publishNow(String postId) async {
+    final json = await _api.post('/api/v1/posts/${Uri.encodeComponent(postId)}/publish-now');
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
@@ -155,6 +246,44 @@ class PostService {
 
   Future<void> removeBookmark(String postId) =>
       _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark');
+
+  // ----------------------------------------------------------------- hashtags
+
+  /// Follows a hashtag. [tag] without the `#`; the server lower-cases and normalises it. A blocked tag
+  /// answers 404, and the follow cap 422, each with a message written for the user.
+  Future<bool> followHashtag(String tag) async {
+    final json = await _api.put('/api/v1/hashtags/${Uri.encodeComponent(tag)}/follow');
+    return json is Map<String, dynamic> ? json['following'] as bool? ?? true : true;
+  }
+
+  /// Unfollows a hashtag. Idempotent.
+  Future<bool> unfollowHashtag(String tag) async {
+    final json = await _api.delete('/api/v1/hashtags/${Uri.encodeComponent(tag)}/follow');
+    return json is Map<String, dynamic> ? json['following'] as bool? ?? false : false;
+  }
+
+  /// One page of the tags the caller follows (`{tag, followedAt}`), newest first.
+  Future<CursorPage<String>> followedHashtags({String? cursor, int limit = 50}) async {
+    final json = await _api.get('/api/v1/users/me/hashtags', query: {'cursor': cursor, 'limit': limit});
+    if (json is Map<String, dynamic>) {
+      return CursorPage.fromJson(json, (row) => row['tag'] as String? ?? '');
+    }
+    return const CursorPage(items: []);
+  }
+
+  /// A tag's header: `GET /hashtags/{tag}` → `{tag, following, postCount}`. `following` is absent for an
+  /// anonymous caller. A tag Trust & Safety has blocked answers 404.
+  Future<HashtagSummary> hashtag(String tag) async {
+    final json = await _api.get('/api/v1/hashtags/${Uri.encodeComponent(tag)}');
+    return json is Map<String, dynamic>
+        ? HashtagSummary.fromJson(json, fallbackTag: tag)
+        : HashtagSummary(tag: tag, postCount: 0);
+  }
+
+  /// Posts carrying [tag], newest first: `GET /hashtags/{tag}/posts`, a cursor page of `PostView`, each
+  /// gated per viewer like every other post list.
+  Future<CursorPage<Post>> hashtagPosts(String tag, {String? cursor, int limit = 20}) =>
+      _page('/api/v1/hashtags/${Uri.encodeComponent(tag)}/posts', cursor: cursor, limit: limit);
 
   // ------------------------------------------------------------------- shares
 

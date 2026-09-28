@@ -10,7 +10,7 @@ package com.nexora.notifications.api;
  *
  * <p>Only the values the platform can actually produce today are listed. The constraint permits more
  * ({@code TAG}, {@code REPOST}, {@code QUOTE}, {@code APPEAL_DECIDED}, {@code STRIKE_EXPIRED},
- * {@code MEDIA_FAILED}, {@code DATA_REQUEST_READY} and {@code SYSTEM}) because the schema was written ahead of the
+ * {@code MEDIA_FAILED} and {@code SYSTEM}) because the schema was written ahead of the
  * modules; adding one here before something raises it would create an enum a client could switch on for
  * notifications that can never arrive.
  *
@@ -138,7 +138,32 @@ public enum NotificationCategory {
     SECURITY_ALERT,
 
     /** A moderation outcome affecting the recipient. Also never suppressed. */
-    ENFORCEMENT_NOTICE;
+    ENFORCEMENT_NOTICE,
+
+    /**
+     * A data export the recipient asked for is ready to download.
+     *
+     * <p>Raised from {@code users.api.DataExportEvents.ExportReady}. Already permitted by
+     * {@code notifications_notification_category_valid} and given defaults in {@code V1011}; listed here now that
+     * something produces it. The target is the data request, and the notification opens the account settings page
+     * — never the archive, whose download link is minted per request after a password check.
+     *
+     * <p>Not critical (the person can turn the in-app row off like any discretionary category) and not groupable
+     * (each export is its own request). It carries its own transactional email — see {@link #hasOwnEmail()}.
+     */
+    DATA_REQUEST_READY,
+
+    /**
+     * Somebody joined through the recipient's invite link.
+     *
+     * <p>Raised from {@code socialgraph.api.InviteEvents.InviteAccepted}, at email verification rather than at
+     * registration, so it names an account that exists. The actor is the new account and the target is that account,
+     * so the duplicate guard keeps a redelivery to one row. Separate from the {@code FOLLOW} / {@code FOLLOW_REQUEST}
+     * the redemption also produces: that one says what the edge is, this one says where the person came from.
+     *
+     * <p>Not critical, not groupable (each person is their own fact), no email by default. Permitted by V1042.
+     */
+    INVITE_ACCEPTED;
 
     /**
      * Whether this category ignores budgets, preferences and grouping.
@@ -176,5 +201,16 @@ public enum NotificationCategory {
     public boolean isEmailByDefault() {
         return isCritical() || this == FRIEND_REQUEST || this == COMMUNITY_INVITE
                 || this == EVENT_INVITE || this == EVENT_REMINDER;
+    }
+
+    /**
+     * Whether the producing module sends its own transactional email for this category.
+     *
+     * <p>When true, the notification delivery path queues no {@code EMAIL} row, so the person receives one mail
+     * rather than a dedicated one plus the generic activity mail. {@code DATA_REQUEST_READY} only: the export-ready
+     * mail is the answer to a data-rights request and is sent by {@code users} ({@code DataExportReadyMailer}).
+     */
+    public boolean hasOwnEmail() {
+        return this == DATA_REQUEST_READY;
     }
 }

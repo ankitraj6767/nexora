@@ -8,6 +8,7 @@ import com.nexora.featureflags.api.TargetingRule;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -60,6 +61,11 @@ public class FlagStore {
      * <p>Rules arrive ordered by {@code sort_order}, which the evaluator relies on for its
      * first-match-wins semantics — so the ordering is the database's job and not something assembled
      * hopefully afterwards.
+     *
+     * <p>Both reads are {@link ResultSetExtractor}s, cast explicitly. A bare {@code (ResultSet rs) -> { while
+     * (rs.next()) … }} lambda resolves to {@code RowCallbackHandler}, which JdbcTemplate calls once per row
+     * <em>after</em> advancing — so the inner loop's first {@code next()} silently skipped the first flag and the
+     * first rule of the whole set.
      */
     @Transactional(readOnly = true)
     public Map<String, FlagDefinition> loadAll() {
@@ -70,7 +76,7 @@ public class FlagStore {
                 SELECT key, description, flag_type, enabled, rollout_percent, is_kill_switch
                   FROM featureflags_flag
                  ORDER BY key
-                """, (ResultSet rs) -> {
+                """, (ResultSetExtractor<Void>) (ResultSet rs) -> {
             while (rs.next()) {
                 String key = rs.getString("key");
                 Optional<FlagType> type = FlagType.parse(rs.getString("flag_type"));
@@ -96,6 +102,7 @@ public class FlagStore {
                     log.warn("Skipping malformed flag {}: {}", key, e.getMessage());
                 }
             }
+            return null;
         });
         return definitions;
     }
@@ -106,7 +113,7 @@ public class FlagStore {
                 SELECT flag_key, dimension, operator, values, result, sort_order
                   FROM featureflags_rule
                  ORDER BY flag_key, sort_order
-                """, (ResultSet rs) -> {
+                """, (ResultSetExtractor<Void>) (ResultSet rs) -> {
             while (rs.next()) {
                 String flagKey = rs.getString("flag_key");
                 Optional<RuleDimension> dimension = RuleDimension.parse(rs.getString("dimension"));
@@ -128,6 +135,7 @@ public class FlagStore {
                     log.warn("Skipping malformed rule on {}: {}", flagKey, e.getMessage());
                 }
             }
+            return null;
         });
         return byFlag;
     }

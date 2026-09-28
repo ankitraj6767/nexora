@@ -2,12 +2,14 @@
 
 import { useOptimistic, useState, useTransition } from 'react';
 import type { EventView, RsvpStatus } from '@/lib/types';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
 import { respondToEvent } from '@/app/(app)/events/event-actions';
 
-const CHOICES: { value: RsvpStatus; label: string; hint: string }[] = [
-  { value: 'GOING', label: 'Going', hint: 'You are counted, and you get the joining link.' },
-  { value: 'INTERESTED', label: 'Interested', hint: 'You get reminders, but no joining link.' },
-  { value: 'NOT_GOING', label: "Can't go", hint: 'No reminders. The host sees your answer.' },
+const CHOICES: { value: RsvpStatus; label: MessageKey; hint: MessageKey }[] = [
+  { value: 'GOING', label: 'events.rsvp.going', hint: 'events.rsvp.goingHint' },
+  { value: 'INTERESTED', label: 'events.rsvp.interested', hint: 'events.rsvp.interestedHint' },
+  { value: 'NOT_GOING', label: 'events.rsvp.notGoing', hint: 'events.rsvp.notGoingHint' },
 ];
 
 /**
@@ -30,6 +32,7 @@ const CHOICES: { value: RsvpStatus; label: string; hint: string }[] = [
  * overwrite the winner.
  */
 export function RsvpControls({ event }: { event: EventView }) {
+  const t = useT();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -55,7 +58,7 @@ export function RsvpControls({ event }: { event: EventView }) {
       } else {
         // No manual rollback: useOptimistic discards the optimistic value when the transition ends. Surfacing
         // the reason is the part that needs doing.
-        setError(result.error ?? 'We could not save your answer.');
+        setError(result.error ?? t('events.rsvp.saveError'));
       }
     });
   }
@@ -64,7 +67,7 @@ export function RsvpControls({ event }: { event: EventView }) {
     <div className="space-y-12">
       <div
         role="group"
-        aria-label="Your answer"
+        aria-label={t('events.rsvp.yourAnswer')}
         className="flex flex-wrap gap-8"
         aria-describedby="rsvp-hint"
       >
@@ -79,10 +82,10 @@ export function RsvpControls({ event }: { event: EventView }) {
               // aria-pressed rather than a radio group: these are three buttons that each perform a write, and
               // a radio group would imply the answer is not saved until something is submitted.
               aria-pressed={selected}
-              title={choice.hint}
+              title={t(choice.hint)}
               className={selected ? 'nx-btn-primary' : 'nx-btn-secondary'}
             >
-              {choice.label}
+              {t(choice.label)}
             </button>
           );
         })}
@@ -90,9 +93,11 @@ export function RsvpControls({ event }: { event: EventView }) {
 
       <p id="rsvp-hint" className="text-2xs text-text-subtle">
         {optimisticRsvp
-          ? (CHOICES.find((choice) => choice.value === optimisticRsvp)?.hint ??
-            'Your answer is saved.')
-          : 'You have not answered yet. Reminders start once you say going or interested.'}
+          ? t(
+              CHOICES.find((choice) => choice.value === optimisticRsvp)?.hint ??
+                'events.rsvp.saved',
+            )
+          : t('events.rsvp.notAnswered')}
       </p>
 
       {/*
@@ -105,7 +110,7 @@ export function RsvpControls({ event }: { event: EventView }) {
       {current.online ? (
         current.onlineUrl ? (
           <p className="text-sm">
-            <span className="text-text-muted">Joining link: </span>
+            <span className="text-text-muted">{t('events.rsvp.joiningLink')}</span>
             <a
               href={current.onlineUrl}
               rel="noreferrer noopener"
@@ -116,9 +121,7 @@ export function RsvpControls({ event }: { event: EventView }) {
             </a>
           </p>
         ) : (
-          <p className="text-xs text-text-muted">
-            The joining link appears here once you say you are going.
-          </p>
+          <p className="text-xs text-text-muted">{t('events.rsvp.linkLater')}</p>
         )
       ) : null}
 
@@ -129,7 +132,7 @@ export function RsvpControls({ event }: { event: EventView }) {
       ) : null}
 
       <p aria-live="polite" className="sr-only">
-        {isPending ? 'Saving your answer' : ''}
+        {isPending ? t('events.rsvp.savingAnswer') : ''}
       </p>
     </div>
   );

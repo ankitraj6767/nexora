@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -149,6 +150,29 @@ public final class SafeHttpClient {
      * @throws IOException on a transport failure
      */
     public Optional<String> getText(String url) throws IOException, InterruptedException {
+        return getText(url, Map.of());
+    }
+
+    /**
+     * Fetches a URL as text, with extra request headers.
+     *
+     * <p>For an integration whose API needs one — the Pwned Passwords range API's {@code Add-Padding}, for
+     * instance. A supplied {@code User-Agent} replaces the default. {@code Accept-Encoding} cannot be set: the
+     * byte ceiling assumes an identity-encoded body.
+     *
+     * @param headers sent on every hop, including redirects
+     */
+    public Optional<String> getText(String url, Map<String, String> headers) throws IOException, InterruptedException {
+        Map<String, String> extra = headers == null ? Map.of() : headers;
+        String userAgent = "Nexora-LinkPreview/1.0";
+        for (Map.Entry<String, String> header : extra.entrySet()) {
+            if ("accept-encoding".equalsIgnoreCase(header.getKey())) {
+                throw new IllegalArgumentException("Accept-Encoding is fixed to identity");
+            }
+            if ("user-agent".equalsIgnoreCase(header.getKey())) {
+                userAgent = header.getValue();
+            }
+        }
         URI current = parse(url);
         Set<URI> visited = new java.util.LinkedHashSet<>();
 
@@ -158,16 +182,20 @@ public final class SafeHttpClient {
             }
             validate(current);
 
+            HttpRequest.Builder request = HttpRequest.newBuilder(current)
+                    .GET()
+                    .timeout(settings.requestTimeout())
+                    // Identity encoding. A gzip body would let a small response expand past the
+                    // byte ceiling after it had already been accepted.
+                    .header("Accept-Encoding", "identity")
+                    .header("User-Agent", userAgent);
+            extra.forEach((name, value) -> {
+                if (!"user-agent".equalsIgnoreCase(name)) {
+                    request.header(name, value);
+                }
+            });
             HttpResponse<InputStream> response = client.send(
-                    HttpRequest.newBuilder(current)
-                            .GET()
-                            .timeout(settings.requestTimeout())
-                            // Identity encoding. A gzip body would let a small response expand past the
-                            // byte ceiling after it had already been accepted.
-                            .header("Accept-Encoding", "identity")
-                            .header("User-Agent", "Nexora-LinkPreview/1.0")
-                            .build(),
-                    HttpResponse.BodyHandlers.ofInputStream());
+                    request.build(), HttpResponse.BodyHandlers.ofInputStream());
 
             if (REDIRECT_STATUSES.contains(response.statusCode())) {
                 current = redirectTarget(current, response);

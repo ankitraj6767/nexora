@@ -2,8 +2,8 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { apiOrForbidden, ApiError } from '@/lib/api';
-import { compactCount, exactCount, shortDate } from '@/lib/format';
 import { PageHeader, StatTile, AccessNotice } from '@/components/ui';
+import { DailyBars } from '@/components/DailyBars';
 import type { PageInsights } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Page insights' };
@@ -13,9 +13,10 @@ export const metadata: Metadata = { title: 'Page insights' };
  *
  * The only insight the server offers, and honestly so: it is gross additions, because an unfollow
  * deletes the row and leaves nothing to count. `netGrowthOnly` carries that caveat on the wire, so the
- * chart is labelled from the data rather than from a hardcoded footnote. There is deliberately no view
- * count, no reach, and no audience demographics — none of which the platform can currently measure
- * lawfully, so none of which are invented here.
+ * chart is labelled from the data rather than from a hardcoded footnote. The page insights route carries
+ * no view count or reach (per-post impressions are on `GET /posts/{id}/insights`, shown on the post's own
+ * screen), and there are no audience demographics, which the platform cannot measure lawfully — so none
+ * of that is invented here.
  */
 export default async function PageInsightsPage({
   params,
@@ -47,8 +48,6 @@ export default async function PageInsightsPage({
 
   const series = insights.series;
   const peak = series.reduce((max, point) => Math.max(max, point.gained), 0);
-  const firstPoint = series.at(0);
-  const lastPoint = series.at(-1);
 
   return (
     <>
@@ -85,33 +84,20 @@ export default async function PageInsightsPage({
           No new followers recorded in this window yet. New follows will appear here as a daily bar.
         </p>
       ) : (
-        <div className="nx-card p-16">
-          <div
-            className="flex h-40 items-end gap-2"
-            role="img"
-            aria-label="Daily new followers bar chart"
-          >
-            {series.map((point) => (
-              <div
-                key={point.date}
-                className="flex-1 rounded-sm bg-accent"
-                style={{ height: `${Math.max(2, (point.gained / peak) * 100)}%` }}
-                title={`${shortDate(point.date)}: ${exactCount(point.gained)} new`}
-              />
-            ))}
-          </div>
-          <div className="mt-8 flex justify-between text-xs text-text-subtle">
-            <span>{firstPoint ? shortDate(firstPoint.date) : ''}</span>
-            <span>peak {compactCount(peak)}/day</span>
-            <span>{lastPoint ? shortDate(lastPoint.date) : ''}</span>
-          </div>
-        </div>
+        /*
+         * The shared chart, so this reads the same as the overview's combined series — and so it carries
+         * the same visually-hidden table a screen reader reads instead of the bars.
+         */
+        <DailyBars
+          label={`New followers per day, last 30 days${insights.netGrowthOnly ? ' (gross additions)' : ''}`}
+          points={series.map((point) => ({ date: point.date, value: point.gained }))}
+        />
       )}
 
       <p className="mt-24 text-xs text-text-subtle">
-        The series is in UTC. Audience demographics and post reach are intentionally not shown — the
-        platform does not yet have a lawful basis to compute them, and a fabricated number would be
-        worse than an absent one.
+        The series is in UTC. Audience demographics are intentionally not shown — the platform does
+        not yet have a lawful basis to compute them, and a fabricated number would be worse than an
+        absent one. Each post&rsquo;s impressions are on its own insights screen under Content.
       </p>
     </>
   );

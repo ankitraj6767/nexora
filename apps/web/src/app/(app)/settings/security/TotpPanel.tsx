@@ -12,6 +12,7 @@ import {
 import { RecoveryCodes } from './RecoveryCodes';
 import { QrCode } from './QrCode';
 import { useStepUp, type Factors } from './useStepUp';
+import { useT } from '@/i18n/client';
 
 /** Groups a base32 seed in fours, which is how every authenticator app's manual-entry screen shows it. */
 function grouped(secret: string): string {
@@ -35,6 +36,7 @@ export function TotpPanel({
   recoveryCodesRemaining: number;
   factors: Factors;
 }) {
+  const t = useT();
   const router = useRouter();
   const [enrolment, setEnrolment] = useState<TotpEnrolment | null>(null);
   const [code, setCode] = useState('');
@@ -49,7 +51,7 @@ export function TotpPanel({
     startTransition(async () => {
       const result = await beginTotp();
       if (!result.ok || !result.enrolment) {
-        setError(result.error ?? 'We could not start setting up your authenticator app.');
+        setError(result.error ?? t('security.totp.startError'));
         return;
       }
       setEnrolment(result.enrolment);
@@ -61,7 +63,7 @@ export function TotpPanel({
     startTransition(async () => {
       const result = await confirmTotp(code);
       if (!result.ok || !result.codes) {
-        setError(result.error ?? 'That code did not match.');
+        setError(result.error ?? t('security.totp.mismatch'));
         return;
       }
       setEnrolment(null);
@@ -76,7 +78,7 @@ export function TotpPanel({
     startTransition(async () => {
       const result = await guard(() => regenerateRecoveryCodes());
       if (!result.ok || !result.codes) {
-        setError(result.error ?? 'We could not create new recovery codes.');
+        setError(result.error ?? t('security.totp.regenerateError'));
         return;
       }
       setCodes(result.codes);
@@ -89,10 +91,10 @@ export function TotpPanel({
     startTransition(async () => {
       const result = await guard(() => removeTotp());
       if (!result.ok) {
-        setError(result.error ?? 'We could not turn off your authenticator app.');
+        setError(result.error ?? t('security.totp.removeError'));
         return;
       }
-      setNotice('Authenticator app removed. Signing in now needs only your password.');
+      setNotice(t('security.totp.removed'));
       router.refresh();
     });
   };
@@ -100,7 +102,7 @@ export function TotpPanel({
   return (
     <section aria-labelledby="totp-heading" className="nx-card p-16">
       <h2 id="totp-heading" className="text-base font-semibold">
-        Authenticator app
+        {t('security.totp.heading')}
       </h2>
 
       {codes ? (
@@ -114,13 +116,13 @@ export function TotpPanel({
       ) : enrolled ? (
         <>
           <p className="mt-4 text-sm text-text">
-            <span className="font-medium text-success">On.</span> Signing in asks for a code from
-            your app.
+            <span className="font-medium text-success">{t('security.totp.on')}</span>{' '}
+            {t('security.totp.onBody')}
           </p>
           <p className="mt-4 text-xs text-text-muted">
             {recoveryCodesRemaining === 0
-              ? 'You have no unused recovery codes. Create new ones so a lost phone cannot lock you out.'
-              : `${recoveryCodesRemaining} unused recovery ${recoveryCodesRemaining === 1 ? 'code' : 'codes'} left.`}
+              ? t('security.totp.noCodes')
+              : t('security.totp.codesLeft', { count: recoveryCodesRemaining })}
           </p>
           <div className="mt-12 flex flex-wrap gap-8">
             <button
@@ -129,10 +131,10 @@ export function TotpPanel({
               onClick={regenerate}
               disabled={pending}
             >
-              New recovery codes
+              {t('security.totp.newCodes')}
             </button>
             <button type="button" className="nx-btn-danger" onClick={remove} disabled={pending}>
-              Turn off
+              {t('security.totp.turnOff')}
             </button>
           </div>
           {prompt}
@@ -141,36 +143,36 @@ export function TotpPanel({
         <div className="mt-12 space-y-12">
           <ol className="list-decimal space-y-8 ps-20 text-sm text-text">
             <li>
-              Open your authenticator app, add an account and scan this code.
+              {t('security.totp.step1')}
               <div className="mt-8 inline-block rounded-md border border-border bg-white p-8">
                 <QrCode
                   value={enrolment.provisioningUri}
-                  label={`QR code to add ${enrolment.issuer} to your authenticator app`}
+                  label={t('security.totp.qrLabel', { issuer: enrolment.issuer })}
                 />
               </div>
               <p className="mt-8">
-                On this device instead?{' '}
+                {t('security.totp.sameDevice')}{' '}
                 <a
                   href={enrolment.provisioningUri}
                   className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
                 >
-                  Open in authenticator app
+                  {t('security.totp.openInApp')}
                 </a>
-                , or enter this key:
+                {t('security.totp.orEnterKey')}
               </p>
               <code
-                aria-label="Setup key"
+                aria-label={t('security.totp.setupKey')}
                 className="mt-4 block select-all break-all rounded-md bg-surface-sunken p-8 font-mono text-sm"
               >
                 {grouped(enrolment.secret)}
               </code>
             </li>
-            <li>Enter the six-digit code the app shows.</li>
+            <li>{t('security.totp.step2')}</li>
           </ol>
           <div className="flex items-end gap-8">
             <div className="min-w-0 flex-1">
               <label htmlFor="totp-code" className="nx-label">
-                Code from your app
+                {t('security.totp.codeLabel')}
               </label>
               <input
                 id="totp-code"
@@ -188,7 +190,9 @@ export function TotpPanel({
               onClick={confirm}
               disabled={pending || code.replace(/\s/g, '').length < 6}
             >
-              <span aria-live="polite">{pending ? 'Checking…' : 'Turn on'}</span>
+              <span aria-live="polite">
+                {pending ? t('security.checking') : t('security.totp.turnOn')}
+              </span>
             </button>
           </div>
           <button
@@ -201,17 +205,16 @@ export function TotpPanel({
             }}
             disabled={pending}
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </div>
       ) : (
         <>
-          <p className="mt-4 text-xs text-text-muted">
-            Off. Add a code from an app like Google Authenticator, 1Password or Authy, so a stolen
-            password is not enough to get into your account.
-          </p>
+          <p className="mt-4 text-xs text-text-muted">{t('security.totp.off')}</p>
           <button type="button" className="nx-btn-primary mt-12" onClick={start} disabled={pending}>
-            <span aria-live="polite">{pending ? 'Starting…' : 'Set up authenticator app'}</span>
+            <span aria-live="polite">
+              {pending ? t('security.totp.starting') : t('security.totp.setUp')}
+            </span>
           </button>
         </>
       )}

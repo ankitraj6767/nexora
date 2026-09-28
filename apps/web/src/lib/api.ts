@@ -86,6 +86,17 @@ export class ApiError extends Error {
     return match?.message;
   }
 
+  /** The server's machine code for one field (`BLANK`, `TOO_LONG`, …), for a client-side localised message. */
+  fieldCode(field: string): string | undefined {
+    if (!Array.isArray(this.details)) {
+      return undefined;
+    }
+    const match = (this.details as { field?: string; code?: string }[]).find(
+      (detail) => detail?.field === field,
+    );
+    return match?.code;
+  }
+
   /** True when the caller should send the user to sign in rather than show an error. */
   get isUnauthenticated(): boolean {
     return this.status === 401;

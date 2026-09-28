@@ -4,6 +4,7 @@ import { useActionState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { updateProfile } from '../settings/settings-actions';
 import type { ActionResult } from '../actions';
+import { useT } from '@/i18n/client';
 
 /**
  * The profile step of onboarding.
@@ -14,6 +15,7 @@ import type { ActionResult } from '../actions';
  * onboarding funnel loses people.
  */
 export function OnboardingProfileForm({ handle }: { handle?: string }) {
+  const t = useT();
   const router = useRouter();
   const [state, action, pending] = useActionState<ActionResult, FormData>(updateProfile, {
     ok: false,
@@ -37,29 +39,41 @@ export function OnboardingProfileForm({ handle }: { handle?: string }) {
 
       <div>
         <label htmlFor="bio" className="nx-label">
-          Bio
+          {t('onboarding.bio')}
         </label>
         <textarea
           id="bio"
           name="bio"
           rows={3}
           className="nx-input resize-y"
-          placeholder="A sentence about you"
+          placeholder={t('onboarding.bioPlaceholder')}
         />
       </div>
 
       <div className="grid gap-16 sm:grid-cols-2">
         <div>
           <label htmlFor="pronouns" className="nx-label">
-            Pronouns <span className="font-normal text-text-subtle">(optional)</span>
+            {t('onboarding.pronouns')}{' '}
+            <span className="font-normal text-text-subtle">{t('accountData.optional')}</span>
           </label>
-          <input id="pronouns" name="pronouns" className="nx-input" placeholder="e.g. she/her" />
+          <input
+            id="pronouns"
+            name="pronouns"
+            className="nx-input"
+            placeholder={t('onboarding.pronounsPlaceholder')}
+          />
         </div>
         <div>
           <label htmlFor="locationText" className="nx-label">
-            Location <span className="font-normal text-text-subtle">(optional)</span>
+            {t('onboarding.location')}{' '}
+            <span className="font-normal text-text-subtle">{t('accountData.optional')}</span>
           </label>
-          <input id="locationText" name="locationText" className="nx-input" placeholder="City" />
+          <input
+            id="locationText"
+            name="locationText"
+            className="nx-input"
+            placeholder={t('onboarding.locationPlaceholder')}
+          />
         </div>
       </div>
 
@@ -69,10 +83,10 @@ export function OnboardingProfileForm({ handle }: { handle?: string }) {
           onClick={() => router.push('/onboarding/photo')}
           className="nx-btn-ghost px-12"
         >
-          Skip
+          {t('common.skip')}
         </button>
         <button type="submit" className="nx-btn-primary" disabled={pending}>
-          {pending ? 'Saving…' : 'Save and continue'}
+          {pending ? t('common.saving') : t('interests.saveAndContinue')}
         </button>
       </div>
     </form>

@@ -1,4 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The API, media uploads and voice-note playback. Debug and profile builds get this from their own
+         manifests; a release build has only this one. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Voice notes in messages. Asked for the first time somebody taps or holds the record button. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
         android:label="nexora_mobile"
         android:name="${applicationName}"

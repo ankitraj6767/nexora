@@ -11,12 +11,15 @@ import '../core/local_store.dart';
 import '../core/realtime_client.dart';
 import '../core/token_store.dart';
 import 'account_service.dart';
+import 'analytics_service.dart';
 import 'auth_service.dart';
 import 'badges.dart';
 import 'comment_service.dart';
 import 'community_service.dart';
+import 'data_saver.dart';
 import 'discovery_service.dart';
 import 'feed_service.dart';
+import 'invite_service.dart';
 import 'media_service.dart';
 import 'message_service.dart';
 import 'notification_service.dart';
@@ -51,6 +54,7 @@ class Services {
     required this.comments,
     required this.reactions,
     required this.social,
+    required this.invites,
     required this.profiles,
     required this.notifications,
     required this.messages,
@@ -67,6 +71,7 @@ class Services {
     required this.push,
     required this.providers,
     required this.network,
+    required this.dataSaver,
     required this.badges,
     // Named parameters cannot be private, so the subscriptions are assigned rather than initialised.
     // ignore_for_file: prefer_initializing_formals
@@ -88,6 +93,9 @@ class Services {
   final CommentService comments;
   final ReactionService reactions;
   final SocialService social;
+
+  /// The viewer's own invite links, and the anonymous preview a link opens to.
+  final InviteService invites;
   final ProfileService profiles;
   final NotificationService notifications;
   final MessageService messages;
@@ -109,6 +117,9 @@ class Services {
   /// Online/offline, from the device's interfaces and the API's reachability together.
   final NetworkStatus network;
 
+  /// Whether to save data right now: the Settings choice applied to the connection type.
+  final DataSaver dataSaver;
+
   /// Unread counts shared by the Messages tab and Home's notification bell.
   final BadgeCounts badges;
 
@@ -128,6 +139,7 @@ class Services {
     ConnectivitySource? connectivity,
     WebSocketChannel Function(Uri url)? realtimeConnect,
     SocialSignIn providers = const SocialSignIn(),
+    bool analyticsTimers = true,
   }) {
     final store = LocalStore(secureStorage);
     final api = NexoraApiClient(tokenStore: TokenStore(secureStorage), httpClient: httpClient);
@@ -140,6 +152,16 @@ class Services {
     final outbox = Outbox(store: store, posts: posts, comments: comments, reactions: reactions);
     final push = PushService(api: api, platform: pushPlatform);
     final network = NetworkStatus();
+    final settings = SettingsController(store);
+    final dataSaver = DataSaver(settings: settings, network: network);
+    // The locale the app is showing, which is the person's choice when they made one.
+    final analytics = AnalyticsService(
+      api: api,
+      store: store,
+      network: network,
+      locale: () => (settings.locale ?? WidgetsBinding.instance.platformDispatcher.locale).toLanguageTag(),
+      timers: analyticsTimers,
+    );
     final messages = MessageService(api);
     final notifications = NotificationService(api);
     final badges = BadgeCounts(messages: messages, notifications: notifications);
@@ -160,6 +182,8 @@ class Services {
         // shown from onboarding's notifications step or Settings, *after* the app has said what it will
         // send; a cold prompt at sign-in is the one most people refuse, and a refusal is permanent on iOS.
         if (enteredSignedIn) push.register(prompt: false);
+        // Reads the account's analytics consent; until it answers, nothing is sent.
+        if (enteredSignedIn) analytics.onSignedIn();
         // Anything composed offline goes out as soon as there is a validated session. Deliberately not
         // awaited: a queued post must not delay the first frame of the feed.
         outbox.drain();
@@ -171,6 +195,7 @@ class Services {
         if (session.status == AuthStatus.signedOut) {
           outbox.clear();
           badges.reset();
+          analytics.onSignedOut();
         }
       }
     });
@@ -184,10 +209,19 @@ class Services {
     network.addListener(() {
       final online = network.isOnline;
       if (online && !wasOnline && session.status == AuthStatus.signedIn) outbox.drain();
+      // Queued analytics go on the same edge, signed in or not (strictly-necessary events need no session).
+      if (online && !wasOnline) analytics.flush();
       wasOnline = online;
     });
     final source = connectivity ?? PlatformConnectivity();
     final connectivitySubscription = source.changes.listen(network.reportDevice);
+    // The interface type, where the source knows it: data saver's "on mobile data" and the analytics
+    // `isMetered` both read it. Unsubscribed with the connectivity stream's own lifetime, which is the app's.
+    if (source is NetworkKindSource) {
+      final kinds = source as NetworkKindSource;
+      kinds.currentKind().then(network.reportKind, onError: (Object _) {});
+      kinds.kinds.listen(network.reportKind, onError: (Object _) {});
+    }
     // An interface coming back is only a hint. Probe the API so the banner reflects Nexora actually
     // answering, and drain in the same breath — the drain is itself a request, so on success it also
     // flips reachability, and on a captive portal it fails harmlessly and leaves everything queued.
@@ -202,7 +236,7 @@ class Services {
       store: store,
       auth: auth,
       session: session,
-      settings: SettingsController(store),
+      settings: settings,
       config: ConfigService(api),
       feed: FeedService(api),
       posts: posts,
@@ -210,6 +244,7 @@ class Services {
       comments: comments,
       reactions: reactions,
       social: SocialService(api),
+      invites: InviteService(api),
       profiles: ProfileService(api, store),
       notifications: notifications,
       messages: messages,
@@ -222,10 +257,11 @@ class Services {
       bookmarks: BookmarkService(api),
       account: AccountService(api),
       moderation: ModerationService(api),
-      analytics: AnalyticsService(api),
+      analytics: analytics,
       push: push,
       providers: providers,
       network: network,
+      dataSaver: dataSaver,
       badges: badges,
       connectivitySubscription: connectivitySubscription,
       regainedSubscription: regainedSubscription,
@@ -235,9 +271,10 @@ class Services {
   void dispose() {
     _connectivitySubscription.cancel();
     _regainedSubscription.cancel();
+    dataSaver.dispose();
     network.dispose();
     badges.dispose();
-    analytics.flush();
+    analytics.dispose();
     realtime.dispose();
     push.dispose();
     session.dispose();

@@ -96,10 +96,11 @@ class ModuleBoundaryArchTest {
      * prefix.
      *
      * <p>An earlier version of this comment predicted {@code creators} would also depend on {@code analytics},
-     * {@code shortvideo} and {@code socialgraph}. It does not, and the narrower set is the honest one: the
-     * dashboard reports what a page published and how those posts performed, and neither the event pipeline nor
-     * the follower graph is involved. A declared-but-unused entry is reported by
-     * {@link DeclaredMatchesActual#everyDeclaredDependencyIsReal}, which is what caught the prediction.
+     * {@code shortvideo} and {@code socialgraph}. For a long time it did not, and the narrower set was the honest
+     * one. {@code socialgraph} arrived with a real integration — the follower chart reads
+     * {@code socialgraph.api.FollowerGrowth} — while {@code analytics} and {@code shortvideo} are still not involved.
+     * A declared-but-unused entry is reported by {@link DeclaredMatchesActual#everyDeclaredDependencyIsReal}, which
+     * is what caught the original prediction.
      */
     private static final Map<String, Set<String>> DECLARED = Map.ofEntries(
             Map.entry("identity", Set.of()),
@@ -107,7 +108,11 @@ class ModuleBoundaryArchTest {
             // `users.api.AccountSecurity` is the shape the account-lifecycle path needs and `auth` implements
             // it, which is what keeps `auth` from exposing a general credentials surface. The interface's own
             // javadoc states the direction. Same shape as `admin` below.
-            Map.entry("auth", Set.of("identity", "security", "admin", "users")),
+            //
+            // `socialgraph` for invite links (`socialgraph.api.Invites`): registration records which link an account
+            // came through and email verification completes it. One-way — socialgraph depends on identity and
+            // privacy only, neither of which reaches auth, so the edge closes no cycle.
+            Map.entry("auth", Set.of("identity", "security", "admin", "users", "socialgraph")),
             Map.entry("users", Set.of("identity", "notifications")),
             // `media` for avatar and cover images, through `media.api.MediaAccess` only: attach enforces that the
             // asset is the caller's own, and renderAll signs the rendition URLs.
@@ -118,14 +123,23 @@ class ModuleBoundaryArchTest {
             // `communities`: publishing as a page needs the publish gate and rendering one needs the byline, and
             // neither is something `posts` can answer itself. One-way — `pages` imports nothing from `posts`, so
             // there is no cycle for the graph check to find.
+            // `notifications` for `notifications.api.NotificationTextSource`: posts lends a post's body so a mention
+            // matching the recipient's muted keywords is not raised. A consumer-declared port, the same shape as
+            // users -> notifications; notifications imports nothing from posts, so the edge closes no cycle.
             Map.entry("posts", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
-                    "communities", "reactions", "pages")),
-            Map.entry("media", Set.of()),
+                    "communities", "reactions", "pages", "notifications")),
+            // `users` for the export file capability (`users.api.ExportFileSink`): MediaAccountExport puts the originals
+            // into the data-export archive through it. One-way — users depends on identity and notifications only,
+            // neither of which reaches media, so no cycle. Folding the capability into platform's AccountExport.Sink
+            // would remove the edge.
+            Map.entry("media", Set.of("users")),
             // `moderation` is the label stage. `CommentSafety` asks ContentSafety whether a comment has been
             // withheld, which the read path had never done — so a reviewer's removal of a comment had no
             // effect on anybody's view of it. Adding the edge is what makes comment removal real.
+            // `notifications` for the same port as posts: a comment's body, for muted-keyword suppression of
+            // COMMENT/REPLY/MENTION notifications. One-way.
             Map.entry("comments", Set.of("posts", "privacy", "socialgraph", "identity", "reactions",
-                    "moderation")),
+                    "moderation", "notifications")),
             Map.entry("reactions", Set.of()),
             // `pages` for the same reason `communities` is here: fan-out has to know whose followers receive a
             // post, and for a page post that is the page's followers rather than the publishing account's.
@@ -137,8 +151,12 @@ class ModuleBoundaryArchTest {
             // stays with the privacy gate during hydration.
             // `profiles` for the interest term: `profiles.api.InterestProfile` maps a viewer's chosen interests to the
             // hashtags they cover, read once per page. One-way — `profiles` imports nothing from `feed`.
+            // `featureflags` for the personalised-ranking experiment: `FeatureFlags` buckets a viewer into a ranking
+            // variant, and `FlagAutomation` is the guardrail's off switch. featureflags depends on nothing, so the
+            // edge cannot close a cycle. (`posts` also gained `PostImpressionSink`, the same edge as before: feed
+            // pushes impression counts into posts, and posts never reads feed's markers.)
             Map.entry("feed", Set.of("posts", "socialgraph", "privacy", "communities", "pages",
-                    "moderation", "profiles")),
+                    "moderation", "profiles", "featureflags")),
             Map.entry("messaging", Set.of("identity", "privacy", "socialgraph", "media", "reactions")),
             Map.entry("notifications", Set.of("socialgraph")),
             Map.entry("search", Set.of("privacy", "socialgraph", "identity", "moderation", "posts",
@@ -147,14 +165,21 @@ class ModuleBoundaryArchTest {
             // `comments` and `stories` are report-intake targets, resolved through CommentAccess and
             // StoryAccess. Both were previously unreportable — every COMMENT and STORY report got the same 404
             // as an unknown id, which is a report button that silently does nothing.
+            //
+            // `pages` and `communities` are the staff content lookup and staff-raised cases
+            // (StaffTargetResolver): a reviewer can look up, or open a case on, a page or a community, and the
+            // facts come from PageAccess.summary / CommunityAccess.summary. Read-only, one-way — neither module
+            // imports moderation, so no cycle.
             Map.entry("moderation", Set.of("identity", "privacy", "posts", "messaging",
-                    "comments", "stories")),
+                    "comments", "stories", "pages", "communities")),
             // `identity` for account tenure and the staff flag in risk scoring (AccountRiskService). identity is the
             // root of the graph and imports nothing, so the edge cannot close a cycle.
             Map.entry("security", Set.of("moderation", "admin", "identity")),
             Map.entry("analytics", Set.of("privacy")),
             Map.entry("featureflags", Set.of()),
-            Map.entry("admin", Set.of("identity")),
+            // `analytics` for the dashboard series (`analytics.api.DailyMetrics`): the rollups DailyMetricsWorker writes,
+            // read-only. One-way — analytics depends on privacy only, which does not reach admin.
+            Map.entry("admin", Set.of("identity", "analytics")),
             // `stories` mirrors `posts`: the same five collaborators for the same reasons, plus `profiles`
             // because a tray row is a face and a name and `AccountDirectory.Account` carries no avatar, and
             // `reactions` because a story can be reacted to. That last edge is the same pair `posts`, `comments`
@@ -186,7 +211,9 @@ class ModuleBoundaryArchTest {
             // `creators` owns no tables and sits at the leaf of the graph like `recommendations`: nothing depends
             // on it, so the whole creator surface can be extracted or switched off without touching either module
             // it reads from.
-            Map.entry("creators", Set.of("pages", "posts")));
+            // `socialgraph` for the follower chart (`socialgraph.api.FollowerGrowth`): daily counts for the caller's own
+            // account. One-way — socialgraph depends on identity and privacy, neither of which reaches creators.
+            Map.entry("creators", Set.of("pages", "posts", "socialgraph")));
 
     private static JavaClasses production;
 

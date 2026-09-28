@@ -1,8 +1,11 @@
 import type { Metadata } from 'next';
 import { AuthForm } from '../AuthForm';
 import { resendVerification, verifyEmail } from '../actions';
+import { getT } from '@/i18n/server';
 
-export const metadata: Metadata = { title: 'Confirm your email' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('auth.verify.title') };
+}
 
 /**
  * Email verification.
@@ -18,23 +21,32 @@ export default async function VerifyPage({
   searchParams: Promise<{ email?: string }>;
 }) {
   const { email } = await searchParams;
+  const t = await getT();
 
   return (
     <>
-      <h1 className="mb-4 text-xl">Confirm your email</h1>
+      <h1 className="mb-4 text-xl">{t('auth.verify.title')}</h1>
       <p className="mb-24 text-sm text-text-muted">
-        If that address is not already registered, a six-digit code is on its way to{' '}
-        {email ? <span className="font-medium text-text">{email}</span> : 'your inbox'}. It expires
-        in 15 minutes.
+        {t('auth.verify.leadPrefix')}{' '}
+        {email ? (
+          <span className="font-medium text-text">{email}</span>
+        ) : (
+          t('auth.verify.yourInbox')
+        )}
+        {t('auth.verify.leadSuffix')}
       </p>
 
-      <AuthForm action={verifyEmail} submitLabel="Confirm" pendingLabel="Confirming…">
+      <AuthForm
+        action={verifyEmail}
+        submitLabel={t('auth.verify.submit')}
+        pendingLabel={t('auth.verify.confirming')}
+      >
         {email ? (
           <input type="hidden" name="email" value={email} />
         ) : (
           <div>
             <label className="nx-label" htmlFor="email">
-              Email
+              {t('auth.email')}
             </label>
             <input
               id="email"
@@ -49,7 +61,7 @@ export default async function VerifyPage({
 
         <div>
           <label className="nx-label" htmlFor="code">
-            Six-digit code
+            {t('auth.phoneRegister.code')}
           </label>
           <input
             id="code"
@@ -68,9 +80,7 @@ export default async function VerifyPage({
         </div>
       </AuthForm>
 
-      <p className="mt-24 text-center text-xs text-text-muted">
-        Codes are attempt-limited. After too many wrong tries you will need a new one.
-      </p>
+      <p className="mt-24 text-center text-xs text-text-muted">{t('auth.verify.attemptLimited')}</p>
 
       {/*
         A separate form, not a second button in the one above: it must not require the code field, and a
@@ -78,12 +88,12 @@ export default async function VerifyPage({
       */}
       <section aria-labelledby="resend-heading" className="mt-24 border-t border-border pt-24">
         <h2 id="resend-heading" className="mb-8 text-sm font-semibold">
-          No code?
+          {t('auth.verify.noCode')}
         </h2>
         <AuthForm
           action={resendVerification}
-          submitLabel="Send a new code"
-          pendingLabel="Sending…"
+          submitLabel={t('auth.phoneRegister.resend')}
+          pendingLabel={t('common.sending')}
           variant="secondary"
         >
           {email ? (
@@ -91,7 +101,7 @@ export default async function VerifyPage({
           ) : (
             <div>
               <label className="nx-label" htmlFor="resend-email">
-                Email
+                {t('auth.email')}
               </label>
               <input
                 id="resend-email"

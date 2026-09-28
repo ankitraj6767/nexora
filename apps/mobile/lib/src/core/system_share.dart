@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../config/environment.dart';
+
 /// The platform share sheet, behind a seam.
 ///
 /// A plain function slot rather than a service, because the only thing a test needs is to see *what* was
@@ -25,4 +27,5 @@ class SystemShare {
 
 /// The canonical web URL for a post. A web URL rather than a deep link, because it is pasted into other
 /// apps, and a custom scheme would be dead everywhere but this phone. The web client serves /p/{id}.
-Uri postWebUri(String postId) => Uri.parse('https://nexora.app/p/${Uri.encodeComponent(postId)}');
+Uri postWebUri(String postId) =>
+    Uri.parse('${Environment.webBaseUrl}/p/${Uri.encodeComponent(postId)}');

@@ -9,16 +9,18 @@ import '../../services/services.dart';
 import '../../theme/brand.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../widgets/impression_tracker.dart';
 import '../../widgets/paged_list.dart';
 import '../../widgets/states.dart';
 import '../stories/story_tray.dart';
 import 'home_shell.dart';
 import 'post_card.dart';
 
-/// The home surface: three feeds behind a tab bar.
+/// The home surface: four feeds behind a tab bar.
 ///
-/// The three are genuinely different answers and the UI says so. Home is **ranked**; Following and
-/// Friends are **strictly chronological and never reordered**. Presenting all three as one "feed" would
+/// They are genuinely different answers and the UI says so. Home is **ranked**; Following, Friends and
+/// Communities (`GET /feed/communities` — posts from communities the viewer belongs to) are **strictly
+/// chronological and never reordered**. Presenting all three as one "feed" would
 /// hide the only control a user has over what they see.
 class FeedScreen extends StatefulWidget {
   const FeedScreen({super.key});
@@ -34,7 +36,7 @@ class _FeedScreenState extends State<FeedScreen> {
     final colors = context.colors;
 
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: Text(
@@ -61,6 +63,7 @@ class _FeedScreenState extends State<FeedScreen> {
               Tab(text: l10n.feedForYou),
               Tab(text: l10n.feedFollowing),
               Tab(text: l10n.feedFriends),
+              Tab(text: l10n.feedCommunities),
             ],
           ),
         ),
@@ -73,6 +76,7 @@ class _FeedScreenState extends State<FeedScreen> {
                   _FeedList(kind: _FeedKind.home, showTray: true),
                   _FeedList(kind: _FeedKind.following),
                   _FeedList(kind: _FeedKind.friends),
+                  _FeedList(kind: _FeedKind.communities),
                 ],
               ),
             ),
@@ -83,7 +87,7 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 }
 
-enum _FeedKind { home, following, friends }
+enum _FeedKind { home, following, friends, communities }
 
 /// Shows what the outbox is holding.
 ///
@@ -145,12 +149,36 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
   final Set<String> _reported = <String>{};
   Timer? _impressionTimer;
 
+  /// What analytics calls this feed, from the server's own `kind` and ranker version once a page has loaded.
+  String _feedKind = 'HOME';
+  int _rankerVersion = 0;
+  FeedImpressionBatcher? _batcher;
+  late final AppLifecycleListener _lifecycle;
+
+  FeedImpressionBatcher get _impressions => _batcher ??= FeedImpressionBatcher(
+        analytics: NexoraScope.of(context).analytics,
+        feedKind: () => _feedKind,
+        rankerVersion: () => _rankerVersion,
+      );
+
   @override
   bool get wantKeepAlive => true;
 
   @override
+  void initState() {
+    super.initState();
+    // A backgrounded feed is not being read: visible cards stop accruing dwell and the batch goes out.
+    _lifecycle = AppLifecycleListener(
+      onHide: () => _batcher?.pause(),
+      onShow: () => _batcher?.resume(),
+    );
+  }
+
+  @override
   void dispose() {
     _impressionTimer?.cancel();
+    _lifecycle.dispose();
+    _batcher?.flush();
     super.dispose();
   }
 
@@ -158,6 +186,7 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
         _FeedKind.home => 'home',
         _FeedKind.following => 'following',
         _FeedKind.friends => 'friends',
+        _FeedKind.communities => 'communities',
       };
 
   Future<PageResult<Post>> _load(Object? cursor) async {
@@ -169,8 +198,11 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
         _FeedKind.home => await services.feed.home(before: before),
         _FeedKind.following => await services.feed.following(before: before),
         _FeedKind.friends => await services.feed.friends(before: before),
+        _FeedKind.communities => await services.feed.communities(before: before),
       };
       _scheduleImpressions(page.items);
+      _feedKind = page.kind;
+      _rankerVersion = page.rankingVersion;
       return PageResult(page.items, nextCursor: page.nextCursor);
     } catch (error) {
       // Only the *first* page falls back to cache. Falling back on a later page would splice yesterday's
@@ -220,12 +252,18 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
         _FeedKind.home => l10n.emptyFeedBody,
         _FeedKind.following => l10n.feedFollowingEmpty,
         _FeedKind.friends => l10n.feedFriendsEmpty,
+        _FeedKind.communities => l10n.feedCommunitiesEmpty,
       },
       emptyIcon: Icons.dynamic_feed_outlined,
-      emptyAction: FilledButton(
-        onPressed: () => context.push('/discover'),
-        child: Text(l10n.navDiscover),
-      ),
+      emptyAction: widget.kind == _FeedKind.communities
+          ? FilledButton(
+              onPressed: () => context.push('/communities'),
+              child: Text(l10n.feedCommunitiesBrowse),
+            )
+          : FilledButton(
+              onPressed: () => context.push('/discover'),
+              child: Text(l10n.navDiscover),
+            ),
       endLabel: l10n.feedCaughtUp,
       onLoaded: (items, isFirstPage) {
         if (!isFirstPage) return;
@@ -234,12 +272,18 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
         final head = items.take(20).map(_toCacheJson).toList(growable: false);
         services.store.writeFeed(_cacheName, head);
       },
-      itemBuilder: (context, post, index) => PostCard(
-        post: post,
-        onChanged: () {},
-        onRemoved: () => _listKey.currentState?.removeWhere((item) => item.id == post.id),
-        onEdited: (updated) =>
-            _listKey.currentState?.replaceWhere((item) => item.id == updated.id, updated),
+      itemBuilder: (context, post, index) => ViewportImpression(
+        batcher: _impressions,
+        postId: post.id,
+        position: index,
+        mediaVisible: post.media.isNotEmpty,
+        child: PostCard(
+          post: post,
+          onChanged: () {},
+          onRemoved: () => _listKey.currentState?.removeWhere((item) => item.id == post.id),
+          onEdited: (updated) =>
+              _listKey.currentState?.replaceWhere((item) => item.id == updated.id, updated),
+        ),
       ),
     );
   }

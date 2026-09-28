@@ -4,6 +4,7 @@ import { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import type { EventView, EventVisibility } from '@/lib/types';
 import { visibilityExplanation, visibilityLabel } from '@/lib/events';
+import { useT } from '@/i18n/client';
 import { updateEvent } from '../../../events/event-actions';
 
 const VISIBILITIES: EventVisibility[] = [
@@ -48,6 +49,7 @@ function toLocalInputValue(date: Date): string {
  */
 export function EditEventForm({ event }: { event: EventView }) {
   const router = useRouter();
+  const t = useT();
   const [ready, setReady] = useState(false);
   const [title, setTitle] = useState(event.title);
   const [description, setDescription] = useState(event.description ?? '');
@@ -124,7 +126,7 @@ export function EditEventForm({ event }: { event: EventView }) {
         startTransition(async () => {
           const result = await updateEvent(event.id, changes);
           if (!result.ok) {
-            setError(result.error ?? 'We could not save those changes.');
+            setError(result.error ?? t('events.form.saveError'));
             return;
           }
           router.push(`/e/${event.id}`);
@@ -135,7 +137,7 @@ export function EditEventForm({ event }: { event: EventView }) {
       <div className="nx-card space-y-16 p-16">
         <div>
           <label htmlFor="edit-title" className="nx-label">
-            Name
+            {t('events.form.name')}
           </label>
           <input
             id="edit-title"
@@ -148,7 +150,7 @@ export function EditEventForm({ event }: { event: EventView }) {
         </div>
         <div>
           <label htmlFor="edit-description" className="nx-label">
-            Details
+            {t('events.form.detailsLabel')}
           </label>
           <textarea
             id="edit-description"
@@ -164,7 +166,7 @@ export function EditEventForm({ event }: { event: EventView }) {
       <div className="nx-card space-y-16 p-16">
         <div>
           <label htmlFor="edit-starts" className="nx-label">
-            Starts
+            {t('events.form.starts')}
           </label>
           <input
             id="edit-starts"
@@ -176,13 +178,15 @@ export function EditEventForm({ event }: { event: EventView }) {
             aria-describedby="edit-starts-hint"
           />
           <p id="edit-starts-hint" className="mt-4 text-2xs text-text-subtle">
-            Shown in your timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone}). The event
-            is currently listed in {event.timezone}.
+            {t('events.form.editStartsHint', {
+              zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+              eventZone: event.timezone,
+            })}
           </p>
         </div>
         <div>
           <label htmlFor="edit-ends" className="nx-label">
-            Ends (optional)
+            {t('events.form.ends')}
           </label>
           <input
             id="edit-ends"
@@ -195,7 +199,7 @@ export function EditEventForm({ event }: { event: EventView }) {
           />
           {endsBeforeStart ? (
             <p role="alert" className="mt-4 text-2xs text-danger">
-              The end has to be after the start.
+              {t('events.form.endsBeforeStart')}
             </p>
           ) : null}
         </div>
@@ -209,12 +213,12 @@ export function EditEventForm({ event }: { event: EventView }) {
             onChange={(change) => setOnline(change.target.checked)}
             className="nx-focusable mt-2 size-16 shrink-0 rounded-sm accent-accent"
           />
-          <span className="text-sm font-medium text-text">This event is online</span>
+          <span className="text-sm font-medium text-text">{t('events.form.online')}</span>
         </label>
         {online ? (
           <div>
             <label htmlFor="edit-url" className="nx-label">
-              Joining link
+              {t('events.form.joiningLink')}
             </label>
             <input
               id="edit-url"
@@ -229,7 +233,7 @@ export function EditEventForm({ event }: { event: EventView }) {
         ) : null}
         <div>
           <label htmlFor="edit-location" className="nx-label">
-            Where (optional)
+            {t('events.form.where')}
           </label>
           <input
             id="edit-location"
@@ -242,12 +246,10 @@ export function EditEventForm({ event }: { event: EventView }) {
       </div>
 
       {event.visibility === 'COMMUNITY' ? (
-        <p className="nx-card p-16 text-2xs text-text-subtle">
-          This is a community event. Its audience is the community and can’t be changed here.
-        </p>
+        <p className="nx-card p-16 text-2xs text-text-subtle">{t('events.form.communityLocked')}</p>
       ) : (
         <fieldset className="nx-card space-y-8 p-16">
-          <legend className="nx-label">Who can see it</legend>
+          <legend className="nx-label">{t('events.form.whoCanSee')}</legend>
           {(event.communityId ? COMMUNITY_EVENT_VISIBILITIES : VISIBILITIES).map((option) => (
             <label
               key={option}
@@ -286,10 +288,12 @@ export function EditEventForm({ event }: { event: EventView }) {
           onClick={() => router.push(`/e/${event.id}`)}
           disabled={pending}
         >
-          Cancel
+          {t('common.cancel')}
         </button>
         <button type="submit" className="nx-btn-primary" disabled={!submittable || pending}>
-          <span aria-live="polite">{pending ? 'Saving…' : 'Save changes'}</span>
+          <span aria-live="polite">
+            {pending ? t('common.saving') : t('events.form.saveChanges')}
+          </span>
         </button>
       </div>
     </form>

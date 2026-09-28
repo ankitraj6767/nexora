@@ -9,8 +9,11 @@ name: Deploy
 #                repositories tagged with the commit SHA. Tags are immutable
 #                (modules/registry), so a re-run skips an image that already
 #                exists instead of failing on it.
-#   staging      new task definition revisions carrying the new image, api first
-#                (it runs Flyway), then the other five; waits until every service
+#   staging      with vars.MIGRATE_TASK_ENABLED, first the one-off migrate task
+#                (workers image, --nexora.migrate-only) and nothing else until it
+#                exits 0; then new task definition revisions carrying the new image,
+#                api first (it runs Flyway itself only while the migrate task is
+#                off), then the other five; waits until every service
 #                has actually converged on the new revision; smoke-tests the API's
 #                readiness and the web app's health; rolls every touched service
 #                back to its previous revision if anything fails.
@@ -46,8 +49,10 @@ permissions:
 
 env:
   IMAGE_TAG: ${{ github.sha }}
-  # The order matters for deploy, not for build: api goes first because it applies
-  # migrations, and nothing else should start against a schema it has not seen.
+  # The order matters for deploy, not for build. Migrations come first — the migrate
+  # task when vars.MIGRATE_TASK_ENABLED is 'true' (Terraform migrate_task_enabled),
+  # otherwise api's own Flyway, which is why api then goes first — and nothing else
+  # should start against a schema it has not seen (DATABASE_ACCESS.md §2.5).
   FOLLOWER_SERVICES: realtime workers web admin creator-studio
 
 jobs:
@@ -191,9 +196,51 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: nexora-deploy-staging-${{ github.run_id }}
 
+      - name: Run migrations (one-off task)
+        # With Terraform's migrate_task_enabled the services run with
+        # NEXORA_FLYWAY_ENABLED=false and hold no owner credential; this task is the
+        # only thing that migrates. It runs this release's workers image, so it applies
+        # exactly the migrations built into the release, and it must exit 0 before any
+        # service is touched. On failure nothing has changed yet, so the rollback step
+        # (keyed on deploy_api) correctly does nothing. On-demand FARGATE, not spot: a
+        # reclaimed migration is a half-applied one for Flyway to report next time.
+        if: vars.MIGRATE_TASK_ENABLED == 'true'
+        id: migrate
+        env:
+          REGISTRY: ${{ needs.build.outputs.registry }}
+        run: |
+          set -euo pipefail
+          family="${NAME_PREFIX}-migrate"
+          image="${REGISTRY}/${NAME_PREFIX}/workers:${IMAGE_TAG}"
+          current="$(aws ecs describe-task-definition --task-definition "$family" --query taskDefinition --output json)"
+          revision="$(jq --arg image "$image" '.containerDefinitions[0].image = $image
+            | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, volumes,
+               requiresCompatibilities, cpu, memory, runtimePlatform}
+            | with_entries(select(.value != null))' <<<"$current")"
+          arn="$(aws ecs register-task-definition --cli-input-json "$revision" \
+            --query taskDefinition.taskDefinitionArn --output text)"
+          network="$(aws ecs describe-services --cluster "$NAME_PREFIX" --services api \
+            --query 'services[0].networkConfiguration' --output json)"
+          task="$(aws ecs run-task --cluster "$NAME_PREFIX" --task-definition "$arn" \
+            --capacity-provider-strategy capacityProvider=FARGATE,weight=1 \
+            --network-configuration "$network" --started-by "deploy-${GITHUB_RUN_ID}" \
+            --query 'tasks[0].taskArn' --output text)"
+          echo "migrate task ${task} (${arn})"
+          # tasks-stopped polls for 10 minutes; a migration that needs longer should be
+          # run by hand from the same task definition.
+          aws ecs wait tasks-stopped --cluster "$NAME_PREFIX" --tasks "$task"
+          code="$(aws ecs describe-tasks --cluster "$NAME_PREFIX" --tasks "$task" \
+            --query 'tasks[0].containers[0].exitCode' --output text)"
+          if [[ "$code" != "0" ]]; then
+            reason="$(aws ecs describe-tasks --cluster "$NAME_PREFIX" --tasks "$task" \
+              --query 'tasks[0].stoppedReason' --output text)"
+            echo "::error::migrate task exited ${code} (${reason}); nothing was deployed. Logs: /nexora/${NAME_PREFIX}/migrate"
+            exit 1
+          fi
+
       - name: Deploy api
-        # Alone and first: it runs the migrations. If it does not converge, nothing
-        # else is touched and only api needs rolling back.
+        # Alone and first: without the migrate task it runs the migrations. If it does
+        # not converge, nothing else is touched and only api needs rolling back.
         id: deploy_api
         env:
           REGISTRY: ${{ needs.build.outputs.registry }}
@@ -294,6 +341,48 @@ jobs:
             echo "${svc}: ${src}@${digest} -> ${dst}"
             docker buildx imagetools create --tag "$dst" "${SOURCE_REGISTRY}/${SOURCE_NAMESPACE}/${svc}@${digest}"
           done
+
+      - name: Run migrations (one-off task)
+        # With Terraform's migrate_task_enabled the services run with
+        # NEXORA_FLYWAY_ENABLED=false and hold no owner credential; this task is the
+        # only thing that migrates. It runs this release's workers image, so it applies
+        # exactly the migrations built into the release, and it must exit 0 before any
+        # service is touched. On failure nothing has changed yet, so the rollback step
+        # (keyed on deploy_api) correctly does nothing. On-demand FARGATE, not spot: a
+        # reclaimed migration is a half-applied one for Flyway to report next time.
+        if: vars.MIGRATE_TASK_ENABLED == 'true'
+        id: migrate
+        env:
+          REGISTRY: ${{ steps.registries.outputs.target }}
+        run: |
+          set -euo pipefail
+          family="${NAME_PREFIX}-migrate"
+          image="${REGISTRY}/${NAME_PREFIX}/workers:${IMAGE_TAG}"
+          current="$(aws ecs describe-task-definition --task-definition "$family" --query taskDefinition --output json)"
+          revision="$(jq --arg image "$image" '.containerDefinitions[0].image = $image
+            | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, volumes,
+               requiresCompatibilities, cpu, memory, runtimePlatform}
+            | with_entries(select(.value != null))' <<<"$current")"
+          arn="$(aws ecs register-task-definition --cli-input-json "$revision" \
+            --query taskDefinition.taskDefinitionArn --output text)"
+          network="$(aws ecs describe-services --cluster "$NAME_PREFIX" --services api \
+            --query 'services[0].networkConfiguration' --output json)"
+          task="$(aws ecs run-task --cluster "$NAME_PREFIX" --task-definition "$arn" \
+            --capacity-provider-strategy capacityProvider=FARGATE,weight=1 \
+            --network-configuration "$network" --started-by "deploy-${GITHUB_RUN_ID}" \
+            --query 'tasks[0].taskArn' --output text)"
+          echo "migrate task ${task} (${arn})"
+          # tasks-stopped polls for 10 minutes; a migration that needs longer should be
+          # run by hand from the same task definition.
+          aws ecs wait tasks-stopped --cluster "$NAME_PREFIX" --tasks "$task"
+          code="$(aws ecs describe-tasks --cluster "$NAME_PREFIX" --tasks "$task" \
+            --query 'tasks[0].containers[0].exitCode' --output text)"
+          if [[ "$code" != "0" ]]; then
+            reason="$(aws ecs describe-tasks --cluster "$NAME_PREFIX" --tasks "$task" \
+              --query 'tasks[0].stoppedReason' --output text)"
+            echo "::error::migrate task exited ${code} (${reason}); nothing was deployed. Logs: /nexora/${NAME_PREFIX}/migrate"
+            exit 1
+          fi
 
       - name: Deploy api
         id: deploy_api

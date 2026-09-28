@@ -41,8 +41,9 @@ public class HiddenMessageStore {
      * <p>Idempotent. A retried request is a no-op rather than a duplicate-key failure, because hiding twice means
      * the same thing as hiding once and the client has no way to know its first attempt landed.
      */
-    public void hide(UUID conversationId, UUID messageId, UUID userId, Instant at) {
-        jdbc.update("""
+    /** @return 1 when newly hidden, 0 when it already was (the insert is {@code DO NOTHING} on conflict) */
+    public int hide(UUID conversationId, UUID messageId, UUID userId, Instant at) {
+        return jdbc.update("""
                 INSERT INTO messaging_message_hidden (conversation_id, message_id, user_id, hidden_at)
                 VALUES (?::uuid, ?::uuid, ?::uuid, ?::timestamptz)
                 ON CONFLICT (conversation_id, message_id, user_id) DO NOTHING

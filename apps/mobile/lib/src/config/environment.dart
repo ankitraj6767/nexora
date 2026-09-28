@@ -21,6 +21,17 @@ class Environment {
     defaultValue: 'http://localhost:8080',
   );
 
+  /// The public web client's origin, for links this app hands to other apps (a shared post, an invite).
+  /// Override with `--dart-define=NEXORA_WEB_URL=https://staging.example.com`; no trailing slash.
+  ///
+  /// Not derived from [apiBaseUrl]: the API and the web client are separate origins everywhere, and
+  /// `GET /meta/config` does not publish the web origin. The default is the production origin, because a
+  /// link pasted into another app has to open for its recipient, and a localhost link never does.
+  static const String webBaseUrl = String.fromEnvironment(
+    'NEXORA_WEB_URL',
+    defaultValue: 'https://nexora.app',
+  );
+
   /// Sent as `X-Nexora-App-Version`. Kept in step with `pubspec.yaml`'s version so the server's
   /// minimum-version floor is enforced against a truthful value.
   static const String appVersion = String.fromEnvironment(
@@ -93,6 +104,21 @@ class Environment {
     if (Platform.isAndroid) return googleServerClientId.isNotEmpty;
     if (Platform.isIOS) return googleIosClientId.isNotEmpty;
     return false;
+  }
+
+  // ------------------------------------------------------------------ passkeys
+
+  /// The WebAuthn relying-party id this build is associated with, e.g. `nexora.app`. Empty by default.
+  ///
+  /// Set with `--dart-define=NEXORA_PASSKEY_RP_ID=…` only on a build whose native association is in place
+  /// (iOS `webcredentials:` entitlement plus apple-app-site-association, Android assetlinks.json and the
+  /// server's `android:apk-key-hash:` origin — README → Passkeys). Without it the platform authenticator
+  /// refuses the ceremony, so the enrolment control is not offered at all.
+  static const String passkeyRpId = String.fromEnvironment('NEXORA_PASSKEY_RP_ID');
+
+  static bool get passkeysConfigured {
+    if (kIsWeb || passkeyRpId.isEmpty) return false;
+    return Platform.isAndroid || Platform.isIOS;
   }
 
   /// Apple's native sheet exists only on Apple platforms; Android would need the web flow.

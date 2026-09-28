@@ -36,6 +36,9 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
   Post? _post;
   List<Comment> _comments = const [];
+
+  /// The post author's approval queue. Empty for anybody else, who is never asked for it.
+  List<Comment> _held = const [];
   Object? _error;
   bool _loading = true;
   bool _sending = false;
@@ -97,6 +100,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         _loading = false;
       });
       services.analytics.record('post_opened', properties: {'postId': widget.postId});
+      await _loadHeld();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -115,6 +119,32 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
+    await _loadHeld();
+  }
+
+  /// The approval queue, for the post's author only: comments held by their own controls, by a restriction,
+  /// or by their interaction limits. A failure leaves it empty rather than failing the thread.
+  Future<void> _loadHeld() async {
+    if (_post?.isOwn != true || !mounted) return;
+    try {
+      final held = await NexoraScope.of(context).comments.heldFor(widget.postId);
+      if (mounted) setState(() => _held = held);
+    } catch (_) {
+      if (mounted) setState(() => _held = const []);
+    }
+  }
+
+  /// The body of one comment collapsed by the viewer's muted words: the same page re-read with `showMuted`, so
+  /// revealing one does not reveal every other muted comment on it. Null when it is no longer there.
+  Future<String?> _revealMuted(Comment comment) async {
+    final thread = await NexoraScope.of(context)
+        .comments
+        .forPost(widget.postId, sort: _sort, showMuted: true);
+    for (final root in thread) {
+      final found = root.find(comment.id);
+      if (found != null && !found.bodyWithheld) return found.body;
+    }
+    return null;
   }
 
   Future<void> _changeSort(CommentSort sort) async {
@@ -144,7 +174,14 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         final post = _post;
         if (post != null) post.commentCount += 1;
       });
-      services.analytics.record('comment_created', properties: {'postId': widget.postId});
+      // The length, never the text.
+      services.analytics.record('comment_created', properties: {
+        'postId': widget.postId,
+        'commentId': created.id,
+        'isReply': parentId != null,
+        'bodyLength': body.runes.length,
+        'heldForReview': created.pendingReview,
+      });
 
       // Reloaded rather than appended locally. A held comment comes back labelled, and appending an
       // unlabelled copy would tell its author it is public when it is not.
@@ -216,6 +253,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                                   },
                                   onEdited: (updated) => setState(() => _post = updated),
                                 ),
+                                if (_held.isNotEmpty)
+                                  HeldCommentsSection(comments: _held, onChanged: _reloadComments),
                                 _sortRow(context),
                                 for (final queued
                                     in NexoraScope.of(context).outbox.pendingCommentsFor(widget.postId))
@@ -237,6 +276,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                                       comment: comment,
                                       onReply: _startReply,
                                       onChanged: _reloadComments,
+                                      onRevealMuted: _revealMuted,
                                     ),
                                 const SizedBox(height: Space.x24),
                               ],
@@ -379,11 +419,16 @@ class CommentTile extends StatefulWidget {
     required this.comment,
     required this.onReply,
     required this.onChanged,
+    this.onRevealMuted,
   });
 
   final Comment comment;
   final void Function(Comment comment) onReply;
   final Future<void> Function() onChanged;
+
+  /// Fetches the body of a comment collapsed by the viewer's muted words; null when it is gone. Absent, a
+  /// collapsed comment offers no Show control rather than one that cannot work.
+  final Future<String?> Function(Comment comment)? onRevealMuted;
 
   @override
   State<CommentTile> createState() => _CommentTileState();
@@ -392,7 +437,70 @@ class CommentTile extends StatefulWidget {
 class _CommentTileState extends State<CommentTile> {
   bool _expanded = false;
 
+  /// The body fetched with `showMuted`, once the viewer chose to see a collapsed comment.
+  String? _revealed;
+  bool _revealing = false;
+
   Comment get _comment => widget.comment;
+
+  String get _body => _revealed ?? _comment.body;
+
+  bool get _showCollapsedRow => _comment.bodyWithheld && _revealed == null;
+
+  Future<void> _reveal() async {
+    final reveal = widget.onRevealMuted;
+    if (reveal == null || _revealing) return;
+    final l10n = L10n.of(context);
+    setState(() => _revealing = true);
+    try {
+      final body = await reveal(_comment);
+      if (!mounted) return;
+      setState(() {
+        _revealing = false;
+        _revealed = body;
+      });
+      if (body == null) showMessage(context, l10n.commentMutedRevealFailed, isError: true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _revealing = false);
+      showMessage(context, describeError(error), isError: true);
+    }
+  }
+
+  /// "Hidden because of a muted word · Show". Nothing of the comment is drawn — not even its author, whose
+  /// name can be the very thing muted — until the viewer asks.
+  Widget _collapsedRow(BuildContext context) {
+    final colors = context.colors;
+    final l10n = L10n.of(context);
+    return Row(
+      key: Key('comment-collapsed-${_comment.id}'),
+      children: [
+        Icon(Icons.visibility_off_outlined, size: 16, color: colors.textSubtle),
+        const SizedBox(width: Space.x8),
+        Flexible(
+          child: Text(
+            l10n.commentMutedCollapsed,
+            style: TextStyle(color: colors.textMuted, fontSize: 13),
+          ),
+        ),
+        if (widget.onRevealMuted != null) ...[
+          Text(' · ', style: TextStyle(color: colors.textSubtle, fontSize: 13)),
+          TextButton(
+            onPressed: _revealing ? null : _reveal,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              minimumSize: const Size(0, 36),
+              padding: const EdgeInsets.symmetric(horizontal: Space.x6),
+            ),
+            child: _revealing
+                ? const SizedBox(
+                    width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                : Text(l10n.commentMutedShow),
+          ),
+        ],
+      ],
+    );
+  }
 
   Future<void> _toggleReaction() async {
     final services = NexoraScope.of(context);
@@ -437,6 +545,15 @@ class _CommentTileState extends State<CommentTile> {
                 title: Text(l10n.actionDelete),
                 onTap: () => Navigator.of(context).pop('delete'),
               ),
+            // `canModerate` is the server's "you wrote the post" — the only person who may pin. Only a published
+            // comment can be pinned (a held or hidden one is refused), but an unpin is always allowed.
+            if (_comment.canModerate && (_comment.pinned || (_comment.state == 'PUBLISHED' && !_comment.pendingReview)))
+              ListTile(
+                leading: Icon(_comment.pinned ? Icons.push_pin_outlined : Icons.push_pin),
+                title: Text(_comment.pinned ? l10n.commentUnpin : l10n.commentPin),
+                subtitle: _comment.pinned ? null : Text(l10n.commentPinBody),
+                onTap: () => Navigator.of(context).pop(_comment.pinned ? 'unpin' : 'pin'),
+              ),
             if (_comment.canModerate && !_comment.isOwn) ...[
               ListTile(
                 leading: const Icon(Icons.visibility_off_outlined),
@@ -478,6 +595,12 @@ class _CommentTileState extends State<CommentTile> {
           await services.comments.hide(_comment.id);
         case 'approve':
           await services.comments.approve(_comment.id);
+        case 'pin':
+          await services.comments.pin(_comment.id, pinned: true);
+          if (mounted) showMessage(context, l10n.commentPinned);
+        case 'unpin':
+          await services.comments.pin(_comment.id, pinned: false);
+          if (mounted) showMessage(context, l10n.commentUnpinned);
         case 'report':
           await showReportSheet(
             context,
@@ -514,6 +637,9 @@ class _CommentTileState extends State<CommentTile> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (_showCollapsedRow)
+            _collapsedRow(context)
+          else
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -542,12 +668,30 @@ class _CommentTileState extends State<CommentTile> {
                         ),
                         if (_comment.pinned) ...[
                           const SizedBox(width: Space.x6),
-                          Icon(Icons.push_pin, size: 11, color: colors.textSubtle),
+                          Semantics(
+                            label: l10n.commentPinnedByAuthor,
+                            excludeSemantics: true,
+                            child: Pill(
+                              key: const Key('comment-pinned'),
+                              label: l10n.commentPinnedBadge,
+                              icon: Icons.push_pin,
+                              color: colors.accentText,
+                              background: colors.accentSubtle,
+                            ),
+                          ),
                         ],
                       ],
                     ),
                     const SizedBox(height: 2),
-                    Text(_comment.body, style: const TextStyle(fontSize: 14, height: 1.4)),
+                    if (_comment.collapsed)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(bottom: Space.x4),
+                        child: Text(
+                          l10n.commentMutedShown,
+                          style: TextStyle(color: colors.textSubtle, fontSize: 11),
+                        ),
+                      ),
+                    Text(_body, style: const TextStyle(fontSize: 14, height: 1.4)),
                     if (_comment.pendingReview)
                       Padding(
                         padding: const EdgeInsetsDirectional.only(top: Space.x6),
@@ -586,7 +730,12 @@ class _CommentTileState extends State<CommentTile> {
             ],
           ),
           for (final reply in visibleReplies)
-            CommentTile(comment: reply, onReply: widget.onReply, onChanged: widget.onChanged),
+            CommentTile(
+              comment: reply,
+              onReply: widget.onReply,
+              onChanged: widget.onChanged,
+              onRevealMuted: widget.onRevealMuted,
+            ),
           if (replies.length > 2 && !_expanded)
             Padding(
               padding: const EdgeInsetsDirectional.only(start: Space.x40, top: Space.x4),
@@ -643,6 +792,121 @@ class _QueuedCommentTile extends StatelessWidget {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The post author's approval queue — `GET /posts/{id}/comments/held`.
+///
+/// Everything held lands here, whatever held it: the author's own controls, a restricted commenter, or the
+/// author's interaction limits. The server does not say which and this does not guess. The last two are silent
+/// holds — the commenter sees their comment as published — so approving simply makes it public for everybody,
+/// and keeping it hidden tells nobody anything.
+class HeldCommentsSection extends StatefulWidget {
+  const HeldCommentsSection({super.key, required this.comments, required this.onChanged});
+
+  final List<Comment> comments;
+  final Future<void> Function() onChanged;
+
+  @override
+  State<HeldCommentsSection> createState() => _HeldCommentsSectionState();
+}
+
+class _HeldCommentsSectionState extends State<HeldCommentsSection> {
+  final _busy = <String>{};
+
+  Future<void> _act(Comment comment, {required bool approve}) async {
+    final services = NexoraScope.of(context);
+    final l10n = L10n.of(context);
+    setState(() => _busy.add(comment.id));
+    try {
+      if (approve) {
+        await services.comments.approve(comment.id);
+      } else {
+        await services.comments.hide(comment.id);
+      }
+      if (!mounted) return;
+      showMessage(context, approve ? l10n.commentHeldApproved : l10n.commentHeldKeptHidden);
+      await widget.onChanged();
+    } catch (error) {
+      if (mounted) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy.remove(comment.id));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    return Container(
+      key: const Key('held-comments'),
+      margin: const EdgeInsets.fromLTRB(Space.x12, Space.x12, Space.x12, 0),
+      padding: const EdgeInsets.all(Space.x12),
+      decoration: BoxDecoration(
+        color: colors.surfaceSunken,
+        borderRadius: BorderRadius.circular(Radii.md),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            l10n.commentHeldTitle(widget.comments.length),
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+          ),
+          const SizedBox(height: Space.x4),
+          Text(
+            l10n.commentHeldLead,
+            style: TextStyle(color: colors.textMuted, fontSize: 12, height: 1.4),
+          ),
+          for (final comment in widget.comments)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.x12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Avatar(label: comment.authorTitle, seed: comment.authorId, size: 28),
+                  const SizedBox(width: Space.x8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${comment.authorTitle} · ${relativeTime(comment.createdAt)}',
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(comment.body, style: const TextStyle(fontSize: 14, height: 1.4)),
+                        const SizedBox(height: Space.x6),
+                        if (_busy.contains(comment.id))
+                          const SizedBox(
+                              width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        else
+                          Wrap(
+                            spacing: Space.x8,
+                            children: [
+                              OutlinedButton(
+                                onPressed: () => _act(comment, approve: true),
+                                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 36)),
+                                child: Text(l10n.commentApprove),
+                              ),
+                              TextButton(
+                                onPressed: () => _act(comment, approve: false),
+                                style: TextButton.styleFrom(minimumSize: const Size(0, 36)),
+                                child: Text(l10n.commentHeldKeepHidden),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );

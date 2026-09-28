@@ -72,7 +72,7 @@ class AboutScreen extends StatelessWidget {
               ),
               _CapabilityRow(
                 label: l10n.settingsPasskeys,
-                available: config.capability('webauthn'),
+                available: config.webauthnAvailable,
               ),
               _CapabilityRow(
                 label: l10n.aboutScreenPush,

@@ -30,6 +30,7 @@ class Message {
     required this.pendingReview,
     this.status,
     this.failureMessage,
+    this.forwarded = false,
   });
 
   final String id;
@@ -43,7 +44,7 @@ class Message {
   final String body;
   final DateTime sentAt;
 
-  /// `TEXT` | `IMAGE` | `VIDEO` | `DOCUMENT` | `VOICE` | `SYSTEM`.
+  /// `TEXT` | `IMAGE` | `VIDEO` | `GIF` | `AUDIO` (a voice note) | `DOCUMENT` | `SYSTEM`.
   final String kind;
 
   /// The sender's own idempotency handle, echoed back. Used to match a confirmation to the optimistic
@@ -61,6 +62,13 @@ class Message {
   final bool deletedForEveryone;
   final bool editedFlag;
   final bool pendingReview;
+
+  /// Forwarded from another message. Only the flag: where it came from belongs to a conversation this
+  /// reader may not be in, so the server does not say.
+  final bool forwarded;
+
+  /// A voice note: the server derives the kind from what the asset verifiably is.
+  bool get isVoiceNote => kind == 'AUDIO' || (media.length == 1 && media.first.isAudio);
 
   /// Local-only. Null for anything that came from the server, which is by definition at least `sent`.
   MessageStatus? status;
@@ -93,7 +101,11 @@ class Message {
         replyPreview: json['replyPreview'] is Map<String, dynamic>
             ? (json['replyPreview'] as Map<String, dynamic>)['body'] as String?
             : json['replyPreview'] as String?,
-        media: (json['media'] as List<dynamic>? ?? const [])
+        // `attachments` is every asset in order; `media` is the legacy first-only field. Prefer the former.
+        media: ((json['attachments'] is List && (json['attachments'] as List).isNotEmpty
+                    ? json['attachments']
+                    : json['media']) as List<dynamic>? ??
+                const [])
             .whereType<Map<String, dynamic>>()
             .map(MediaAsset.fromJson)
             .toList(growable: false),
@@ -108,6 +120,7 @@ class Message {
         deletedForEveryone: json['deletedForEveryone'] as bool? ?? false,
         editedFlag: json['editedFlag'] as bool? ?? false,
         pendingReview: json['pendingReview'] as bool? ?? false,
+        forwarded: json['forwarded'] as bool? ?? false,
       );
 
   /// A local bubble for a message this device has just sent, before the server has confirmed it.
@@ -140,6 +153,23 @@ class Message {
         editedFlag: false,
         pendingReview: false,
         status: MessageStatus.sending,
+      );
+}
+
+/// One target of a forward — `ForwardResult.Item`.
+class ForwardOutcome {
+  const ForwardOutcome({required this.conversationId, required this.sent, this.errorCode});
+
+  final String conversationId;
+  final bool sent;
+
+  /// The refusal a send there would have produced, e.g. `MESSAGE_NOT_PERMITTED`, when not sent.
+  final String? errorCode;
+
+  factory ForwardOutcome.fromJson(Map<String, dynamic> json) => ForwardOutcome(
+        conversationId: json['conversationId'] as String? ?? '',
+        sent: json['sent'] as bool? ?? false,
+        errorCode: json['errorCode'] as String?,
       );
 }
 

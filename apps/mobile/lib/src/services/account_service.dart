@@ -92,9 +92,9 @@ class AccountService {
 
   /// Passkeys registered on this account.
   ///
-  /// Mobile can list and remove them but does not currently *create* them: a registration ceremony needs
-  /// a platform authenticator binding this app does not yet implement, and offering an "Add passkey"
-  /// button that cannot complete would be a fake affordance. The web client performs enrolment.
+  /// Enrolment on mobile ([passkeyRegistrationOptions] + [registerPasskey], driven by
+  /// `features/settings/passkey_enrolment.dart`) is only offered on a build configured for it, because the
+  /// platform authenticator refuses a relying party the app is not associated with — see README → Passkeys.
   Future<List<Map<String, dynamic>>> passkeys() async {
     final json = await _api.get('/api/v1/auth/webauthn/credentials');
     return _array(json).toList(growable: false);
@@ -102,6 +102,26 @@ class AccountService {
 
   Future<void> removePasskey(String credentialId) =>
       _api.delete('/api/v1/auth/webauthn/credentials/${Uri.encodeComponent(credentialId)}');
+
+  /// Starts a passkey enrolment: `POST /auth/webauthn/registration/options`.
+  ///
+  /// Needs only a live session, not a step-up — an account with no second factor yet has nothing to step
+  /// up with. Binary fields in the answer are base64url without padding; `excludeCredentials` is a flat list
+  /// of credential ids.
+  Future<Map<String, dynamic>> passkeyRegistrationOptions() async {
+    final json = await _api.post('/api/v1/auth/webauthn/registration/options');
+    return json as Map<String, dynamic>;
+  }
+
+  /// Completes enrolment with the authenticator's `PublicKeyCredential` JSON, passed through whole as a
+  /// string (`RegistrationRequest.response`). [label] is the person's name for the key and optional.
+  Future<Map<String, dynamic>> registerPasskey({required String responseJson, String? label}) async {
+    final json = await _api.post('/api/v1/auth/webauthn/registration', body: {
+      'response': responseJson,
+      if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+    });
+    return json is Map<String, dynamic> ? json : <String, dynamic>{};
+  }
 
   // ----------------------------------------------------------------- phone number
 
@@ -237,10 +257,15 @@ class AccountService {
   /// Password-gated even though the caller is already authenticated, because the archive is the single
   /// most sensitive artefact the product can produce — everything about the account in one file. A live
   /// session on an unlocked phone should not be enough.
-  Future<String?> exportDownloadUrl(String requestId, {required String password}) async {
+  ///
+  /// [part] is 1-based and each part is its own capability (a separate call and password check). Omitted
+  /// means part 1, which for a single-part export is the whole archive. `404` for a part the export does
+  /// not have, `409` while it is still being produced, `410` once it has expired.
+  Future<String?> exportDownloadUrl(String requestId, {required String password, int? part}) async {
     final json = await _api.post(
       '/api/v1/users/me/export/${Uri.encodeComponent(requestId)}/download',
       body: {'password': password},
+      query: {'part': part},
     );
     if (json is Map<String, dynamic>) return json['url'] as String?;
     return null;
@@ -423,40 +448,6 @@ class ConfigService {
       return true;
     } catch (_) {
       return true;
-    }
-  }
-}
-
-/// Client analytics.
-///
-/// Batched and fire-and-forget. Every event carries the ids the schema requires; nothing here decides
-/// whether an event *may* be sent — the server applies consent, because a client-side consent check is
-/// a suggestion.
-class AnalyticsService {
-  AnalyticsService(this._api);
-
-  final NexoraApiClient _api;
-
-  final List<Map<String, Object?>> _queue = [];
-
-  void record(String name, {Map<String, Object?>? properties}) {
-    _queue.add({
-      'name': name,
-      'occurredAt': DateTime.now().toUtc().toIso8601String(),
-      'properties': ?properties,
-    });
-    if (_queue.length >= 20) flush();
-  }
-
-  Future<void> flush() async {
-    if (_queue.isEmpty) return;
-    final batch = List<Map<String, Object?>>.from(_queue);
-    _queue.clear();
-    try {
-      await _api.post('/api/v1/analytics/events', body: {'events': batch});
-    } catch (_) {
-      // Dropped rather than retried indefinitely. Analytics must never be the reason a screen stalls,
-      // and an unbounded retry queue on a device with no connectivity is a memory leak with a nice name.
     }
   }
 }

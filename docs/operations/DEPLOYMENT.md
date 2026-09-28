@@ -107,14 +107,15 @@ and `https://<domain>/` below 400.
 
 Repository variables (Settings → Secrets and variables → Actions → Variables):
 
-| Variable                 | Required | Meaning                                                                                        |
-| ------------------------ | -------- | ---------------------------------------------------------------------------------------------- |
-| `AWS_DEPLOY_ROLE_ARN`    | yes      | The OIDC role for build and staging. **Unset = every deploy job is skipped.**                  |
-| `AWS_REGION`             | yes      | e.g. `ap-south-1`. Staging and production registries must be in this region.                   |
-| `STAGING_NAME_PREFIX`    | no       | Terraform `name_prefix` for staging; default `nexora-staging` (cluster, ECR namespace, family) |
-| `PRODUCTION_NAME_PREFIX` | no       | Default `nexora-production`                                                                    |
-| `PUBLIC_SITE_URL`        | no       | Baked into the Next.js bundles as `NEXT_PUBLIC_SITE_URL`, e.g. `https://nexora.app`            |
-| `DEPLOY_BUILD_RUNNER`    | no       | Runner label for the build job; default `ubuntu-24.04-arm`                                     |
+| Variable                 | Required | Meaning                                                                                           |
+| ------------------------ | -------- | ------------------------------------------------------------------------------------------------- |
+| `AWS_DEPLOY_ROLE_ARN`    | yes      | The OIDC role for build and staging. **Unset = every deploy job is skipped.**                     |
+| `AWS_REGION`             | yes      | e.g. `ap-south-1`. Staging and production registries must be in this region.                      |
+| `STAGING_NAME_PREFIX`    | no       | Terraform `name_prefix` for staging; default `nexora-staging` (cluster, ECR namespace, family)    |
+| `PRODUCTION_NAME_PREFIX` | no       | Default `nexora-production`                                                                       |
+| `PUBLIC_SITE_URL`        | no       | Baked into the Next.js bundles as `NEXT_PUBLIC_SITE_URL`, e.g. `https://nexora.app`               |
+| `DEPLOY_BUILD_RUNNER`    | no       | Runner label for the build job; default `ubuntu-24.04-arm`                                        |
+| `MIGRATE_TASK_ENABLED`   | no       | `true` runs the one-off migrate task before `Deploy api` (needs Terraform `migrate_task_enabled`) |
 
 GitHub environments (Settings → Environments):
 
@@ -134,7 +135,8 @@ The deploy role (not created by this Terraform — one per account, created once
   `UploadLayerPart`, `CompleteLayerUpload`, `PutImage`, `BatchGetImage`, `GetDownloadUrlForLayer`,
   `DescribeImages`) on `<name_prefix>/*` only;
 - ECS: `DescribeServices`, `DescribeTaskDefinition`, `RegisterTaskDefinition`, `UpdateService` on the
-  environment's cluster and services;
+  environment's cluster and services; with `MIGRATE_TASK_ENABLED`, also `RunTask` on the
+  `<name_prefix>-migrate` family and `DescribeTasks` on the cluster (`DATABASE_ACCESS.md` §2.5);
 - IAM: `PassRole` on the environment's `-ecs-execution` and `-ecs-task` roles only, conditioned on
   `iam:PassedToService = ecs-tasks.amazonaws.com`;
 - KMS: `GenerateDataKey`/`Decrypt` on the environment key via ECR (`kms:ViaService`), for the

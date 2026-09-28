@@ -12,13 +12,20 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../util/l10n_format.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/link_preview_card.dart';
+import '../../util/catalog_labels.dart';
+import '../../widgets/poll_view.dart';
 import '../../widgets/post_body.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/reaction_bar.dart';
 import '../../widgets/reactions_sheet.dart';
 import '../../widgets/states.dart';
+import '../media/captions_sheet.dart';
 import '../media/media_viewer_screen.dart';
 import '../moderation/report_sheet.dart';
+import 'bookmark_collections.dart';
+import 'post_extras.dart';
+import 'post_insights_sheet.dart';
 
 /// One post, everywhere it appears.
 ///
@@ -141,10 +148,15 @@ class _PostCardState extends State<PostCard> {
         await _services.reactions
             .react(targetType: 'POST', targetId: _post.id, reactionType: next);
       }
-      _services.analytics.record('reaction_added', properties: {
-        'postId': _post.id,
-        'reactionType': next,
-      });
+      // Removing a reaction is not `reaction_added`.
+      if (next != null) {
+        _services.analytics.record('reaction_added', properties: {
+          'targetType': 'POST',
+          'targetId': _post.id,
+          'reactionType': next,
+          'previousType': previous,
+        });
+      }
     } on ApiException catch (error) {
       if (error.isNetwork) {
         // Kept, and queued. The outbox replaces any earlier queued reaction on this post, so only the
@@ -192,6 +204,26 @@ class _PostCardState extends State<PostCard> {
       setState(() => _post.viewerBookmarked = wasSaved);
       widget.onChanged?.call();
       showMessage(context, describeError(error), isError: true);
+    }
+  }
+
+  /// Files the post under a collection — saving it if it was not saved, moving it if it was. There is no
+  /// separate move route: re-saving with a different collection is the move.
+  Future<void> _saveToCollection() async {
+    final l10n = L10n.of(context);
+    final choice = await pickBookmarkCollection(context);
+    if (choice == null || !mounted) return;
+    try {
+      await _services.bookmarks.saveTo(_post.id, choice.name);
+      if (!mounted) return;
+      setState(() => _post.viewerBookmarked = true);
+      widget.onChanged?.call();
+      showMessage(
+        context,
+        choice.name == null ? l10n.postSaved : l10n.savedMovedTo(choice.name!),
+      );
+    } catch (error) {
+      if (mounted) showMessage(context, describeError(error), isError: true);
     }
   }
 
@@ -285,7 +317,7 @@ class _PostCardState extends State<PostCard> {
     final origin = SystemShare.originOf(anchor);
     try {
       await SystemShare.shareUri(postWebUri(_post.id), subject: _authorTitle, origin: origin);
-      _services.analytics.record('post_shared_external', properties: {'postId': _post.id});
+      _services.analytics.record('share_created', properties: {'postId': _post.id, 'channel': 'external'});
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
@@ -299,6 +331,7 @@ class _PostCardState extends State<PostCard> {
     });
     try {
       await _services.posts.share(_post.id);
+      _services.analytics.record('share_created', properties: {'postId': _post.id, 'channel': 'repost'});
       if (mounted) showMessage(context, l10n.postReposted);
       widget.onChanged?.call();
     } catch (error) {
@@ -313,6 +346,7 @@ class _PostCardState extends State<PostCard> {
   Future<void> _copyLink() async {
     final l10n = L10n.of(context);
     await Clipboard.setData(ClipboardData(text: postWebUri(_post.id).toString()));
+    _services.analytics.record('share_created', properties: {'postId': _post.id, 'channel': 'copy_link'});
     if (mounted) showMessage(context, l10n.postLinkCopied);
   }
 
@@ -320,6 +354,8 @@ class _PostCardState extends State<PostCard> {
   /// that can do nothing but fail. Reposts have no body of their own to edit.
   bool get _canEdit {
     if (!_post.isOwn || _post.kind == 'REPOST') return false;
+    // A scheduled post has not been read by anybody yet, so the server lets its author edit it at any time.
+    if (_post.isScheduled) return true;
     final window = _services.config.config.postEditWindowSeconds;
     if (window <= 0) return true;
     return DateTime.now().toUtc().difference(_post.createdAt.toUtc()).inSeconds < window;
@@ -467,6 +503,8 @@ class _PostCardState extends State<PostCard> {
     final l10n = L10n.of(context);
     final isOwn = _post.isOwn;
     final canEdit = _canEdit;
+    // Captions attach to the author's own video asset (owner-only on the server), so only on their post.
+    final hasVideo = isOwn && _post.media.any((asset) => asset.isVideo);
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
@@ -478,6 +516,11 @@ class _PostCardState extends State<PostCard> {
                 leading: Icon(_post.viewerBookmarked ? Icons.bookmark : Icons.bookmark_border),
                 title: Text(_post.viewerBookmarked ? l10n.actionUnsaveItem : l10n.actionSaveItem),
                 onTap: () => Navigator.of(context).pop('bookmark'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.collections_bookmark_outlined),
+                title: Text(l10n.savedSaveToCollection),
+                onTap: () => Navigator.of(context).pop('collection'),
               ),
               ListTile(
                 leading: const Icon(Icons.link),
@@ -501,6 +544,19 @@ class _PostCardState extends State<PostCard> {
                   title: Text(l10n.postMenuChangeAudience),
                   onTap: () => Navigator.of(context).pop('audience'),
                 ),
+                ListTile(
+                  key: const Key('post-menu-insights'),
+                  leading: const Icon(Icons.insights_outlined),
+                  title: Text(l10n.postMenuInsights),
+                  onTap: () => Navigator.of(context).pop('insights'),
+                ),
+                if (hasVideo)
+                  ListTile(
+                    key: const Key('post-menu-captions'),
+                    leading: const Icon(Icons.closed_caption_outlined),
+                    title: Text(l10n.postMenuCaptions),
+                    onTap: () => Navigator.of(context).pop('captions'),
+                  ),
                 ListTile(
                   leading: const Icon(Icons.delete_outline),
                   title: Text(l10n.actionDelete),
@@ -544,6 +600,8 @@ class _PostCardState extends State<PostCard> {
     switch (action) {
       case 'bookmark':
         await _toggleBookmark();
+      case 'collection':
+        await _saveToCollection();
       case 'copy':
         await _copyLink();
       case 'system':
@@ -552,6 +610,10 @@ class _PostCardState extends State<PostCard> {
         await _edit();
       case 'audience':
         await _changeAudience();
+      case 'captions':
+        await showCaptionsSheet(context, _post.media);
+      case 'insights':
+        await showPostInsightsSheet(context, _post.id);
       case 'delete':
         await _delete();
       case 'notInterested':
@@ -597,7 +659,7 @@ class _PostCardState extends State<PostCard> {
                 entities: _post.entities,
                 maxLines: widget.isDetail ? null : 12,
                 onOpenUser: (userId) => context.push('/u/$userId'),
-                onOpenHashtag: (tag) => context.push('/search?q=${Uri.encodeQueryComponent('#$tag')}'),
+                onOpenHashtag: (tag) => context.push(hashtagRoute(tag)),
                 onOpenLink: (url) => _copyExternal(url),
               ),
             ),
@@ -617,28 +679,25 @@ class _PostCardState extends State<PostCard> {
             const SizedBox(height: Space.x12),
             Padding(
               padding: const EdgeInsetsDirectional.only(end: Space.x8),
-              child: PollView(poll: _post.poll!),
+              child: PollView(postId: _post.id, poll: _post.poll!),
+            ),
+          ],
+          // A link card only when the post has no photos of its own: two images for one post crowd the feed,
+          // and the link is still tappable in the body.
+          if (_post.linkPreview != null && !_post.hasMedia) ...[
+            const SizedBox(height: Space.x12),
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: Space.x8),
+              child: LinkPreviewCard(preview: _post.linkPreview!, onOpen: _copyExternal),
             ),
           ],
           if (_post.originalPost != null) ...[
             const SizedBox(height: Space.x12),
             _QuotedPost(post: _post.originalPost!),
           ],
-          if (_post.locationName != null && _post.locationName!.isNotEmpty) ...[
+          if (_post.feeling != null || _post.placeName != null) ...[
             const SizedBox(height: Space.x8),
-            Row(
-              children: [
-                Icon(Icons.place_outlined, size: 14, color: colors.textSubtle),
-                const SizedBox(width: Space.x4),
-                Flexible(
-                  child: Text(
-                    _post.locationName!,
-                    style: TextStyle(color: colors.textSubtle, fontSize: 12),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
+            PostContextLine(feeling: _post.feeling, place: _post.placeName),
           ],
           if (_post.reactionCount > 0)
             Align(
@@ -732,6 +791,17 @@ class _PostCardState extends State<PostCard> {
             ),
           ),
         ),
+        if (_post.isScheduled && _post.scheduledFor != null)
+          Semantics(
+            label: l10n.postScheduledFor(dateTimeOf(context, _post.scheduledFor!)),
+            excludeSemantics: true,
+            child: Pill(
+              label: l10n.postScheduledPill,
+              icon: Icons.schedule,
+              color: colors.accentText,
+              background: colors.accentSubtle,
+            ),
+          ),
         if (_post.pendingApproval)
           Pill(
             label: l10n.postUnderReview,
@@ -811,10 +881,12 @@ class _PostCardState extends State<PostCard> {
   }
 }
 
-/// Editing a post's text: `PATCH /posts/{id}` with `{body}`, popping with the server's copy.
+/// Editing a post: `PATCH /posts/{id}` with whatever changed — text, feeling, place — popping with the
+/// server's copy.
 ///
 /// Not optimistic. An edit changes what other people read, and "saved" must mean the server accepted it
-/// — within the edit window, under the length cap, past the content checks. On refusal the text stays.
+/// — within the edit window (a `410` past it, with the server's own message), under the length cap, past
+/// the content checks. On refusal the sheet stays open with everything the person typed.
 class EditPostSheet extends StatefulWidget {
   const EditPostSheet({super.key, required this.post});
 
@@ -826,6 +898,8 @@ class EditPostSheet extends StatefulWidget {
 
 class _EditPostSheetState extends State<EditPostSheet> {
   late final TextEditingController _body = TextEditingController(text: widget.post.body);
+  late String? _feeling = widget.post.feeling;
+  late String? _place = widget.post.placeName;
   bool _saving = false;
   String? _error;
 
@@ -835,11 +909,29 @@ class _EditPostSheetState extends State<EditPostSheet> {
     super.dispose();
   }
 
+  Future<void> _chooseFeeling() async {
+    final choice = await showFeelingPicker(context, current: _feeling);
+    if (choice != null && mounted) setState(() => _feeling = choice.key);
+  }
+
+  Future<void> _choosePlace() async {
+    final name = await showPlaceDialog(context, current: _place);
+    if (name != null && mounted) setState(() => _place = name.isEmpty ? null : name);
+  }
+
   Future<void> _save() async {
     final l10n = L10n.of(context);
+    final post = widget.post;
     final text = _body.text.trim();
-    // A post with media or a poll may legitimately lose its text; a text-only post may not.
-    if (text.isEmpty && !widget.post.hasMedia && widget.post.poll == null) {
+    final bodyChanged = text != post.body.trim();
+    final feelingChanged = _feeling != post.feeling;
+    final placeChanged = _place != post.placeName;
+    if (!bodyChanged && !feelingChanged && !placeChanged) {
+      Navigator.of(context).pop();
+      return;
+    }
+    // The server refuses a blank body on edit, so text can be changed but not emptied.
+    if (bodyChanged && text.isEmpty) {
       setState(() => _error = l10n.postEditEmpty);
       return;
     }
@@ -848,7 +940,14 @@ class _EditPostSheetState extends State<EditPostSheet> {
       _error = null;
     });
     try {
-      final updated = await NexoraScope.of(context).posts.edit(widget.post.id, body: text);
+      final updated = await NexoraScope.of(context).posts.edit(
+            post.id,
+            body: bodyChanged ? text : null,
+            feeling: feelingChanged ? _feeling : null,
+            clearFeeling: feelingChanged && _feeling == null,
+            location: placeChanged && _place != null ? PostLocation(name: _place) : null,
+            clearLocation: placeChanged && _place == null,
+          );
       if (mounted) Navigator.of(context).pop(updated);
     } catch (error) {
       if (!mounted) return;
@@ -864,6 +963,8 @@ class _EditPostSheetState extends State<EditPostSheet> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final max = NexoraScope.of(context).config.config.postBodyMaxChars;
+    final feeling = _feeling;
+    final place = _place;
     return Padding(
       padding: EdgeInsetsDirectional.only(
         start: Space.x16,
@@ -872,44 +973,90 @@ class _EditPostSheetState extends State<EditPostSheet> {
         bottom: MediaQuery.of(context).viewInsets.bottom + Space.x16,
       ),
       child: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Semantics(
-              header: true,
-              child: Text(l10n.postEditTitle, style: Theme.of(context).textTheme.titleLarge),
-            ),
-            const SizedBox(height: Space.x8),
-            Text(l10n.postEditNote, style: TextStyle(color: colors.textMuted, fontSize: 13)),
-            const SizedBox(height: Space.x12),
-            TextField(
-              key: const Key('edit-post-body'),
-              controller: _body,
-              enabled: !_saving,
-              autofocus: true,
-              minLines: 3,
-              maxLines: 10,
-              maxLength: max > 0 ? max : null,
-              textCapitalization: TextCapitalization.sentences,
-            ),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
-                child: Text(_error!, style: TextStyle(color: colors.danger)),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(l10n.postEditTitle, style: Theme.of(context).textTheme.titleLarge),
               ),
-            FilledButton(
-              onPressed: _saving ? null : _save,
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-              child: _saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+              const SizedBox(height: Space.x8),
+              Text(l10n.postEditNote, style: TextStyle(color: colors.textMuted, fontSize: 13)),
+              const SizedBox(height: Space.x12),
+              TextField(
+                key: const Key('edit-post-body'),
+                controller: _body,
+                enabled: !_saving,
+                autofocus: true,
+                minLines: 3,
+                maxLines: 10,
+                maxLength: max > 0 ? max : null,
+                textCapitalization: TextCapitalization.sentences,
+              ),
+              Wrap(
+                spacing: Space.x8,
+                runSpacing: Space.x4,
+                children: [
+                  if (feeling != null)
+                    ExtraChip(
+                      key: const Key('edit-feeling-chip'),
+                      leading: Text(feelingEmoji[feeling] ?? ''),
+                      label: l10n.postFeelingLine(feelingLabel(l10n, feeling)),
+                      onTap: _saving ? null : _chooseFeeling,
+                      onRemove: _saving ? null : () => setState(() => _feeling = null),
+                      removeLabel: l10n.composerFeelingRemove,
                     )
-                  : Text(l10n.actionSave),
-            ),
-          ],
+                  else
+                    ActionChip(
+                      key: const Key('edit-feeling'),
+                      avatar: const Icon(Icons.mood_outlined, size: 18),
+                      label: Text(l10n.composerFeelingAdd),
+                      onPressed: _saving ? null : _chooseFeeling,
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
+                    ),
+                  if (place != null)
+                    ExtraChip(
+                      key: const Key('edit-place-chip'),
+                      leading: const Icon(Icons.place_outlined, size: 18),
+                      label: place,
+                      onTap: _saving ? null : _choosePlace,
+                      onRemove: _saving ? null : () => setState(() => _place = null),
+                      removeLabel: l10n.composerLocationRemove,
+                    )
+                  else
+                    ActionChip(
+                      key: const Key('edit-place'),
+                      avatar: const Icon(Icons.add_location_alt_outlined, size: 18),
+                      label: Text(l10n.composerLocationAdd),
+                      onPressed: _saving ? null : _choosePlace,
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
+                    ),
+                ],
+              ),
+              const SizedBox(height: Space.x8),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(_error!, style: TextStyle(color: colors.danger)),
+                  ),
+                ),
+              FilledButton(
+                onPressed: _saving ? null : _save,
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                child: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(l10n.actionSave),
+              ),
+            ],
+          ),
         ),
       ),
     );

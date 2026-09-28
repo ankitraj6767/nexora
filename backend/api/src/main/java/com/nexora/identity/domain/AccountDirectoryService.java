@@ -59,6 +59,17 @@ public class AccountDirectoryService implements AccountDirectory {
     private final com.nexora.identity.api.HandlePolicy handlePolicy;
     private final SignupClusterDetector signupClusters;
 
+    /**
+     * The display-name ceiling as {@code /meta/config} publishes it, runtime overrides included. A provider, with
+     * the bound configuration as the fallback, so identity does not require the runtime-settings machinery to be
+     * present to validate a name.
+     */
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.nexora.platform.config.EffectiveLimits> effectiveLimits;
+    private final NexoraProperties.Limits baseLimits;
+    /** Account lifecycle events (IdentityEvents), through the outbox in the same transaction as the change. */
+    private final com.nexora.platform.event.DomainEventPublisher events;
+
     public AccountDirectoryService(UserRepository users,
                                    EmailRepository emails,
                                    UserRoleRepository roles,
@@ -71,7 +82,13 @@ public class AccountDirectoryService implements AccountDirectory {
                                    NexoraProperties properties,
                                    com.nexora.identity.infrastructure.HandleHistoryStore handleHistory,
                                    com.nexora.identity.api.HandlePolicy handlePolicy,
-                                   SignupClusterDetector signupClusters) {
+                                   SignupClusterDetector signupClusters,
+                                   org.springframework.beans.factory.ObjectProvider<
+                                           com.nexora.platform.config.EffectiveLimits> effectiveLimits,
+                                   com.nexora.platform.event.DomainEventPublisher events) {
+        this.events = events;
+        this.effectiveLimits = effectiveLimits;
+        this.baseLimits = properties.limits();
         this.signupClusters = signupClusters;
         this.handleHistory = handleHistory;
         this.handlePolicy = handlePolicy;
@@ -93,20 +110,9 @@ public class AccountDirectoryService implements AccountDirectory {
     @Transactional
     public ProvisionResult provision(ProvisionCommand command) {
         Instant now = clock.instant();
-        String handle = HandleNormaliser.normalise(command.handle());
         String emailDomain = EmailEntity.domainOf(command.emailAddress());
-
-        validateHandleOrThrow(handle);
-        validateAgeOrThrow(command.birthDate(), now);
-
-        // The country decides the region when it is supplied, because it is the more specific fact and a
-        // self-declared region with no cross-check is an opt-out from the strictest defaults: an account in
-        // Germany declaring ROW would get legitimate-interest analytics defaults instead of GDPR opt-in ones.
-        // Validated after resolution rather than before, so a derived region is checked by the same rule a
-        // declared one is and the two cannot diverge.
-        String countryCode = CountryRegions.normalise(command.countryCode()).orElse(null);
-        String region = CountryRegions.resolveRegion(countryCode, command.region());
-        validateRegionOrThrow(region);
+        Admitted admitted = admit(command, now);
+        String handle = admitted.handle();
 
         String normalisedEmail = EmailEntity.normalise(command.emailAddress());
         if (normalisedEmail == null || normalisedEmail.indexOf('@') <= 0) {
@@ -128,27 +134,8 @@ public class AccountDirectoryService implements AccountDirectory {
             return ProvisionResult.duplicateContact();
         }
 
-        UUID userId = Uuid7.generate();
-        UserEntity user = UserEntity.register(
-                userId,
-                handle,
-                command.displayName().strip(),
-                command.birthDate(),
-                region,
-                countryCode,
-                command.locale(),
-                command.timezone(),
-                now);
-
-        try {
-            users.saveAndFlush(user);
-        } catch (DataIntegrityViolationException e) {
-            // Lost the race on the handle or its skeleton between the check above and the insert.
-            // The unique constraint is the real authority; the pre-check exists only to give a
-            // better error most of the time.
-            log.debug("Handle {} lost a registration race", handle);
-            throw NexoraException.conflict(ErrorCode.HANDLE_TAKEN);
-        }
+        UserEntity user = insertUser(command, admitted, now);
+        UUID userId = user.getId();
 
         UUID emailId = Uuid7.generate();
         emails.save(new EmailEntity(
@@ -160,15 +147,127 @@ public class AccountDirectoryService implements AccountDirectory {
                 true,
                 now));
 
-        roles.save(UserRoleEntity.defaultUserRole(Uuid7.generate(), userId, now));
-
-        signupAttempts.save(SignupAttemptEntity.created(
-                Uuid7.generate(), userId, SignupAttemptEntity.Method.EMAIL, command.ipAddress(),
-                command.deviceIdHash(), emailDomain, command.clientFingerprint(), now));
-        signupClusters.observe(userId, command.ipAddress(), command.deviceIdHash(), command.clientFingerprint());
+        finishProvisioning(userId, SignupAttemptEntity.Method.EMAIL, command, emailDomain, now);
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserRegistered(Uuid7.generate(), userId, "EMAIL",
+                user.getAgeBand(), user.getRegion(), user.getState(), now));
 
         log.info("Provisioned account {} with handle {}", userId, handle);
         return ProvisionResult.created(userId, emailId, handle);
+    }
+
+    /**
+     * Phone-first registration. The number was proven by the caller before this runs, so the account is created
+     * {@code ACTIVE} with the number verified and primary and no email at all.
+     *
+     * <p>Same admission rules as {@link #provision} through {@link #admit}, same role and signup-attempt writes and the
+     * same cluster observation through {@link #finishProvisioning}: the only branch is the contact row.
+     */
+    @Override
+    @Transactional
+    public ProvisionResult provisionWithVerifiedPhone(ProvisionCommand command,
+                                                      com.nexora.identity.api.PhoneNumber phone) {
+        if (command.emailAddress() != null) {
+            throw new IllegalArgumentException("A phone-first account is provisioned without an email address");
+        }
+        Instant now = clock.instant();
+        Admitted admitted = admit(command, now);
+
+        if (phones.findVerifiedByNormalized(phone.e164()).isPresent()) {
+            // Recorded exactly like an email duplicate, so a burst of sign-ups against taken numbers still feeds
+            // the clustering signal.
+            signupAttempts.save(SignupAttemptEntity.refused(
+                    Uuid7.generate(), SignupAttemptEntity.Method.PHONE, command.ipAddress(),
+                    command.deviceIdHash(), null, command.clientFingerprint(),
+                    SignupAttemptEntity.Outcome.DUPLICATE, "PHONE_ALREADY_VERIFIED", now));
+            signupClusters.observe(null, command.ipAddress(), command.deviceIdHash(), command.clientFingerprint());
+            log.debug("Phone signup suppressed: the number already belongs to a verified account");
+            return ProvisionResult.duplicateContact();
+        }
+
+        UserEntity user = insertUser(command, admitted, now);
+        UUID userId = user.getId();
+
+        phones.save(PhoneEntity.verified(Uuid7.generate(), userId, phone.e164(), lookupHashFor(phone), now));
+        try {
+            phones.flush();
+        } catch (DataIntegrityViolationException e) {
+            // Verified on another account between the check above and this insert. identity_phone's partial unique
+            // index is the authority; the whole transaction, including the user row, rolls back.
+            log.info("Phone signup lost a race on its number; nothing created");
+            throw new NexoraException(ErrorCode.CONTACT_NOT_ACCEPTED, "That number isn't available any more.");
+        }
+
+        // Verified by construction, so activated here rather than by a later verification step.
+        user.activate(now);
+        users.save(user);
+
+        finishProvisioning(userId, SignupAttemptEntity.Method.PHONE, command, null, now);
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserRegistered(Uuid7.generate(), userId, "PHONE",
+                user.getAgeBand(), user.getRegion(), user.getState(), now));
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserVerified(Uuid7.generate(), userId, "PHONE",
+                now));
+
+        log.info("Provisioned phone-first account {} with handle {}", userId, admitted.handle());
+        return ProvisionResult.created(userId, null, admitted.handle());
+    }
+
+    /** What {@link #admit} decided: the normalised handle and the resolved country and region. */
+    private record Admitted(String handle, String countryCode, String region) {
+    }
+
+    /**
+     * The admission rules every registration path shares: handle, age, and country-over-region.
+     *
+     * <p>The country decides the region when it is supplied, because it is the more specific fact and a
+     * self-declared region with no cross-check is an opt-out from the strictest defaults: an account in
+     * Germany declaring ROW would get legitimate-interest analytics defaults instead of GDPR opt-in ones.
+     * Validated after resolution rather than before, so a derived region is checked by the same rule a
+     * declared one is and the two cannot diverge.
+     */
+    private Admitted admit(ProvisionCommand command, Instant now) {
+        String handle = HandleNormaliser.normalise(command.handle());
+        validateHandleOrThrow(handle);
+        validateAgeOrThrow(command.birthDate(), now);
+
+        String countryCode = CountryRegions.normalise(command.countryCode()).orElse(null);
+        String region = CountryRegions.resolveRegion(countryCode, command.region());
+        validateRegionOrThrow(region);
+        return new Admitted(handle, countryCode, region);
+    }
+
+    private UserEntity insertUser(ProvisionCommand command, Admitted admitted, Instant now) {
+        UserEntity user = UserEntity.register(
+                Uuid7.generate(),
+                admitted.handle(),
+                command.displayName().strip(),
+                command.birthDate(),
+                admitted.region(),
+                admitted.countryCode(),
+                command.locale(),
+                command.timezone(),
+                now);
+        try {
+            return users.saveAndFlush(user);
+        } catch (DataIntegrityViolationException e) {
+            // Lost the race on the handle or its skeleton between the check above and the insert.
+            // The unique constraint is the real authority; the pre-check exists only to give a
+            // better error most of the time.
+            log.debug("Handle {} lost a registration race", admitted.handle());
+            throw NexoraException.conflict(ErrorCode.HANDLE_TAKEN);
+        }
+    }
+
+    /** The default role, the signup-attempt record and the clustering observation, for every created account. */
+    private void finishProvisioning(UUID userId, SignupAttemptEntity.Method method, ProvisionCommand command,
+                                    String emailDomain, Instant now) {
+        roles.save(UserRoleEntity.defaultUserRole(Uuid7.generate(), userId, now));
+
+        // Flushed before the detector runs: it may read signup attempts over JDBC, which cannot see an unflushed
+        // JPA insert from this transaction.
+        signupAttempts.saveAndFlush(SignupAttemptEntity.created(
+                Uuid7.generate(), userId, method, command.ipAddress(),
+                command.deviceIdHash(), emailDomain, command.clientFingerprint(), now));
+        signupClusters.observe(userId, command.ipAddress(), command.deviceIdHash(), command.clientFingerprint());
     }
 
     @Override
@@ -213,8 +312,15 @@ public class AccountDirectoryService implements AccountDirectory {
 
         UserEntity user = users.findById(userId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        NexoraPrincipal.AccountState before = user.getState();
         user.activate(now);
         users.save(user);
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserVerified(Uuid7.generate(), userId, "EMAIL",
+                now));
+        if (before != user.getState()) {
+            events.publish(new com.nexora.identity.api.IdentityEvents.UserStateChanged(Uuid7.generate(), userId,
+                    before, user.getState(), now));
+        }
 
         // The account just moved PENDING_VERIFICATION -> ACTIVE, which changes what it may do.
         // Without this the change would take up to the cache TTL to be visible, and the user
@@ -342,6 +448,8 @@ public class AccountDirectoryService implements AccountDirectory {
         // cascade path and a stale entry here has bitten this codebase before.
         principalLoader.invalidate(userId);
 
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserContactChanged(Uuid7.generate(), userId,
+                "EMAIL", false, now));
         log.info("Contact change {} completed for account {}", changeId, userId);
         return previousAddress;
     }
@@ -420,6 +528,9 @@ public class AccountDirectoryService implements AccountDirectory {
             contactChanges.save(record);
         }
         principalLoader.invalidate(userId);
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserVerified(Uuid7.generate(), userId, "PHONE", now));
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserContactChanged(Uuid7.generate(), userId,
+                "PHONE", false, now));
         log.info("Phone number {} for account {}", replaced.isPresent() ? "replaced" : "added", userId);
         return replaced.map(row -> new com.nexora.identity.api.PhoneNumber(row.getE164()));
     }
@@ -433,6 +544,8 @@ public class AccountDirectoryService implements AccountDirectory {
         phones.deleteAll(rows);
         if (!rows.isEmpty()) {
             principalLoader.invalidate(userId);
+            events.publish(new com.nexora.identity.api.IdentityEvents.UserContactChanged(Uuid7.generate(), userId,
+                    "PHONE", true, clock.instant()));
             log.info("Phone number removed from account {}", userId);
         }
         return removed;
@@ -470,6 +583,10 @@ public class AccountDirectoryService implements AccountDirectory {
 
         user.changeState(newState, now);
         users.save(user);
+        // The single choke point for state, so every caller — users' lifecycle, auth's login reactivation, admin —
+        // is covered here. The reason is deliberately not carried; see UserStateChanged.
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserStateChanged(Uuid7.generate(), userId,
+                current, newState, now));
 
         // The account's abilities just changed. Without this the old state stays authoritative for up to the
         // principal cache TTL, which for a deactivation is 30 seconds of a deactivated account still posting.
@@ -696,6 +813,26 @@ public class AccountDirectoryService implements AccountDirectory {
         principalLoader.invalidate(userId);
         log.info("Account {} changed handle", userId);
         return new HandleChange(toAccount(user), previous, now.plus(handlePolicy.changeCooldown()));
+    }
+
+    @Override
+    @Transactional
+    public Account changeDisplayName(UUID userId, String rawDisplayName) {
+        com.nexora.platform.config.EffectiveLimits limits = effectiveLimits.getIfAvailable();
+        int max = (limits == null ? baseLimits : limits.current()).displayNameMaxChars();
+        String name = DisplayNames.normalise(rawDisplayName, max);
+
+        UserEntity user = users.findById(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        if (name.equals(user.getDisplayName())) {
+            return toAccount(user);
+        }
+        user.changeDisplayName(name, clock.instant());
+        users.save(user);
+        // The principal carries no display name today; invalidated anyway for the reason changeHandle gives.
+        principalLoader.invalidate(userId);
+        log.info("Account {} changed display name", userId);
+        return toAccount(user);
     }
 
     @Override

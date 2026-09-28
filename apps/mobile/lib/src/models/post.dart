@@ -37,61 +37,146 @@ class PostEntity {
       );
 }
 
-/// One option of a poll.
+/// One option of a poll — the API's `PollView.Option`.
 class PollOption {
-  const PollOption({
-    required this.id,
-    required this.label,
-    required this.voteCount,
-    required this.viewerChose,
-  });
+  const PollOption({required this.id, required this.label, this.voteCount});
 
   final String id;
   final String label;
-  final int voteCount;
-  final bool viewerChose;
+
+  /// Null while results are hidden from this viewer (they have not voted and the poll is open). Never a
+  /// zero standing in for "not shown", so a null must not be rendered as 0%.
+  final int? voteCount;
 
   factory PollOption.fromJson(Map<String, dynamic> json) => PollOption(
-        id: json['id'] as String? ?? json['optionId'] as String? ?? '',
+        id: json['id'] as String? ?? '',
         label: json['label'] as String? ?? '',
-        voteCount: (json['voteCount'] as num?)?.toInt() ?? 0,
-        viewerChose: json['viewerChose'] as bool? ?? false,
+        voteCount: (json['voteCount'] as num?)?.toInt(),
       );
 }
 
-/// A poll attached to a post.
+/// A poll attached to a post — the API's `PollView`.
+///
+/// Every flag that decides what the widget may show is the server's, not derived here: [resultsVisible]
+/// (voted, or closed), [canVote] (open — re-voting and withdrawing are allowed until then) and [closed].
 class Poll {
   const Poll({
+    required this.id,
+    this.question,
     required this.options,
     required this.totalVotes,
     this.closesAt,
+    required this.closed,
     required this.multipleChoice,
-    required this.viewerHasVoted,
+    required this.viewerOptionIds,
+    required this.resultsVisible,
+    required this.canVote,
   });
 
+  final String id;
+  final String? question;
   final List<PollOption> options;
+
+  /// Distinct voters, not selections: on a multiple-choice poll the option counts can sum to more.
   final int totalVotes;
   final DateTime? closesAt;
+  final bool closed;
   final bool multipleChoice;
-  final bool viewerHasVoted;
 
-  bool get isClosed => closesAt != null && closesAt!.isBefore(DateTime.now().toUtc());
+  /// The viewer's current ballot. Empty when they have not voted (or have withdrawn).
+  final Set<String> viewerOptionIds;
+  final bool resultsVisible;
+  final bool canVote;
+
+  bool get viewerHasVoted => viewerOptionIds.isNotEmpty;
+
+  /// Closed by the server's word, or by the clock since the poll was fetched.
+  bool get isClosed => closed || (closesAt != null && closesAt!.isBefore(DateTime.now().toUtc()));
+
+  /// A copy marked closed, for when a vote is refused with `410 POLL_CLOSED` and a fresh copy cannot be read.
+  Poll asClosed() => Poll(
+        id: id,
+        question: question,
+        options: options,
+        totalVotes: totalVotes,
+        closesAt: closesAt,
+        closed: true,
+        multipleChoice: multipleChoice,
+        viewerOptionIds: viewerOptionIds,
+        resultsVisible: resultsVisible,
+        canVote: false,
+      );
 
   factory Poll.fromJson(Map<String, dynamic> json) {
     final options = (json['options'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(PollOption.fromJson)
         .toList(growable: false);
+    final closed = json['closed'] as bool? ?? false;
     return Poll(
+      id: json['id'] as String? ?? '',
+      question: json['question'] as String?,
       options: options,
-      totalVotes: (json['totalVotes'] as num?)?.toInt() ??
-          options.fold<int>(0, (sum, option) => sum + option.voteCount),
+      totalVotes: (json['totalVotes'] as num?)?.toInt() ?? 0,
       closesAt: _date(json['closesAt']),
+      closed: closed,
       multipleChoice: json['multipleChoice'] as bool? ?? false,
-      viewerHasVoted:
-          json['viewerHasVoted'] as bool? ?? options.any((option) => option.viewerChose),
+      viewerOptionIds: (json['viewerOptionIds'] as List<dynamic>? ?? const [])
+          .whereType<String>()
+          .toSet(),
+      resultsVisible: json['resultsVisible'] as bool? ?? closed,
+      canVote: json['canVote'] as bool? ?? !closed,
     );
   }
+}
+
+/// Where a post says it was written — the API's `PostView.Location`.
+///
+/// A name, coordinates, or both. Coordinates are rounded server-side to three decimals, so they never say
+/// more than a neighbourhood.
+class PostLocation {
+  const PostLocation({this.name, this.lat, this.lon});
+
+  final String? name;
+  final double? lat;
+  final double? lon;
+
+  bool get isEmpty => (name == null || name!.trim().isEmpty) && (lat == null || lon == null);
+
+  factory PostLocation.fromJson(Map<String, dynamic> json) => PostLocation(
+        name: json['name'] as String?,
+        lat: (json['lat'] as num?)?.toDouble(),
+        lon: (json['lon'] as num?)?.toDouble(),
+      );
+
+  /// The request shape (`LocationRequest`): coordinates only ever as a pair.
+  Map<String, Object?> toJson() => {
+        if (name != null && name!.trim().isNotEmpty) 'name': name!.trim(),
+        if (lat != null && lon != null) 'lat': lat,
+        if (lat != null && lon != null) 'lon': lon,
+      };
+}
+
+/// One feeling a post may carry — `GET /meta/feelings`.
+///
+/// [key] is what `POST /posts` accepts; the label is localised on the client by key, and [emoji] is the
+/// server's default glyph.
+class FeelingOption {
+  const FeelingOption({required this.key, required this.emoji, required this.group, required this.sortOrder});
+
+  final String key;
+  final String emoji;
+
+  /// `POSITIVE` | `CALM` | `LOW`.
+  final String group;
+  final int sortOrder;
+
+  factory FeelingOption.fromJson(Map<String, dynamic> json) => FeelingOption(
+        key: json['key'] as String? ?? '',
+        emoji: json['emoji'] as String? ?? '',
+        group: json['group'] as String? ?? 'POSITIVE',
+        sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
+      );
 }
 
 /// The API's `PostView`.
@@ -130,6 +215,10 @@ class Post {
     this.originalPost,
     this.language,
     this.authorPage,
+    this.location,
+    this.state = 'PUBLISHED',
+    this.scheduledFor,
+    this.linkPreview,
   });
 
   final String id;
@@ -175,8 +264,32 @@ class Post {
   final bool canReply;
   final bool allowReshare;
   final String? replySettings;
+
+  /// Legacy duplicate of [location]'s name, kept for servers that predate [location].
   final String? locationName;
+
+  /// A key from `GET /meta/feelings`, e.g. `HAPPY`.
   final String? feeling;
+
+  final PostLocation? location;
+
+  /// `PUBLISHED` | `SCHEDULED` | `PENDING_APPROVAL`. Anything but published is only ever sent to its author.
+  final String state;
+
+  /// When a scheduled post will publish; null otherwise.
+  final DateTime? scheduledFor;
+
+  /// A card for the post's first link, fetched by the server after publication; null when there is no link,
+  /// it has not been fetched yet, or it could not be.
+  final LinkPreview? linkPreview;
+
+  bool get isScheduled => state == 'SCHEDULED';
+
+  /// The place name to show, from [location] or the legacy field.
+  String? get placeName {
+    final name = location?.name ?? locationName;
+    return name == null || name.trim().isEmpty ? null : name.trim();
+  }
 
   /// The quoted or reposted original, when [kind] is `REPOST` or `QUOTE`.
   final Post? originalPost;
@@ -282,6 +395,14 @@ class Post {
       authorPage: json['authorPage'] is Map<String, dynamic>
           ? PostAuthorPage.fromJson(json['authorPage'] as Map<String, dynamic>)
           : null,
+      location: json['location'] is Map<String, dynamic>
+          ? PostLocation.fromJson(json['location'] as Map<String, dynamic>)
+          : null,
+      state: json['state'] as String? ?? 'PUBLISHED',
+      scheduledFor: _date(json['scheduledFor']),
+      linkPreview: json['linkPreview'] is Map<String, dynamic>
+          ? LinkPreview.fromJson(json['linkPreview'] as Map<String, dynamic>)
+          : null,
     );
   }
 
@@ -310,6 +431,9 @@ class Post {
         'canReply': canReply,
         'allowReshare': allowReshare,
         'pendingApproval': pendingApproval,
+        if (feeling != null) 'feeling': feeling,
+        if (placeName != null) 'locationName': placeName,
+        if (linkPreview != null) 'linkPreview': linkPreview!.toJson(),
       };
 }
 
@@ -349,6 +473,86 @@ class PostAuthorPage {
         'verified': verified,
         if (avatarMediaId != null) 'avatarMediaId': avatarMediaId,
       };
+}
+
+/// What a linked page says about itself, as fetched once by the server — the API's `PostView.LinkPreview`.
+///
+/// Every text field is plain text from a third party. It is rendered as text, never as markup, exactly like
+/// the post body. [url] is the link as the author posted it, never the page's self-declared canonical, so a
+/// card cannot claim to go somewhere it does not.
+class LinkPreview {
+  const LinkPreview({
+    required this.url,
+    this.title,
+    this.description,
+    this.imageUrl,
+    this.siteName,
+  });
+
+  final String url;
+  final String? title;
+  final String? description;
+
+  /// https only, on the linked site's own host. Not proxied, so it may be gone by the time it loads.
+  final String? imageUrl;
+  final String? siteName;
+
+  /// The host to show when the page names no site.
+  String get host => Uri.tryParse(url)?.host ?? url;
+
+  /// [siteName] when the page gave one, otherwise the url's host.
+  String get displaySite {
+    final site = siteName?.trim();
+    return site == null || site.isEmpty ? host : site;
+  }
+
+  /// Null when the server sent no usable url: a card with nowhere to go is not rendered.
+  static LinkPreview? fromJson(Map<String, dynamic> json) {
+    final url = json['url'];
+    if (url is! String || url.trim().isEmpty) return null;
+    String? text(String key) {
+      final value = json[key];
+      return value is String && value.trim().isNotEmpty ? value.trim() : null;
+    }
+
+    final image = text('imageUrl');
+    return LinkPreview(
+      url: url.trim(),
+      title: text('title'),
+      description: text('description'),
+      // The server already restricts this to https; checked again so a card never loads plain http.
+      imageUrl: image != null && image.startsWith('https://') ? image : null,
+      siteName: text('siteName'),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'url': url,
+        if (title != null) 'title': title,
+        if (description != null) 'description': description,
+        if (imageUrl != null) 'imageUrl': imageUrl,
+        if (siteName != null) 'siteName': siteName,
+      };
+}
+
+/// A hashtag's header — the API's `HashtagSummary` from `GET /hashtags/{tag}`.
+class HashtagSummary {
+  const HashtagSummary({required this.tag, this.following, required this.postCount});
+
+  /// Normalised by the server: no `#`, lower-cased.
+  final String tag;
+
+  /// Null when the server did not say (an anonymous caller), which is not the same as false.
+  final bool? following;
+
+  /// Approximate: every publication that ever carried the tag, deletions not subtracted.
+  final int postCount;
+
+  factory HashtagSummary.fromJson(Map<String, dynamic> json, {required String fallbackTag}) => HashtagSummary(
+        tag: json['tag'] as String? ?? fallbackTag,
+        following: json['following'] as bool?,
+        postCount: (json['postCount'] as num?)?.toInt() ?? 0,
+      );
 }
 
 DateTime? _date(Object? value) =>

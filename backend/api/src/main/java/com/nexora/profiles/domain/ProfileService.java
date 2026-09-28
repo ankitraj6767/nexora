@@ -261,7 +261,21 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                 isSelf,
                 avatarId == null ? null : rendered.get(avatarId),
                 coverId == null ? null : rendered.get(coverId),
-                indexable(account, settings));
+                indexable(account, settings),
+                canSchedulePosts(viewer, isSelf));
+    }
+
+    /**
+     * {@link ProfileView#canSchedulePosts()}: the viewer's own permission on a self-read, null otherwise.
+     *
+     * <p>Null rather than false for another account's profile, so the field is absent there instead of reporting a
+     * role fact — "false" on a stranger's profile would still tell the reader that stranger is not a creator.
+     */
+    static Boolean canSchedulePosts(NexoraPrincipal viewer, boolean isSelf) {
+        if (!isSelf) {
+            return null;
+        }
+        return viewer.hasPermission(com.nexora.platform.security.Permission.POSTS_SCHEDULE_WRITE_OWN);
     }
 
     /**
@@ -346,6 +360,39 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                               Optional<String> education,
                               ImageChange avatar,
                               ImageChange cover) {
+        return update(viewer, Optional.empty(), bio, pronouns, location, website, workplace, education,
+                avatar, cover);
+    }
+
+    /**
+     * Updates the viewer's own profile, optionally including the display name.
+     *
+     * <h2>The display name is identity's, not this module's</h2>
+     * It lives on {@code identity_user}, beside the handle, because every list surface in the product hydrates it
+     * from {@code AccountDirectory} in the same batch as the handle. So it is changed <em>through</em>
+     * {@link AccountDirectory#changeDisplayName}, which owns the validation (see {@code DisplayNames}), rather than
+     * copied into {@code profiles_profile} where it would go stale everywhere that reads it from identity.
+     *
+     * <p>Applied first, inside this transaction: an invalid name refuses the whole PATCH with a
+     * {@code displayName} field error, and nothing else in the request is half-applied.
+     *
+     * @param displayName absent leaves the name alone. Present is always "set" — unlike the profile fields there is
+     *                    no "clear", because an account without a name has nothing to render, so an empty or blank
+     *                    value is refused with {@code BLANK}
+     */
+    @Transactional
+    public ProfileView update(NexoraPrincipal viewer,
+                              Optional<String> displayName,
+                              Optional<String> bio,
+                              Optional<String> pronouns,
+                              Optional<String> location,
+                              Optional<String> website,
+                              Optional<String> workplace,
+                              Optional<String> education,
+                              ImageChange avatar,
+                              ImageChange cover) {
+        displayName.ifPresent(name -> accounts.changeDisplayName(viewer.userId(), name));
+
         ProfileEntity profile = profiles.findById(viewer.userId())
                 .orElseGet(() -> new ProfileEntity(viewer.userId(), clock.instant()));
 

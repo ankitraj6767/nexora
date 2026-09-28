@@ -7,6 +7,8 @@ import {
   visibilityExplanation,
   visibilityLabel,
 } from '@/lib/events';
+import { brand } from '@nexora/design-tokens';
+import { getT } from '@/i18n/server';
 import { Avatar } from '../Avatar';
 
 /**
@@ -27,13 +29,19 @@ import { Avatar } from '../Avatar';
  * time, not in a list somebody is scrolling past — and putting it here would make it one careless screenshot
  * away from public.
  */
-export function EventCard({ event }: { event: EventView }) {
+export async function EventCard({ event }: { event: EventView }) {
+  const t = await getT();
   const cancelled = event.state === 'CANCELLED';
   const venue = venueSummary(event);
 
   return (
     <div className="flex items-start gap-12 p-12">
-      <Link href={`/e/${event.id}`} className="nx-focusable rounded-full">
+      <Link
+        href={`/e/${event.id}`}
+        className="nx-focusable rounded-full"
+        tabIndex={-1}
+        aria-hidden="true"
+      >
         <Avatar displayName={event.hostDisplayName ?? event.title} size="md" />
       </Link>
 
@@ -55,13 +63,13 @@ export function EventCard({ event }: { event: EventView }) {
           */}
           {cancelled ? (
             <span className="shrink-0 rounded-full bg-danger-subtle px-6 text-2xs font-semibold text-danger">
-              Cancelled
+              {t('events.cancelled')}
             </span>
           ) : null}
 
           {event.state === 'COMPLETED' ? (
             <span className="shrink-0 rounded-full border border-border px-6 text-2xs font-medium text-text-muted">
-              Finished
+              {t('events.finished')}
             </span>
           ) : null}
 
@@ -88,7 +96,7 @@ export function EventCard({ event }: { event: EventView }) {
           */}
           {event.canManage ? (
             <span className="shrink-0 rounded-full bg-accent-subtle px-6 text-2xs font-semibold text-accent-text">
-              Hosting
+              {t('events.hosting')}
             </span>
           ) : null}
 
@@ -98,7 +106,7 @@ export function EventCard({ event }: { event: EventView }) {
             </span>
           ) : event.viewerInvited ? (
             <span className="shrink-0 rounded-full bg-accent-subtle px-6 text-2xs font-semibold text-accent-text">
-              Invited
+              {t('events.invited')}
             </span>
           ) : null}
         </div>
@@ -114,9 +122,11 @@ export function EventCard({ event }: { event: EventView }) {
         </p>
 
         <p className="mt-2 text-xs text-text-subtle">
-          {event.hostHandle ? `Hosted by @${event.hostHandle}` : 'Hosted by a Nexora account'}
+          {event.hostHandle
+            ? t('events.hostedBy', { handle: event.hostHandle })
+            : t('events.hostedByAccount', { brand: brand.name })}
           <span aria-hidden="true"> · </span>
-          {event.goingCount === 1 ? '1 going' : `${event.goingCount} going`}
+          {t('events.going', { count: event.goingCount })}
         </p>
 
         {event.description ? (

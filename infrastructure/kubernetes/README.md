@@ -66,7 +66,17 @@ The source-IP allow-list for `admin` belongs on the ingress in front of it, as t
 Secrets are **not** here. They come from Secrets Manager via External Secrets Operator or the AWS
 Secrets Store CSI driver; a `Secret` manifest in git is a secret in git. The Secret names the
 manifests reference — `nexora-secrets` (JVM) and `nexora-web-secrets` (web tier: `edge_bff_shared_secret`,
-`web_session_secret`, `admin_session_secret`) — are objects a cluster operator creates.
+`web_session_secret`, `admin_session_secret`) — are objects a cluster operator creates. Two further Secrets are optional and referenced with
+`optional: true`: `nexora-db-roles` (JVM pods: `SPRING_DATASOURCE_USERNAME/PASSWORD` for the
+non-owner `nexora_api` login, overriding `nexora-secrets`) and `nexora-db-replica` (api only:
+`NEXORA_DB_REPLICA_URL`). One is required by the migrate Job only: `nexora-db-migration`
+(`NEXORA_DB_MIGRATION_USER/PASSWORD`, the schema owner).
+
+Migrations run in the one-off `migrate` Job (`base/migrate.yaml`: the workers image with
+`--nexora.migrate-only`), not in the Deployments, which set `NEXORA_FLYWAY_ENABLED=false`. Apply the
+Job first and wait for it (`kubectl wait --for=condition=complete job/migrate`), then the rest; the
+file header has the exact commands. With that split, `nexora-secrets` should no longer carry the
+owner login at all — see `docs/operations/DATABASE_ACCESS.md` §2.5.
 
 `kubectl kustomize` and a standalone `kustomize build` produce the same output; CI uses the former
 because kubectl is preinstalled on the runner.

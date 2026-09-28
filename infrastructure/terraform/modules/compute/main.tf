@@ -51,7 +51,8 @@ locals {
 ##############################################################################
 
 resource "aws_cloudwatch_log_group" "services" {
-  for_each = toset(["api", "realtime", "workers", "web", "admin", "creator-studio"])
+  for_each = toset(concat(["api", "realtime", "workers", "web", "admin", "creator-studio"],
+  var.migrate_task_enabled ? ["migrate"] : []))
 
   name              = "/nexora/${var.name_prefix}/${each.key}"
   retention_in_days = var.log_retention_days
@@ -189,6 +190,41 @@ resource "aws_iam_role_policy" "task" {
   name   = "object-access"
   role   = aws_iam_role.task.id
   policy = data.aws_iam_policy_document.task.json
+}
+
+# The audit archive, in another account. Both sides must allow a cross-account
+# write: the archive bucket policy trusts this role, and this identity policy lets
+# the role use it. PutObject only, under the seal prefix — and GetObject only when
+# the verifier's archive cross-check is on.
+data "aws_iam_policy_document" "task_audit_archive" {
+  count = var.audit_archive == null ? 0 : 1
+
+  statement {
+    sid       = "PutSeals"
+    effect    = "Allow"
+    actions   = concat(["s3:PutObject"], var.audit_archive.verify_against_archive ? ["s3:GetObject"] : [])
+    resources = ["${var.audit_archive.bucket_arn}/${var.audit_archive.prefix}/*"]
+  }
+
+  statement {
+    sid       = "EncryptSeals"
+    effect    = "Allow"
+    actions   = concat(["kms:GenerateDataKey"], var.audit_archive.verify_against_archive ? ["kms:Decrypt"] : [])
+    resources = [var.audit_archive.kms_key_arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["s3.${var.audit_archive.region}.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "task_audit_archive" {
+  count = var.audit_archive == null ? 0 : 1
+
+  name   = "audit-archive"
+  role   = aws_iam_role.task.id
+  policy = data.aws_iam_policy_document.task_audit_archive[0].json
 }
 
 ##############################################################################
@@ -696,6 +732,49 @@ locals {
   }
 }
 
+# Database logins (V1050, docs/operations/DATABASE_ACCESS.md §2).
+#
+# With database_app_secret_arn set, the pool connects as the non-owner application
+# login and Flyway — which every JVM service runs at startup — connects as the master
+# through NEXORA_DB_MIGRATION_*. Unset, both are the master, exactly as before.
+#
+# The master credential therefore still reaches the JVM tasks, as it did before this
+# change. What changes is the credential every *query* runs under: an injected or
+# buggy statement can no longer UPDATE or DELETE the audit log through the grant
+# layer. Removing the master from the long-running tasks entirely needs Flyway moved
+# to a one-off migrate task — recorded in DATABASE_ACCESS.md §2.5.
+# The sealer runs in the workers process only (like every scheduled job); the api
+# still needs the bucket settings so POST /admin/audit/verify can report the seal
+# checks and, with verify_against_archive, read the archive.
+locals {
+  audit_archive_environment = {
+    for name in keys(local.services) : name => var.audit_archive == null ? [] : [
+      { name = "NEXORA_AUDIT_ARCHIVE_ENABLED", value = "true" },
+      { name = "NEXORA_AUDIT_ARCHIVE_BUCKET", value = var.audit_archive.bucket },
+      { name = "NEXORA_AUDIT_ARCHIVE_REGION", value = var.audit_archive.region },
+      { name = "NEXORA_AUDIT_ARCHIVE_PREFIX", value = var.audit_archive.prefix },
+      { name = "NEXORA_AUDIT_ARCHIVE_VERIFY_AGAINST_ARCHIVE", value = tostring(var.audit_archive.verify_against_archive) },
+      # Sealing runs in the workers process only; the others verify.
+      { name = "NEXORA_AUDIT_ARCHIVE_SEALER_ENABLED", value = name == "workers" ? "true" : "false" },
+    ]
+  }
+}
+
+locals {
+  database_login_secret_arn = coalesce(var.database_app_secret_arn, var.database_secret_arn)
+  database_migration_secrets = var.database_app_secret_arn == null ? [] : [
+    { name = "NEXORA_DB_MIGRATION_USER", valueFrom = "${var.database_secret_arn}:username::" },
+    { name = "NEXORA_DB_MIGRATION_PASSWORD", valueFrom = "${var.database_secret_arn}:password::" },
+  ]
+  # With the one-off migrate task (migrate_task_enabled), the long-running services
+  # skip Flyway and receive NO owner credential: only the application login above.
+  # The master reaches the migrate task alone (aws_ecs_task_definition.migrate).
+  service_migration_secrets = var.migrate_task_enabled ? [] : local.database_migration_secrets
+  service_flyway_environment = var.migrate_task_enabled ? [
+    { name = "NEXORA_FLYWAY_ENABLED", value = "false" },
+  ] : []
+}
+
 resource "aws_ecs_task_definition" "service" {
   for_each = local.services
 
@@ -756,7 +835,7 @@ resource "aws_ecs_task_definition" "service" {
       }
     ]
 
-    environment = [
+    environment = concat([
       { name = "SPRING_PROFILES_ACTIVE", value = var.spring_profile },
       { name = "NEXORA_ENV", value = upper(var.spring_profile) },
       { name = "SPRING_APPLICATION_NAME", value = each.key },
@@ -773,15 +852,17 @@ resource "aws_ecs_task_definition" "service" {
       # would double every fan-out and every media pass.
       { name = "NEXORA_OUTBOX_DRAIN_ENABLED", value = each.key == "workers" ? "true" : "false" },
       { name = "NEXORA_MEDIA_PROCESSING_ENABLED", value = each.key == "workers" ? "true" : "false" },
-    ]
+    ], local.audit_archive_environment[each.key], local.service_flyway_environment)
 
     # Injected by the agent from Secrets Manager, so no secret is ever an
     # environment variable in a task definition — a task definition is readable by
     # anybody with ecs:DescribeTaskDefinition.
-    secrets = [
+    secrets = concat([
       { name = "SPRING_DATASOURCE_URL", valueFrom = "${var.database_secret_arn}:jdbc_url::" },
-      { name = "SPRING_DATASOURCE_USERNAME", valueFrom = "${var.database_secret_arn}:username::" },
-      { name = "SPRING_DATASOURCE_PASSWORD", valueFrom = "${var.database_secret_arn}:password::" },
+      # The application's login. The non-owner role when database_app_secret_arn is set,
+      # otherwise the master (pre-V1050 behaviour; the API logs that the grant layer is off).
+      { name = "SPRING_DATASOURCE_USERNAME", valueFrom = "${local.database_login_secret_arn}:username::" },
+      { name = "SPRING_DATASOURCE_PASSWORD", valueFrom = "${local.database_login_secret_arn}:password::" },
       { name = "REDIS_HOST", valueFrom = "${var.cache_secret_arn}:host::" },
       { name = "REDIS_PORT", valueFrom = "${var.cache_secret_arn}:port::" },
       { name = "REDIS_PASSWORD", valueFrom = "${var.cache_secret_arn}:auth_token::" },
@@ -794,7 +875,7 @@ resource "aws_ecs_task_definition" "service" {
       # The same value the web tier sends as X-Nexora-Edge-Secret. The API honours an
       # asserted client address only when they match (TrustedClientAddressFilter).
       { name = "NEXORA_EDGE_BFF_SHARED_SECRET", valueFrom = "${var.application_secret_arn}:edge_bff_shared_secret::" },
-    ]
+    ], local.service_migration_secrets)
 
     logConfiguration = {
       logDriver = "awslogs"
@@ -1139,4 +1220,80 @@ resource "aws_appautoscaling_policy" "requests" {
     scale_out_cooldown = 60
     scale_in_cooldown  = 600
   }
+}
+
+##############################################################################
+# One-off migrate task (docs/operations/DATABASE_ACCESS.md §2.5)
+#
+# The workers image run with --nexora.migrate-only: boots Flyway alone, applies
+# the migrations baked into the image at /nexora/migrations, exits 0 or 1. The
+# deploy workflow registers a revision with the release's workers image and runs
+# it with `aws ecs run-task` BEFORE any service is updated; a non-zero exit stops
+# the deploy with nothing touched. It is the only task definition that receives
+# the schema owner's credential, and it holds it only while migrating.
+#
+# No task role: Flyway makes no AWS calls, so the process gets no AWS identity at
+# all. No port, no service, no load balancer. The execution role (the agent's) is
+# the shared one, which can already read the database secret for jdbc_url.
+##############################################################################
+resource "aws_ecs_task_definition" "migrate" {
+  count = var.migrate_task_enabled ? 1 : 0
+
+  family                   = "${var.name_prefix}-migrate"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.migrate_cpu
+  memory                   = var.migrate_memory
+  execution_role_arn       = aws_iam_role.execution.arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "ARM64"
+  }
+
+  volume {
+    name = "tmp"
+  }
+
+  container_definitions = jsonencode([{
+    name      = "migrate"
+    image     = "${var.image_repository}/workers:${var.image_tag}"
+    essential = true
+    # Appended to the image's ENTRYPOINT (JarLauncher), so this is
+    # `java ... JarLauncher --nexora.migrate-only`.
+    command = ["--nexora.migrate-only"]
+
+    readonlyRootFilesystem = true
+    user                   = "65532:65532"
+    linuxParameters = {
+      capabilities       = { drop = ["ALL"] }
+      initProcessEnabled = true
+    }
+    mountPoints = [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }]
+
+    environment = [
+      { name = "SPRING_PROFILES_ACTIVE", value = var.spring_profile },
+      { name = "NEXORA_ENV", value = upper(var.spring_profile) },
+      { name = "SPRING_APPLICATION_NAME", value = "migrate" },
+      { name = "NEXORA_FLYWAY_LOCATIONS", value = "filesystem:/nexora/migrations" },
+    ]
+    # The owner login, always the master: this task exists to hold it so the
+    # services do not have to.
+    secrets = [
+      { name = "SPRING_DATASOURCE_URL", valueFrom = "${var.database_secret_arn}:jdbc_url::" },
+      { name = "NEXORA_DB_MIGRATION_USER", valueFrom = "${var.database_secret_arn}:username::" },
+      { name = "NEXORA_DB_MIGRATION_PASSWORD", valueFrom = "${var.database_secret_arn}:password::" },
+    ]
+
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        "awslogs-group"         = aws_cloudwatch_log_group.services["migrate"].name
+        "awslogs-region"        = data.aws_region.current.name
+        "awslogs-stream-prefix" = "migrate"
+      }
+    }
+  }])
+
+  tags = local.tags
 }

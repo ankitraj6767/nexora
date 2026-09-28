@@ -1,10 +1,13 @@
 package com.nexora.users.domain;
 
 import com.nexora.platform.config.NexoraProperties;
+import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.persistence.TableExporter;
+import com.nexora.users.api.DataExportEvents;
 import com.nexora.platform.storage.ObjectStoragePort;
 import com.nexora.platform.account.AccountExport;
 import com.nexora.users.infrastructure.DataRequestRepository;
+import com.nexora.users.infrastructure.ExportPartStore;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -97,7 +100,15 @@ public class DataExportWorker {
     /** One committed unit per archive cleared. See the constructor for why this is not an annotation. */
     private final TransactionTemplate writeTransaction;
     private final MeterRegistry meterRegistry;
+    /** Announces a finished export. See {@link #recordExport}. */
+    private final DomainEventPublisher events;
     private final Clock clock;
+    /** Parts 2..N of a multi-part export, and the size of each (V1047). Part 1 is also on the request row. */
+    private final ExportPartStore parts;
+    /** {@code nexora.users.export.max-part-bytes}: the size one part is planned to stay under. */
+    private final long maxPartBytes;
+    /** {@code nexora.users.export.max-file-bytes}: ceiling on the media originals one export may carry. */
+    private final long maxFileBytes;
 
     /** Held, not derived. A gauge registered against a local number is weakly referenced and stops updating. */
     private final AtomicLong dueCount = new AtomicLong();
@@ -111,8 +122,21 @@ public class DataExportWorker {
                             NexoraProperties properties,
                             PlatformTransactionManager transactionManager,
                             MeterRegistry meterRegistry,
-                            Clock clock) {
+                            DomainEventPublisher events,
+                            Clock clock,
+                            ExportPartStore parts,
+                            @org.springframework.beans.factory.annotation.Value(
+                                    "${nexora.users.export.max-part-bytes:1073741824}") long maxPartBytes,
+                            @org.springframework.beans.factory.annotation.Value(
+                                    "${nexora.users.export.max-file-bytes:53687091200}") long maxFileBytes) {
+        if (maxPartBytes < 1_048_576) {
+            throw new IllegalStateException("nexora.users.export.max-part-bytes must be at least 1 MiB");
+        }
+        this.parts = parts;
+        this.maxPartBytes = maxPartBytes;
+        this.maxFileBytes = maxFileBytes;
         this.requests = requests;
+        this.events = events;
         this.participants = participants.stream()
                 .sorted(Comparator.comparingInt(AccountExport::order)
                         .thenComparing(AccountExport::participantName))
@@ -210,6 +234,10 @@ public class DataExportWorker {
         for (DataRequestEntity request : expired) {
             String key = request.getExportObjectKey();
             try {
+                // Every part, then the row's own key (part 1, or the only key of an export that predates parts).
+                for (ExportPartStore.StoredPart part : parts.list(request.getId())) {
+                    storage.delete(exportsBucket(), part.objectKey());
+                }
                 storage.delete(exportsBucket(), key);
                 writeTransaction.executeWithoutResult(status -> clearExportKey(request.getId()));
                 meterRegistry.counter("nexora_export_archives_expired_total").increment();
@@ -255,22 +283,32 @@ public class DataExportWorker {
             // the API down for it would be a worse outcome than one visibly failed export.
             assertParticipantColumnsExist();
 
-            ExportArchiveBuilder.Built built = build(requestId, userId, workDir);
-
-            String key = objectKey(userId, requestId);
-            storage.putDerivedFile(exportsBucket(), key, built.archive(), "application/zip");
+            // Each part is uploaded as soon as it is assembled and then deleted locally, so the disk an export needs is
+            // one part's worth rather than the account's. Nothing is recorded until every part is up: a crash midway
+            // leaves objects under this request's prefix and a row that names none of them, and the rerun overwrites
+            // the same keys.
+            List<ExportPartStore.StoredPart> stored = new java.util.ArrayList<>();
+            ExportArchiveBuilder.Built built = build(requestId, userId, workDir, part -> {
+                String partKey = objectKey(userId, requestId, part.number(), part.count());
+                storage.putDerivedFile(exportsBucket(), partKey, part.archive(), "application/zip");
+                stored.add(new ExportPartStore.StoredPart(part.number(), partKey, part.manifestSha256(),
+                        part.sizeBytes()));
+            });
 
             Instant completedAt = clock.instant();
             Instant expiresAt = completedAt.plus(DataRequestEntity.EXPORT_AVAILABILITY);
-            recordExport(requestId, key, built.manifestSha256(), expiresAt, completedAt);
+            // Through the template, not the annotation: this is a self-call from a scheduled path, so an annotation
+            // would be inert — and the ready event below must commit with the status write or not at all.
+            writeTransaction.executeWithoutResult(status ->
+                    recordExport(requestId, userId, stored, expiresAt, completedAt));
 
             meterRegistry.counter("nexora_export_completed_total").increment();
             meterRegistry.summary("nexora_export_archive_bytes").record(built.sizeBytes());
 
-            log.info("Export {} ready for account {}: {} dataset(s), {} row(s), {} byte(s), "
+            log.info("Export {} ready for account {}: {} part(s), {} dataset(s), {} row(s), {} file(s), {} byte(s), "
                             + "{} stated omission(s), expires {}",
-                    requestId, userId, built.datasetCount(), built.totalRows(), built.sizeBytes(),
-                    built.omissionCount(), expiresAt);
+                    requestId, userId, built.parts().size(), built.datasetCount(), built.totalRows(),
+                    built.fileCount(), built.sizeBytes(), built.omissionCount(), expiresAt);
 
         } catch (ExportArchiveBuilder.ExportTooLargeException e) {
             // Terminal, and the reason says so in the person's terms. Retrying would fail identically, and a
@@ -278,8 +316,8 @@ public class DataExportWorker {
             meterRegistry.counter("nexora_export_failed_total", "reason", "too_large").increment();
             log.error("Export {} exceeded the archive ceiling", requestId, e);
             rejectExport(requestId,
-                    "Your account holds more data than a single archive can carry. Contact "
-                            + properties.branding().supportEmail() + " and we will produce it in parts.");
+                    "Your account holds more data than an export can carry, even split into parts. Contact "
+                            + properties.branding().supportEmail() + " and we will produce it for you.");
         } catch (RuntimeException e) {
             // RuntimeException alone: UncheckedIOException is one, and naming both is a compile error. Kept as a
             // single arm rather than two so that every non-terminal failure is recorded identically.
@@ -299,19 +337,26 @@ public class DataExportWorker {
      * <p>The transaction wraps the participants and not the ZIP assembly, so a database connection is not held
      * while bytes are compressed.
      */
-    private ExportArchiveBuilder.Built build(UUID requestId, UUID userId, Path workDir) {
+    private ExportArchiveBuilder.Built build(UUID requestId, UUID userId, Path workDir,
+                                             ExportArchiveBuilder.PartConsumer uploader) {
         try (ExportArchiveBuilder builder = new ExportArchiveBuilder(
                 workDir,
                 requestId,
                 userId,
                 properties.branding().productName(),
                 clock.instant(),
-                maxArchiveBytes())) {
+                maxArchiveBytes(),
+                maxPartBytes,
+                maxFileBytes)) {
 
             readOnlyTransaction.executeWithoutResult(status -> {
                 for (AccountExport participant : participants) {
                     try {
                         participant.export(userId, builder);
+                    } catch (ExportArchiveBuilder.ExportTooLargeException e) {
+                        // Not wrapped: it is the one terminal failure, and process() recognises it by type. Wrapped, it
+                        // arrived as a generic failure and the export was retried forever against the same ceiling.
+                        throw e;
                     } catch (RuntimeException e) {
                         // Rethrown with the participant named. A stack trace from deep inside a shared
                         // TableExporter says nothing about which module's declaration is wrong.
@@ -321,7 +366,9 @@ public class DataExportWorker {
                 }
             });
 
-            return builder.build();
+            // Outside the transaction: this is where media originals are fetched, and no connection is held while
+            // they move.
+            return builder.build(uploader);
         }
     }
 
@@ -350,6 +397,16 @@ public class DataExportWorker {
      */
     static String objectKey(UUID userId, UUID requestId) {
         return userId + "/" + requestId + "/export.zip";
+    }
+
+    /**
+     * The key of one part. A single-part export keeps {@link #objectKey(UUID, UUID)} exactly, so nothing that knew the
+     * old layout changes; parts of a multi-part export sit beside it under the same prefix.
+     */
+    static String objectKey(UUID userId, UUID requestId, int part, int partCount) {
+        return partCount == 1
+                ? objectKey(userId, requestId)
+                : userId + "/" + requestId + "/export-part-%03d.zip".formatted(part);
     }
 
     private String exportsBucket() {
@@ -381,15 +438,27 @@ public class DataExportWorker {
         });
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    void recordExport(UUID requestId, String key, byte[] manifestHash, Instant expiresAt, Instant now) {
+    /**
+     * Records the archive and announces it.
+     *
+     * <p>Called inside {@link #writeTransaction}. The {@link DataExportEvents.ExportReady} event is appended to the
+     * outbox in the same transaction as the status change, so the person is told exactly when — and only if — the
+     * row says the export is ready. {@code DataExportReadyMailer} sends the email and {@code notifications} writes the
+     * in-app notification; neither carries a download link, only the settings page.
+     */
+    void recordExport(UUID requestId, UUID userId, List<ExportPartStore.StoredPart> stored, Instant expiresAt,
+                      Instant now) {
         requests.findById(requestId).ifPresent(request -> {
-            request.recordExport(key, manifestHash, expiresAt);
+            // Part 1 on the row, as the single-part contract has always read it; every part in the part table.
+            ExportPartStore.StoredPart first = stored.get(0);
+            request.recordExport(first.objectKey(), first.manifestHash(), expiresAt);
+            parts.replace(requestId, stored);
             // COMPLETED and not PARTIALLY_FULFILLED. An export states its omissions inside the archive, where
             // the person reads them; reusing the deletion path's "partial" status would put a word on the row
             // that means something different here and would show up as a failure in the client.
             request.markCompleted(now, false);
             requests.save(request);
+            events.publish(DataExportEvents.ExportReady.of(userId, requestId, expiresAt, now));
         });
     }
 
@@ -419,6 +488,7 @@ public class DataExportWorker {
      * {@code TransactionBoundaryArchTest} pointed out that nothing was reading it.
      */
     void clearExportKey(UUID requestId) {
+        parts.deleteFor(requestId);
         requests.findById(requestId).ifPresent(request -> {
             request.clearExport();
             requests.save(request);

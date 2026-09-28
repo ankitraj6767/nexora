@@ -2,6 +2,7 @@
 
 import { useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { postAnnouncement } from '@/app/(app)/communities/community-actions';
 
 /** The server's own ceiling. Enforced here so the limit is felt while typing rather than reported after. */
@@ -20,6 +21,7 @@ const BODY_MAX = 2000;
  * omitting it means an announcement stays until a moderator removes it, which is what the null default does.
  */
 export function AnnouncementComposer({ communityId, slug }: { communityId: string; slug: string }) {
+  const t = useT();
   const [body, setBody] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -42,7 +44,7 @@ export function AnnouncementComposer({ communityId, slug }: { communityId: strin
           } else {
             // Includes the 20-per-community cap, which arrives as a field error on `announcements`. Surfaced
             // verbatim: the server's message names the limit, and a moderator needs to know to remove one first.
-            setError(result.error ?? 'We could not post that announcement.');
+            setError(result.error ?? t('communities.announcements.postError'));
           }
           inputRef.current?.focus();
         });
@@ -50,7 +52,7 @@ export function AnnouncementComposer({ communityId, slug }: { communityId: strin
       className="nx-card space-y-8 p-12"
     >
       <label htmlFor="announcement-body" className="nx-label">
-        Post an announcement
+        {t('communities.announcements.label')}
       </label>
       <textarea
         id="announcement-body"
@@ -59,18 +61,18 @@ export function AnnouncementComposer({ communityId, slug }: { communityId: strin
         onChange={(event) => setBody(event.target.value)}
         rows={3}
         maxLength={BODY_MAX}
-        placeholder="Something everybody in the community should see."
+        placeholder={t('communities.announcements.placeholder')}
         aria-describedby={error ? 'announcement-error' : 'announcement-hint'}
         className="nx-input resize-none"
       />
 
       <div className="flex items-center gap-8">
         <p id="announcement-hint" className="text-2xs text-text-subtle">
-          Every member can see this. It stays until a moderator removes it.
+          {t('communities.announcements.hint')}
         </p>
         {body.length > BODY_MAX - 200 ? (
           <p aria-live="polite" className="text-2xs text-text-muted">
-            {BODY_MAX - body.length} left
+            {t('messages.charsLeft', { count: BODY_MAX - body.length })}
           </p>
         ) : null}
         <button
@@ -78,13 +80,13 @@ export function AnnouncementComposer({ communityId, slug }: { communityId: strin
           disabled={isPending || body.trim() === ''}
           className="nx-btn-primary ms-auto px-16"
         >
-          {isPending ? 'Posting…' : 'Post'}
+          {isPending ? t('composer.posting') : t('composer.post')}
         </button>
       </div>
 
       {error ? (
         <p id="announcement-error" role="alert" className="text-xs text-danger">
-          {error} Your text is still here.
+          {error} {t('communities.textKept')}
         </p>
       ) : null}
     </form>

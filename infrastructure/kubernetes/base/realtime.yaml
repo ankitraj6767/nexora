@@ -90,6 +90,15 @@ spec:
                 name: nexora-config
             - secretRef:
                 name: nexora-secrets
+            # Optional, and listed after nexora-secrets so its keys win (envFrom: last
+            # source wins). Holds the database login split of V1050:
+            #   SPRING_DATASOURCE_USERNAME / _PASSWORD    non-owner login (nexora_api)
+            #   NEXORA_DB_MIGRATION_USER / _PASSWORD      schema owner, for Flyway
+            # Absent, nexora-secrets' master credentials serve both, as before.
+            # docs/operations/DATABASE_ACCESS.md §2.
+            - secretRef:
+                name: nexora-db-roles
+                optional: true
           volumeMounts:
             - name: tmp
               mountPath: /tmp

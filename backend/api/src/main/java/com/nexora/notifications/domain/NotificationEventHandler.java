@@ -66,6 +66,8 @@ public class NotificationEventHandler implements DomainEventHandler {
     private static final String TARGET_SECURITY_EVENT = "SECURITY_EVENT";
     private static final String TARGET_ENFORCEMENT = "ENFORCEMENT";
     private static final String TARGET_APPEAL = "APPEAL";
+    /** A data export's target is its {@code privacy_data_request} row: one notification per export. */
+    private static final String TARGET_DATA_REQUEST = "DATA_REQUEST";
 
     /**
      * Recipients notified for one message.
@@ -136,7 +138,9 @@ public class NotificationEventHandler implements DomainEventHandler {
                 com.nexora.pages.api.PageEvents.VerificationDecided.TYPE,
                 com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.TYPE,
                 com.nexora.moderation.api.ModerationEvents.EnforcementApplied.TYPE,
-                com.nexora.moderation.api.ModerationEvents.EnforcementReversed.TYPE);
+                com.nexora.moderation.api.ModerationEvents.EnforcementReversed.TYPE,
+                com.nexora.users.api.DataExportEvents.ExportReady.TYPE,
+                com.nexora.socialgraph.api.InviteEvents.InviteAccepted.TYPE);
     }
 
     @Override
@@ -168,6 +172,8 @@ public class NotificationEventHandler implements DomainEventHandler {
                     onEnforcementApplied(payload);
             case com.nexora.moderation.api.ModerationEvents.EnforcementReversed.TYPE ->
                     onEnforcementReversed(payload);
+            case com.nexora.users.api.DataExportEvents.ExportReady.TYPE -> onDataExportReady(payload);
+            case com.nexora.socialgraph.api.InviteEvents.InviteAccepted.TYPE -> onInviteAccepted(payload);
             default -> log.warn("NotificationEventHandler received an unregistered type {}",
                     event.getEventType());
         }
@@ -537,6 +543,33 @@ public class NotificationEventHandler implements DomainEventHandler {
                 subjectId, NotificationCategory.SECURITY_ALERT, TARGET_SECURITY_EVENT, eventId)));
     }
 
+    // ------------------------------------------------------------------ data exports
+
+    /**
+     * The recipient's data export is ready.
+     *
+     * <p>{@code DATA_REQUEST_READY}, addressed to the account holder with no actor ({@code Notify.system}) — they
+     * asked for it and nobody else was involved. The target is the data request, so a redelivery is caught by the
+     * duplicate guard and a later export gets its own row. The notification opens account settings (see
+     * {@code NotificationCopy.path}); it never carries the archive link.
+     *
+     * <p>The email is not sent from here: {@code users.domain.DataExportReadyMailer} handles the same event and
+     * {@link NotificationCategory#hasOwnEmail()} keeps the delivery path from adding a second one.
+     *
+     * <p>The event type is referenced through its {@code TYPE} constant only, which the compiler inlines — so this
+     * adds no {@code notifications -> users} class dependency to close a cycle with {@code users -> notifications}.
+     */
+    private void onDataExportReady(JsonNode payload) {
+        UUID subjectId = uuid(payload, "subjectUserId");
+        UUID requestId = uuid(payload, "requestId");
+        if (subjectId == null || requestId == null) {
+            log.warn("DataExportReady with no subject or request id; no notification written");
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.system(
+                subjectId, NotificationCategory.DATA_REQUEST_READY, TARGET_DATA_REQUEST, requestId)));
+    }
+
     // ------------------------------------------------------------------ enforcement
 
     /**
@@ -586,6 +619,24 @@ public class NotificationEventHandler implements DomainEventHandler {
     }
 
     // ------------------------------------------------------------------ graph
+
+    /**
+     * Somebody joined through the recipient's invite link.
+     *
+     * <p>{@code INVITE_ACCEPTED} to the inviter, with the new account as actor and target. The follow the redemption
+     * created arrives separately as {@code FollowCreated} and gets its own {@code FOLLOW} / {@code FOLLOW_REQUEST}
+     * row — for a private inviter that second row is the one carrying the approve action.
+     */
+    private void onInviteAccepted(JsonNode payload) {
+        UUID inviterId = uuid(payload, "inviterId");
+        UUID inviteeId = uuid(payload, "inviteeId");
+        if (inviterId == null || inviteeId == null) {
+            log.warn("InviteAccepted with no inviter or invitee id; no notification written");
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.of(
+                inviterId, NotificationCategory.INVITE_ACCEPTED, inviteeId, TARGET_USER, inviteeId)));
+    }
 
     private void onFollowCreated(JsonNode payload) {
         UUID followerId = uuid(payload, "followerId");

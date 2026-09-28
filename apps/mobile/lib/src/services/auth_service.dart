@@ -17,6 +17,7 @@ class AuthService {
     required String email,
     required String password,
     required DateTime birthDate,
+    String? inviteToken,
   }) async {
     final json = await _api.post('/api/v1/auth/register', anonymous: true, body: {
       'handle': handle,
@@ -25,6 +26,9 @@ class AuthService {
       'password': password,
       // The API wants a plain ISO date (YYYY-MM-DD), not an instant.
       'birthDate': _isoDate(birthDate),
+      // From the invite link the app was opened with. A dead token is ignored by the server, never
+      // refused, so it cannot cost somebody their sign-up.
+      if (inviteToken != null && inviteToken.isNotEmpty) 'inviteToken': inviteToken,
     });
     return VerificationPending.fromJson(json as Map<String, dynamic>);
   }
@@ -41,6 +45,54 @@ class AuthService {
 
   Future<void> resendVerification(String email) async {
     await _api.post('/api/v1/auth/resend-verification', anonymous: true, body: {'email': email});
+  }
+
+  // ------------------------------------------------------------------ phone-first registration
+
+  /// Texts a registration code to [phoneE164] (`POST /auth/register/phone/start`, 202). The server
+  /// normalises spaces and a leading `00`, and answers identically whether or not the number is already on
+  /// an account — a taken number is simply texted nothing — so the caller always moves on to the code.
+  Future<VerificationPending> startPhoneRegistration({required String phoneE164, String? locale}) async {
+    final json = await _api.post('/api/v1/auth/register/phone/start', anonymous: true, body: {
+      'phoneE164': phoneE164,
+      if (locale != null && locale.isNotEmpty) 'locale': locale,
+    });
+    return VerificationPending.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Redeems the texted code and creates the account (`POST /auth/register/phone/verify`). The number is
+  /// proven by the code, so the server signs the new account straight in with the same token response as
+  /// [verifyEmail], and completes an invite here rather than at a later verification step.
+  ///
+  /// [password] is optional: without one the account signs in by texted code and can set a password later
+  /// through [forgotPasswordByPhone]. [country] is ISO-3166 alpha-2 and required — it decides the privacy
+  /// region, as it does for email registration.
+  Future<TokenPair> verifyPhoneRegistration({
+    required String phone,
+    required String code,
+    required String handle,
+    required String displayName,
+    String? password,
+    required DateTime birthDate,
+    required String country,
+    String? locale,
+    String? timezone,
+    String? inviteToken,
+  }) async {
+    final json = await _api.post('/api/v1/auth/register/phone/verify', anonymous: true, body: {
+      'phone': phone,
+      'code': code,
+      'handle': handle,
+      'displayName': displayName,
+      if (password != null && password.isNotEmpty) 'password': password,
+      'birthDate': _isoDate(birthDate),
+      'country': country,
+      if (locale != null && locale.isNotEmpty) 'locale': locale,
+      if (timezone != null && timezone.isNotEmpty) 'timezone': timezone,
+      // As for email registration: a dead token is ignored by the server, never refused.
+      if (inviteToken != null && inviteToken.isNotEmpty) 'inviteToken': inviteToken,
+    });
+    return _requireTokens(json as Map<String, dynamic>);
   }
 
   /// The password step. May return an MFA challenge instead of tokens.
@@ -154,6 +206,29 @@ class AuthService {
   Future<void> resetPassword({required String token, required String newPassword}) async {
     await _api.post('/api/v1/auth/password/reset', anonymous: true, body: {
       'token': token,
+      'newPassword': newPassword,
+    });
+  }
+
+  /// Starts a password reset by text (`POST /auth/password/forgot/phone`, 202) — the recovery path for an
+  /// account whose recovery channel is its number. Uniform for known and unknown numbers.
+  Future<void> forgotPasswordByPhone(String phone, {String? locale}) async {
+    await _api.post('/api/v1/auth/password/forgot/phone', anonymous: true, body: {
+      'phone': phone,
+      if (locale != null && locale.isNotEmpty) 'locale': locale,
+    });
+  }
+
+  /// Completes a reset with the texted six-digit code (`POST /auth/password/reset/phone`, 204). Like
+  /// [resetPassword], every session ends on success, so the caller returns to sign-in.
+  Future<void> resetPasswordByPhone({
+    required String phone,
+    required String code,
+    required String newPassword,
+  }) async {
+    await _api.post('/api/v1/auth/password/reset/phone', anonymous: true, body: {
+      'phone': phone,
+      'code': code,
       'newPassword': newPassword,
     });
   }

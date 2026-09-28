@@ -4,6 +4,7 @@ import { useCallback, useRef, useState, useTransition } from 'react';
 import type { ActionResult } from '../../actions';
 import { beginPasskeyStepUp, finishPasskeyStepUp, stepUpWithCode } from './security-actions';
 import { describeWebauthnError, getAssertion, webauthnSupported } from '@/lib/webauthn-client';
+import { useT } from '@/i18n/client';
 
 export interface Factors {
   /** An authenticator app or recovery codes are enrolled, so a typed code can step up. */
@@ -23,6 +24,7 @@ export interface Factors {
  * already in the session — and the prompt says that plainly rather than offering a box that cannot work.
  */
 export function useStepUp(factors: Factors) {
+  const t = useT();
   const [needed, setNeeded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [code, setCode] = useState('');
@@ -68,7 +70,7 @@ export function useStepUp(factors: Factors) {
     startTransition(async () => {
       const result = await stepUpWithCode(code);
       if (!result.ok) {
-        setError(result.error ?? 'That code did not work.');
+        setError(result.error ?? t('security.codeDidNotWork'));
         return;
       }
       await retryAfterStepUp();
@@ -78,13 +80,13 @@ export function useStepUp(factors: Factors) {
   const confirmWithPasskey = () => {
     setError(null);
     if (!webauthnSupported()) {
-      setError('This browser does not support passkeys.');
+      setError(t('security.noPasskeySupport'));
       return;
     }
     startTransition(async () => {
       const begun = await beginPasskeyStepUp();
       if (!begun.ok || !begun.options) {
-        setError(begun.error ?? 'We could not start the passkey check.');
+        setError(begun.error ?? t('security.stepUp.passkeyStartError'));
         return;
       }
       let response: string;
@@ -96,7 +98,7 @@ export function useStepUp(factors: Factors) {
       }
       const result = await finishPasskeyStepUp(response);
       if (!result.ok) {
-        setError(result.error ?? 'Your passkey could not be verified.');
+        setError(result.error ?? t('security.stepUp.passkeyFailed'));
         return;
       }
       await retryAfterStepUp();
@@ -106,7 +108,7 @@ export function useStepUp(factors: Factors) {
   const cancel = () =>
     finish({
       ok: false,
-      error: 'Cancelled. Nothing was changed.',
+      error: t('security.stepUp.cancelled'),
       code: 'STEP_UP_CANCELLED',
     });
 
@@ -117,17 +119,12 @@ export function useStepUp(factors: Factors) {
       className="mt-12 space-y-12 rounded-md border border-border bg-surface-sunken p-12"
     >
       <p id="step-up-heading" className="text-sm font-semibold text-text">
-        Confirm it’s you
+        {t('security.stepUp.heading')}
       </p>
       {factors.code || factors.passkey ? (
-        <p className="text-xs text-text-muted">
-          This change needs a fresh check of your second factor. It stays valid for 15 minutes.
-        </p>
+        <p className="text-xs text-text-muted">{t('security.stepUp.fresh')}</p>
       ) : (
-        <p className="text-xs text-text-muted">
-          This change needs a second factor, and your account does not have one yet. Set up an
-          authenticator app or a passkey above, then try again.
-        </p>
+        <p className="text-xs text-text-muted">{t('security.stepUp.noFactor')}</p>
       )}
 
       {factors.passkey ? (
@@ -137,7 +134,7 @@ export function useStepUp(factors: Factors) {
           disabled={pending}
           className="nx-btn-secondary w-full"
         >
-          Use a passkey
+          {t('security.stepUp.usePasskey')}
         </button>
       ) : null}
 
@@ -145,7 +142,7 @@ export function useStepUp(factors: Factors) {
         <div className="flex items-end gap-8">
           <div className="min-w-0 flex-1">
             <label htmlFor="step-up-code" className="nx-label">
-              Authenticator or recovery code
+              {t('security.stepUp.codeLabel')}
             </label>
             <input
               id="step-up-code"
@@ -169,7 +166,9 @@ export function useStepUp(factors: Factors) {
             disabled={pending || code.trim().length < 6}
             className="nx-btn-primary"
           >
-            <span aria-live="polite">{pending ? 'Checking…' : 'Confirm'}</span>
+            <span aria-live="polite">
+              {pending ? t('security.checking') : t('security.stepUp.confirm')}
+            </span>
           </button>
         </div>
       ) : null}
@@ -181,7 +180,7 @@ export function useStepUp(factors: Factors) {
       ) : null}
 
       <button type="button" onClick={cancel} disabled={pending} className="nx-btn-ghost">
-        Cancel
+        {t('common.cancel')}
       </button>
     </div>
   ) : null;

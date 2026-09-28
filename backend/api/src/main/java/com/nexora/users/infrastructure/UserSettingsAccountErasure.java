@@ -91,6 +91,7 @@ public class UserSettingsAccountErasure implements AccountErasure {
                 "users_notification_setting",
                 "users_onboarding_state",
                 "privacy_data_request",
+                "privacy_data_request_part",
                 "privacy_deletion_replay");
     }
 
@@ -106,6 +107,9 @@ public class UserSettingsAccountErasure implements AccountErasure {
         // row naming an object that is gone.
         eraser.clearColumnsBy("privacy_data_request",
                 List.of("export_object_key", "export_expires_at"), "user_id", userId);
+        // Every part of a multi-part export names an object too (V1047); the rows go with the pointers.
+        removed += eraser.eraseByParent("privacy_data_request_part", "request_id",
+                "privacy_data_request", "id", "user_id", userId);
 
         removed += eraseExportArchives(userId);
 

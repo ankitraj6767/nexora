@@ -133,8 +133,12 @@ public class FriendRequestController {
     @GetMapping("/friends/{targetId}")
     @RequiresPermission(Permission.USERS_FRIENDLIST_READ)
     public List<FriendView> friendsOf(@PathVariable UUID targetId,
+                                      @RequestParam(name = "before", required = false) Instant before,
+                                      @RequestParam(name = "beforeId", required = false) UUID beforeId,
                                       @RequestParam(name = "limit", defaultValue = "20") int limit) {
-        return friends.friendsOf(CurrentPrincipal.require(), targetId, limit).stream()
+        // Keyset on the previous page's last (since, userId); see FriendRequestService#friendsOf. Still a bare
+        // array, so a client that never sends a cursor is unaffected.
+        return friends.friendsOf(CurrentPrincipal.require(), targetId, before, beforeId, limit).stream()
                 .map(f -> new FriendView(f.userId(), f.since()))
                 .toList();
     }

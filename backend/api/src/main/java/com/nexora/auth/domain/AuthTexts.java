@@ -40,6 +40,21 @@ public class AuthTexts {
     }
 
     /** The new-device sign-in code, for an account with no email address to send it to. */
+    /**
+     * The code that proves a number during phone-first registration. Template {@code auth.phone-registration}, which
+     * ships with the auth module ({@code backend/api/src/main/resources/sms/}) rather than in platform.
+     */
+    public void sendRegistrationCode(String e164, String code, Duration validFor, String locale) {
+        sms.send(new SmsSender.SmsMessage(e164, "auth.phone-registration",
+                Map.of("code", code, "validForMinutes", String.valueOf(validFor.toMinutes())), locale));
+    }
+
+    /** The code that resets a password by phone. Template {@code auth.phone-password-reset}, alongside the above. */
+    public void sendPasswordResetCode(String e164, String code, Duration validFor, String locale) {
+        sms.send(new SmsSender.SmsMessage(e164, "auth.phone-password-reset",
+                Map.of("code", code, "validForMinutes", String.valueOf(validFor.toMinutes())), locale));
+    }
+
     public void sendDeviceVerificationCode(String e164, String code, Duration validFor, String locale) {
         sms.send(new SmsSender.SmsMessage(e164, "auth.device-verification",
                 Map.of("code", code, "validForMinutes", String.valueOf(validFor.toMinutes())), locale));

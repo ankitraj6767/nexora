@@ -5,18 +5,21 @@ import { useRouter } from 'next/navigation';
 import { SingleMediaPicker, type PickedMedia } from '../../SingleMediaPicker';
 import { publishReel } from '../../shortvideo-actions';
 import { readMedia } from '../../media-actions';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
 
 const MAX_SECONDS = 180;
 
-const AUDIENCES = [
-  { value: 'PUBLIC', label: 'Public' },
-  { value: 'FOLLOWERS', label: 'Followers' },
-  { value: 'FRIENDS', label: 'Friends' },
-] as const;
+const AUDIENCES: { value: string; label: MessageKey }[] = [
+  { value: 'PUBLIC', label: 'composer.audiences.PUBLIC' },
+  { value: 'FOLLOWERS', label: 'composer.audiences.FOLLOWERS' },
+  { value: 'FRIENDS', label: 'composer.audiences.FRIENDS' },
+];
 
 /** Choose a video (up to three minutes), caption it, publish. Transcoding continues after publishing. */
 export function CreateReelForm() {
   const router = useRouter();
+  const t = useT();
   const [picked, setPicked] = useState<PickedMedia | null>(null);
   const [uploading, setUploading] = useState(false);
   const [caption, setCaption] = useState('');
@@ -67,11 +70,11 @@ export function CreateReelForm() {
     startTransition(async () => {
       const durationMs = await lengthOf(picked);
       if (!durationMs) {
-        setError('We couldn’t read that video. Try a different file.');
+        setError(t('reels.readError'));
         return;
       }
       if (durationMs > MAX_SECONDS * 1000) {
-        setError(`Reels can be up to ${MAX_SECONDS / 60} minutes. Choose a shorter video.`);
+        setError(t('reels.tooLong', { minutes: MAX_SECONDS / 60 }));
         return;
       }
       const result = await publishReel({
@@ -82,7 +85,7 @@ export function CreateReelForm() {
         altText: picked.alt,
       });
       if (!result.ok) {
-        setError(result.error ?? 'We could not publish your reel.');
+        setError(result.error ?? t('reels.publishError'));
         return;
       }
       router.push('/reels');
@@ -91,15 +94,20 @@ export function CreateReelForm() {
 
   return (
     <div className="space-y-16">
-      <SingleMediaPicker photos={false} videos={true} label="Choose a video" onChange={onChange} />
+      <SingleMediaPicker
+        photos={false}
+        videos={true}
+        label={t('reels.chooseVideo')}
+        onChange={onChange}
+      />
       {tooLong ? (
         <p role="alert" className="text-sm text-danger">
-          Reels can be up to {MAX_SECONDS / 60} minutes. Choose a shorter video.
+          {t('reels.tooLong', { minutes: MAX_SECONDS / 60 })}
         </p>
       ) : null}
       <div>
         <label htmlFor="reel-caption" className="nx-label">
-          Caption
+          {t('reels.caption')}
         </label>
         <textarea
           id="reel-caption"
@@ -112,7 +120,7 @@ export function CreateReelForm() {
       </div>
       <div>
         <label htmlFor="reel-audience" className="nx-label">
-          Who can see it
+          {t('reels.whoCanSee')}
         </label>
         <select
           id="reel-audience"
@@ -122,7 +130,7 @@ export function CreateReelForm() {
         >
           {AUDIENCES.map((option) => (
             <option key={option.value} value={option.value}>
-              {option.label}
+              {t(option.label)}
             </option>
           ))}
         </select>
@@ -141,12 +149,12 @@ export function CreateReelForm() {
         >
           <span aria-live="polite">
             {checking
-              ? 'Checking video…'
+              ? t('reels.checking')
               : pending
-                ? 'Publishing…'
+                ? t('reels.publishing')
                 : uploading
-                  ? 'Uploading…'
-                  : 'Publish reel'}
+                  ? t('composer.uploading')
+                  : t('reels.publish')}
           </span>
         </button>
       </div>

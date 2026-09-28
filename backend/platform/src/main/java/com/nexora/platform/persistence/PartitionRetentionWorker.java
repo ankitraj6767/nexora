@@ -29,7 +29,8 @@ import java.util.regex.Pattern;
  * {@code AnalyticsPartitionWorker} that did not exist, and notifications are described as a 90-day window in
  * the data-export table with the note that "the notification retention job does not exist yet, so a window
  * would be a claim rather than a behaviour". {@code AnalyticsEventStore.dropPartitionsBefore} was written,
- * tested for and called by nobody.
+ * tested for and called by nobody; it issued a direct {@code DROP TABLE}, which the non-owner application role
+ * cannot run, and has since been deleted — this worker is the only partition drop.
  *
  * <p>Unbounded growth is the mild consequence. The one that matters is that a retention promise in a privacy
  * document is a commitment about data the platform holds, and holding it for ever while publishing a 13-month
@@ -145,12 +146,17 @@ public class PartitionRetentionWorker {
                 continue;
             }
             try {
-                // Identifier interpolation, which is unavoidable: PostgreSQL has no parameter form for a table
-                // name. It is safe here because the name did not come from a caller — it came from pg_class via
-                // findExpired and then through PARTITION_NAME, so it is a regex-validated name that the
-                // catalogue confirms belongs to one of the four tables in POLICY. Nothing user-supplied reaches
-                // this string.
-                jdbc.execute("DROP TABLE IF EXISTS " + candidate.partition());
+                // Through nexora_drop_month_partition (V1050), not DROP TABLE. The application connects as a
+                // non-owner role, and DROP TABLE needs ownership; the function is SECURITY DEFINER, owned by the
+                // migration role, re-checks that the name is a monthly partition of this parent, and refuses every
+                // append-only table outright — so even a POLICY entry for security_audit_event could not drop one.
+                // Both arguments are bind parameters; no identifier is interpolated on this side.
+                Boolean removed = jdbc.queryForObject("SELECT nexora_drop_month_partition(?, ?)",
+                        Boolean.class, candidate.table(), candidate.partition());
+                if (!Boolean.TRUE.equals(removed)) {
+                    // Already gone: another instance dropped it between discovery and now.
+                    continue;
+                }
                 log.info("Dropped partition {} ({} retains {} month(s))",
                         candidate.partition(), candidate.table(), POLICY.get(candidate.table()));
                 dropped++;

@@ -1,13 +1,16 @@
+import { getT } from '@/i18n/server';
+
 /**
  * Post detail skeleton.
  *
  * Mirrors the real geometry — one post card, a composer box, three comment rows — so replacing it does
  * not shift the page. The `.nx-skeleton` sweep is already disabled under `prefers-reduced-motion`.
  */
-export default function PostLoading() {
+export default async function PostLoading() {
+  const t = await getT();
   return (
     <div className="space-y-16" aria-busy="true">
-      <span className="sr-only">Loading post…</span>
+      <span className="sr-only">{t('post.loading')}</span>
 
       <div className="nx-card p-16">
         <div className="flex items-center gap-8">

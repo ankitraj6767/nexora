@@ -14,6 +14,7 @@ import {
   TEXT_SIZE_COOKIE,
   type AccessibilityPreferences,
 } from '@/lib/accessibility';
+import { DATA_SAVER_COOKIE, isDataSaverChoice, type DataSaverChoice } from '@/lib/data-saver';
 import { rememberLocale } from '../../locale-actions';
 import type { ActionResult } from '../actions';
 
@@ -100,6 +101,31 @@ export async function saveAccessibility<K extends keyof AccessibilityPreferences
     jar.delete(spec.cookie);
   } else {
     jar.set(spec.cookie, value, {
+      httpOnly: false,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 60 * 60 * 24 * 400,
+      secure: cookieSecure(),
+    });
+  }
+  revalidatePath('/', 'layout');
+  return { ok: true };
+}
+
+/**
+ * Saves the data-saver choice on this device. See `lib/data-saver.ts`: a per-device cookie like the theme, since
+ * the API has no account field for it and the right answer depends on the connection. "Follow my browser" is the
+ * default and deletes the cookie, so the `Save-Data` signal is what applies.
+ */
+export async function saveDataSaver(choice: DataSaverChoice): Promise<ActionResult> {
+  if (!isDataSaverChoice(choice)) {
+    return { ok: false, error: 'That is not one of the choices.' };
+  }
+  const jar = await cookies();
+  if (choice === 'system') {
+    jar.delete(DATA_SAVER_COOKIE);
+  } else {
+    jar.set(DATA_SAVER_COOKIE, choice, {
       httpOnly: false,
       sameSite: 'lax',
       path: '/',

@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { approveJoinRequest, denyJoinRequest } from '../../../communities/community-actions';
 
 /**
@@ -32,6 +33,7 @@ export function JoinRequestActions({
   requestId: string;
   applicantName: string;
 }) {
+  const t = useT();
   const [denying, setDenying] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +51,7 @@ export function JoinRequestActions({
         // here — the same constraint that made an in-place label impossible on the message-request queue.
         router.refresh();
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('communities.actionFailed'));
       }
     });
   }
@@ -58,12 +60,11 @@ export function JoinRequestActions({
     return (
       <div className="space-y-8 rounded-md border border-border p-12">
         <p className="text-2xs text-text">
-          Deny {applicantName}? They won&rsquo;t be notified, and they can ask again later. To stop
-          them asking, ban them instead.
+          {t('communityModeration.requests.denyConfirm', { name: applicantName })}
         </p>
         <div>
           <label htmlFor={`deny-reason-${requestId}`} className="nx-label text-2xs">
-            Note (optional)
+            {t('communityModeration.requests.note')}
           </label>
           <input
             id={`deny-reason-${requestId}`}
@@ -74,7 +75,7 @@ export function JoinRequestActions({
             className="nx-input text-xs"
           />
           <p id={`deny-hint-${requestId}`} className="mt-4 text-2xs text-text-subtle">
-            For your co-moderators only. {applicantName} will never see it.
+            {t('communityModeration.requests.noteHint', { name: applicantName })}
           </p>
         </div>
         <div className="flex items-center gap-4">
@@ -84,7 +85,9 @@ export function JoinRequestActions({
             disabled={isPending}
             className="nx-btn-secondary px-12 text-xs"
           >
-            {isPending ? 'Denying…' : 'Deny'}
+            {isPending
+              ? t('communityModeration.requests.denying')
+              : t('communityModeration.requests.deny')}
           </button>
           <button
             type="button"
@@ -96,7 +99,7 @@ export function JoinRequestActions({
             disabled={isPending}
             className="nx-btn-ghost px-12 text-xs"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </div>
         {error ? (
@@ -116,7 +119,7 @@ export function JoinRequestActions({
         disabled={isPending}
         className="nx-btn-primary px-12 text-xs"
       >
-        {isPending ? 'Approving…' : 'Approve'}
+        {isPending ? t('communityModeration.requests.approving') : t('communityModeration.approve')}
       </button>
       <button
         type="button"
@@ -124,7 +127,7 @@ export function JoinRequestActions({
         disabled={isPending}
         className="nx-btn-secondary px-12 text-xs"
       >
-        Deny
+        {t('communityModeration.requests.deny')}
       </button>
       {error ? (
         <p role="alert" className="text-xs text-danger">

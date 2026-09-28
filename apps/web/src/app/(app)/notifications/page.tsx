@@ -7,6 +7,7 @@ import { relativeTime, absoluteTime } from '@/lib/format';
 import { hydratePeople, personName } from '@/lib/people';
 import { getFormatLocale, getT } from '@/i18n/server';
 import type { MessageKey, Translator } from '@/i18n/translate';
+import { NotificationClicks } from '@/app/_analytics/TrackEvent';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('notifications.title') };
@@ -30,7 +31,27 @@ const KNOWN = new Set([
   'MENTION',
   'SECURITY_ALERT',
   'ENFORCEMENT_NOTICE',
+  'DATA_REQUEST_READY',
+  'INVITE_ACCEPTED',
 ]);
+
+/**
+ * The profile a person-centred notification points at: the actor's, when hydration could name them.
+ *
+ * `INVITE_ACCEPTED` carries the new account as both actor and target. There is no profile route by id, so
+ * with no visible summary (the account is private to this viewer, or gone) the row simply has no link —
+ * the same outcome the privacy gate gives everywhere else.
+ */
+function ProfileLink({ handle, label }: { handle: string | undefined; label: string }) {
+  if (!handle) {
+    return null;
+  }
+  return (
+    <Link href={`/u/${encodeURIComponent(handle)}`} className="nx-btn-ghost px-12 text-sm">
+      {label}
+    </Link>
+  );
+}
 
 /**
  * One sentence per category, with the actor's name in it.
@@ -157,49 +178,66 @@ export default async function NotificationsPage({
       ) : null}
 
       {notifications.length > 0 ? (
-        <ul className="space-y-8">
-          {notifications.map((notification) => (
-            <li
-              key={notification.id}
-              className={`nx-card flex items-start gap-12 p-16 ${
-                notification.read ? '' : 'border-accent bg-accent-subtle'
-              }`}
-            >
-              <div className="min-w-0 flex-1">
-                <p className="text-sm text-text">
-                  {describe(
-                    t,
-                    notification,
-                    notification.actorId
-                      ? personName(people.get(notification.actorId))
-                      : t('common.someone'),
-                  )}
-                </p>
-                <time
-                  dateTime={notification.createdAt}
-                  title={absoluteTime(notification.createdAt, locale)}
-                  className="text-xs text-text-muted"
-                >
-                  {relativeTime(notification.createdAt, locale)}
-                </time>
-              </div>
+        <NotificationClicks>
+          <ul className="space-y-8">
+            {notifications.map((notification) => (
+              <li
+                key={notification.id}
+                data-track-id={notification.id}
+                data-track-category={notification.category}
+                className={`nx-card flex items-start gap-12 p-16 ${
+                  notification.read ? '' : 'border-accent bg-accent-subtle'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm text-text">
+                    {describe(
+                      t,
+                      notification,
+                      notification.actorId
+                        ? personName(people.get(notification.actorId))
+                        : t('common.someone'),
+                    )}
+                  </p>
+                  <time
+                    dateTime={notification.createdAt}
+                    title={absoluteTime(notification.createdAt, locale)}
+                    className="text-xs text-text-muted"
+                  >
+                    {relativeTime(notification.createdAt, locale)}
+                  </time>
+                </div>
 
-              {notification.category === 'ENFORCEMENT_NOTICE' ? (
-                <Link href="/settings/standing" className="nx-btn-ghost px-12 text-sm">
-                  {t('notifications.review')}
-                </Link>
-              ) : notification.category === 'SECURITY_ALERT' ? (
-                <Link href="/settings/security/sessions" className="nx-btn-ghost px-12 text-sm">
-                  {t('notifications.review')}
-                </Link>
-              ) : notification.targetType === 'POST' && notification.targetId ? (
-                <Link href={`/p/${notification.targetId}`} className="nx-btn-ghost px-12 text-sm">
-                  {t('notifications.view')}
-                </Link>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+                {notification.category === 'ENFORCEMENT_NOTICE' ? (
+                  <Link href="/settings/standing" className="nx-btn-ghost px-12 text-sm">
+                    {t('notifications.review')}
+                  </Link>
+                ) : notification.category === 'DATA_REQUEST_READY' ? (
+                  // Account settings, never the archive: its download link is minted per request after a
+                  // password check, so the notification only says where to go.
+                  <Link href="/settings/account" className="nx-btn-ghost px-12 text-sm">
+                    {t('notifications.openDownload')}
+                  </Link>
+                ) : notification.category === 'SECURITY_ALERT' ? (
+                  <Link href="/settings/security/sessions" className="nx-btn-ghost px-12 text-sm">
+                    {t('notifications.review')}
+                  </Link>
+                ) : notification.category === 'INVITE_ACCEPTED' ? (
+                  <ProfileLink
+                    handle={
+                      notification.actorId ? people.get(notification.actorId)?.handle : undefined
+                    }
+                    label={t('notifications.viewProfile')}
+                  />
+                ) : notification.targetType === 'POST' && notification.targetId ? (
+                  <Link href={`/p/${notification.targetId}`} className="nx-btn-ghost px-12 text-sm">
+                    {t('notifications.view')}
+                  </Link>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </NotificationClicks>
       ) : null}
 
       <p className="pb-32 text-xs text-text-muted">{t('notifications.footer')}</p>

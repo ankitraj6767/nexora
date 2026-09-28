@@ -35,12 +35,18 @@ public class AdminAccountErasure implements AccountErasure {
 
     @Override
     public Set<String> tablesCovered() {
-        return Set.of("admin_announcement_dismissal", "admin_announcement");
+        return Set.of("admin_announcement_dismissal", "admin_announcement", "admin_staff_invitation",
+                "admin_staff_disablement");
     }
 
     @Override
     @Transactional
     public Result erase(UUID userId) {
-        return Result.of(eraser.eraseBy("admin_announcement_dismissal", "user_id", userId));
+        // Invitations the account accepted and its own disablement history go; invitations and disablements it
+        // performed as staff are attribution, kept like the audit log's actor column. An invitation stores no
+        // address, only its hash, so nothing else about the invitee remains.
+        return Result.of(eraser.eraseBy("admin_announcement_dismissal", "user_id", userId)
+                + eraser.eraseBy("admin_staff_invitation", "accepted_user_id", userId)
+                + eraser.eraseBy("admin_staff_disablement", "user_id", userId));
     }
 }

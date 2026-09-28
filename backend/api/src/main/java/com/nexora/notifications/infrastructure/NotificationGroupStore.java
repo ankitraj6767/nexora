@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -131,6 +132,34 @@ public class NotificationGroupStore {
                    SET read_at = ?::timestamptz
                  WHERE recipient_id = ?::uuid AND read_at IS NULL
                 """, utc(now), recipientId);
+    }
+
+    /**
+     * Closes the open groups of these recipients that no notification row represents any more.
+     *
+     * <p>A group's visible face is the row that opened it. When a block purge deletes that row — its actor was the
+     * blocked account — the group stays open with nothing to show for it, and the unique index then routes every
+     * later actor on the same target into it: {@code record} reports "not created", {@code notify} writes no row,
+     * and the recipient is never told about anybody's reaction or comment on that post again until they happen to
+     * mark the whole tray read. Closing the orphan lets the next actor open a fresh group with a row of its own.
+     * Served by {@code notifications_notification_group_idx}; idempotent.
+     */
+    public int closeOrphanedOpen(Collection<UUID> recipientIds, Instant now) {
+        if (recipientIds.isEmpty()) {
+            return 0;
+        }
+        return jdbc.update(con -> {
+            var ps = con.prepareStatement("""
+                    UPDATE notifications_group g
+                       SET read_at = ?
+                     WHERE g.recipient_id = ANY (?)
+                       AND g.read_at IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM notifications_notification n WHERE n.group_id = g.id)
+                    """);
+            ps.setObject(1, utc(now));
+            ps.setArray(2, con.createArrayOf("uuid", recipientIds.toArray()));
+            return ps;
+        });
     }
 
     public int close(UUID groupId, Instant now) {

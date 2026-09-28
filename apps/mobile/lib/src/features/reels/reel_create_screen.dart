@@ -114,7 +114,7 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
         durationMs: _video!.durationMs,
         audience: _audience,
       );
-      services.analytics.record('reel_created');
+      // No `reel_created` in the server's registry, so nothing is recorded rather than a refused name.
       if (!mounted) return;
       context.pop(true);
       showMessage(context, L10n.of(context).reelCreatePosted);

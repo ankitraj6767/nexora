@@ -1,0 +1,120 @@
+# The one-off migrate Job (docs/operations/DATABASE_ACCESS.md §2.5).
+#
+# The workers image with --nexora.migrate-only: boots Flyway alone, applies the
+# migrations baked into the image at /nexora/migrations as the schema OWNER, and
+# exits 0 or 1. It is the only workload that mounts `nexora-db-migration` (the owner
+# login); api and workers run with NEXORA_FLYWAY_ENABLED=false and only the
+# application login.
+#
+# Ordering. A Job is immutable and runs once, so a release applies it first and
+# waits, then applies the Deployments:
+#
+#   kubectl -n nexora delete job migrate --ignore-not-found
+#   kubectl apply -k overlays/<env> -l app.kubernetes.io/name=migrate
+#   kubectl -n nexora wait --for=condition=complete --timeout=15m job/migrate
+#   kubectl apply -k overlays/<env>
+#
+# The api does not need an init container to be safe if this is skipped: Hibernate
+# validates the schema at startup (ddl-auto: validate), so a pod started against a
+# schema behind its code fails its startup probe and never receives traffic. That is
+# a crash loop, not corruption — the ordering above is what avoids it.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  labels:
+    app.kubernetes.io/name: migrate
+    app.kubernetes.io/part-of: nexora
+spec:
+  # A failed migration is not retried blindly: Flyway's own state decides whether a
+  # rerun is safe, and a person should read the log first.
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  # Kept for a day so the log can be read, then garbage-collected.
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: migrate
+        app.kubernetes.io/part-of: nexora
+    spec:
+      restartPolicy: Never
+      serviceAccountName: nexora
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: nexora/workers:placeholder
+          imagePullPolicy: IfNotPresent
+          args: ['--nexora.migrate-only']
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: SPRING_APPLICATION_NAME
+              value: migrate
+            - name: NEXORA_FLYWAY_LOCATIONS
+              value: filesystem:/nexora/migrations
+            - name: JAVA_TOOL_OPTIONS
+              value: >-
+                -XX:MaxRAMPercentage=60.0
+                -XX:+UseContainerSupport
+                -XX:+ExitOnOutOfMemoryError
+                -Duser.timezone=UTC
+          envFrom:
+            - configMapRef:
+                name: nexora-config
+            # SPRING_DATASOURCE_URL (the primary). Only the URL is read; the task
+            # boots nothing that would use the pool login.
+            - secretRef:
+                name: nexora-secrets
+            # NEXORA_DB_MIGRATION_USER / _PASSWORD: the schema owner. Required —
+            # without it the task would migrate as whatever nexora-secrets holds.
+            - secretRef:
+                name: nexora-db-migration
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# PostgreSQL only. The migrate Job needs nothing else: no Redis, no HTTPS, no
+# ingress. Narrower than allow-egress-data-and-https, which it is not selected by.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-migrate-egress-postgres
+  labels:
+    app.kubernetes.io/name: migrate
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: migrate
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.20.0.0/16
+            except:
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 5432

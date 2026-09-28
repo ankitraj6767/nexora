@@ -1,7 +1,14 @@
 'use client';
 
+import Link from 'next/link';
 import { useActionState, useEffect, useRef, useState } from 'react';
 import { createPost, type ComposerState } from './actions';
+import {
+  SCHEDULE_MAX_LEAD_DAYS,
+  SCHEDULE_MIN_LEAD_MINUTES,
+  localToInstant,
+  toLocalInput,
+} from './schedule-copy';
 
 const AUDIENCE_OPTIONS: { value: string; label: string }[] = [
   { value: 'PUBLIC', label: 'Public' },
@@ -35,25 +42,39 @@ export interface PublishablePage {
  * When a page is selected the audience control is replaced rather than disabled. A page post is always
  * public and the server refuses any other audience, so leaving a Followers option visible would offer a
  * choice that does not exist.
+ *
+ * <h2>Scheduling</h2>
+ * `canSchedule` is `ProfileView.canSchedulePosts` from `/users/me` — the same permission check
+ * `POST /posts` with `scheduledFor` runs. Without it the scheduler is not rendered at all, so no
+ * `scheduledFor` is ever submitted; the server still refuses one if crafted.
  */
 export function Composer({
   maxChars,
   pages = [],
+  canSchedule = false,
 }: {
   maxChars: number;
   pages?: PublishablePage[];
+  canSchedule?: boolean;
 }) {
   const [state, action, pending] = useActionState<ComposerState, FormData>(createPost, {});
   const [body, setBody] = useState('');
   const [authorPageId, setAuthorPageId] = useState('');
+  const [scheduling, setScheduling] = useState(false);
+  const [when, setWhen] = useState('');
   const formRef = useRef<HTMLFormElement>(null);
   const asPage = authorPageId !== '';
+  // Page posts cannot be scheduled (the server answers NOT_SCHEDULABLE), so the option is withdrawn
+  // rather than offered and refused.
+  const schedule = canSchedule && scheduling && !asPage;
 
   // Clear the field once a post is created. Keyed on the returned id so a second identical post is
   // still cleared.
   useEffect(() => {
     if (state.createdId) {
       setBody('');
+      setWhen('');
+      setScheduling(false);
       formRef.current?.reset();
       // The identity selector is deliberately NOT reset. Somebody posting for a page usually posts for it
       // again, and silently reverting to their own account between posts is how a personal update ends up
@@ -73,7 +94,16 @@ export function Composer({
       ) : null}
       {state.createdId ? (
         <p role="status" className="rounded-md bg-success-subtle px-12 py-8 text-sm text-success">
-          Posted.
+          {state.scheduledFor ? (
+            <>
+              Scheduled for {new Date(state.scheduledFor).toLocaleString()}.{' '}
+              <Link href="/content/scheduled" className="nx-focusable rounded-sm underline">
+                See scheduled posts
+              </Link>
+            </>
+          ) : (
+            'Posted.'
+          )}
         </p>
       ) : null}
 
@@ -145,14 +175,59 @@ export function Composer({
             </select>
           </div>
         )}
+        {canSchedule && !asPage ? (
+          <label className="flex min-h-tap items-center gap-8 text-sm text-text">
+            <input
+              type="checkbox"
+              className="nx-focusable"
+              checked={scheduling}
+              onChange={(event) => setScheduling(event.target.checked)}
+              aria-controls="composer-schedule"
+            />
+            Schedule for later
+          </label>
+        ) : null}
         <button
           type="submit"
           className="nx-btn-primary ml-auto"
-          disabled={pending || over || body.trim().length === 0}
+          disabled={pending || over || body.trim().length === 0 || (schedule && !when)}
         >
-          {pending ? 'Posting…' : 'Post'}
+          {pending ? (schedule ? 'Scheduling…' : 'Posting…') : schedule ? 'Schedule' : 'Post'}
         </button>
       </div>
+
+      {schedule ? (
+        <div id="composer-schedule" className="flex flex-wrap items-end gap-8">
+          <div>
+            <label htmlFor="composer-when" className="nx-label">
+              Publish at (your local time)
+            </label>
+            <input
+              id="composer-when"
+              type="datetime-local"
+              className="nx-input w-auto"
+              value={when}
+              min={toLocalInput(new Date(Date.now() + SCHEDULE_MIN_LEAD_MINUTES * 60_000))}
+              max={toLocalInput(new Date(Date.now() + SCHEDULE_MAX_LEAD_DAYS * 86_400_000))}
+              onChange={(event) => setWhen(event.target.value)}
+              required
+              aria-invalid={Boolean(state.scheduleError)}
+              aria-describedby={`composer-when-hint${state.scheduleError ? ' composer-when-error' : ''}`}
+            />
+          </div>
+          <p id="composer-when-hint" className="w-full text-xs text-text-subtle">
+            At least {SCHEDULE_MIN_LEAD_MINUTES} minutes and at most {SCHEDULE_MAX_LEAD_DAYS} days
+            ahead. Polls, page posts and community posts can&rsquo;t be scheduled.
+          </p>
+          {state.scheduleError ? (
+            <p id="composer-when-error" className="w-full text-xs text-danger">
+              {state.scheduleError}
+            </p>
+          ) : null}
+          {/* The instant, computed here because only the browser knows the creator's zone. */}
+          <input type="hidden" name="scheduledFor" value={localToInstant(when)} />
+        </div>
+      ) : null}
     </form>
   );
 }

@@ -8,6 +8,9 @@ import { setSession, clearSession, getAccessToken, toSessionTokens } from '@/lib
 import { readMfaChallenge, clearMfaChallenge } from '@/lib/mfa-challenge';
 import type { LoginResponse, TokenResponse } from '@/lib/types';
 import { applyLoginOutcome } from '@/lib/login-outcome';
+import { clearInviteToken, readInviteToken, setInviteToken } from '@/lib/invite-cookie';
+import { queueAnalyticsEvent } from '@/lib/analytics/pending';
+import type { LoginMethod } from '@/lib/analytics/catalogue';
 
 /**
  * Authentication, as Server Actions.
@@ -65,17 +68,21 @@ export async function signIn(_previous: FormState, data: FormData): Promise<Form
     return { error: 'We could not reach Nexora. Check your connection and try again.' };
   }
 
-  return finishLogin(outcome);
+  return finishLogin(outcome, 'password');
 }
 
 /**
  * What every first-factor step shares once the API has answered: on to the second factor, or into the app.
  * Used by the password and the text-message sign-in, so the checks below cannot drift between them.
  */
-async function finishLogin(outcome: LoginResponse): Promise<FormState> {
+async function finishLogin(outcome: LoginResponse, method: LoginMethod): Promise<FormState> {
   const applied = await applyLoginOutcome(outcome);
   if ('error' in applied) {
     return applied;
+  }
+  // Signed in unless a second factor is still owed; `completeMfa` records that case.
+  if (outcome.status === 'AUTHENTICATED') {
+    await queueAnalyticsEvent('login_completed', { method, mfaUsed: false });
   }
   redirect(applied.next);
 }
@@ -96,6 +103,9 @@ export async function register(_previous: FormState, data: FormData): Promise<Fo
   if (!isCountryCode(countryCode)) {
     return { error: 'Choose the country you live in.' };
   }
+  // From the `/join/[token]` landing, via its httpOnly cookie. The server ignores a token that is not live,
+  // so it is sent as-is; only its shape is checked, because a malformed one would be refused outright.
+  const inviteToken = await readInviteToken();
 
   try {
     await api<void>('/api/v1/auth/register', {
@@ -114,6 +124,7 @@ export async function register(_previous: FormState, data: FormData): Promise<Fo
         // Absent values are omitted so the API applies its own defaults rather than a guess from this app.
         ...(locale ? { locale } : {}),
         ...(timezone ? { timezone } : {}),
+        ...(inviteToken ? { inviteToken } : {}),
       },
     });
   } catch (error) {
@@ -123,9 +134,26 @@ export async function register(_previous: FormState, data: FormData): Promise<Fo
     return { error: 'We could not reach Nexora. Check your connection and try again.' };
   }
 
+  // The server now holds the redemption as pending and completes it on verification, so the browser has no
+  // further use for the token. Kept on a refusal above, so correcting a field does not lose the invite.
+  await clearInviteToken();
+  await queueAnalyticsEvent('registration_started', { method: 'email' });
+
   // 202, always, whether or not the address was already taken — the response is identical by
   // design. So the next screen asks for the code rather than claiming an account was created.
   redirect(`/verify?email=${encodeURIComponent(email)}`);
+}
+
+/**
+ * "Create your account" on an invite landing: remembers the link in its `/register` cookie and moves on.
+ *
+ * Called from an inline action on the landing page that closes over the token; Next encrypts closed-over
+ * values, so the token is never written into the page's HTML in the clear. A token that is not token-shaped
+ * is dropped here, and the visitor still reaches the ordinary sign-up form.
+ */
+export async function acceptInvite(token: string): Promise<void> {
+  await setInviteToken(token);
+  redirect('/register');
 }
 
 export async function verifyEmail(_previous: FormState, data: FormData): Promise<FormState> {
@@ -168,6 +196,7 @@ export async function verifyEmail(_previous: FormState, data: FormData): Promise
     };
   }
 
+  await queueAnalyticsEvent('registration_completed', { method: 'email' });
   redirect('/feed');
 }
 
@@ -273,6 +302,7 @@ export async function completeMfa(_previous: FormState, data: FormData): Promise
   if (failed) {
     return failed;
   }
+  await queueAnalyticsEvent('login_completed', { mfaUsed: true });
   redirect('/feed');
 }
 
@@ -358,6 +388,7 @@ export async function finishPasskeySignIn(response: string): Promise<FormState> 
   if (failed) {
     return failed;
   }
+  await queueAnalyticsEvent('login_completed', { mfaUsed: true });
   redirect('/feed');
 }
 
@@ -509,5 +540,219 @@ export async function verifyPhoneSignIn(_previous: FormState, data: FormData): P
     }
     return { error: 'We could not reach Nexora. Check your connection and try again.' };
   }
-  return finishLogin(outcome);
+  return finishLogin(outcome, 'phone');
+}
+
+// ------------------------------------------------------------------ phone-first registration and recovery
+
+/**
+ * The number as typed, with the separators people put in (`+91 98765-43210`) removed. The server parses and
+ * refuses anything that is still not a number it will text; this only keeps the start and verify steps sending
+ * the identical string, because the code is bound to it.
+ */
+function phoneNumber(raw: string | undefined): string | undefined {
+  const compact = raw?.replace(/[\s\-().]/g, '');
+  return compact && /^\+?\d{6,20}$/.test(compact) ? compact : undefined;
+}
+
+/** `VerificationPendingResponse` — the same shape email registration answers with. */
+interface PhoneCodeSent {
+  destinationHint?: string;
+  channel?: string;
+  validForSeconds?: number;
+}
+
+/**
+ * Phone-first registration, step one — `POST /auth/register/phone/start`. Texts a code to the number.
+ *
+ * The server answers `202` with the same body whether or not the number is already on an account (a taken
+ * number is texted nothing), so the next step is worded as "if this number can be used, a code is on its way".
+ */
+export async function startPhoneRegistration(phone: string): Promise<{
+  ok: boolean;
+  phone?: string;
+  destinationHint?: string;
+  validForSeconds?: number;
+  error?: string;
+  code?: string;
+}> {
+  const number = phoneNumber(phone);
+  if (!number) {
+    return { ok: false, error: 'Enter your phone number with the country code, like +91.' };
+  }
+  const locale = preferredLocale((await headers()).get('accept-language'));
+  try {
+    const sent = await api<PhoneCodeSent>('/api/v1/auth/register/phone/start', {
+      method: 'POST',
+      anonymous: true,
+      body: { phoneE164: number, ...(locale ? { locale } : {}) },
+    });
+    await queueAnalyticsEvent('registration_started', { method: 'phone' });
+    return {
+      ok: true,
+      phone: number,
+      destinationHint: sent.destinationHint,
+      validForSeconds: sent.validForSeconds,
+    };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return {
+        ok: false,
+        error: error.fieldMessage('phoneE164') ?? error.message,
+        code: error.code,
+      };
+    }
+    return { ok: false, error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+}
+
+/**
+ * Phone-first registration, step two — `POST /auth/register/phone/verify`. Redeems the code, creates the account
+ * and signs in: the response is the same token envelope `/verify-email` returns, and is persisted the same way.
+ *
+ * The invite, if any, comes from the `nx_invite` httpOnly cookie exactly as on email registration, and is cleared
+ * only once the account exists.
+ */
+export async function verifyPhoneRegistration(
+  _previous: FormState,
+  data: FormData,
+): Promise<FormState> {
+  const phone = phoneNumber(field(data, 'phone'));
+  const code = field(data, 'code')?.replace(/\s/g, '');
+  const handle = field(data, 'handle');
+  const displayName = field(data, 'displayName');
+  const password = data.get('password');
+  const birthDate = field(data, 'birthDate');
+  const country = field(data, 'countryCode')?.toUpperCase();
+  const timezone = field(data, 'timezone');
+  const locale = preferredLocale((await headers()).get('accept-language'));
+
+  if (!phone) {
+    return { error: 'Start again with your phone number.' };
+  }
+  if (!code || !/^\d{6}$/.test(code)) {
+    return { error: 'Enter the six-digit code from the text message.' };
+  }
+  if (!handle || !displayName || !birthDate) {
+    return { error: 'Fill in every field to create your account.' };
+  }
+  if (!isCountryCode(country)) {
+    return { error: 'Choose the country you live in.' };
+  }
+  // Optional: without one the account signs in by texted code and can set one later by phone reset.
+  const chosenPassword = typeof password === 'string' && password !== '' ? password : undefined;
+  const inviteToken = await readInviteToken();
+
+  let envelope: TokenResponse;
+  try {
+    envelope = await api<TokenResponse>('/api/v1/auth/register/phone/verify', {
+      method: 'POST',
+      anonymous: true,
+      body: {
+        phone,
+        code,
+        handle,
+        displayName,
+        birthDate,
+        country,
+        ...(chosenPassword ? { password: chosenPassword } : {}),
+        ...(locale ? { locale } : {}),
+        ...(timezone ? { timezone } : {}),
+        ...(inviteToken ? { inviteToken } : {}),
+      },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { error: error.message, code: error.code };
+    }
+    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+
+  await clearInviteToken();
+
+  const tokens = toSessionTokens(envelope);
+  if (!tokens) {
+    return {
+      error: 'Your account was created but Nexora did not return a session. Try signing in.',
+      code: 'TOKENS_MISSING',
+    };
+  }
+  if (!(await setSession(tokens))) {
+    return {
+      error: 'Account created, but the session could not be saved. Check that cookies are enabled.',
+      code: 'SESSION_NOT_PERSISTED',
+    };
+  }
+  await queueAnalyticsEvent('registration_completed', { method: 'phone' });
+  redirect('/feed');
+}
+
+/**
+ * Starts a password reset by text — `POST /auth/password/forgot/phone`. `202` whether or not the number is on an
+ * account, so the same notice is returned either way.
+ */
+export async function requestPhonePasswordReset(phone: string): Promise<{
+  ok: boolean;
+  phone?: string;
+  error?: string;
+  code?: string;
+}> {
+  const number = phoneNumber(phone);
+  if (!number) {
+    return { ok: false, error: 'Enter your phone number with the country code, like +91.' };
+  }
+  const locale = preferredLocale((await headers()).get('accept-language'));
+  try {
+    await api<void>('/api/v1/auth/password/forgot/phone', {
+      method: 'POST',
+      anonymous: true,
+      body: { phone: number, ...(locale ? { locale } : {}) },
+    });
+    return { ok: true, phone: number };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, error: error.fieldMessage('phone') ?? error.message, code: error.code };
+    }
+    return { ok: false, error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+}
+
+/** Sets a new password with the texted code — `POST /auth/password/reset/phone` (204). Ends every session. */
+export async function resetPasswordByPhone(
+  _previous: FormState,
+  data: FormData,
+): Promise<FormState> {
+  const phone = phoneNumber(field(data, 'phone'));
+  const code = field(data, 'code')?.replace(/\s/g, '');
+  const password = data.get('password');
+  const confirm = data.get('confirm');
+
+  if (!phone) {
+    return { error: 'Start again with your phone number.' };
+  }
+  if (!code || !/^\d{6}$/.test(code)) {
+    return { error: 'Enter the six-digit code from the text message.' };
+  }
+  if (typeof password !== 'string' || password.length === 0) {
+    return { error: 'Choose a new password.' };
+  }
+  if (password !== confirm) {
+    return { error: 'The two passwords do not match.' };
+  }
+
+  try {
+    await api<void>('/api/v1/auth/password/reset/phone', {
+      method: 'POST',
+      anonymous: true,
+      body: { phone, code, newPassword: password },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { error: error.message, code: error.code };
+    }
+    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+  }
+
+  await clearSession();
+  redirect('/login?reset=1');
 }

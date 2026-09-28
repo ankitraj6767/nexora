@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { unbanMember } from '../../../communities/community-actions';
 
 /**
@@ -23,6 +24,7 @@ export function UnbanButton({
   userId: string;
   subjectName: string;
 }) {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -32,8 +34,7 @@ export function UnbanButton({
     return (
       <div className="shrink-0 space-y-4 rounded-md border border-border p-8 text-end">
         <p className="text-2xs text-text">
-          Lift the ban on {subjectName}? They will not be added back and will not be told — they
-          would have to join again themselves.
+          {t('communityModeration.unban.confirm', { name: subjectName })}
         </p>
         <div className="flex items-center justify-end gap-4">
           <button
@@ -46,14 +47,16 @@ export function UnbanButton({
                   setConfirming(false);
                   router.refresh();
                 } else {
-                  setError(result.error ?? 'That did not work.');
+                  setError(result.error ?? t('communities.actionFailed'));
                 }
               });
             }}
             disabled={isPending}
             className="nx-btn-secondary px-8 text-2xs"
           >
-            {isPending ? 'Lifting…' : 'Lift ban'}
+            {isPending
+              ? t('communityModeration.unban.lifting')
+              : t('communityModeration.unban.lift')}
           </button>
           <button
             type="button"
@@ -61,7 +64,7 @@ export function UnbanButton({
             disabled={isPending}
             className="nx-btn-ghost px-8 text-2xs"
           >
-            Keep
+            {t('communities.keep')}
           </button>
         </div>
         {error ? (
@@ -77,10 +80,10 @@ export function UnbanButton({
     <button
       type="button"
       onClick={() => setConfirming(true)}
-      aria-label={`Lift the ban on ${subjectName}`}
+      aria-label={t('communityModeration.unban.label', { name: subjectName })}
       className="nx-btn-ghost shrink-0 px-8 text-2xs"
     >
-      Lift ban
+      {t('communityModeration.unban.lift')}
     </button>
   );
 }

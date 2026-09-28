@@ -77,6 +77,12 @@ public class NotificationService {
     private final NexoraProperties.Limits limits;
     private final Clock clock;
     private final NotificationDeliveryService deliveries;
+    /** Recipients' muted keywords (NOTIFICATIONS and ALL scopes). */
+    private final com.nexora.socialgraph.api.MutedKeywords mutedKeywords;
+    /** Recipients' temporary interaction limits. */
+    private final com.nexora.socialgraph.api.InteractionLimits interactionLimits;
+    /** The text behind a target, by target type, lent by the owning modules for keyword matching only. */
+    private final Map<String, com.nexora.notifications.api.NotificationTextSource> textSources;
 
     public NotificationService(NotificationRepository notifications,
                               NotificationGroupStore groups,
@@ -86,7 +92,19 @@ public class NotificationService {
                               RealtimeBus bus,
                               NexoraProperties properties,
                               Clock clock,
-                              NotificationDeliveryService deliveries) {
+                              NotificationDeliveryService deliveries,
+                              com.nexora.socialgraph.api.MutedKeywords mutedKeywords,
+                              com.nexora.socialgraph.api.InteractionLimits interactionLimits,
+                              List<com.nexora.notifications.api.NotificationTextSource> textSources) {
+        this.mutedKeywords = mutedKeywords;
+        this.interactionLimits = interactionLimits;
+        Map<String, com.nexora.notifications.api.NotificationTextSource> byType = new java.util.HashMap<>();
+        for (com.nexora.notifications.api.NotificationTextSource source : textSources) {
+            if (byType.putIfAbsent(source.targetType(), source) != null) {
+                throw new IllegalStateException("Two NotificationTextSource beans for " + source.targetType());
+            }
+        }
+        this.textSources = Map.copyOf(byType);
         this.notifications = notifications;
         this.groups = groups;
         this.budgets = budgets;
@@ -176,6 +194,15 @@ public class NotificationService {
             return Optional.empty();
         }
 
+        // 3b. Content from a person the recipient restricts or limits, or content matching a muted keyword.
+        //
+        // After the preference check and before the budget, for the preference check's own reason: a
+        // notification nobody will see must not spend the per-pair budget. Only the content categories —
+        // someone else's words about or at the recipient — and never a critical one.
+        if (actorId != null && !command.category().isCritical() && suppressedForContent(command)) {
+            return Optional.empty();
+        }
+
         // 4. Critical categories bypass the budget entirely.
         if (!command.category().isCritical() && actorId != null
                 && !budgets.tryConsume(actorId, recipientId, now)) {
@@ -199,6 +226,71 @@ public class NotificationService {
         }
 
         return Optional.of(persist(command, groupId, now));
+    }
+
+    /**
+     * The categories whose target is another person's words addressed to, or about, the recipient.
+     *
+     * <p>{@code REACTION} is deliberately absent: its target is the recipient's own content, so a keyword match
+     * would be the recipient muting their own words.
+     */
+    private static final java.util.Set<NotificationCategory> CONTENT_CATEGORIES =
+            java.util.EnumSet.of(NotificationCategory.MENTION, NotificationCategory.COMMENT,
+                    NotificationCategory.REPLY);
+
+    /**
+     * Stage 3b, in cost order: restriction (one indexed read), interaction limit (one, usually a miss), keyword
+     * mute (one read for the keywords, a second for the text only when there are keywords).
+     *
+     * <ul>
+     *   <li><b>Restrict.</b> The recipient restricts the actor: their comments, replies and mentions do not ping
+     *       the recipient. The actor cannot observe this — they are never told whether anybody was notified.</li>
+     *   <li><b>Limits.</b> The recipient's interaction limits cover the actor: mentions for {@code MENTIONS},
+     *       comments and replies for {@code COMMENTS}. (A comment on the recipient's own post from a limited
+     *       account is already held and never announced; this also covers replies elsewhere and story
+     *       mentions.)</li>
+     *   <li><b>Keywords.</b> The target's text matches one of the recipient's muted keywords, whole-word and
+     *       case- and accent-insensitive ({@code MutedKeywordMatcher}). The text is read through the owning
+     *       module's {@code NotificationTextSource}, matched, and dropped.</li>
+     * </ul>
+     */
+    boolean suppressedForContent(Notify command) {
+        if (!CONTENT_CATEGORIES.contains(command.category())) {
+            return false;
+        }
+        UUID recipientId = command.recipientId();
+        UUID actorId = command.actorId();
+
+        if (socialGraph.restricts(recipientId, actorId)) {
+            log.debug("Suppressed {} to {}: the recipient restricts the actor", command.category(), recipientId);
+            return true;
+        }
+
+        com.nexora.socialgraph.api.InteractionLimits.Surface surface =
+                command.category() == NotificationCategory.MENTION
+                        ? com.nexora.socialgraph.api.InteractionLimits.Surface.MENTIONS
+                        : com.nexora.socialgraph.api.InteractionLimits.Surface.COMMENTS;
+        if (interactionLimits.limits(recipientId, actorId, surface)) {
+            log.debug("Suppressed {} to {}: the recipient's interaction limits", command.category(), recipientId);
+            return true;
+        }
+
+        com.nexora.notifications.api.NotificationTextSource source =
+                command.targetType() == null ? null : textSources.get(command.targetType());
+        if (source == null || command.targetId() == null) {
+            return false;
+        }
+        com.nexora.socialgraph.api.MutedKeywordMatcher muted = mutedKeywords.matcherFor(recipientId,
+                com.nexora.socialgraph.api.MutedKeywords.Surface.NOTIFICATIONS);
+        if (muted.isEmpty()) {
+            return false;
+        }
+        boolean matches = source.textOf(command.targetId()).map(muted::matches).orElse(false);
+        if (matches) {
+            // Never the keyword or the text: which word somebody muted is as sensitive as the word itself.
+            log.debug("Suppressed {} to {}: matches a muted keyword", command.category(), recipientId);
+        }
+        return matches;
     }
 
     /**

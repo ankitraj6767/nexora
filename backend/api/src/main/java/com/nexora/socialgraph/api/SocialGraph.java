@@ -49,6 +49,18 @@ public interface SocialGraph {
     Counts counts(UUID userId);
 
     /**
+     * Whether {@code ownerId} restricts {@code targetId}.
+     *
+     * <p>For enforcement only — holding a comment, routing a message to requests, withholding a receipt. Never
+     * surface the answer to {@code targetId}, directly or by a difference they could observe: restriction is
+     * invisible by design.
+     */
+    boolean restricts(UUID ownerId, UUID targetId);
+
+    /** The subset of {@code ownerIds} that restrict {@code viewerId}. One query. Same rule as {@link #restricts}. */
+    Set<UUID> restrictingAmong(UUID viewerId, Collection<UUID> ownerIds);
+
+    /**
      * Accounts with an <b>active</b> follow edge to this one, for fan-out.
      *
      * <p>Pending edges are excluded. A pending follow grants nothing, and materialising a post into the

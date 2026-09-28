@@ -6,9 +6,10 @@
 #
 # Phase 1 of brief §60: one primary, one standby, no read replicas. Read replicas
 # are added when a measurement says reads are the constraint, not before — a
-# replica nothing routes to is cost plus a false sense of capacity, and the
-# read-your-writes pinning that makes replica routing safe is still open in
-# TODO.md.
+# replica nothing routes to is cost plus a false sense of capacity. The routing
+# and read-your-writes pinning now exist in the application (NEXORA_DB_REPLICA_URL,
+# docs/operations/DATABASE_ACCESS.md §3); adding the replica here is the remaining
+# Phase 2 step.
 ##############################################################################
 
 terraform {
@@ -146,6 +147,12 @@ resource "aws_db_instance" "main" {
   maintenance_window      = "sun:18:30-sun:19:30"
   copy_tags_to_snapshot   = true
 
+  # Keep the automated backups (and so the PITR window) if the instance itself is
+  # deleted. The default deletes them with the instance, which turns "somebody
+  # deleted the database" into "somebody deleted the database and every
+  # point-in-time restore of it" — exactly the incident backups exist for.
+  delete_automated_backups = false
+
   # A final snapshot on destroy, always. `skip_final_snapshot = true` is how a
   # mistyped `terraform destroy` becomes unrecoverable, and the cost of one
   # snapshot is trivial against that.
@@ -229,6 +236,55 @@ resource "aws_secretsmanager_secret_version" "database" {
     # `verify-full` because RDS presents a regional CA the task would need bundled;
     # tightening that is TODO(infra) once the CA bundle is baked into the image.
     jdbc_url = "jdbc:postgresql://${aws_db_instance.main.address}:${aws_db_instance.main.port}/${aws_db_instance.main.db_name}?sslmode=require"
+  })
+}
+
+##############################################################################
+# Application login — a non-owner member of nexora_app
+#
+# The master user owns every table, and an owner cannot be revoked from, so an
+# application connecting as the master is not bound by the audit log's
+# REVOKE UPDATE/DELETE (V1011, V1050). The application therefore gets its own
+# login, and the master is kept for Flyway (NEXORA_DB_MIGRATION_USER) and
+# break-glass.
+#
+# Terraform owns the credential; it does NOT create the role inside PostgreSQL.
+# That is a SQL statement against a database in isolated subnets with no route
+# from wherever `terraform apply` runs, and a `postgresql` provider here would make
+# every plan depend on reaching it. The role is created once per database by the
+# bootstrap step in docs/operations/DATABASE_ACCESS.md §2.3 (an ECS one-off task in
+# the private subnets, reading both secrets). The compute module switches the
+# services to this login only when the environment sets
+# `use_dedicated_database_role = true`, which is done after that step.
+##############################################################################
+
+resource "random_password" "database_app" {
+  length           = 40
+  override_special = "!#$%&*()-_=+[]{}<>:?"
+}
+
+resource "aws_secretsmanager_secret" "database_app" {
+  name        = "${var.name_prefix}/database/app"
+  description = "Non-owner application login (${var.database_app_username}, member of nexora_app) for ${var.name_prefix}."
+  kms_key_id  = var.kms_key_arn
+
+  # Same reasoning as the master secret: Terraform owns it.
+  recovery_window_in_days = 0
+
+  tags = local.tags
+}
+
+resource "aws_secretsmanager_secret_version" "database_app" {
+  secret_id = aws_secretsmanager_secret.database_app.id
+  secret_string = jsonencode({
+    username   = var.database_app_username
+    password   = random_password.database_app.result
+    group_role = "nexora_app"
+    engine     = "postgres"
+    host       = aws_db_instance.main.address
+    port       = aws_db_instance.main.port
+    dbname     = aws_db_instance.main.db_name
+    jdbc_url   = "jdbc:postgresql://${aws_db_instance.main.address}:${aws_db_instance.main.port}/${aws_db_instance.main.db_name}?sslmode=require"
   })
 }
 

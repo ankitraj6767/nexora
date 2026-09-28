@@ -1,27 +1,37 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
+import { getT } from '@/i18n/server';
+import type { MessageKey, Translator } from '@/i18n/translate';
 import { api, ApiError } from '@/lib/api';
 import { countryOptions, languageOptions, timezoneOptions } from '@/lib/locale-options';
 import type { AccountPreferences } from '../preferences-actions';
 import { LanguageForm } from './LanguageForm';
 
-export const metadata: Metadata = { title: 'Language and region' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('settings.language') };
+}
 
-const REGION: Record<string, string> = {
-  EU_UK: 'European Union / United Kingdom',
-  IN: 'India',
-  US_STATE: 'United States',
-  ROW: 'Rest of world',
+const REGION: Record<string, MessageKey> = {
+  EU_UK: 'settings.languagePage.region.EU_UK',
+  IN: 'settings.languagePage.region.IN',
+  US_STATE: 'settings.languagePage.region.US_STATE',
+  ROW: 'settings.languagePage.region.ROW',
 };
 
+/** The region's name, or its raw code for one this list does not know. */
+function regionLabel(t: Translator, region: string): string {
+  const key = REGION[region];
+  return key ? t(key) : region;
+}
+
 export default async function LanguageSettingsPage() {
+  const t = await getT();
   let prefs: AccountPreferences | null = null;
   let error: string | null = null;
   try {
     prefs = await api<AccountPreferences>('/api/v1/users/me/preferences');
   } catch (caught) {
-    error =
-      caught instanceof ApiError ? caught.message : 'We could not load your language settings.';
+    error = caught instanceof ApiError ? caught.message : t('settings.languagePage.loadError');
   }
 
   const country = prefs?.countryCode
@@ -36,18 +46,17 @@ export default async function LanguageSettingsPage() {
           href="/settings"
           className="nx-focusable rounded-sm text-sm text-text-muted hover:underline"
         >
-          <span aria-hidden="true">← </span>Settings
+          <span aria-hidden="true">← </span>
+          {t('settings.back')}
         </Link>
-        <h1 className="mt-4 text-xl">Language and region</h1>
+        <h1 className="mt-4 text-xl">{t('settings.language')}</h1>
       </div>
 
       {error || !prefs ? (
         <div role="alert" className="nx-card p-24">
-          <p className="text-sm text-text">
-            {error ?? 'We could not load your language settings.'}
-          </p>
+          <p className="text-sm text-text">{error ?? t('settings.languagePage.loadError')}</p>
           <Link href="/settings/language" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       ) : (
@@ -60,19 +69,15 @@ export default async function LanguageSettingsPage() {
 
           <section aria-labelledby="region-heading" className="nx-card p-16">
             <h2 id="region-heading" className="text-base font-semibold">
-              Country and privacy region
+              {t('settings.languagePage.regionTitle')}
             </h2>
             <dl className="mt-8 grid grid-cols-[auto_1fr] gap-x-16 gap-y-4 text-sm">
-              <dt className="text-text-muted">Country</dt>
-              <dd className="text-text">{country ?? 'Not provided'}</dd>
-              <dt className="text-text-muted">Privacy region</dt>
-              <dd className="text-text">{REGION[prefs.region] ?? prefs.region}</dd>
+              <dt className="text-text-muted">{t('settings.languagePage.country')}</dt>
+              <dd className="text-text">{country ?? t('settings.languagePage.notProvided')}</dd>
+              <dt className="text-text-muted">{t('settings.languagePage.privacyRegion')}</dt>
+              <dd className="text-text">{regionLabel(t, prefs.region)}</dd>
             </dl>
-            <p className="mt-8 text-xs text-text-muted">
-              Your region decides which privacy protections apply by default. It can’t be changed
-              here, so it can’t be used to switch those protections off. If you have moved, contact
-              support.
-            </p>
+            <p className="mt-8 text-xs text-text-muted">{t('settings.languagePage.regionHelp')}</p>
           </section>
         </>
       )}

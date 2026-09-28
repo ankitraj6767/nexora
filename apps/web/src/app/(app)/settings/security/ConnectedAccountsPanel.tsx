@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react';
 import { beginConnect, disconnect } from './security-actions';
 import { useStepUp, type Factors } from './useStepUp';
+import { useT } from '@/i18n/client';
 
 type Provider = 'google' | 'apple';
 
@@ -31,6 +32,7 @@ export function ConnectedAccountsPanel({
   factors: Factors;
   notice: string | null;
 }) {
+  const t = useT();
   const [active, setActive] = useState<{
     provider: Provider;
     action: 'connect' | 'disconnect';
@@ -68,7 +70,7 @@ export function ConnectedAccountsPanel({
       if (active.action === 'connect') {
         const result = await guard(() => beginConnect(active.provider, secret));
         if (!result.ok || !result.url) {
-          setError(result.error ?? 'We could not start connecting that account.');
+          setError(result.error ?? t('security.connected.startError'));
           return;
         }
         window.location.assign(result.url);
@@ -76,11 +78,11 @@ export function ConnectedAccountsPanel({
       }
       const result = await guard(() => disconnect(active.provider, secret));
       if (!result.ok) {
-        setError(result.error ?? 'We could not disconnect that account.');
+        setError(result.error ?? t('security.connected.disconnectError'));
         return;
       }
       reset();
-      setNotice(`${NAMES[active.provider]} was disconnected.`);
+      setNotice(t('security.connected.disconnected', { provider: NAMES[active.provider] }));
     });
   };
 
@@ -96,12 +98,9 @@ export function ConnectedAccountsPanel({
   return (
     <section aria-labelledby="connected-heading" className="nx-card p-16">
       <h2 id="connected-heading" className="text-base font-semibold">
-        Connected accounts
+        {t('security.connected.heading')}
       </h2>
-      <p className="mt-4 text-xs text-text-muted">
-        Sign in with Google or Apple instead of your password. We tell your email address whenever
-        one is connected or removed.
-      </p>
+      <p className="mt-4 text-xs text-text-muted">{t('security.connected.lead')}</p>
       {notice ? (
         <p role="status" className="mt-12 text-sm text-text">
           {notice}
@@ -120,7 +119,11 @@ export function ConnectedAccountsPanel({
                   className="block text-xs text-text-muted"
                   data-testid={`connected-${provider}`}
                 >
-                  {row ? `Connected${row.email ? ` as ${row.email}` : ''}` : 'Not connected'}
+                  {row
+                    ? row.email
+                      ? t('security.connected.connectedAs', { email: row.email })
+                      : t('security.connected.connected')
+                    : t('security.connected.notConnected')}
                 </span>
               </span>
               {row ? (
@@ -132,7 +135,7 @@ export function ConnectedAccountsPanel({
                     setNotice(null);
                   }}
                 >
-                  Disconnect
+                  {t('security.connected.disconnect')}
                 </button>
               ) : canConnect ? (
                 <button
@@ -143,7 +146,7 @@ export function ConnectedAccountsPanel({
                     setNotice(null);
                   }}
                 >
-                  Connect
+                  {t('security.connected.connect')}
                 </button>
               ) : null}
             </li>
@@ -155,13 +158,13 @@ export function ConnectedAccountsPanel({
         <div className="mt-12 space-y-12">
           <p className="text-sm text-text">
             {active.action === 'connect'
-              ? `Confirm it’s you, then we’ll take you to ${NAMES[active.provider]}.`
-              : `Disconnect ${NAMES[active.provider]}? It will no longer sign you in.`}
+              ? t('security.connected.confirmConnect', { provider: NAMES[active.provider] })
+              : t('security.connected.confirmDisconnect', { provider: NAMES[active.provider] })}
           </p>
           {needsPassword ? (
             <div>
               <label htmlFor="connected-password" className="nx-label">
-                Current password
+                {t('security.currentPassword')}
               </label>
               <input
                 id="connected-password"
@@ -181,7 +184,7 @@ export function ConnectedAccountsPanel({
           ) : null}
           <div className="flex gap-8">
             <button type="button" className="nx-btn-secondary" disabled={pending} onClick={reset}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -191,10 +194,10 @@ export function ConnectedAccountsPanel({
             >
               <span aria-live="polite">
                 {pending
-                  ? 'Working…'
+                  ? t('security.connected.working')
                   : active.action === 'connect'
-                    ? `Continue to ${NAMES[active.provider]}`
-                    : 'Disconnect'}
+                    ? t('security.connected.continueTo', { provider: NAMES[active.provider] })
+                    : t('security.connected.disconnect')}
               </span>
             </button>
           </div>

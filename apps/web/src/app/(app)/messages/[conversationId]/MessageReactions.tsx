@@ -1,17 +1,19 @@
 'use client';
 
 import { useOptimistic, useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
 import { reactToMessage, unreactToMessage } from '../messaging-actions';
 
 /** The configured set (`reactions_type`), in its sort order. Labels are what screen readers announce. */
-const REACTIONS = [
-  { key: 'LIKE', glyph: '👍', label: 'Like' },
-  { key: 'LOVE', glyph: '❤️', label: 'Love' },
-  { key: 'LAUGH', glyph: '😂', label: 'Laugh' },
-  { key: 'WOW', glyph: '😮', label: 'Wow' },
-  { key: 'SAD', glyph: '😢', label: 'Sad' },
-  { key: 'SUPPORT', glyph: '🤝', label: 'Support' },
-] as const;
+const REACTIONS: readonly { key: string; glyph: string; label: MessageKey }[] = [
+  { key: 'LIKE', glyph: '👍', label: 'post.reactions.LIKE' },
+  { key: 'LOVE', glyph: '❤️', label: 'post.reactions.LOVE' },
+  { key: 'LAUGH', glyph: '😂', label: 'messages.reactionLaugh' },
+  { key: 'WOW', glyph: '😮', label: 'post.reactions.WOW' },
+  { key: 'SAD', glyph: '😢', label: 'post.reactions.SAD' },
+  { key: 'SUPPORT', glyph: '🤝', label: 'post.reactions.SUPPORT' },
+];
 
 /**
  * React to a message. Optimistic — a reaction is safe and reversible (brief §81) — and rolled back by
@@ -33,6 +35,7 @@ export function MessageReactions({
   own?: string;
   isOwnMessage: boolean;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [, startTransition] = useTransition();
@@ -51,7 +54,7 @@ export function MessageReactions({
         ? await reactToMessage(conversationId, messageId, next)
         : await unreactToMessage(conversationId, messageId);
       if (!result.ok) {
-        setError(result.error ?? 'That reaction did not register.');
+        setError(result.error ?? t('messages.reactionFailed'));
       }
     });
   };
@@ -68,15 +71,19 @@ export function MessageReactions({
               {current.glyph}
             </span>
           ) : null}
-          {state.count} {state.count === 1 ? 'reaction' : 'reactions'}
-          {current ? <span className="sr-only">, including yours ({current.label})</span> : null}
+          {t('post.reactionCount', { count: state.count })}
+          {current ? (
+            <span className="sr-only">
+              {t('messages.reactionIncludingYours', { reaction: t(current.label) })}
+            </span>
+          ) : null}
         </span>
       ) : null}
       <button
         type="button"
         onClick={() => setOpen((previous) => !previous)}
         aria-expanded={open}
-        aria-label="React to message"
+        aria-label={t('messages.reactToMessage')}
         className="nx-focusable rounded-sm px-4 text-2xs text-text-subtle opacity-0 transition-opacity duration-fast hover:text-text focus-visible:opacity-100 group-hover:opacity-100"
       >
         <span aria-hidden="true">☺</span>
@@ -84,14 +91,14 @@ export function MessageReactions({
       {open ? (
         <span
           role="group"
-          aria-label="Reactions"
+          aria-label={t('post.reactionsDialog')}
           className={`absolute bottom-full z-10 mb-4 flex gap-2 rounded-full border border-border bg-surface-raised p-4 shadow-md ${isOwnMessage ? 'right-0' : 'left-0'}`}
         >
           {REACTIONS.map((reaction) => (
             <button
               key={reaction.key}
               type="button"
-              aria-label={reaction.label}
+              aria-label={t(reaction.label)}
               aria-pressed={state.own === reaction.key}
               onClick={() => choose(reaction.key)}
               className={`nx-focusable rounded-full px-4 text-base hover:bg-surface-hover ${state.own === reaction.key ? 'bg-accent-subtle' : ''}`}

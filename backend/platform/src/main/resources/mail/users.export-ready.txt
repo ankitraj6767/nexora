@@ -1,0 +1,9 @@
+subject: Your {{productName}} data export is ready
+---
+The copy of your {{productName}} data you asked for is ready.
+To download it, sign in and open your account settings. You'll be asked to confirm your password, and the download link is created then — it isn't in this email.
+{{settingsUrl}}
+The archive is available until {{availableUntil}}. After that it's deleted and you can request a new one.
+If you didn't ask for this, change your password and review your signed-in devices:
+{{securityUrl}}
+Questions? {{supportEmail}}

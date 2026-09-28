@@ -43,10 +43,38 @@ export interface ApiErrorBody {
   error: { code: string; message: string; requestId?: string; details?: unknown };
 }
 
+/** `NexoraException.FieldError` — one entry of `error.details` on a `400 VALIDATION_FAILED`. */
+export interface FieldError {
+  field: string;
+  code: string;
+  message: string;
+}
+
+/** Narrows untrusted `error.details` to field errors, dropping anything that is not one. */
+function fieldErrorsOf(details: unknown): FieldError[] {
+  if (!Array.isArray(details)) {
+    return [];
+  }
+  return details.flatMap((detail: unknown) => {
+    if (typeof detail !== 'object' || detail === null) {
+      return [];
+    }
+    const { field, code, message } = detail as Record<string, unknown>;
+    return typeof field === 'string' && typeof code === 'string' && typeof message === 'string'
+      ? [{ field, code, message }]
+      : [];
+  });
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string | undefined;
+  /**
+   * Per-field failures on a `400 VALIDATION_FAILED`. The top-level message there is generic ("isn't
+   * valid"); the sentence that says what to fix — "Schedule at least 5 minutes ahead" — is here.
+   */
+  readonly fieldErrors: FieldError[];
 
   constructor(status: number, body: ApiErrorBody | undefined, fallback: string) {
     super(body?.error?.message ?? fallback);
@@ -54,6 +82,14 @@ export class ApiError extends Error {
     this.status = status;
     this.code = body?.error?.code ?? 'UNKNOWN';
     this.requestId = body?.error?.requestId;
+    this.fieldErrors = fieldErrorsOf(body?.error?.details);
+  }
+
+  /** The message a person should read: the field sentences when there are any, else the top line. */
+  get readable(): string {
+    return this.fieldErrors.length > 0
+      ? this.fieldErrors.map((detail) => detail.message).join(' ')
+      : this.message;
   }
 
   /** True when the caller should be sent to sign in rather than shown an error. */

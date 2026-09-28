@@ -45,3 +45,60 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "vault_lock" {
+  description = <<-EOT
+    AWS Backup Vault Lock on the primary and DR vaults.
+
+      enabled             - off leaves the vaults deletable by anyone with backup:DeleteRecoveryPoint.
+      min_retention_days  - recovery points cannot be deleted, or given a shorter lifecycle, before this.
+      max_retention_days  - a plan rule may not keep recovery points longer than this.
+      changeable_for_days - null = governance mode (removable by a privileged principal). A number >= 3 =
+                            compliance mode, which becomes IMMUTABLE after that many days: the lock can then
+                            never be removed and recovery points never deleted early, by anyone. Irreversible.
+  EOT
+  type = object({
+    enabled             = bool
+    min_retention_days  = optional(number, 7)
+    max_retention_days  = optional(number, 35)
+    changeable_for_days = optional(number)
+  })
+  default = { enabled = false }
+
+  validation {
+    condition = !var.vault_lock.enabled || (
+      var.vault_lock.min_retention_days >= 1
+      && var.vault_lock.min_retention_days <= var.vault_lock.max_retention_days
+    )
+    error_message = "vault_lock needs 1 <= min_retention_days <= max_retention_days."
+  }
+
+  validation {
+    condition     = var.vault_lock.changeable_for_days == null || coalesce(var.vault_lock.changeable_for_days, 3) >= 3
+    error_message = "AWS requires changeable_for_days >= 3 (compliance mode); use null for governance mode."
+  }
+}
+
+variable "rds_instance_arn" {
+  description = "The RDS instance whose automated backups are replicated when rds_pitr_replication is enabled."
+  type        = string
+  default     = null
+}
+
+variable "rds_pitr_replication" {
+  description = <<-EOT
+    Cross-region replication of RDS automated backups (snapshots + transaction logs) into the DR region, for
+    point-in-time restore there. Off by default: DISASTER_RECOVERY.md §1 prices it as the Phase 3 decision that
+    takes the region-loss RPO from 24 h to minutes.
+  EOT
+  type = object({
+    enabled        = bool
+    retention_days = optional(number, 7)
+  })
+  default = { enabled = false }
+
+  validation {
+    condition     = var.rds_pitr_replication.retention_days >= 1 && var.rds_pitr_replication.retention_days <= 35
+    error_message = "RDS allows 1-35 days of replicated automated-backup retention."
+  }
+}

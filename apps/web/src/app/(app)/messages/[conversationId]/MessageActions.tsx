@@ -2,10 +2,15 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { editMessage, hideMessage, unsendMessage } from '../messaging-actions';
+import { ForwardDialog } from './ForwardDialog';
 
 /**
- * Per-message controls: edit, unsend, hide.
+ * Per-message controls: edit, unsend, forward, hide.
+ *
+ * Forward opens a conversation picker (`ForwardDialog`) and is offered on every message the viewer can read,
+ * their own or not — the server re-checks each target as an ordinary send.
  *
  * <h2>Who gets what</h2>
  * Edit and unsend are the sender's own, because the server allows them only to the sender — asking for
@@ -42,6 +47,8 @@ export function MessageActions({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(body);
   const [confirmingUnsend, setConfirmingUnsend] = useState(false);
+  const [forwarding, setForwarding] = useState(false);
+  const t = useT();
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
@@ -56,7 +63,7 @@ export function MessageActions({
         setConfirmingUnsend(false);
         router.refresh();
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('messages.actionFailed'));
       }
     });
   }
@@ -71,7 +78,7 @@ export function MessageActions({
         className="mt-4 w-full space-y-4"
       >
         <label htmlFor={`edit-${messageId}`} className="sr-only">
-          Edit message
+          {t('messages.editMessage')}
         </label>
         <textarea
           id={`edit-${messageId}`}
@@ -81,12 +88,10 @@ export function MessageActions({
           maxLength={4000}
           className="nx-input resize-none text-sm"
         />
-        <p className="text-2xs text-text-subtle">
-          Everyone will see this was edited. That marker is not optional.
-        </p>
+        <p className="text-2xs text-text-subtle">{t('messages.editHint')}</p>
         <div className="flex items-center gap-4">
           <button type="submit" disabled={isPending} className="nx-btn-primary px-12 text-xs">
-            {isPending ? 'Saving…' : 'Save'}
+            {isPending ? t('common.saving') : t('common.save')}
           </button>
           <button
             type="button"
@@ -98,7 +103,7 @@ export function MessageActions({
             disabled={isPending}
             className="nx-btn-ghost px-12 text-xs"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </div>
         {error ? (
@@ -113,10 +118,7 @@ export function MessageActions({
   if (confirmingUnsend) {
     return (
       <div className="mt-4 w-full space-y-4 rounded-md border border-danger p-8">
-        <p className="text-xs text-text">
-          Unsend this for everyone? The text is deleted, not hidden — nobody in this conversation
-          will be able to read it again, and it cannot be undone.
-        </p>
+        <p className="text-xs text-text">{t('messages.unsendConfirm')}</p>
         <div className="flex items-center gap-4">
           <button
             type="button"
@@ -124,7 +126,7 @@ export function MessageActions({
             disabled={isPending}
             className="nx-btn-danger px-12 text-xs"
           >
-            {isPending ? 'Unsending…' : 'Unsend'}
+            {isPending ? t('messages.unsending') : t('messages.unsend')}
           </button>
           <button
             type="button"
@@ -135,7 +137,7 @@ export function MessageActions({
             disabled={isPending}
             className="nx-btn-ghost px-12 text-xs"
           >
-            Keep it
+            {t('messages.keepIt')}
           </button>
         </div>
         {error ? (
@@ -161,7 +163,7 @@ export function MessageActions({
         type="button"
         onClick={() => setOpen((previous) => !previous)}
         aria-expanded={open}
-        aria-label="Message options"
+        aria-label={t('messages.messageOptions')}
         className="nx-focusable rounded-sm px-4 text-2xs text-text-subtle opacity-0 transition-opacity duration-fast hover:text-text focus-visible:opacity-100 group-hover:opacity-100"
       >
         <span aria-hidden="true">···</span>
@@ -170,7 +172,9 @@ export function MessageActions({
       {open ? (
         <div
           role="group"
-          aria-label={canModerate ? 'Message options (you are a group admin)' : 'Message options'}
+          aria-label={
+            canModerate ? t('messages.messageOptionsAdmin') : t('messages.messageOptions')
+          }
           className="flex items-center gap-4"
         >
           {isOwn ? (
@@ -180,17 +184,25 @@ export function MessageActions({
                 onClick={() => setEditing(true)}
                 className="nx-focusable rounded-sm px-4 text-2xs text-text-muted hover:text-text"
               >
-                Edit
+                {t('messages.edit')}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmingUnsend(true)}
                 className="nx-focusable rounded-sm px-4 text-2xs text-danger hover:underline"
               >
-                Unsend
+                {t('messages.unsend')}
               </button>
             </>
           ) : null}
+
+          <button
+            type="button"
+            onClick={() => setForwarding(true)}
+            className="nx-focusable rounded-sm px-4 text-2xs text-text-muted hover:text-text"
+          >
+            {t('messages.forward')}
+          </button>
 
           <button
             type="button"
@@ -198,7 +210,7 @@ export function MessageActions({
             disabled={isPending}
             className="nx-focusable rounded-sm px-4 text-2xs text-text-muted hover:text-text"
           >
-            {isPending ? 'Hiding…' : 'Hide for me'}
+            {isPending ? t('messages.hiding') : t('messages.hideForMe')}
           </button>
 
           {error ? (
@@ -208,6 +220,16 @@ export function MessageActions({
           ) : null}
         </div>
       ) : null}
+
+      <ForwardDialog
+        open={forwarding}
+        onClose={() => {
+          setForwarding(false);
+          setOpen(false);
+        }}
+        conversationId={conversationId}
+        messageId={messageId}
+      />
     </>
   );
 }

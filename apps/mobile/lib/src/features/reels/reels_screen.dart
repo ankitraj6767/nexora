@@ -1,14 +1,17 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../l10n/generated/app_localizations.dart';
+import '../../models/media.dart';
 import '../../models/short_video.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/captions.dart';
 import '../../widgets/states.dart';
 import '../moderation/report_sheet.dart';
 
@@ -170,6 +173,16 @@ class _ReelPageState extends State<_ReelPage> {
   /// Milestones already reported, so each is sent once per view rather than on every frame callback.
   final _reported = <WatchEvent>{};
 
+  /// The reel's caption tracks, when its author attached any.
+  VideoCaptions? _captions;
+
+  /// Data saver held the player back: the cover shows until somebody presses play, so a swipe through the
+  /// reels downloads covers, not videos, and the page being built next to this one fetches nothing either.
+  bool _deferred = false;
+  bool _saveData = false;
+  bool _autoplayed = false;
+  Duration _lastPosition = Duration.zero;
+
   ShortVideo get _video => widget.video;
 
   @override
@@ -182,6 +195,7 @@ class _ReelPageState extends State<_ReelPage> {
   void didUpdateWidget(_ReelPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isActive != oldWidget.isActive) {
+      if (_deferred) return;
       if (widget.isActive) {
         _player?.play();
         _report(WatchEvent.resume);
@@ -202,7 +216,33 @@ class _ReelPageState extends State<_ReelPage> {
   }
 
   Future<void> _setUp() async {
-    final url = _video.media?.playbackUrl;
+    final tracks = _video.media?.captions ?? const <MediaCaption>[];
+    if (tracks.isNotEmpty) {
+      _captions = VideoCaptions(media: NexoraScope.of(context).media, tracks: tracks);
+    }
+    _saveData = NexoraScope.of(context).dataSaver.active;
+    if (_saveData && _video.media?.playbackUrl != null) {
+      setState(() {
+        _deferred = true;
+        _initialising = false;
+      });
+      return;
+    }
+    await _startPlayer(play: widget.isActive);
+  }
+
+  /// The play button on a data-saver cover.
+  Future<void> _startDeferred() async {
+    setState(() {
+      _deferred = false;
+      _initialising = true;
+    });
+    await _startPlayer(play: true);
+  }
+
+  Future<void> _startPlayer({required bool play}) async {
+    // Data saver plays the lowest rung on its own rather than the adaptive master.
+    final url = _saveData ? _video.media?.dataSaverPlaybackUrl : _video.media?.playbackUrl;
     if (url == null) {
       setState(() {
         _initialising = false;
@@ -227,7 +267,8 @@ class _ReelPageState extends State<_ReelPage> {
       player.addListener(_onTick);
       if (!mounted) return;
       setState(() => _initialising = false);
-      if (widget.isActive) {
+      if (play) {
+        _autoplayed = !_saveData;
         await player.play();
         _report(WatchEvent.start);
       }
@@ -247,6 +288,13 @@ class _ReelPageState extends State<_ReelPage> {
     if (total <= 0) return;
     final position = player.value.position.inMilliseconds;
     final fraction = position / total;
+    // The reel loops: a jump back to the start after completing is a replay.
+    if (_reported.contains(WatchEvent.complete) &&
+        player.value.position < _lastPosition &&
+        player.value.position < const Duration(seconds: 1)) {
+      _report(WatchEvent.replay);
+    }
+    _lastPosition = player.value.position;
 
     if (fraction >= 0.25) _report(WatchEvent.quarter);
     if (fraction >= 0.5) _report(WatchEvent.half);
@@ -263,18 +311,23 @@ class _ReelPageState extends State<_ReelPage> {
           positionMs: player?.value.position.inMilliseconds,
           watchedMs: player?.value.position.inMilliseconds,
         );
-    NexoraScope.of(context).analytics.record(
-      switch (event) {
-        WatchEvent.start => 'video_started',
-        WatchEvent.quarter => 'video_25_percent',
-        WatchEvent.half => 'video_50_percent',
-        WatchEvent.threeQuarter => 'video_75_percent',
-        WatchEvent.complete => 'video_completed',
-        WatchEvent.replay => 'video_replayed',
-        _ => 'video_progress',
-      },
-      properties: {'itemId': _video.id},
-    );
+    // The registry's names and properties (`EVENT_SCHEMA.md` §3.6). Pause and resume have no analytics
+    // event; they still reach the watch endpoint above, which feeds ranking.
+    final watchedMs = player?.value.position.inMilliseconds ?? 0;
+    final services = NexoraScope.of(context);
+    final (String, Map<String, Object?>)? analytics = switch (event) {
+      WatchEvent.start => (
+          'video_started',
+          {'itemId': _video.id, 'autoplay': _autoplayed, 'isMetered': services.network.isMetered},
+        ),
+      WatchEvent.quarter => ('video_25_percent', {'itemId': _video.id, 'watchedMs': watchedMs}),
+      WatchEvent.half => ('video_50_percent', {'itemId': _video.id, 'watchedMs': watchedMs}),
+      WatchEvent.threeQuarter => ('video_75_percent', {'itemId': _video.id, 'watchedMs': watchedMs}),
+      WatchEvent.complete => ('video_completed', {'itemId': _video.id, 'watchedMs': watchedMs, 'loopCount': 0}),
+      WatchEvent.replay => ('video_replayed', {'itemId': _video.id, 'replayIndex': 1}),
+      _ => null,
+    };
+    if (analytics != null) services.analytics.record(analytics.$1, properties: analytics.$2);
   }
 
   Future<void> _toggleReaction() async {
@@ -325,6 +378,10 @@ class _ReelPageState extends State<_ReelPage> {
     setState(() => _video.viewerFollowsAuthor = true);
     try {
       await services.social.follow(_video.authorId);
+      services.analytics.record('follow_created', properties: {
+        'targetUserId': _video.authorId,
+        'source': 'reels',
+      });
     } catch (error) {
       if (!mounted) return;
       setState(() => _video.viewerFollowsAuthor = false);
@@ -342,6 +399,8 @@ class _ReelPageState extends State<_ReelPage> {
       children: [
         if (_initialising)
           const Center(child: CircularProgressIndicator(color: Colors.white24))
+        else if (_deferred)
+          _DataSaverCover(video: _video, onPlay: _startDeferred)
         else if (_playerError != null)
           Center(
             child: Padding(
@@ -385,6 +444,9 @@ class _ReelPageState extends State<_ReelPage> {
               ),
             ),
           ),
+        if (player != null && player.value.isInitialized && _captions?.selected != null)
+          // Above the author/caption block, which occupies the bottom of the reel.
+          CaptionOverlay(player: player, bottomPadding: 160),
         // Overlay
         PositionedDirectional(
           start: 0,
@@ -482,6 +544,22 @@ class _ReelPageState extends State<_ReelPage> {
                         active: _video.viewerBookmarked,
                         onTap: _toggleBookmark,
                       ),
+                      if (_captions != null && player != null && player.value.isInitialized)
+                        _OverlayAction(
+                          key: const Key('reel-captions'),
+                          icon: _captions!.selected != null
+                              ? Icons.closed_caption
+                              : Icons.closed_caption_off_outlined,
+                          label: '',
+                          semanticLabel: l10n.captionsMenuTitle,
+                          toggled: _captions!.selected != null,
+                          onTap: () {
+                            if (_captions!.loading) return;
+                            _captions!.choose(context, player, onChanged: () {
+                              if (mounted) setState(() {});
+                            });
+                          },
+                        ),
                       _OverlayAction(
                         icon: Icons.more_vert,
                         label: '',
@@ -522,20 +600,28 @@ class _ReelPageState extends State<_ReelPage> {
 
 class _OverlayAction extends StatelessWidget {
   const _OverlayAction({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,
     this.active = false,
+    this.semanticLabel,
+    this.toggled,
   });
-
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final bool active;
 
+  /// Announced instead of the icon when the action has no visible label.
+  final String? semanticLabel;
+
+  /// For an on/off action, its state.
+  final bool? toggled;
+
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    final action = Padding(
       padding: const EdgeInsets.only(top: Space.x16),
       child: InkWell(
         onTap: onTap,
@@ -552,6 +638,38 @@ class _OverlayAction extends StatelessWidget {
           ),
         ),
       ),
+    );
+    if (semanticLabel == null && toggled == null) return action;
+    return Semantics(button: true, label: semanticLabel, toggled: toggled, child: action);
+  }
+}
+
+/// A reel under data saver before anyone pressed play: its cover (the small rendition) and a play button.
+class _DataSaverCover extends StatelessWidget {
+  const _DataSaverCover({required this.video, required this.onPlay});
+
+  final ShortVideo video;
+  final VoidCallback onPlay;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final cover = video.cover?.renditionFor(targetWidth: 480)?.url ?? video.media?.poster?.url;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (cover != null)
+          CachedNetworkImage(imageUrl: cover, fit: BoxFit.cover)
+        else
+          const ColoredBox(color: Colors.black),
+        Center(
+          child: FilledButton.icon(
+            onPressed: onPlay,
+            icon: const Icon(Icons.play_arrow),
+            label: Text(l10n.dataSaverTapToPlay),
+          ),
+        ),
+      ],
     );
   }
 }

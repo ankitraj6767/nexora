@@ -287,8 +287,8 @@ export async function removeRule(
 /**
  * Posts an announcement. Moderator or owner.
  *
- * Announcements are the community's only content surface, because posting into a community is not implemented —
- * `posts_post.community_id` exists in the schema and nothing writes it. Capped at 20 per community server-side.
+ * Announcements are moderator notices kept apart from the community's posts (see `createCommunityPost` below), so
+ * the important things stay findable. Capped at 20 per community server-side.
  */
 export async function postAnnouncement(
   communityId: string,

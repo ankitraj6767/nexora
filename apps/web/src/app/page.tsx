@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { brand } from '@nexora/design-tokens';
 import { hasSession } from '@/lib/session';
+import { getT } from '@/i18n/server';
 
 /**
  * The landing page, for signed-out visitors only.
@@ -17,6 +18,7 @@ export default async function LandingPage() {
   if (await hasSession()) {
     redirect('/feed');
   }
+  const t = await getT();
 
   return (
     // tabIndex={-1}: a <main> is not focusable by default, so the skip link would scroll without
@@ -29,25 +31,22 @@ export default async function LandingPage() {
       <header className="flex h-header items-center justify-between">
         <span className="text-lg font-bold text-text">{brand.name}</span>
         <Link href="/login" className="nx-btn-ghost px-12">
-          Sign in
+          {t('auth.signInSubmit')}
         </Link>
       </header>
 
       <div className="flex flex-1 flex-col justify-center py-64">
-        <h1 className="max-w-prose text-4xl font-bold text-text">
-          People, communities and conversations.
-        </h1>
+        <h1 className="max-w-prose text-4xl font-bold text-text">{t('landing.headline')}</h1>
         <p className="mt-16 max-w-prose text-lg text-text-muted">
-          {brand.name} is a social network where the privacy controls come first. Choose who sees
-          each post, and change your mind later.
+          {t('landing.lead', { brand: brand.name })}
         </p>
 
         <div className="mt-32 flex flex-wrap gap-12">
           <Link href="/register" className="nx-btn-primary px-24">
-            Create an account
+            {t('auth.createAccount')}
           </Link>
           <Link href="/login" className="nx-btn-secondary px-24">
-            Sign in
+            {t('auth.signInSubmit')}
           </Link>
         </div>
 
@@ -57,13 +56,9 @@ export default async function LandingPage() {
         */}
         <section className="mt-64 max-w-prose" aria-labelledby="status-heading">
           <h2 id="status-heading" className="text-sm font-semibold text-text">
-            Early development
+            {t('landing.statusHeading')}
           </h2>
-          <p className="mt-8 text-sm text-text-muted">
-            This is a work in progress. What works today: accounts with email verification, posts
-            with six audience levels, reactions, comments, friends and follows, a ranked home feed,
-            and notifications. Not built yet: photos and video, messaging, search, communities.
-          </p>
+          <p className="mt-8 text-sm text-text-muted">{t('landing.statusBody')}</p>
         </section>
       </div>
 
@@ -72,18 +67,23 @@ export default async function LandingPage() {
           Legal links appear only once the documents exist. brand.legal.published gates them, so
           there is no link to a 404 — which is what §69 means at the level of a footer.
         */}
-        {brand.legal.published ? (
-          <nav aria-label="Legal" className="flex gap-16">
-            <Link href={brand.legal.termsPath} className="hover:underline">
-              Terms
-            </Link>
-            <Link href={brand.legal.privacyPath} className="hover:underline">
-              Privacy
-            </Link>
-          </nav>
-        ) : (
-          <p>Terms and privacy policy are not published yet.</p>
-        )}
+        <div className="flex flex-wrap items-center justify-between gap-16">
+          {brand.legal.published ? (
+            <nav aria-label={t('landing.legal')} className="flex gap-16">
+              <Link href={brand.legal.termsPath} className="hover:underline">
+                {t('landing.terms')}
+              </Link>
+              <Link href={brand.legal.privacyPath} className="hover:underline">
+                {t('landing.privacy')}
+              </Link>
+            </nav>
+          ) : (
+            <p>{t('landing.legalUnpublished')}</p>
+          )}
+          <Link href="/transparency" className="nx-focusable rounded-sm hover:underline">
+            {t('landing.transparency')}
+          </Link>
+        </div>
       </footer>
     </main>
   );

@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import type { CommunityRole } from '@/lib/types';
+import { useT } from '@/i18n/client';
 import { assignRole, banMember, removeMember } from '../../../communities/community-actions';
 
 /**
@@ -37,6 +38,7 @@ export function MemberActions({
   /** Owner only. Promote and demote are owner actions; remove and ban are moderator actions. */
   canAssignRoles: boolean;
 }) {
+  const t = useT();
   const [mode, setMode] = useState<'idle' | 'remove' | 'ban'>('idle');
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +54,7 @@ export function MemberActions({
         setReason('');
         router.refresh();
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('communities.actionFailed'));
       }
     });
   }
@@ -62,22 +64,14 @@ export function MemberActions({
     return (
       <div className="w-full shrink-0 space-y-8 rounded-md border border-danger p-12 sm:w-auto sm:max-w-sm">
         <p className="text-2xs text-text">
-          {banning ? (
-            <>
-              Ban {memberName}? They are removed from the community now and cannot rejoin or be
-              invited. Lifting the ban later will not add them back — rejoining would be their
-              decision.
-            </>
-          ) : (
-            <>
-              Remove {memberName} from this community? They can join again unless you also ban them.
-            </>
-          )}
+          {banning
+            ? t('communityModeration.members.banConfirm', { name: memberName })
+            : t('communityModeration.members.removeConfirm', { name: memberName })}
         </p>
 
         <div>
           <label htmlFor={`reason-${memberId}`} className="nx-label text-2xs">
-            Reason (optional)
+            {t('communityModeration.members.reason')}
           </label>
           <input
             id={`reason-${memberId}`}
@@ -92,7 +86,7 @@ export function MemberActions({
             never shown to the subject, so it can be candid — and it must not be written as a message to them.
           */}
           <p id={`reason-hint-${memberId}`} className="mt-4 text-2xs text-text-subtle">
-            Only other moderators see this. {memberName} will not.
+            {t('communityModeration.members.reasonHint', { name: memberName })}
           </p>
         </div>
 
@@ -109,7 +103,11 @@ export function MemberActions({
             disabled={isPending}
             className="nx-btn-danger px-12 text-xs"
           >
-            {isPending ? 'Working…' : banning ? 'Ban' : 'Remove'}
+            {isPending
+              ? t('communityModeration.members.working')
+              : banning
+                ? t('communityModeration.members.ban')
+                : t('common.remove')}
           </button>
           <button
             type="button"
@@ -121,7 +119,7 @@ export function MemberActions({
             disabled={isPending}
             className="nx-btn-ghost px-12 text-xs"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </div>
 
@@ -152,7 +150,9 @@ export function MemberActions({
           disabled={isPending}
           className="nx-btn-ghost px-8 text-2xs"
         >
-          {role === 'MODERATOR' ? 'Make member' : 'Make moderator'}
+          {role === 'MODERATOR'
+            ? t('communityModeration.members.makeMember')
+            : t('communityModeration.members.makeModerator')}
         </button>
       ) : null}
 
@@ -160,19 +160,19 @@ export function MemberActions({
         type="button"
         onClick={() => setMode('remove')}
         disabled={isPending}
-        aria-label={`Remove ${memberName} from this community`}
+        aria-label={t('communityModeration.members.removeLabel', { name: memberName })}
         className="nx-focusable rounded-sm px-8 text-2xs text-text-muted hover:text-text"
       >
-        Remove
+        {t('common.remove')}
       </button>
       <button
         type="button"
         onClick={() => setMode('ban')}
         disabled={isPending}
-        aria-label={`Ban ${memberName} from this community`}
+        aria-label={t('communityModeration.members.banLabel', { name: memberName })}
         className="nx-focusable rounded-sm px-8 text-2xs text-danger hover:underline"
       >
-        Ban
+        {t('communityModeration.members.ban')}
       </button>
 
       {error ? (

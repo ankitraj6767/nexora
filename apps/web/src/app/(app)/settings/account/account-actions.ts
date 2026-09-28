@@ -42,21 +42,38 @@ export async function requestExport(): Promise<ActionResult & { alreadyQueued?: 
 export async function downloadExport(
   requestId: string,
   password: string,
-): Promise<ActionResult & { url?: string; archiveExpiresAt?: string; manifestSha256?: string }> {
+  part = 1,
+): Promise<
+  ActionResult & {
+    url?: string;
+    archiveExpiresAt?: string;
+    manifestSha256?: string;
+    part?: number;
+    partCount?: number;
+    partBytes?: number | null;
+  }
+> {
   if (password === '') {
     return { ok: false, error: 'Enter your password to confirm.' };
   }
+  // 1-based. Each part is its own capability and its own password check, server-side.
+  if (!Number.isInteger(part) || part < 1 || part > 10_000) {
+    return { ok: false, error: 'We could not prepare that part.' };
+  }
 
   try {
-    const download = await api<ExportDownload>(`/api/v1/users/me/export/${requestId}/download`, {
-      method: 'POST',
-      body: { password },
-    });
+    const download = await api<ExportDownload>(
+      `/api/v1/users/me/export/${requestId}/download?part=${part}`,
+      { method: 'POST', body: { password } },
+    );
     return {
       ok: true,
       url: download.url,
       archiveExpiresAt: download.archiveExpiresAt,
       manifestSha256: download.manifestSha256,
+      part: download.part,
+      partCount: download.partCount,
+      partBytes: download.partBytes ?? null,
     };
   } catch (error) {
     return failure(error, 'We could not prepare your download.');

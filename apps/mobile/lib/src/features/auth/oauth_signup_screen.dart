@@ -96,6 +96,8 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
         setState(() => _error = l10n.oauthSignupCreatedSignIn);
         return;
       }
+      // The provider is not carried into this screen, so the method is left out rather than guessed.
+      services.analytics.record('registration_completed');
       // The router swaps to the signed-in shell, as after email verification.
       await services.session.adoptSession(tokens);
     } on ApiException catch (e) {

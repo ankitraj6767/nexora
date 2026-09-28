@@ -102,6 +102,155 @@ export interface PostView {
   poll?: PollView;
   /** The post this one reposts or quotes — `PostView.SharedPost`. `unavailable` when it is gone or hidden. */
   originalPost?: SharedPost;
+  /** Whether this viewer has saved the post. Always false for an anonymous reader. */
+  viewerBookmarked?: boolean;
+  /**
+   * `PostView.Location`. `locationName` above carries the same name and predates this; coordinates are rounded
+   * server-side to three decimals (about 110 m).
+   */
+  location?: PostLocation;
+  /** `PUBLISHED`, `SCHEDULED` or `PENDING_APPROVAL`. Anything but `PUBLISHED` is only seen by its author. */
+  state?: 'PUBLISHED' | 'SCHEDULED' | 'PENDING_APPROVAL';
+  /** When a `SCHEDULED` post will publish; absent for every other state. */
+  scheduledFor?: string;
+  /**
+   * `PostView.LinkPreview` — what the first link in the body says about itself, fetched once by the server.
+   * Absent until the fetch has run (or when it found nothing). Every text field is third-party plain text.
+   */
+  linkPreview?: LinkPreview;
+}
+
+/**
+ * `PostView.LinkPreview`.
+ *
+ * `url` is the link as the author posted it (normalised), never the page's self-declared canonical, so a card
+ * cannot claim to be somewhere other than where it goes. `imageUrl` is https on the site's own host and is not
+ * proxied: load it from there, and expect it may be gone. Render every field as text, never as markup.
+ */
+export interface LinkPreview {
+  url: string;
+  title?: string;
+  description?: string;
+  imageUrl?: string;
+  siteName?: string;
+}
+
+/**
+ * `GET /api/v1/posts/{postId}/insights` — `PostInsightsService.Insights`.
+ *
+ * The author's own numbers. Anybody else gets `404 POST_NOT_FOUND`, identical to a post that does not exist.
+ */
+export interface PostInsights {
+  postId: string;
+  reactions: number;
+  comments: number;
+  shares: number;
+  reposts: number;
+  quotes: number;
+  /**
+   * Times the post was shown to somebody other than its author, at most once per viewer per seven days. Lags real
+   * time by the aggregation interval (about a minute).
+   */
+  impressions: number;
+  /** Estimated distinct accounts among those impressions (±3% at large counts). Never above `impressions`. */
+  uniqueViewers: number;
+  /** When these counts were read. */
+  asOf: string;
+}
+
+/**
+ * `GET /api/v1/hashtags/{tag}` — `HashtagFollowService.HashtagSummary`.
+ *
+ * `postCount` is approximate: every publication ever carrying the tag, deletions not subtracted. `following`
+ * is absent for an anonymous caller.
+ */
+export interface HashtagSummary {
+  tag: string;
+  following?: boolean;
+  postCount: number;
+}
+
+/** `PUT`/`DELETE /api/v1/hashtags/{tag}/follow` — `HashtagFollowService.FollowState`. */
+export interface HashtagFollowState {
+  tag: string;
+  following: boolean;
+}
+
+/**
+ * Fields `GET /users/me` carries that the generated `ProfileView` in `@nexora/contracts` does not yet.
+ *
+ * `canSchedulePosts` is set on self-reads only (absent on anybody else's profile): whether the viewer holds
+ * `posts:schedule:write:own`. It decides whether the composer offers scheduling; the server still refuses
+ * without the permission.
+ */
+export interface SelfProfileFlags {
+  canSchedulePosts?: boolean;
+}
+
+/** `PostView.Location` — a name, coordinates, or both. */
+export interface PostLocation {
+  name?: string;
+  lat?: number;
+  lon?: number;
+}
+
+/**
+ * `GET /api/v1/meta/feelings` — `MetaController.FeelingOption`, in picker order.
+ *
+ * `key` is the contract (what `POST /posts` accepts and `PostView.feeling` holds); clients render their own
+ * localised label for it. `emoji` is the server's suggested glyph.
+ */
+export interface FeelingOption {
+  key: string;
+  emoji: string;
+  group: 'POSITIVE' | 'CALM' | 'LOW';
+  sortOrder: number;
+}
+
+/**
+ * `PostController.EditPostRequest` — every field optional, a missing field is left unchanged, and at least one
+ * change is required. `body`, when present, must not be blank.
+ */
+export interface EditPostRequest {
+  body?: string;
+  location?: PostLocation;
+  clearLocation?: boolean;
+  feeling?: string;
+  clearFeeling?: boolean;
+}
+
+/** `GET /api/v1/interests` — `InterestController.InterestTopic`. Clients localise by `key`. */
+export interface InterestTopic {
+  id: string;
+  key: string;
+  category: string;
+  sortOrder: number;
+  hashtags: string[];
+}
+
+/** `GET/PUT /api/v1/users/me/interests` — `InterestController.MyInterests`. */
+export interface MyInterests {
+  interests: { topicId: string; key: string; category: string; chosenAt: string }[];
+  /** The cap, so a picker can disable itself instead of being refused. */
+  maxInterests: number;
+}
+
+/**
+ * `POST /conversations/{id}/messages/{messageId}/forward` — `MessageService.ForwardResult`.
+ *
+ * One item per target. `delivered` and `requestId` are typed because the server sends them and must **not** be
+ * shown to the forwarder, for the same reason as on `MessageSent`.
+ */
+export interface ForwardResult {
+  items: {
+    conversationId: string;
+    sent: boolean;
+    message?: MessageView;
+    delivered: boolean;
+    requestId?: string;
+    /** The refusal a send there would have produced, when not sent. */
+    errorCode?: string;
+  }[];
 }
 
 /**
@@ -139,7 +288,7 @@ export interface SharedPost {
 }
 
 export interface FeedResponse {
-  kind: 'HOME' | 'FOLLOWING' | 'FRIENDS';
+  kind: 'HOME' | 'FOLLOWING' | 'FRIENDS' | 'COMMUNITIES' | 'DISCOVER';
   /** May be shorter than the requested limit — the privacy gate drops items during hydration. */
   items: PostView[];
   /** Pass as `before` for the next page. Absent means end of feed; a short page does not. */
@@ -147,6 +296,16 @@ export interface FeedResponse {
   followedSharePercent: number;
   /** 0 for the unranked chronological feeds. */
   rankingVersion: number;
+}
+
+/**
+ * One row of `GET /api/v1/reactions/{type}/{id}/actors/page` — `ReactionService.ReactionActor`, in a `Page`.
+ * Newest first. `totalCount` is set on the first page only (the tab's exact count) and null after.
+ */
+export interface ReactionActor {
+  userId: string;
+  reactionType: string;
+  reactedAt: string;
 }
 
 export interface ReactionState {
@@ -215,14 +374,28 @@ export interface CommentView {
   authorDisplayName: string;
   parentCommentId?: string;
   depth: number;
-  body: string;
+  /**
+   * Null when `collapsed` and the thread was read without `?showMuted=true`: the server withholds the words the
+   * viewer muted rather than sending them for the client to hide.
+   */
+  body: string | null;
   reactionCount: number;
   replyCount: number;
   /** The viewer's own reaction key, absent when they have not reacted. */
   viewerReaction?: string;
+  /**
+   * `PUBLISHED`, or `HELD`/`HIDDEN`. For the viewer's own comment `HELD` is labelled via `pendingReview`; in the
+   * post author's approval queue (`GET /posts/{id}/comments/held`) every row is `HELD`, whatever held it — the
+   * author's own controls, a restricted commenter, or interaction limits. The reason is not sent.
+   */
   state: string;
   /** True for the viewer's own held comment. Must be labelled. */
   pendingReview: boolean;
+  /**
+   * True when the body matches one of the viewer's muted keywords. Never true for the viewer's own comment.
+   * Absent from servers that predate keyword mutes.
+   */
+  collapsed?: boolean;
   pinned: boolean;
   /** False at max depth even when the viewer could otherwise comment. */
   canReply: boolean;
@@ -240,10 +413,24 @@ export interface MetaConfig {
   productName: string;
   postBodyMaxChars: number;
   commentBodyMaxChars: number;
+  /** In code points, not UTF-16 units — an emoji is one character here. */
+  displayNameMaxChars?: number;
   mediaPerPostMax: number;
   /** The most options a poll may have. The minimum (2) is fixed in `PollService`. */
   pollOptionsMax?: number;
   pageSizeMax: number;
+  /** How long after publishing a post can still be edited. */
+  postEditWindowSeconds?: number;
+  /** Message attachments beyond photos and video — `MetaController.AttachmentConfig`. */
+  attachments?: {
+    maxPerMessage: number;
+    /** Voice notes, e.g. `audio/webm` from a browser recorder. */
+    allowedAudioTypes: string[];
+    allowedDocumentTypes: string[];
+    maxAudioBytes: number;
+    maxDocumentBytes: number;
+    maxAudioSeconds: number;
+  };
   /** Languages with server-side copy (emails, notifications). */
   supportedLocales?: string[];
   capabilities?: {
@@ -257,6 +444,11 @@ export interface MetaConfig {
     appleSignIn?: boolean;
     /** A transcoder is installed, so video uploads are accepted. */
     videoUpload?: boolean;
+    /**
+     * Passkey / security-key ceremonies can run here (`nexora.webauthn` has an RP id and an origin). The same
+     * derivation `GET /auth/mfa` reports as `webauthnAvailable`.
+     */
+    webauthn?: boolean;
   };
 }
 
@@ -313,7 +505,7 @@ export interface GraphMemberView {
   userId: string;
   handle: string;
   displayName: string;
-  /** When the follow began. Also the cursor a future page would use. */
+  /** When the follow began. With `userId`, the `before`/`beforeId` cursor for the next page. */
   since: string;
 }
 
@@ -327,6 +519,39 @@ export interface GraphMemberView {
 export interface BlockedView {
   userId: string;
   since: string;
+}
+
+/** Where a muted keyword applies — `MuteEntity.Scope`. */
+export type MuteScope = 'ALL' | 'FEED' | 'NOTIFICATIONS';
+
+/**
+ * One of the caller's muted words, phrases or hashtags — `GraphController.MutedKeywordView`.
+ *
+ * `keyword` is the server's normalised form (lower-cased, accents folded), which is also what `DELETE` expects
+ * back. `expiresAt` is absent for an open-ended mute.
+ */
+export interface MutedKeywordView {
+  keyword: string;
+  scope: MuteScope;
+  expiresAt?: string | null;
+  createdAt: string;
+}
+
+/** A surface interaction limits can cover — `InteractionLimits.Surface`. */
+export type InteractionSurface = 'COMMENTS' | 'MESSAGES' | 'MENTIONS';
+
+/**
+ * The caller's interaction limits — `InteractionLimitController.InteractionLimitResponse`.
+ *
+ * `active: false` is "off", and then every other field is empty or false.
+ */
+export interface InteractionLimitView {
+  active: boolean;
+  enabledAt?: string | null;
+  expiresAt?: string | null;
+  surfaces: InteractionSurface[];
+  nonFollowers: boolean;
+  recentFollowers: boolean;
 }
 
 /** One follow request awaiting approval — `GraphController.PendingFollowView`. */
@@ -517,6 +742,8 @@ export interface DataRequestView {
   failureReason?: string;
   createdAt: string;
   completedAt?: string;
+  /** How many parts a downloadable export's archive has (1 for one that fits one archive); absent otherwise. */
+  exportPartCount?: number | null;
 }
 
 /** `POST /api/v1/users/me/export` — `created` is false when an export was already queued. */
@@ -540,8 +767,14 @@ export interface ExportDownload {
   url: string;
   urlExpiresAt: string;
   archiveExpiresAt: string;
-  /** So the archive can be checked against what we produced. */
+  /** So the archive can be checked against what we produced — this part's manifest, for a multi-part export. */
   manifestSha256: string;
+  /** Which part `url` fetches, 1-based. */
+  part: number;
+  /** 1 for every export that fits one archive. */
+  partCount: number;
+  /** This part's size in bytes; null for an export produced before parts existed. */
+  partBytes?: number | null;
 }
 
 // ---------------------------------------------------------------------------- messaging
@@ -690,6 +923,34 @@ export interface MediaView {
   blurhash?: string;
   renditions?: MediaRendition[];
   failureCode?: string;
+  /**
+   * Caption tracks of a `READY` video, by language — `MediaView.Caption`. Empty for every other asset. The HLS
+   * master playlist carries the same tracks as its `SUBTITLES` group, so a player must use one or the other.
+   */
+  captions?: MediaCaption[];
+}
+
+/** One caption track as a viewer sees it. `url` is a signed `text/vtt` link, re-minted per read. */
+export interface MediaCaption {
+  /** Canonical BCP-47 (`en`, `pt-BR`). */
+  language: string;
+  /** The author's name for the track, shown in the player's caption menu. */
+  label: string;
+  url: string;
+  expiresAt?: string;
+}
+
+/**
+ * `GET`/`POST /api/v1/media/{videoAssetId}/captions` — `CaptionService.CaptionView`, the author's own view of a
+ * track on their video.
+ */
+export interface CaptionTrackView {
+  language: string;
+  label: string;
+  captionAssetId: string;
+  url?: string;
+  expiresAt?: string;
+  createdAt: string;
 }
 
 export interface MediaRendition {
@@ -838,10 +1099,7 @@ export interface CommunityView {
   /** A bare user id. Needs `/users/summaries` to render as a person. */
   ownerId: string;
   memberCount: number;
-  /**
-   * Always 0 today. Posting into a community is not wired — `posts_post.community_id` exists and nothing
-   * writes it — so this must not be rendered as though it were a real count.
-   */
+  /** Not rendered: the community timeline (`GET /posts/community/{id}`) is the source of truth for posts. */
   postCount: number;
   approvalRequired: boolean;
   postApprovalRequired: boolean;
@@ -933,8 +1191,8 @@ export interface CommunityRuleView {
 /**
  * One announcement — `CommunityAnnouncementView`.
  *
- * The only content surface a community has, because posting into one is not implemented. Capped at 20 per
- * community server-side, newest first, and there is no cursor.
+ * Moderator-written notices, kept apart from the community's posts. Capped at 20 per community server-side,
+ * newest first, and there is no cursor.
  *
  * `pinnedUntil` is a **client-side prominence hint**: the server does not filter expired pins out of the list,
  * so a client that treats it as a filter will show nothing where the server intended everything.
@@ -942,7 +1200,7 @@ export interface CommunityRuleView {
 export interface CommunityAnnouncementView {
   id: string;
   communityId: string;
-  /** Null for every announcement today — it would point at a community post, which cannot exist yet. */
+  /** The community post this announcement points at, when it points at one. */
   postId?: string;
   body: string;
   /** A bare user id. `createdByHandle` is present; there is no display name or avatar. */
@@ -1298,4 +1556,109 @@ export interface StoryView {
   createdAt: string;
   expiresAt: string;
   archivedAt?: string;
+}
+
+// ---------------------------------------------------------------------------- invite links
+
+/** `ACTIVE` | `REVOKED` | `EXPIRED` | `EXHAUSTED` — computed by the server at read time. */
+export type InviteStatus = 'ACTIVE' | 'REVOKED' | 'EXPIRED' | 'EXHAUSTED';
+
+/**
+ * One of the caller's own invite links — `socialgraph/domain/InviteService.InviteView`.
+ *
+ * Never carries the token: only its hash is stored, so a lost link cannot be shown again, only replaced.
+ * `useCount` counts accounts that joined through it *and verified*; a pending sign-up is not a use.
+ */
+export interface InviteView {
+  id: string;
+  /** Absent for unlimited. */
+  maxUses?: number | null;
+  useCount: number;
+  expiresAt?: string | null;
+  revokedAt?: string | null;
+  createdAt: string;
+  status: InviteStatus;
+}
+
+/** `POST /api/v1/invites` — `InviteService.CreatedInvite`. `token` appears in this response and never again. */
+export interface CreatedInvite {
+  token: string;
+  invite: InviteView;
+}
+
+/**
+ * `GET /api/v1/invites/{token}` — `profiles/domain/InvitePreviewService.InvitePreview`, anonymous.
+ *
+ * `handle` and `avatar` are present only when the inviter's profile is visible to signed-out readers.
+ */
+export interface InvitePreview {
+  handle?: string | null;
+  displayName: string;
+  avatar?: MediaView | null;
+}
+
+// ---------------------------------------------------------------------------- transparency reports
+
+/** `GET /api/v1/transparency/reports` items — `TransparencyReportService.PublicSummary`. Dates are UTC days. */
+export interface TransparencyReportSummary {
+  id: string;
+  periodStart: string;
+  periodEnd: string;
+  publishedAt: string;
+}
+
+/**
+ * One published figure: the count, or the suppression marker (`"<10"`) when it is under the threshold.
+ * A suppressed cell does not hold its value at all, so it is rendered exactly as sent.
+ */
+export type TransparencyCell = number | string;
+
+export interface TransparencyTable {
+  total: TransparencyCell;
+  breakdown: Record<string, TransparencyCell>;
+}
+
+/**
+ * The stored report body — `moderation/api/TransparencyStatistics.Report`.
+ *
+ * Every section is optional here because the body is a stored snapshot: a report generated before a section
+ * existed must still render what it has.
+ */
+export interface TransparencyReportBody {
+  periodStart?: string;
+  periodEnd?: string;
+  suppressionThreshold?: number;
+  reports?: TransparencyTable;
+  cases?: TransparencyTable;
+  decisions?: {
+    total: TransparencyCell;
+    byAction: Record<string, TransparencyCell>;
+    byReason: Record<string, TransparencyCell>;
+    reversed: TransparencyCell;
+  };
+  appeals?: {
+    filed: TransparencyCell;
+    decided: TransparencyCell;
+    overturned: TransparencyCell;
+    byOutcome: Record<string, TransparencyCell>;
+  };
+  timeToDecision?: {
+    decidedCases: TransparencyCell;
+    /** Null when too few cases were decided for a median to be published. */
+    medianSeconds?: number | null;
+  };
+  geoRestrictions?: {
+    total: TransparencyCell;
+    fromLegalNotices: TransparencyCell;
+  };
+}
+
+/** `GET /api/v1/transparency/reports/{id}` — `TransparencyReportService.PublicView`. No staff identity. */
+export interface TransparencyReportView {
+  id: string;
+  periodStart: string;
+  periodEnd: string;
+  publishedAt: string;
+  suppressionThreshold: number;
+  body: TransparencyReportBody;
 }

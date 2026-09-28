@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { renameConversation } from '../../messaging-actions';
 
 /**
@@ -20,6 +21,7 @@ export function GroupRename({
   conversationId: string;
   currentTitle: string;
 }) {
+  const t = useT();
   const [title, setTitle] = useState(currentTitle);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,14 +42,14 @@ export function GroupRename({
             setSaved(true);
             router.refresh();
           } else {
-            setError(result.error ?? 'We could not rename that group.');
+            setError(result.error ?? t('messages.renameFailed'));
           }
         });
       }}
       className="nx-card space-y-8 p-16"
     >
       <label htmlFor="group-name" className="nx-label">
-        Group name
+        {t('messages.groupName')}
       </label>
       <input
         id="group-name"
@@ -61,7 +63,7 @@ export function GroupRename({
         className="nx-input"
       />
       <p id="group-name-hint" className="text-2xs text-text-subtle">
-        Everybody in the group sees this. Up to 120 characters.
+        {t('messages.groupNameHint')}
       </p>
 
       <div className="flex items-center gap-8">
@@ -70,7 +72,7 @@ export function GroupRename({
           disabled={isPending || unchanged || title.trim() === ''}
           className="nx-btn-primary px-16"
         >
-          {isPending ? 'Saving…' : 'Save name'}
+          {isPending ? t('common.saving') : t('messages.saveName')}
         </button>
 
         {/*
@@ -79,7 +81,7 @@ export function GroupRename({
         */}
         {saved ? (
           <p aria-live="polite" className="text-xs text-text-muted">
-            Saved.
+            {t('common.saved')}
           </p>
         ) : null}
       </div>

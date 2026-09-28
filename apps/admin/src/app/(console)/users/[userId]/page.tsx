@@ -3,8 +3,10 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { api, apiOrForbidden, ApiError } from '@/lib/api';
 import { accountStatePill, humanise, shortId, timestamp } from '@/lib/format';
-import type { AccountDetail, AuditEntry, RoleDescription } from '@/lib/types';
+import type { AccountDetail, AuditEntry, ProfileView, RoleDescription } from '@/lib/types';
 import { Panel, NoAccess, Empty, ErrorState } from '../../Panel';
+import { StaffAccessControls } from '../../staff/StaffAccessControls';
+import { activeStaffRoles } from '../../staff/standing';
 import { AccountStateForm } from './AccountStateForm';
 import { ContactReveal } from './ContactReveal';
 import { RolesPanel } from './RolesPanel';
@@ -22,8 +24,8 @@ export const metadata: Metadata = { title: 'Account' };
  * written, confirmed act whose result lives only in that component.
  *
  * <h2>Every control is live, and every refusal is the server's</h2>
- * Session revocation, state changes, role grants and revocations and the contact read each call a real
- * route. None is hidden by a role the console guessed: a reviewer without the permission sees the control,
+ * Session revocation, state changes, role grants and revocations, staff disable/re-enable and the contact
+ * read each call a real route. None is hidden by a role the console guessed: a reviewer without the permission sees the control,
  * presses it, and reads the server's refusal with the permission named. State changes and grants are
  * step-up protected server-side, and the step-up prompt appears only when the server asks.
  *
@@ -65,14 +67,21 @@ export default async function AccountPage({ params }: { params: Promise<{ userId
   }
 
   // Independently permissioned, so a 403 degrades each panel and not the page.
-  const [history, matrix] = await Promise.all([
+  const [history, matrix, me] = await Promise.all([
     apiOrForbidden<AuditEntry[]>(
       `/api/v1/admin/audit?targetUserId=${encodeURIComponent(userId)}&limit=20`,
     ),
     apiOrForbidden<RoleDescription[]>('/api/v1/admin/permissions'),
+    api<ProfileView>('/api/v1/users/me'),
   ]);
 
   const account = detail.account;
+  const staffRoles = activeStaffRoles(detail.roles);
+  // The newest staff disable/enable in the (already loaded) audit rows, when the reviewer can read them.
+  // A hint beside the control, not its condition: there is no read of the disablement itself.
+  const lastStaffChange = history?.find(
+    (entry) => entry.action === 'admin.staff.disabled' || entry.action === 'admin.staff.enabled',
+  );
 
   return (
     <>
@@ -187,6 +196,72 @@ export default async function AccountPage({ params }: { params: Promise<{ userId
               matrix={matrix}
             />
           </Panel>
+
+          {/*
+            Links rather than panels. The risk read and the data-request list are both audited routes, so
+            loading them with this page would record a risk review and a data-request read every time anybody
+            opened an account for any reason. Following a link is the deliberate, recorded act.
+          */}
+          <Panel title="Review" description="Each opens its own screen; the risk read is audited.">
+            <ul className="space-y-4 p-16 text-sm">
+              <li>
+                <Link
+                  href={`/security/accounts/${encodeURIComponent(account.userId)}`}
+                  className="nx-focusable rounded-sm text-accent-text underline"
+                >
+                  Risk score and security signals
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href={`/moderation-history?targetUserId=${encodeURIComponent(account.userId)}`}
+                  className="nx-focusable rounded-sm text-accent-text underline"
+                >
+                  Moderation decisions about this account
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href={`/approvals?status=ALL&targetUserId=${encodeURIComponent(account.userId)}`}
+                  className="nx-focusable rounded-sm text-accent-text underline"
+                >
+                  Two-person approvals (and request a gated grant or ban)
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href={`/data-requests?userId=${encodeURIComponent(account.userId)}`}
+                  className="nx-focusable rounded-sm text-accent-text underline"
+                >
+                  Export and deletion requests
+                </Link>
+              </li>
+            </ul>
+          </Panel>
+
+          {account.staff || staffRoles.length > 0 ? (
+            <Panel
+              title="Staff access"
+              description="Disabling removes every staff role and ends every session; the person keeps their account."
+            >
+              <div className="space-y-8 p-16">
+                {lastStaffChange ? (
+                  <p className="text-xs text-text-muted">
+                    Last change:{' '}
+                    {lastStaffChange.action === 'admin.staff.disabled' ? 'disabled' : 're-enabled'}{' '}
+                    {timestamp(lastStaffChange.occurredAt)} by{' '}
+                    <span title={lastStaffChange.actorId}>{shortId(lastStaffChange.actorId)}</span>.
+                  </p>
+                ) : null}
+                <StaffAccessControls
+                  userId={account.userId}
+                  handle={account.handle}
+                  activeStaffRoles={staffRoles}
+                  self={account.userId === me.userId}
+                />
+              </div>
+            </Panel>
+          ) : null}
 
           <Panel
             title="Contact details"

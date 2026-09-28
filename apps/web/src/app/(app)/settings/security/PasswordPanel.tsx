@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { changePassword } from './security-actions';
+import { useT } from '@/i18n/client';
 
 /**
  * Change password. Needs the current password, never a step-up: that is the server's rule, because a
@@ -11,6 +12,7 @@ import { changePassword } from './security-actions';
  * says so — a user responding to a suspected takeover needs to know the intruder was signed out.
  */
 export function PasswordPanel() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -30,13 +32,13 @@ export function PasswordPanel() {
     setError(null);
     setDone(null);
     if (next !== confirm) {
-      setError('The two new passwords do not match.');
+      setError(t('security.password.mismatch'));
       return;
     }
     startTransition(async () => {
       const result = await changePassword(current, next);
       if (!result.ok) {
-        setError(result.error ?? 'We could not change your password.');
+        setError(result.error ?? t('security.password.error'));
         return;
       }
       reset();
@@ -44,8 +46,8 @@ export function PasswordPanel() {
       const ended = result.otherSessionsEnded ?? 0;
       setDone(
         ended > 0
-          ? `Password changed. ${ended} other ${ended === 1 ? 'device was' : 'devices were'} signed out.`
-          : 'Password changed.',
+          ? t('security.password.changedEnded', { count: ended })
+          : t('security.password.changed'),
       );
     });
   };
@@ -53,11 +55,9 @@ export function PasswordPanel() {
   return (
     <section aria-labelledby="password-heading" className="nx-card p-16">
       <h2 id="password-heading" className="text-base font-semibold">
-        Password
+        {t('auth.password')}
       </h2>
-      <p className="mt-4 text-xs text-text-muted">
-        Changing it signs you out on every other device.
-      </p>
+      <p className="mt-4 text-xs text-text-muted">{t('security.password.lead')}</p>
 
       {done ? (
         <p role="status" className="mt-12 text-sm text-success">
@@ -67,13 +67,13 @@ export function PasswordPanel() {
 
       {!open ? (
         <button type="button" className="nx-btn-secondary mt-12" onClick={() => setOpen(true)}>
-          Change password
+          {t('security.password.change')}
         </button>
       ) : (
         <form onSubmit={submit} className="mt-12 space-y-12" noValidate>
           <div>
             <label htmlFor="current-password" className="nx-label">
-              Current password
+              {t('security.currentPassword')}
             </label>
             <input
               id="current-password"
@@ -87,7 +87,7 @@ export function PasswordPanel() {
           </div>
           <div>
             <label htmlFor="new-password" className="nx-label">
-              New password
+              {t('auth.newPassword')}
             </label>
             <input
               id="new-password"
@@ -101,12 +101,12 @@ export function PasswordPanel() {
               required
             />
             <p id="new-password-hint" className="mt-4 text-xs text-text-muted">
-              At least 12 characters. A short phrase works well.
+              {t('security.password.hint')}
             </p>
           </div>
           <div>
             <label htmlFor="confirm-password" className="nx-label">
-              Confirm new password
+              {t('auth.phoneReset.confirm')}
             </label>
             <input
               id="confirm-password"
@@ -134,14 +134,16 @@ export function PasswordPanel() {
                 setOpen(false);
               }}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               className="nx-btn-primary"
               disabled={pending || !current || !next || !confirm}
             >
-              <span aria-live="polite">{pending ? 'Saving…' : 'Save new password'}</span>
+              <span aria-live="polite">
+                {pending ? t('common.saving') : t('security.password.save')}
+              </span>
             </button>
           </div>
         </form>

@@ -28,6 +28,17 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
     @Query("SELECT p FROM PostEntity p WHERE p.id = :id AND p.deletedAt IS NULL")
     Optional<PostEntity> findLive(@Param("id") UUID id);
 
+    /**
+     * Id and body of live posts, for keyword matching ({@code MutedKeywordFilter}). A projection: the filter needs
+     * two columns, and a feed page of entities would hydrate every other one for nothing.
+     */
+    @Query("""
+            SELECT p.id, p.body FROM PostEntity p
+             WHERE p.id IN :ids AND p.deletedAt IS NULL AND p.authorId <> :viewerId AND p.body IS NOT NULL
+            """)
+    java.util.List<Object[]> findLiveBodiesExcludingAuthor(@Param("ids") java.util.Collection<UUID> ids,
+                                                          @Param("viewerId") UUID viewerId);
+
     /** Includes soft-deleted rows. For the author's own deletion flow and for appeals. */
     @Query("SELECT p FROM PostEntity p WHERE p.id = :id")
     Optional<PostEntity> findIncludingDeleted(@Param("id") UUID id);
@@ -354,6 +365,67 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
                                          @Param("createdAt") Instant createdAt,
                                          @Param("id") UUID id,
                                          Limit limit);
+
+    // ------------------------------------------------------------------ hashtag timeline
+
+    /**
+     * Published posts carrying a hashtag, newest first — {@code GET /hashtags/{tag}/posts}.
+     *
+     * <p>Through {@code posts_entity} ({@code kind = 'HASHTAG'}), which is where a post's tags are recorded at publish
+     * time; {@code posts_entity_hashtag_idx} ({@code hashtag, post_id}) answers the {@code EXISTS}. There is no
+     * separate post-to-tag table, and {@code posts_hashtag} is the registry of tags rather than of their uses.
+     *
+     * <p>{@code audiences} is in the query rather than left to the gate, for the reason
+     * {@link #findPublicRecentFirstPage} gives: an anonymous caller passes {@code PUBLIC} alone, so a non-public post
+     * cannot reach them even if the gate were bypassed. Candidates only — every row is still gated per viewer.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.audience IN :audiences
+               AND EXISTS (SELECT 1 FROM PostEntityRef e
+                            WHERE e.postId = p.id AND e.kind = 'HASHTAG' AND e.hashtag = :tag)
+             ORDER BY p.createdAt DESC, p.id DESC
+            """)
+    List<PostEntity> findTaggedWithFirstPage(@Param("tag") String tag,
+                                             @Param("audiences") Collection<String> audiences,
+                                             Limit limit);
+
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+               AND p.audience IN :audiences
+               AND EXISTS (SELECT 1 FROM PostEntityRef e
+                            WHERE e.postId = p.id AND e.kind = 'HASHTAG' AND e.hashtag = :tag)
+               AND (p.createdAt < :createdAt OR (p.createdAt = :createdAt AND p.id < :id))
+             ORDER BY p.createdAt DESC, p.id DESC
+            """)
+    List<PostEntity> findTaggedWithAfter(@Param("tag") String tag,
+                                         @Param("audiences") Collection<String> audiences,
+                                         @Param("createdAt") Instant createdAt,
+                                         @Param("id") UUID id,
+                                         Limit limit);
+
+    // ------------------------------------------------------------------ insights
+
+    /**
+     * Plain reposts and quotes of one post, live only, in one row: {@code [reposts, quotes]}.
+     *
+     * <p>Counted rather than read from {@code share_count}, which is one number for both kinds. Served by
+     * {@code posts_post_original_idx}.
+     */
+    @Query("""
+            SELECT new com.nexora.posts.infrastructure.ShareBreakdownRow(
+                       COALESCE(SUM(CASE WHEN p.kind = 'REPOST' THEN 1 ELSE 0 END), 0L),
+                       COALESCE(SUM(CASE WHEN p.kind = 'QUOTE' THEN 1 ELSE 0 END), 0L))
+              FROM PostEntity p
+             WHERE p.originalPostId = :postId
+               AND p.deletedAt IS NULL
+               AND p.state = 'PUBLISHED'
+            """)
+    ShareBreakdownRow countSharesOf(@Param("postId") UUID postId);
 
     // ------------------------------------------------------------------ scheduled posts
 

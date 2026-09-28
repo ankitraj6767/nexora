@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
 import { revokeOtherSessions, revokeSession, signOutHere } from '../security-actions';
 
 /**
@@ -8,6 +9,7 @@ import { revokeOtherSessions, revokeSession, signOutHere } from '../security-act
  * page revalidates, so a failed revocation can never look like a successful one.
  */
 export function SessionRowActions({ sessionId, current }: { sessionId: string; current: boolean }) {
+  const t = useT();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -15,7 +17,7 @@ export function SessionRowActions({ sessionId, current }: { sessionId: string; c
     return (
       <form action={signOutHere}>
         <button type="submit" className="nx-btn-ghost shrink-0">
-          Sign out
+          {t('security.sessions.signOut')}
         </button>
       </form>
     );
@@ -32,12 +34,14 @@ export function SessionRowActions({ sessionId, current }: { sessionId: string; c
             setError(null);
             const result = await revokeSession(sessionId);
             if (!result.ok) {
-              setError(result.error ?? 'We could not sign out that device.');
+              setError(result.error ?? t('security.sessions.revokeError'));
             }
           })
         }
       >
-        <span aria-live="polite">{pending ? 'Signing out…' : 'Sign out'}</span>
+        <span aria-live="polite">
+          {pending ? t('security.sessions.signingOut') : t('security.sessions.signOut')}
+        </span>
       </button>
       {error ? (
         <span role="alert" className="text-2xs text-danger">
@@ -49,6 +53,7 @@ export function SessionRowActions({ sessionId, current }: { sessionId: string; c
 }
 
 export function RevokeOthersButton({ count }: { count: number }) {
+  const t = useT();
   const [pending, startTransition] = useTransition();
   const [message, setMessage] = useState<string | null>(null);
 
@@ -69,13 +74,15 @@ export function RevokeOthersButton({ count }: { count: number }) {
               const result = await revokeOtherSessions();
               setMessage(
                 result.ok
-                  ? `Signed out ${result.sessionsEnded ?? count} other ${(result.sessionsEnded ?? count) === 1 ? 'device' : 'devices'}.`
-                  : (result.error ?? 'We could not sign out your other devices.'),
+                  ? t('security.sessions.signedOutOthers', { count: result.sessionsEnded ?? count })
+                  : (result.error ?? t('security.sessions.revokeOthersError')),
               );
             })
           }
         >
-          <span aria-live="polite">{pending ? 'Signing out…' : 'Sign out everywhere else'}</span>
+          <span aria-live="polite">
+            {pending ? t('security.sessions.signingOut') : t('security.sessions.signOutOthers')}
+          </span>
         </button>
       )}
     </span>

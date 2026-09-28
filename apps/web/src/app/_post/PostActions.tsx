@@ -9,6 +9,7 @@ import { setReaction } from './post-actions';
 import { reactionGlyph, reactionLabel, useReactionTypes } from './reactions';
 import { ReactionsDialog } from './ReactionsDialog';
 import { ShareDialog } from './ShareDialog';
+import { useAnalytics } from '../_analytics/AnalyticsProvider';
 
 /**
  * The action row under a post: react (with every configured type), see who reacted, comment, share.
@@ -57,6 +58,7 @@ export function PostActions({
     setConfirmed({ count: post.reactionCount, own: post.viewerReaction });
   }, [post.reactionCount, post.viewerReaction]);
 
+  const { track } = useAnalytics();
   const [optimistic, applyOptimistic] = useOptimistic(
     confirmed,
     (state: Confirmed, next: string | undefined): Confirmed => ({
@@ -126,10 +128,19 @@ export function PostActions({
   const choose = (next: string | undefined) => {
     setError(null);
     setPickerOpen(false);
+    const previous = optimistic.own;
     startTransition(async () => {
       applyOptimistic(next);
       try {
         const result = await setReaction(post.id, next ?? null);
+        if (result.ok && next && next !== previous) {
+          track('reaction_added', {
+            targetType: 'POST',
+            targetId: post.id,
+            reactionType: next,
+            ...(previous ? { previousType: previous } : {}),
+          });
+        }
         if (result.ok && result.state) {
           setConfirmed({ count: result.state.total, own: result.state.ownReaction });
         } else if (!result.ok) {

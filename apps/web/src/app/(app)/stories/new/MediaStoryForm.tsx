@@ -2,17 +2,20 @@
 
 import { useCallback, useState, useTransition } from 'react';
 import { SingleMediaPicker, type PickedMedia } from '../../SingleMediaPicker';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
 import { createMediaStory } from '../../stories-actions';
 
-const AUDIENCES = [
-  { value: 'PUBLIC', label: 'Public' },
-  { value: 'FOLLOWERS', label: 'Followers' },
-  { value: 'FRIENDS', label: 'Friends' },
-  { value: 'CLOSE_FRIENDS', label: 'Close friends' },
+const AUDIENCES: { value: string; label: MessageKey }[] = [
+  { value: 'PUBLIC', label: 'composer.audiences.PUBLIC' },
+  { value: 'FOLLOWERS', label: 'composer.audiences.FOLLOWERS' },
+  { value: 'FRIENDS', label: 'composer.audiences.FRIENDS' },
+  { value: 'CLOSE_FRIENDS', label: 'composer.audiences.CLOSE_FRIENDS' },
 ];
 
 /** A photo story, or a video story when the server can transcode. */
 export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
+  const t = useT();
   const [picked, setPicked] = useState<PickedMedia | null>(null);
   const [uploading, setUploading] = useState(false);
   const [caption, setCaption] = useState('');
@@ -50,12 +53,12 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
       <SingleMediaPicker
         photos={true}
         videos={allowVideo}
-        label={allowVideo ? 'Choose a photo or video' : 'Choose a photo'}
+        label={allowVideo ? t('stories.choosePhotoOrVideo') : t('stories.choosePhoto')}
         onChange={onChange}
       />
       <div>
         <label htmlFor="story-caption" className="nx-label">
-          Caption (optional)
+          {t('stories.captionOptional')}
         </label>
         <input
           id="story-caption"
@@ -67,7 +70,7 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
       </div>
       <div>
         <label htmlFor="story-audience" className="nx-label">
-          Who can see it
+          {t('stories.whoCanSee')}
         </label>
         <select
           id="story-audience"
@@ -77,7 +80,7 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
         >
           {AUDIENCES.map((option) => (
             <option key={option.value} value={option.value}>
-              {option.label}
+              {t(option.label)}
             </option>
           ))}
         </select>
@@ -95,7 +98,11 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
           onClick={share}
         >
           <span aria-live="polite">
-            {pending ? 'Posting…' : uploading ? 'Uploading…' : 'Share to story'}
+            {pending
+              ? t('composer.posting')
+              : uploading
+                ? t('composer.uploading')
+                : t('stories.share')}
           </span>
         </button>
       </div>

@@ -83,6 +83,8 @@ public class FriendRequestService {
     private final DomainEventPublisher events;
     private final NexoraProperties.Limits limits;
     private final Clock clock;
+    /** Friend counters, adjusted in the friendship's own transaction. */
+    private final com.nexora.socialgraph.infrastructure.GraphCounterStore counters;
 
     public FriendRequestService(FriendRequestRepository requests,
                                FriendshipRepository friendships,
@@ -91,7 +93,9 @@ public class FriendRequestService {
                                RateLimiter rateLimiter,
                                DomainEventPublisher events,
                                NexoraProperties properties,
-                               Clock clock) {
+                               Clock clock,
+                               com.nexora.socialgraph.infrastructure.GraphCounterStore counters) {
+        this.counters = counters;
         this.requests = requests;
         this.friendships = friendships;
         this.closeFriends = closeFriends;
@@ -237,7 +241,11 @@ public class FriendRequestService {
     @Transactional
     public void decline(NexoraPrincipal actor, UUID requestId) {
         FriendRequestEntity request = requireAddressed(actor, requestId);
-        request.decide(FriendRequestEntity.State.DECLINED, clock.instant());
+        Instant now = clock.instant();
+        request.decide(FriendRequestEntity.State.DECLINED, now);
+        // Ids only, and nothing consumes it to tell the requester: a decline is silent.
+        events.publish(new GraphEvents.FriendRequestDeclined(Uuid7.generate(), request.getId(),
+                request.getRequesterId(), request.getAddresseeId(), now));
         log.info("Friend request {} declined", requestId);
     }
 
@@ -254,7 +262,10 @@ public class FriendRequestService {
                 .filter(r -> r.getRequesterId().equals(actor.userId()))
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.FRIEND_REQUEST_NOT_FOUND));
 
-        request.decide(FriendRequestEntity.State.CANCELLED, clock.instant());
+        Instant now = clock.instant();
+        request.decide(FriendRequestEntity.State.CANCELLED, now);
+        events.publish(new GraphEvents.FriendRequestCancelled(Uuid7.generate(), request.getId(),
+                request.getRequesterId(), request.getAddresseeId(), now));
         log.info("Friend request {} cancelled by requester", requestId);
     }
 
@@ -286,6 +297,7 @@ public class FriendRequestService {
                 FriendshipEntity.canonicalLow(actor.userId(), targetId),
                 FriendshipEntity.canonicalHigh(actor.userId(), targetId));
         if (removed > 0) {
+            counters.friendshipEnded(actor.userId(), targetId);
             int grants = closeFriends.deleteBothDirections(actor.userId(), targetId);
 
             // Published only when a row was actually removed, so unfriending a non-friend stays a true no-op
@@ -320,6 +332,23 @@ public class FriendRequestService {
      */
     @Transactional(readOnly = true)
     public List<Friend> friendsOf(NexoraPrincipal viewer, UUID targetId, int limit) {
+        return friendsOf(viewer, targetId, null, null, limit);
+    }
+
+    /**
+     * A page of an account's friends, newest friendship first, keyset on {@code (since, userId)} of the previous
+     * page's last row.
+     *
+     * <p>Capped at {@code nexora.limits.page-size-max} (50) like every other list here — raising it for this route
+     * alone would make the friends list the cheapest way to walk somebody's circle.
+     *
+     * @param before   exclusive upper bound on {@code since}; null for the first page
+     * @param beforeId tiebreak for friendships formed at exactly {@code before}; null keeps the timestamp-only
+     *                 meaning
+     */
+    @Transactional(readOnly = true)
+    public List<Friend> friendsOf(NexoraPrincipal viewer, UUID targetId, Instant before, UUID beforeId,
+                                  int limit) {
         PrivacyDecision reachable = privacy.canViewProfile(viewer, targetId);
         if (reachable.isDenied()) {
             reachable.enforce();
@@ -331,7 +360,7 @@ public class FriendRequestService {
             listVisible.enforce();
         }
 
-        return friendships.findByUser(targetId, Limit.of(cap(limit))).stream()
+        return friendships.findByUser(targetId, before, beforeId, cap(limit)).stream()
                 .map(f -> new Friend(f.otherThan(targetId), f.getCreatedAt()))
                 .toList();
     }
@@ -380,7 +409,10 @@ public class FriendRequestService {
                     FriendshipEntity.between(Uuid7.generate(), one, other, initiatedBy, now));
         } catch (DataIntegrityViolationException e) {
             log.debug("Friendship between {} and {} already existed", one, other);
+            return;
         }
+        // Only after the flush succeeded: the insert that lost the race formed nothing and counts nothing.
+        counters.friendshipFormed(one, other);
     }
 
     private static String normaliseMessage(String message) {

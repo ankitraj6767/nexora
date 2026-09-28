@@ -215,4 +215,70 @@ class AnalyticsEventRegistryTest {
                             + Path.of("").toAbsolutePath() + ")");
         }
     }
+
+    @Nested
+    @DisplayName("MINOR_13_17 eligibility")
+    class MinorEligibilityFlags {
+
+        @Test
+        @DisplayName("every strictly-necessary event is collectable from a 13-17 account")
+        void necessaryIsAlwaysCollectable() {
+            for (AnalyticsEventName name : AnalyticsEventName.values()) {
+                if (!name.requiresConsent()) {
+                    assertThat(name.collectableFromMinor13To17()).as(name.wireName()).isTrue();
+                    assertThat(name.minorEligibility()).as(name.wireName()).isEqualTo(MinorEligibility.ADULTS_ONLY);
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("no personalisation input is in the subset")
+        void personalisationInputsAreExcluded() {
+            for (AnalyticsEventName name : List.of(AnalyticsEventName.FEED_IMPRESSION,
+                    AnalyticsEventName.POST_IMPRESSION, AnalyticsEventName.POST_OPENED,
+                    AnalyticsEventName.REACTION_ADDED, AnalyticsEventName.PROFILE_VIEWED,
+                    AnalyticsEventName.FOLLOW_CREATED, AnalyticsEventName.SUGGESTION_ACCEPTED,
+                    AnalyticsEventName.VIDEO_COMPLETED, AnalyticsEventName.STORY_VIEWED,
+                    AnalyticsEventName.SEARCH_PERFORMED, AnalyticsEventName.NOTIFICATION_OPENED,
+                    AnalyticsEventName.MEDIA_VIEWED, AnalyticsEventName.SCREEN_VIEWED)) {
+                assertThat(name.collectableFromMinor13To17()).as(name.wireName()).isFalse();
+            }
+        }
+
+        @Test
+        @DisplayName("the subset matches EVENT_SCHEMA.md §4.1 exactly")
+        void matchesTheDocument() throws IOException {
+            Path doc = repositoryRoot().resolve("docs/analytics/EVENT_SCHEMA.md");
+            String text = Files.readString(doc);
+            int open = text.indexOf("<!-- BEGIN MINOR_13_17 R SUBSET -->");
+            int close = text.indexOf("<!-- END MINOR_13_17 R SUBSET -->");
+            assertThat(open).as("§4.1 start marker").isNotNegative();
+            assertThat(close).as("§4.1 end marker").isGreaterThan(open);
+
+            Set<String> documented = new HashSet<>();
+            Matcher matcher = Pattern.compile("`([a-z0-9_]+)`").matcher(text.substring(open, close));
+            while (matcher.find()) {
+                documented.add(matcher.group(1));
+            }
+
+            Set<String> declared = new HashSet<>();
+            for (AnalyticsEventName name : AnalyticsEventName.values()) {
+                if (name.requiresConsent() && name.collectableFromMinor13To17()) {
+                    declared.add(name.wireName());
+                }
+            }
+            assertThat(declared).isEqualTo(documented);
+        }
+
+        private Path repositoryRoot() {
+            Path candidate = Path.of("").toAbsolutePath();
+            for (int depth = 0; depth < 8 && candidate != null; depth++) {
+                if (Files.exists(candidate.resolve("pnpm-workspace.yaml"))) {
+                    return candidate;
+                }
+                candidate = candidate.getParent();
+            }
+            throw new IllegalStateException("Could not locate the repository root");
+        }
+    }
 }

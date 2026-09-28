@@ -2,6 +2,7 @@
 
 import { useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { createCommunityPost } from '@/app/(app)/communities/community-actions';
 
 /**
@@ -29,6 +30,7 @@ export function CommunityComposer({
   reviewsPosts: boolean;
   bodyMaxChars: number;
 }) {
+  const t = useT();
   const [body, setBody] = useState('');
   const [outcome, setOutcome] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,13 +52,11 @@ export function CommunityComposer({
           if (result.ok) {
             setBody('');
             setOutcome(
-              result.pendingApproval
-                ? 'Sent for review. A moderator will decide before it appears.'
-                : 'Posted.',
+              result.pendingApproval ? t('communities.post.pending') : t('communities.post.posted'),
             );
             router.refresh();
           } else {
-            setError(result.error ?? 'We could not post that.');
+            setError(result.error ?? t('communities.post.error'));
           }
           inputRef.current?.focus();
         });
@@ -64,7 +64,7 @@ export function CommunityComposer({
       className="nx-card space-y-8 p-12"
     >
       <label htmlFor="community-post-body" className="nx-label">
-        Post to this community
+        {t('communities.post.label')}
       </label>
       <textarea
         id="community-post-body"
@@ -76,22 +76,20 @@ export function CommunityComposer({
         }}
         rows={3}
         maxLength={bodyMaxChars}
-        placeholder="Share something with this community"
+        placeholder={t('communities.post.placeholder')}
         aria-describedby={error ? 'community-post-error' : 'community-post-hint'}
         className="nx-input resize-none"
       />
 
       <div className="flex flex-wrap items-center gap-8">
         <p id="community-post-hint" className="text-2xs text-text-subtle">
-          {reviewsPosts
-            ? 'This community reviews posts before they appear.'
-            : 'Visible to people who can see this community.'}{' '}
-          Your account’s visibility limit still applies.
+          {reviewsPosts ? t('communities.post.reviewed') : t('communities.post.visible')}{' '}
+          {t('communities.post.limitApplies')}
         </p>
 
         {body.length > bodyMaxChars - 200 ? (
           <p aria-live="polite" className="text-2xs text-text-muted">
-            {bodyMaxChars - body.length} left
+            {t('messages.charsLeft', { count: bodyMaxChars - body.length })}
           </p>
         ) : null}
 
@@ -100,7 +98,11 @@ export function CommunityComposer({
           disabled={isPending || body.trim() === ''}
           className="nx-btn-primary ms-auto px-16"
         >
-          {isPending ? 'Posting…' : reviewsPosts ? 'Send for review' : 'Post'}
+          {isPending
+            ? t('composer.posting')
+            : reviewsPosts
+              ? t('communities.post.sendForReview')
+              : t('composer.post')}
         </button>
       </div>
 
@@ -112,7 +114,7 @@ export function CommunityComposer({
 
       {error ? (
         <p id="community-post-error" role="alert" className="text-xs text-danger">
-          {error} Your text is still here.
+          {error} {t('communities.textKept')}
         </p>
       ) : null}
     </form>

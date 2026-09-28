@@ -65,6 +65,12 @@ services:
       - '${POSTGRES_PORT:-5432}:5432'
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      # Creates the non-owner application login `nexora_api` (member of nexora_app)
+      # on a FRESH volume only; initdb.d is skipped when the data directory exists.
+      # For an existing volume run postgres/ensure-app-role.sh once (LOCAL_SETUP.md,
+      # "Database roles"). The grants themselves come from migration V1050.
+      - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
+      - ./postgres:/nexora/postgres:ro
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-nexora} -d ${POSTGRES_DB:-nexora}']
       interval: 5s
@@ -72,6 +78,39 @@ services:
       retries: 12
       start_period: 10s
 
+  # ---------------------------------------------------------------------------
+  # One-off migrate task (docs/operations/DATABASE_ACCESS.md §2.5). Opt-in:
+  #
+  #   docker compose --profile migrate run --rm migrate
+  #
+  # The workers image with --nexora.migrate-only: applies database/migrations
+  # (baked into the image) as the schema OWNER and exits 0/1. It is the only
+  # service here that is given the owner credential. This file runs no backend
+  # service — the api and workers run on the host (scripts/run-api.sh), where
+  # NEXORA_FLYWAY_ENABLED defaults to true — so nothing depends_on it; a
+  # containerised api would declare
+  #   depends_on: { migrate: { condition: service_completed_successfully } }
+  # and run with NEXORA_FLYWAY_ENABLED=false and only the nexora_api login.
+  # ---------------------------------------------------------------------------
+  migrate:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.workers
+    image: nexora/workers:dev
+    container_name: nexora-migrate
+    profiles: ['migrate']
+    restart: 'no'
+    command: ['--nexora.migrate-only']
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-nexora}
+      NEXORA_DB_MIGRATION_USER: ${POSTGRES_USER:-nexora}
+      NEXORA_DB_MIGRATION_PASSWORD: ${POSTGRES_PASSWORD:-nexora_local_only}
+      NEXORA_FLYWAY_LOCATIONS: filesystem:/nexora/migrations
+      TZ: UTC
   # ---------------------------------------------------------------------------
   # Redis 7 - cache, rate limits, presence, pub/sub
   #

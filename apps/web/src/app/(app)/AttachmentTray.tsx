@@ -1,5 +1,6 @@
 'use client';
 
+import { useT } from '@/i18n/client';
 import type { Attachment } from './useAttachments';
 
 /**
@@ -21,11 +22,15 @@ export function AttachmentTray({
   onMove: (localId: string, delta: -1 | 1) => void;
   onAlt: (localId: string, alt: string) => void;
 }) {
+  const t = useT();
   if (items.length === 0) {
     return null;
   }
   return (
-    <ul aria-label="Attached photos" className="mt-12 grid grid-cols-2 gap-8 sm:grid-cols-3">
+    <ul
+      aria-label={t('attachments.trayLabel')}
+      className="mt-12 grid grid-cols-2 gap-8 sm:grid-cols-3"
+    >
       {items.map((item, index) => {
         const position = index + 1;
         return (
@@ -38,14 +43,14 @@ export function AttachmentTray({
                   muted
                   playsInline
                   preload="metadata"
-                  aria-label={item.alt || `Video ${position}`}
+                  aria-label={item.alt || t('attachments.video', { n: position })}
                   className={`h-full w-full object-cover ${item.state === 'done' ? '' : 'opacity-60'}`}
                 />
               ) : (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={item.preview}
-                  alt={item.alt || `Photo ${position}`}
+                  alt={item.alt || t('attachments.photo', { n: position })}
                   className={`h-full w-full object-cover ${item.state === 'done' ? '' : 'opacity-60'}`}
                 />
               )}
@@ -53,7 +58,7 @@ export function AttachmentTray({
                 <div className="absolute inset-x-0 bottom-0 bg-surface/90 px-8 py-4">
                   <div
                     role="progressbar"
-                    aria-label={`Uploading photo ${position}`}
+                    aria-label={t('attachments.uploading', { n: position })}
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={Math.round(item.progress * 100)}
@@ -66,7 +71,7 @@ export function AttachmentTray({
                   </div>
                   <p className="mt-2 text-2xs text-text-muted">
                     {item.state === 'finishing'
-                      ? 'Finishing…'
+                      ? t('attachments.finishing')
                       : `${Math.round(item.progress * 100)}%`}
                   </p>
                 </div>
@@ -76,27 +81,27 @@ export function AttachmentTray({
                   role="alert"
                   className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-surface/90 p-8 text-center"
                 >
-                  <p className="text-2xs text-danger">{item.error ?? 'Upload failed.'}</p>
+                  <p className="text-2xs text-danger">{item.error ?? t('attachments.failed')}</p>
                   <button
                     type="button"
                     className="nx-btn-secondary px-8 py-2 text-xs"
                     onClick={() => onRetry(item.localId)}
                   >
-                    Retry
+                    {t('attachments.retry')}
                   </button>
                 </div>
               ) : null}
             </div>
             <div className="space-y-4 p-8">
               <label className="sr-only" htmlFor={`alt-${item.localId}`}>
-                Description of photo {position}
+                {t('attachments.describeLabel', { n: position })}
               </label>
               <input
                 id={`alt-${item.localId}`}
                 value={item.alt}
                 onChange={(event) => onAlt(item.localId, event.target.value)}
                 maxLength={1000}
-                placeholder="Describe this photo"
+                placeholder={t('attachments.describePlaceholder')}
                 className="nx-input py-4 text-xs"
               />
               <div className="flex items-center justify-between gap-4">
@@ -106,7 +111,7 @@ export function AttachmentTray({
                     className="nx-btn-ghost px-6 py-2 text-xs"
                     disabled={index === 0}
                     onClick={() => onMove(item.localId, -1)}
-                    aria-label={`Move photo ${position} earlier`}
+                    aria-label={t('attachments.moveEarlier', { n: position })}
                   >
                     ←
                   </button>
@@ -115,7 +120,7 @@ export function AttachmentTray({
                     className="nx-btn-ghost px-6 py-2 text-xs"
                     disabled={index === items.length - 1}
                     onClick={() => onMove(item.localId, 1)}
-                    aria-label={`Move photo ${position} later`}
+                    aria-label={t('attachments.moveLater', { n: position })}
                   >
                     →
                   </button>
@@ -124,9 +129,9 @@ export function AttachmentTray({
                   type="button"
                   className="nx-btn-ghost px-6 py-2 text-xs text-danger"
                   onClick={() => onRemove(item.localId)}
-                  aria-label={`Remove photo ${position}`}
+                  aria-label={t('attachments.remove', { n: position })}
                 >
-                  {item.state === 'uploading' ? 'Cancel' : 'Remove'}
+                  {item.state === 'uploading' ? t('common.cancel') : t('common.remove')}
                 </button>
               </div>
             </div>

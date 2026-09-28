@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { removeAnnouncement } from '@/app/(app)/communities/community-actions';
 
 /**
@@ -23,6 +24,7 @@ export function AnnouncementActions({
   slug: string;
   announcementId: string;
 }) {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -31,7 +33,7 @@ export function AnnouncementActions({
   if (confirming) {
     return (
       <div className="mt-8 space-y-4 rounded-md border border-danger p-8">
-        <p className="text-2xs text-text">Remove this announcement for everybody?</p>
+        <p className="text-2xs text-text">{t('communities.announcements.removeConfirm')}</p>
         <div className="flex items-center gap-4">
           <button
             type="button"
@@ -42,14 +44,14 @@ export function AnnouncementActions({
                 if (result.ok) {
                   router.refresh();
                 } else {
-                  setError(result.error ?? 'That did not work.');
+                  setError(result.error ?? t('communities.actionFailed'));
                 }
               });
             }}
             disabled={isPending}
             className="nx-btn-danger px-8 text-2xs"
           >
-            {isPending ? 'Removing…' : 'Remove'}
+            {isPending ? t('communityManage.rules.removing') : t('common.remove')}
           </button>
           <button
             type="button"
@@ -57,7 +59,7 @@ export function AnnouncementActions({
             disabled={isPending}
             className="nx-btn-ghost px-8 text-2xs"
           >
-            Keep
+            {t('communities.keep')}
           </button>
         </div>
         {error ? (
@@ -75,7 +77,7 @@ export function AnnouncementActions({
       onClick={() => setConfirming(true)}
       className="nx-focusable mt-8 rounded-sm text-2xs text-danger hover:underline"
     >
-      Remove
+      {t('common.remove')}
     </button>
   );
 }

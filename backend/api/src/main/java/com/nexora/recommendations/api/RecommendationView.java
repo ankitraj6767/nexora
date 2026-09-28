@@ -65,11 +65,14 @@ public record RecommendationView(
      */
     public static final String FALLBACK_POPULAR = "FALLBACK_POPULAR";
 
+    /** The viewer joined through this account's invite link, recently, and does not follow them. */
+    public static final String INVITED_YOU = "INVITED_YOU";
+
     /** The closed set. A client that receives anything else renders no explanation. */
     public static final java.util.Set<String> EXPLAINABLE_CODES = java.util.Set.of(
             MUTUAL_FRIENDS, FOLLOWS_YOU, SHARED_COMMUNITIES, FRIENDS_ARE_MEMBERS,
             MATCHES_INTEREST, POPULAR_IN_CATEGORY, ENGAGED_BY_FOLLOWING, TRENDING_NOW,
-            FALLBACK_POPULAR);
+            FALLBACK_POPULAR, INVITED_YOU);
 
     /** Whether this recommendation carries an explanation a client can render. */
     public boolean isExplainable() {

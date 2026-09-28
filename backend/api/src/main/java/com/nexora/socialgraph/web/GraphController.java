@@ -176,6 +176,76 @@ public class GraphController {
         writes.unmuteUser(CurrentPrincipal.require(), targetId);
     }
 
+    // ------------------------------------------------------------------ keyword mutes
+
+    /**
+     * The caller's muted words, phrases and hashtags.
+     *
+     * <p>Applied to comment threads (collapsed for the caller), notifications (not raised) and, through
+     * {@code posts.api.MutedKeywordFilter}, to feeds. Matching is whole-word and case- and accent-insensitive; see
+     * {@code socialgraph.api.MutedKeywordMatcher}.
+     */
+    @GetMapping("/muted-keywords")
+    @RequiresPermission(Permission.USERS_MUTE_WRITE_OWN)
+    public List<MutedKeywordView> mutedKeywords() {
+        return writes.mutedKeywords(CurrentPrincipal.require()).stream()
+                .map(MutedKeywordView::of)
+                .toList();
+    }
+
+    /**
+     * Mutes a keyword. Re-muting an existing one replaces its scope and expiry.
+     *
+     * @param request {@code keyword} required (a word, a phrase, or {@code #hashtag}); {@code scope} one of
+     *                {@code ALL} (default), {@code FEED}, {@code NOTIFICATIONS}; {@code days} optional, absent
+     *                means indefinite
+     */
+    @PostMapping("/muted-keywords")
+    @RequiresPermission(Permission.USERS_MUTE_WRITE_OWN)
+    @ResponseStatus(HttpStatus.CREATED)
+    public MutedKeywordView muteKeyword(
+            @org.springframework.web.bind.annotation.RequestBody MuteKeywordRequest request) {
+        if (request == null) {
+            throw com.nexora.platform.error.NexoraException.validation("keyword", "REQUIRED",
+                    "Enter a word, phrase or hashtag to mute.");
+        }
+        if (request.days() != null && (request.days() < 1 || request.days() > 3650)) {
+            throw com.nexora.platform.error.NexoraException.validation("days", "OUT_OF_RANGE",
+                    "Mute for between 1 and 3650 days, or leave it open-ended.");
+        }
+        var actor = CurrentPrincipal.require();
+        String stored = writes.muteKeyword(actor, request.keyword(), request.scope(),
+                request.days() == null ? null : Duration.ofDays(request.days()));
+        return writes.mutedKeywords(actor).stream()
+                .filter(k -> k.keyword().equals(stored))
+                .findFirst()
+                .map(MutedKeywordView::of)
+                .orElseThrow();
+    }
+
+    /** Unmutes a keyword. {@code keyword} is a query parameter because a phrase or hashtag is awkward in a path. */
+    @DeleteMapping("/muted-keywords")
+    @RequiresPermission(Permission.USERS_MUTE_WRITE_OWN)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void unmuteKeyword(@RequestParam("keyword") String keyword) {
+        writes.unmuteKeyword(CurrentPrincipal.require(), keyword);
+    }
+
+    public record MuteKeywordRequest(String keyword, MuteEntity.Scope scope, Integer days) {
+        /** Never prints the keyword: it is something the caller wants not to see, and says a lot about them. */
+        @Override
+        public String toString() {
+            return "MuteKeywordRequest[scope=%s, days=%s]".formatted(scope, days);
+        }
+    }
+
+    public record MutedKeywordView(String keyword, String scope, Instant expiresAt, Instant createdAt) {
+        static MutedKeywordView of(RelationshipWriteService.MutedKeyword muted) {
+            return new MutedKeywordView(muted.keyword(), muted.scope().name(), muted.expiresAt(),
+                    muted.createdAt());
+        }
+    }
+
     @PostMapping("/restrictions/{targetId}")
     @RequiresPermission(Permission.USERS_RESTRICT_WRITE_OWN)
     @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -288,13 +358,22 @@ public class GraphController {
      * <p>Until this existed, {@code USERS_FOLLOWERSLIST_READ} was granted, the settings gating it were enforced
      * by the counts endpoint, and {@code FollowRepository.findFollowers} existed — with nothing calling any of
      * them. The counts were readable and the lists behind them were not.
+     *
+     * <h2>Paging</h2>
+     * Keyset, newest edge first: pass the last row's {@code since} as {@code before} and its {@code userId} as
+     * {@code beforeId}. {@code before} alone still works and means "strictly older", which can skip an edge that
+     * shares the boundary timestamp; {@code beforeId} closes that. The response stays a bare array, so an existing
+     * client that sends neither sees exactly the first page it always did. An empty array is the end; a short one
+     * is not (unresolvable accounts are dropped after the fetch).
      */
     @GetMapping("/followers/{targetId}")
     @RequiresPermission(Permission.USERS_FOLLOWERSLIST_READ)
     public List<GraphMemberView> followers(
             @PathVariable UUID targetId,
+            @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "beforeId", required = false) UUID beforeId,
             @RequestParam(name = "limit", defaultValue = "50") int limit) {
-        return graphLists.followersOf(CurrentPrincipal.require(), targetId, limit).stream()
+        return graphLists.followersOf(CurrentPrincipal.require(), targetId, before, beforeId, limit).stream()
                 .map(member -> new GraphMemberView(
                         member.userId(), member.handle(), member.displayName(), member.since()))
                 .toList();
@@ -311,8 +390,10 @@ public class GraphController {
     @RequiresPermission(Permission.USERS_FOLLOWINGLIST_READ)
     public List<GraphMemberView> following(
             @PathVariable UUID targetId,
+            @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "beforeId", required = false) UUID beforeId,
             @RequestParam(name = "limit", defaultValue = "50") int limit) {
-        return graphLists.followingOf(CurrentPrincipal.require(), targetId, limit).stream()
+        return graphLists.followingOf(CurrentPrincipal.require(), targetId, before, beforeId, limit).stream()
                 .map(member -> new GraphMemberView(
                         member.userId(), member.handle(), member.displayName(), member.since()))
                 .toList();
@@ -323,7 +404,8 @@ public class GraphController {
     /**
      * One entry in a follower or following list.
      *
-     * @param since when the follow began. Real context, and the cursor a future page would use
+     * @param since when the follow began. With {@code userId}, the {@code before}/{@code beforeId} cursor for the
+     *              next page
      */
     public record GraphMemberView(UUID userId, String handle, String displayName,
                                   Instant since) {

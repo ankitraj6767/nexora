@@ -97,6 +97,70 @@ resource "aws_backup_vault" "dr" {
   tags = local.tags
 }
 
+# Vault Lock (DISASTER_RECOVERY.md §2, §7). Governance mode when
+# changeable_for_days is null: recovery points cannot be deleted early or have
+# their retention shortened except by a principal holding
+# backup:DeleteBackupVaultLockConfiguration. Compliance mode when it is set: after
+# that many days the lock becomes immutable — nobody, including the account root
+# and AWS support, can remove it or delete a recovery point before
+# min_retention_days. That is the ransomware control, and also irreversible, so
+# it is a deliberate per-environment choice rather than a default.
+resource "aws_backup_vault_lock_configuration" "primary" {
+  count = var.vault_lock.enabled ? 1 : 0
+
+  backup_vault_name   = aws_backup_vault.primary.name
+  min_retention_days  = var.vault_lock.min_retention_days
+  max_retention_days  = var.vault_lock.max_retention_days
+  changeable_for_days = var.vault_lock.changeable_for_days
+
+  lifecycle {
+    # A plan rule outside the lock's range is refused by AWS at the next backup,
+    # which would surface as a failed job rather than at plan time.
+    precondition {
+      condition = (var.retention_days >= var.vault_lock.min_retention_days
+      && var.retention_days <= var.vault_lock.max_retention_days)
+      error_message = "retention_days must lie within vault_lock min/max_retention_days."
+    }
+  }
+}
+
+resource "aws_backup_vault_lock_configuration" "dr" {
+  provider = aws.dr
+  count    = var.vault_lock.enabled ? 1 : 0
+
+  backup_vault_name   = aws_backup_vault.dr.name
+  min_retention_days  = var.vault_lock.min_retention_days
+  max_retention_days  = var.vault_lock.max_retention_days
+  changeable_for_days = var.vault_lock.changeable_for_days
+}
+
+##############################################################################
+# RDS automated-backup replication to the DR region (optional)
+#
+# Continuous: snapshots AND transaction logs are replicated, so a point-in-time
+# restore in the DR region reaches minutes before the loss instead of the last
+# daily copy. DISASTER_RECOVERY.md §1 records this as the Phase 3 decision that
+# takes the region-loss RPO from 24 h to minutes, with a cost attached — so it is
+# a variable, off by default, and the §1 table is what changes when it is turned
+# on. Encrypted under the DR-region key above.
+##############################################################################
+
+resource "aws_db_instance_automated_backups_replication" "dr" {
+  provider = aws.dr
+  count    = var.rds_pitr_replication.enabled ? 1 : 0
+
+  source_db_instance_arn = var.rds_instance_arn
+  retention_period       = var.rds_pitr_replication.retention_days
+  kms_key_id             = aws_kms_key.dr.arn
+
+  lifecycle {
+    precondition {
+      condition     = var.rds_instance_arn != null
+      error_message = "rds_pitr_replication.enabled needs rds_instance_arn."
+    }
+  }
+}
+
 ##############################################################################
 # Plan
 ##############################################################################

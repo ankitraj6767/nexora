@@ -1,6 +1,9 @@
+'use client';
+
 import Link from 'next/link';
 import type { ProfileSummary } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
+import { useT } from '@/i18n/client';
 import { Avatar } from './Avatar';
 
 /**
@@ -33,15 +36,14 @@ export function PersonRow({
   sinceLabel?: string;
   action?: React.ReactNode;
 }) {
+  const t = useT();
   if (!summary) {
     return (
       <div className="flex items-center gap-12 p-12">
         <Avatar displayName="?" size="md" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-text-muted">Not available</p>
-          <p className="text-xs text-text-subtle">
-            This account is private, blocked, or no longer here.
-          </p>
+          <p className="text-sm font-medium text-text-muted">{t('people.unavailable')}</p>
+          <p className="text-xs text-text-subtle">{t('people.unavailableBody')}</p>
         </div>
         {/* No action. Every control would need an account this viewer cannot address. */}
       </div>
@@ -52,7 +54,12 @@ export function PersonRow({
 
   return (
     <div className="flex items-center gap-12 p-12">
-      <Link href={`/u/${summary.handle}`} className="nx-focusable rounded-full">
+      <Link
+        href={`/u/${summary.handle}`}
+        className="nx-focusable rounded-full"
+        tabIndex={-1}
+        aria-hidden="true"
+      >
         <Avatar displayName={name} size="md" />
       </Link>
 
@@ -64,11 +71,11 @@ export function PersonRow({
           <span className="truncate">{name}</span>
           {summary.verified ? (
             <span
-              title="Verified account"
+              title={t('common.verified')}
               className="shrink-0 rounded-full bg-accent px-6 text-2xs font-semibold text-text-on-accent"
             >
               <span aria-hidden="true">✓</span>
-              <span className="sr-only">Verified account</span>
+              <span className="sr-only">{t('common.verified')}</span>
             </span>
           ) : null}
         </Link>

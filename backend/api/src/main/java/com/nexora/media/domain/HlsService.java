@@ -1,5 +1,6 @@
 package com.nexora.media.domain;
 
+import com.nexora.media.infrastructure.CaptionRepository;
 import com.nexora.media.infrastructure.MediaAssetRepository;
 import com.nexora.media.infrastructure.MediaVariantRepository;
 import com.nexora.platform.config.NexoraProperties;
@@ -41,6 +42,13 @@ import java.util.regex.Pattern;
  *       cuts playback off mid-film.</li>
  * </ul>
  * The signature binds the asset, the path and the expiry, so a link cannot be edited to reach another asset or rung.
+ *
+ * <h2>Captions</h2>
+ * A video's caption tracks ({@code media_caption}) are served the same way: {@code captions/<lang>.vtt} is the
+ * sanitised track itself, and {@code captions/<lang>.m3u8} a one-segment subtitle playlist around it that the master
+ * playlist lists as its {@code SUBTITLES} rendition group. The track is served through the API rather than redirected
+ * to storage because a {@code <track>} element needs it on a CORS-able origin and it is small (bounded at upload).
+ * It is always our own serialisation ({@link WebVttParser}), never the uploaded bytes.
  */
 @Service
 public class HlsService {
@@ -50,8 +58,14 @@ public class HlsService {
     private static final Duration SEGMENT_GRACE = Duration.ofHours(1);
     private static final int MAX_PLAYLIST_BYTES = 1_000_000;
 
+    private static final String CAPTION_TYPE = "text/vtt";
+    /** Subtitle rendition group id in the master playlist. */
+    private static final String SUBTITLES_GROUP = "subs";
+
     private final MediaAssetRepository assets;
     private final MediaVariantRepository variants;
+    private final CaptionRepository captions;
+    private final CaptionProperties captionConfig;
     private final ObjectStoragePort storage;
     private final NexoraProperties.Storage storageConfig;
     private final String apiBaseUrl;
@@ -68,9 +82,12 @@ public class HlsService {
             });
 
     public HlsService(MediaAssetRepository assets, MediaVariantRepository variants, ObjectStoragePort storage,
-                      NexoraProperties properties, Clock clock) {
+                      NexoraProperties properties, Clock clock, CaptionRepository captions,
+                      CaptionProperties captionConfig) {
         this.assets = assets;
         this.variants = variants;
+        this.captions = captions;
+        this.captionConfig = captionConfig;
         this.storage = storage;
         this.storageConfig = properties.storage();
         this.apiBaseUrl = properties.branding().apiBaseUrl().replaceAll("/+$", "");
@@ -88,6 +105,16 @@ public class HlsService {
 
     public String rungUrl(UUID assetId, MediaVariantEntity.Variant variant, Instant expiresAt) {
         return signed(assetId, variant.hlsHeight() + ".m3u8", expiresAt);
+    }
+
+    /** The sanitised WebVTT track for one language of a video. */
+    public String captionUrl(UUID videoAssetId, String language, Instant expiresAt) {
+        return signed(videoAssetId, "captions/" + language + ".vtt", expiresAt);
+    }
+
+    /** The one-segment HLS subtitle playlist wrapping {@link #captionUrl}. */
+    public String captionPlaylistUrl(UUID videoAssetId, String language, Instant expiresAt) {
+        return signed(videoAssetId, "captions/" + language + ".m3u8", expiresAt);
     }
 
     private String signed(UUID assetId, String path, Instant expiresAt) {
@@ -119,12 +146,25 @@ public class HlsService {
         List<MediaVariantEntity> rungs = rungs(assetId);
         Instant expiresAt = Instant.ofEpochSecond(exp);
         StringBuilder out = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+        // The SUBTITLES rendition group, one entry per ready caption track. DEFAULT=NO: captions are the viewer's
+        // choice, and AUTOSELECT lets a player pick the one matching the device language.
+        List<MediaCaptionEntity> tracks = readyCaptions(assetId);
+        for (MediaCaptionEntity track : tracks) {
+            out.append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"").append(SUBTITLES_GROUP)
+                    .append("\",NAME=\"").append(attributeSafe(track.getLabel()))
+                    .append("\",LANGUAGE=\"").append(track.getLanguage())
+                    .append("\",DEFAULT=NO,AUTOSELECT=YES,FORCED=NO,URI=\"")
+                    .append(captionPlaylistUrl(assetId, track.getLanguage(), expiresAt)).append("\"\n");
+        }
         for (MediaVariantEntity rung : rungs) {
             int kbps = (rung.getBitrateKbps() == null ? 1000 : rung.getBitrateKbps()) + VideoTranscoder.AUDIO_KBPS;
             out.append("#EXT-X-STREAM-INF:BANDWIDTH=").append(kbps * 1000L)
                     .append(",RESOLUTION=").append(rung.getWidth()).append('x').append(rung.getHeight())
-                    .append(",CODECS=\"avc1.4d401f,mp4a.40.2\"\n")
-                    .append(rungUrl(assetId, rung.getVariant(), expiresAt)).append('\n');
+                    .append(",CODECS=\"avc1.4d401f,mp4a.40.2\"");
+            if (!tracks.isEmpty()) {
+                out.append(",SUBTITLES=\"").append(SUBTITLES_GROUP).append('"');
+            }
+            out.append('\n').append(rungUrl(assetId, rung.getVariant(), expiresAt)).append('\n');
         }
         return out.toString();
     }
@@ -171,6 +211,96 @@ public class HlsService {
         String directory = rung.getStorageKey().substring(0, rung.getStorageKey().lastIndexOf('/') + 1);
         return storage.presignRead(storageConfig.mediaBucket(), directory + segment,
                 storageConfig.signedReadTtlPrivate()).url();
+    }
+
+    // ------------------------------------------------------------------ captions
+
+    /** The subtitle media playlist for one language: a single WebVTT segment spanning the video. */
+    @Transactional(readOnly = true)
+    public String captionPlaylist(UUID assetId, String language, long exp, String sig) {
+        requireLanguageShape(language);
+        verify(assetId, "captions/" + language + ".m3u8", exp, sig);
+        MediaAssetEntity video = readyVideo(assetId);
+        readyCaption(assetId, language);
+        long durationMs = video.getDurationMs() == null ? 600_000 : Math.max(1, video.getDurationMs());
+        long target = (durationMs + 999) / 1000;
+        Instant trackExpiry = clock.instant().plusSeconds(target).plus(SEGMENT_GRACE);
+        return "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:" + target + "\n"
+                + "#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+                + "#EXTINF:" + (durationMs / 1000) + "." + String.format(java.util.Locale.ROOT, "%03d", durationMs % 1000)
+                + ",\n"
+                + captionUrl(assetId, language, trackExpiry) + "\n"
+                + "#EXT-X-ENDLIST\n";
+    }
+
+    /** The sanitised track itself, with an {@code X-TIMESTAMP-MAP} header for HLS players. */
+    @Transactional(readOnly = true)
+    public String captionTrack(UUID assetId, String language, long exp, String sig) {
+        requireLanguageShape(language);
+        verify(assetId, "captions/" + language + ".vtt", exp, sig);
+        readyVideo(assetId);
+        MediaAssetEntity captionAsset = readyCaption(assetId, language);
+        MediaVariantEntity original = variants.findByAssetId(captionAsset.getId()).stream()
+                .filter(v -> v.getVariant() == MediaVariantEntity.Variant.ORIGINAL
+                        && CAPTION_TYPE.equals(v.getContentType()))
+                .findFirst()
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.MEDIA_NOT_FOUND));
+        // Escaping can grow a track up to five-fold (& -> &amp;), so the read bound is the upload ceiling times six.
+        String stored = playlistCache.computeIfAbsent(original.getStorageKey(), storageKey -> new String(
+                storage.getBoundedForProcessing(storageConfig.mediaBucket(), storageKey,
+                        captionConfig.maxBytes() * 6), StandardCharsets.UTF_8));
+        return WebVttParser.withTimestampMap(stored, captionConfig.hlsMpegtsOffset());
+    }
+
+    /** Ready caption tracks of a video, by language. Package-private for MediaService's renderer. */
+    List<MediaCaptionEntity> readyCaptions(UUID videoAssetId) {
+        List<MediaCaptionEntity> rows = captions.findByVideoAssetIdOrderByLanguage(videoAssetId);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        java.util.Set<UUID> ready = new java.util.HashSet<>();
+        for (MediaAssetEntity asset : assets.findAllLiveByIdIn(
+                rows.stream().map(MediaCaptionEntity::getCaptionAssetId).toList())) {
+            if (asset.getKind() == MediaAssetEntity.Kind.CAPTION && asset.isReady()) {
+                ready.add(asset.getId());
+            }
+        }
+        return rows.stream().filter(row -> ready.contains(row.getCaptionAssetId())).toList();
+    }
+
+    private MediaAssetEntity readyCaption(UUID videoAssetId, String language) {
+        MediaCaptionEntity row = captions.findByVideoAssetIdAndLanguage(videoAssetId, language)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.MEDIA_NOT_FOUND));
+        return assets.findLive(row.getCaptionAssetId())
+                .filter(asset -> asset.getKind() == MediaAssetEntity.Kind.CAPTION && asset.isReady())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.MEDIA_NOT_FOUND));
+    }
+
+    /** Letters, digits and hyphens only — the shape of a canonical tag — before it goes near a lookup or a path. */
+    private static void requireLanguageShape(String language) {
+        if (language == null || language.isEmpty() || language.length() > 35) {
+            throw NexoraException.notFound(ErrorCode.MEDIA_NOT_FOUND);
+        }
+        for (int i = 0; i < language.length(); i++) {
+            char c = language.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+            if (!ok) {
+                throw NexoraException.notFound(ErrorCode.MEDIA_NOT_FOUND);
+            }
+        }
+    }
+
+    /** A label as a quoted-string attribute: no quote, no line break (both refused at attach; this is the backstop). */
+    private static String attributeSafe(String label) {
+        StringBuilder out = new StringBuilder(label.length());
+        label.codePoints().forEach(cp -> {
+            if (cp == '"') {
+                out.append('\'');
+            } else if (cp >= 0x20 && cp != 0x7f) {
+                out.appendCodePoint(cp);
+            }
+        });
+        return out.toString();
     }
 
     private MediaAssetEntity readyVideo(UUID assetId) {

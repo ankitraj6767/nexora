@@ -11,6 +11,7 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.platform.storage.ObjectStoragePort;
 import com.nexora.users.api.AccountSecurity;
 import com.nexora.users.infrastructure.DataRequestRepository;
+import com.nexora.users.infrastructure.ExportPartStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
@@ -80,6 +81,8 @@ public class AccountLifecycleService {
     private final NexoraProperties properties;
     private final Clock clock;
     private final RateLimiter rateLimiter;
+    private final ExportPartStore parts;
+    private final com.nexora.platform.event.DomainEventPublisher events;
 
     public AccountLifecycleService(DataRequestRepository requests,
                                    AccountDirectory accounts,
@@ -87,7 +90,11 @@ public class AccountLifecycleService {
                                    ObjectStoragePort storage,
                                    NexoraProperties properties,
                                    Clock clock,
-                                   RateLimiter rateLimiter) {
+                                   RateLimiter rateLimiter,
+                                   ExportPartStore parts,
+                                   com.nexora.platform.event.DomainEventPublisher events) {
+        this.events = events;
+        this.parts = parts;
         this.requests = requests;
         this.accounts = accounts;
         this.accountSecurity = accountSecurity;
@@ -202,6 +209,8 @@ public class AccountLifecycleService {
         accounts.transitionState(actor.userId(), NexoraPrincipal.AccountState.DELETION_PENDING,
                 reason == null || reason.isBlank() ? "deletion requested by owner" : "owner: " + reason,
                 now);
+        events.publish(new com.nexora.users.api.AccountLifecycleEvents.UserDeletionRequested(
+                Uuid7.generate(), actor.userId(), request.getId(), request.getGraceEndsAt(), now));
         int revoked = accountSecurity.revokeAllSessions(actor.userId(), "ACCOUNT_DELETION_REQUESTED");
 
         log.info("Deletion requested for {} (request={}, grace ends {}, {} session(s) ended)",
@@ -325,6 +334,19 @@ public class AccountLifecycleService {
      */
     @Transactional(readOnly = true)
     public ExportDownload downloadExport(NexoraPrincipal actor, UUID requestId, String password) {
+        return downloadExport(actor, requestId, password, 1);
+    }
+
+    /**
+     * One part of a finished export. Each part is its own capability: a separate call, the same password check, and a
+     * URL for that part's object only, so a link to part 2 is not a link to the export.
+     *
+     * @param part 1-based. Part 1 of a single-part export is the whole archive, exactly as before parts existed
+     * @throws NexoraException {@code NOT_FOUND} for a part the export does not have, plus every refusal of
+     *         {@link #downloadExport(NexoraPrincipal, UUID, String)}
+     */
+    @Transactional(readOnly = true)
+    public ExportDownload downloadExport(NexoraPrincipal actor, UUID requestId, String password, int part) {
         rateLimiter.consumeOrThrow(RateLimitPolicy.PASSWORD_CONFIRM, RateLimiter.userKey(actor.userId()));
 
         if (!accountSecurity.confirmsPassword(actor.userId(), password)) {
@@ -349,19 +371,29 @@ public class AccountLifecycleService {
                     "Your export is still being prepared. Check back shortly.");
         }
 
-        ObjectStoragePort.PresignedRead read = storage.presignRead(
-                exportsBucket(), request.getExportObjectKey(), DOWNLOAD_URL_TTL);
+        // An export from before parts has no part rows: it is one part, described by the request row.
+        List<ExportPartStore.StoredPart> stored = parts.list(requestId);
+        int partCount = stored.isEmpty() ? 1 : stored.size();
+        if (part < 1 || part > partCount) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
+        ExportPartStore.StoredPart chosen = stored.isEmpty() ? null : stored.get(part - 1);
+        String key = chosen == null ? request.getExportObjectKey() : chosen.objectKey();
+        byte[] manifestHash = chosen == null ? request.getManifestHash() : chosen.manifestHash();
 
-        log.info("Export {} download URL issued to {}", requestId, actor.userId());
+        ObjectStoragePort.PresignedRead read = storage.presignRead(exportsBucket(), key, DOWNLOAD_URL_TTL);
+
+        log.info("Export {} part {}/{} download URL issued to {}", requestId, part, partCount, actor.userId());
 
         return new ExportDownload(
                 requestId,
                 read.url(),
                 read.expiresAt(),
                 request.getExportExpiresAt(),
-                request.getManifestHash() == null
-                        ? null
-                        : HexFormat.of().formatHex(request.getManifestHash()));
+                manifestHash == null ? null : HexFormat.of().formatHex(manifestHash),
+                part,
+                partCount,
+                chosen == null ? null : chosen.byteSize());
     }
 
     /** The caller's own export and deletion history. */
@@ -377,12 +409,18 @@ public class AccountLifecycleService {
                         request.isCancellable(),
                         request.isExportDownloadable(now),
                         request.getExportExpiresAt(),
+                        request.isExportDownloadable(now) ? partCountOf(request) : null,
                         // The reason a request failed is shown. A failed export whose reason the person cannot
                         // see is a request they will simply make again, and again.
                         request.getFailureReason(),
                         request.getCreatedAt(),
                         request.getCompletedAt()))
                 .toList();
+    }
+
+    private int partCountOf(DataRequestEntity request) {
+        int stored = parts.list(request.getId()).size();
+        return stored == 0 ? 1 : stored;
     }
 
     private AccountDirectory.Account requireAccount(UUID userId) {
@@ -417,7 +455,8 @@ public class AccountLifecycleService {
      * @param manifestSha256   hex digest of the archive's manifest, so the person can verify what they downloaded
      */
     public record ExportDownload(UUID requestId, String url, Instant urlExpiresAt,
-                                 Instant archiveExpiresAt, String manifestSha256) {
+                                 Instant archiveExpiresAt, String manifestSha256,
+                                 int part, int partCount, Long partBytes) {
         @Override
         public String toString() {
             return "ExportDownload[requestId=%s, urlExpiresAt=%s]".formatted(requestId, urlExpiresAt);
@@ -436,6 +475,8 @@ public class AccountLifecycleService {
             boolean cancellable,
             boolean downloadable,
             Instant downloadExpiresAt,
+            /** Parts in the downloadable archive; null when nothing is downloadable. */
+            Integer exportPartCount,
             String failureReason,
             Instant createdAt,
             Instant completedAt

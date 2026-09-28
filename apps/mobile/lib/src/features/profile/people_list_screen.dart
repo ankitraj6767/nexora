@@ -17,47 +17,71 @@ enum PeopleListKind { followers, following, friends }
 /// One screen for three lists because they differ only in the endpoint and the title. The **server**
 /// decides whether the viewer may see the list at all — a refusal surfaces as an ordinary error state
 /// rather than being pre-empted here, because the client cannot evaluate somebody else's privacy setting.
-class PeopleListScreen extends StatelessWidget {
+///
+/// Pages on the graph's keyset: each request after the first sends the last row's `since` as `before` and
+/// its `userId` as `beforeId`, and scrolling near the end loads the next page. The lists are bare arrays,
+/// so an empty page is the end; a short one is not, because unresolvable accounts are dropped after the
+/// fetch.
+class PeopleListScreen extends StatefulWidget {
   const PeopleListScreen({super.key, required this.handle, required this.kind});
 
+  /// A handle or a user id, as the route carried it.
   final String handle;
   final PeopleListKind kind;
 
   @override
+  State<PeopleListScreen> createState() => _PeopleListScreenState();
+}
+
+class _PeopleListScreenState extends State<PeopleListScreen> {
+  static const _pageSize = 30;
+  static final _uuid = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+
+  /// The graph routes take a user id only, so a handle from the route is resolved once, through the
+  /// profile read that the gate already applies.
+  String? _userId;
+
+  Future<String> _resolveUserId() async {
+    final known = _userId;
+    if (known != null) return known;
+    final key = widget.handle.replaceFirst(RegExp(r'^@'), '');
+    if (_uuid.hasMatch(key)) return _userId = key;
+    final profile = await NexoraScope.of(context).profiles.byHandle(key);
+    return _userId = profile['userId'] as String;
+  }
+
+  Future<PageResult<UserSummary>> _load(Object? cursor) async {
+    final services = NexoraScope.of(context);
+    final userId = await _resolveUserId();
+    final after = cursor is GraphCursor ? cursor : null;
+    final rows = switch (widget.kind) {
+      PeopleListKind.followers => await services.social.followers(userId, after: after, limit: _pageSize),
+      PeopleListKind.following => await services.social.following(userId, after: after, limit: _pageSize),
+      PeopleListKind.friends => await services.social.friends(userId, after: after, limit: _pageSize),
+    };
+    // Friends rows carry only an id; followers and following carry a name but no avatar or badge. Either
+    // way one batched read fills them in, and an id the viewer may not see keeps what the row had.
+    final summaries = rows.isEmpty ? const <String, UserSummary>{} : await services.profiles.summaries(
+        rows.map((row) => row.person.userId));
+    final people = [for (final row in rows) summaries[row.person.userId] ?? row.person];
+    return PageResult(people, nextCursor: rows.isEmpty ? null : rows.last.cursor);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final services = NexoraScope.of(context);
-
-    final title = switch (kind) {
+    final title = switch (widget.kind) {
       PeopleListKind.followers => l10n.profileFollowers,
       PeopleListKind.following => l10n.profileFollowing,
       PeopleListKind.friends => l10n.profileFriends,
     };
-
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: PagedListView<UserSummary>(
-        loader: (cursor) async {
-          // The graph endpoints take a user id. A handle works too — the server resolves either — which
-          // is what lets a deep link carry the readable form.
-          final people = switch (kind) {
-            PeopleListKind.followers =>
-              await services.social.followers(handle, cursor: cursor as String?),
-            PeopleListKind.following =>
-              await services.social.following(handle, cursor: cursor as String?),
-            PeopleListKind.friends =>
-              await services.social.friends(handle, cursor: cursor as String?),
-          };
-          // These endpoints return bare arrays with no cursor, so a full page is assumed to have more
-          // behind it and a short one is treated as the end. Imperfect, and the alternative — stopping at
-          // the first short page — would truncate a list the moment one entry was gated out.
-          return PageResult(
-            people,
-            nextCursor: people.length >= 30 ? people.last.userId : null,
-          );
-        },
+        loader: _load,
+        pageSize: _pageSize,
         emptyTitle: l10n.peopleListEmptyTitle,
-        emptyMessage: switch (kind) {
+        emptyMessage: switch (widget.kind) {
           PeopleListKind.followers => l10n.peopleListNoFollowers,
           PeopleListKind.following => l10n.peopleListNoFollowing,
           PeopleListKind.friends => l10n.peopleListNoFriends,

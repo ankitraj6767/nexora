@@ -2,23 +2,27 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/app_config.dart';
 import '../../models/media.dart';
+import '../../models/post.dart';
 import '../../models/search.dart';
 import '../../services/media_service.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../util/catalog_labels.dart';
 import '../../util/compose_tokens.dart';
 import '../../util/l10n_format.dart';
 import '../../util/video_pick.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
+import 'post_extras.dart';
 
 /// One image being attached: its bytes, its upload state, and the asset id once the server has one.
 class _Attachment {
@@ -102,6 +106,22 @@ class _ComposerScreenState extends State<ComposerScreen> {
   bool _submitting = false;
   bool _pollEnabled = false;
   Timer? _draftTimer;
+
+  /// A key from `GET /meta/feelings`, a typed place name, and a publication time — each optional.
+  String? _feeling;
+  String? _place;
+  DateTime? _scheduledFor;
+
+  /// Scheduling is refused by the server for page posts, community posts and polls (and quotes are shares,
+  /// not posts), and for an account without the creator permission — which the own profile states as
+  /// `canSchedulePosts` — so the control is only offered where it can succeed. An absent flag (an older
+  /// server) keeps the control; the 403 fallback in [_submit] still covers it.
+  bool get _canSchedule =>
+      NexoraScope.of(context).session.me?.canSchedulePosts != false &&
+      widget.communityId == null &&
+      widget.authorPageId == null &&
+      widget.quotePostId == null &&
+      !_pollEnabled;
 
   /// The `@name` or `#tag` under the cursor, and what the server suggests for it.
   ComposeToken? _token;
@@ -463,24 +483,39 @@ class _ComposerScreenState extends State<ComposerScreen> {
         authorPageId: widget.authorPageId,
         replySettings: _replySettings.wire,
         poll: poll,
+        feeling: _feeling,
+        location: _place == null ? null : PostLocation(name: _place),
+        scheduledFor: _canSchedule ? _scheduledFor : null,
       );
       await services.store.writeDraft(null);
-      services.analytics.record(
-        'post_created',
-        properties: {
-          'postId': created.id,
-          'hasMedia': mediaIds.isNotEmpty,
-          // The page post's audience is PUBLIC whatever the picker last held, and recording the picker's
-          // value would put a number in the analytics that never reached the server.
-          'audience': widget.authorPageId == null ? _audience.wire : 'PUBLIC',
-          'asPage': widget.authorPageId != null,
-        },
-      );
+      // A scheduled post is not created until it publishes, which does not happen on this device. The shape of
+      // the post only: lengths and counts, never its text (`EVENT_SCHEMA.md` §3.3).
+      if (!created.isScheduled) {
+        services.analytics.record(
+          'post_created',
+          properties: {
+            'postId': created.id,
+            'kind': created.kind,
+            // The page post's audience is PUBLIC whatever the picker last held, and recording the picker's
+            // value would put a number in the analytics that never reached the server.
+            'audience': widget.authorPageId == null ? _audience.wire : 'PUBLIC',
+            'mediaCount': mediaIds.length,
+            'bodyLength': _body.text.trim().runes.length,
+            'hasAltText': _attachments.any((attachment) => attachment.altText.trim().isNotEmpty),
+          },
+        );
+      }
       if (!mounted) return;
+      final l10n = L10n.of(context);
+      final scheduledFor = created.scheduledFor;
       Navigator.of(context).pop(created.id);
       showMessage(
         context,
-        created.pendingApproval ? L10n.of(context).composerSentForApproval : L10n.of(context).composerPosted,
+        created.isScheduled && scheduledFor != null
+            ? l10n.composerScheduledFor(dateTimeOf(context, scheduledFor))
+            : created.pendingApproval
+            ? l10n.composerSentForApproval
+            : l10n.composerPosted,
       );
     } on ApiException catch (error) {
       // A transport failure means the request never reached the server, so nothing was created and the
@@ -496,11 +531,27 @@ class _ComposerScreenState extends State<ComposerScreen> {
       // after the operator's role was removed, or after the page was unpublished. It would then be refused
       // by the server with nobody watching, and the queue's only honest option would be to discard text the
       // user believed was sent. Failing now, while they are looking at it, keeps the draft in their hands.
-      if (error.isNetwork && mediaIds.isEmpty && poll == null && widget.authorPageId == null) {
+      //
+      // A scheduled post is not queued either: its time is a promise the queue cannot keep while offline.
+      if (error.isNetwork &&
+          mediaIds.isEmpty &&
+          poll == null &&
+          widget.authorPageId == null &&
+          _scheduledFor == null) {
         await _queueForLater();
         return;
       }
       if (!mounted) return;
+      if (error.status == 403 && _scheduledFor != null) {
+        // Scheduling is a creator permission. The post itself is fine: drop the time so it can be posted
+        // now, and say so, rather than leaving a control that will be refused again.
+        setState(() {
+          _submitting = false;
+          _scheduledFor = null;
+        });
+        showMessage(context, L10n.of(context).composerScheduleNotAllowed, isError: true);
+        return;
+      }
       setState(() => _submitting = false);
       showMessage(context, describeError(error), isError: true);
     } catch (error) {
@@ -520,6 +571,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
         replySettings: _replySettings.wire,
         communityId: widget.communityId,
         communityName: widget.communityName,
+        feeling: _feeling,
+        locationName: _place,
       );
       // The draft is cleared because the text now lives in the queue, which is durable. Leaving both would
       // mean the next composer open restores a post that is already on its way.
@@ -534,6 +587,71 @@ class _ComposerScreenState extends State<ComposerScreen> {
       // so plainly rather than claiming it was saved.
       showMessage(context, L10n.of(context).composerQueueFailed, isError: true);
     }
+  }
+
+  Future<void> _chooseFeeling() async {
+    final choice = await showFeelingPicker(context, current: _feeling);
+    if (choice != null && mounted) setState(() => _feeling = choice.key);
+  }
+
+  Future<void> _choosePlace() async {
+    final name = await showPlaceDialog(context, current: _place);
+    if (name != null && mounted) setState(() => _place = name.isEmpty ? null : name);
+  }
+
+  Future<void> _chooseSchedule() async {
+    final chosen = await pickScheduleTime(context, initial: _scheduledFor);
+    if (chosen != null && mounted) setState(() => _scheduledFor = chosen);
+  }
+
+  /// The chosen feeling, place and publication time, each removable.
+  Widget _extras(BuildContext context) {
+    final l10n = L10n.of(context);
+    final feeling = _feeling;
+    final place = _place;
+    final scheduledFor = _scheduledFor;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: Space.x8,
+          runSpacing: Space.x4,
+          children: [
+            if (feeling != null)
+              ExtraChip(
+                leading: Text(feelingEmoji[feeling] ?? ''),
+                label: l10n.postFeelingLine(feelingLabel(l10n, feeling)),
+                onTap: _submitting ? null : _chooseFeeling,
+                onRemove: _submitting ? null : () => setState(() => _feeling = null),
+                removeLabel: l10n.composerFeelingRemove,
+              ),
+            if (place != null)
+              ExtraChip(
+                leading: const Icon(Icons.place_outlined, size: 18),
+                label: place,
+                onTap: _submitting ? null : _choosePlace,
+                onRemove: _submitting ? null : () => setState(() => _place = null),
+                removeLabel: l10n.composerLocationRemove,
+              ),
+            if (scheduledFor != null && _canSchedule)
+              ExtraChip(
+                key: const Key('composer-schedule-chip'),
+                leading: const Icon(Icons.schedule, size: 18),
+                label: l10n.composerScheduledChip(dateTimeOf(context, scheduledFor)),
+                onTap: _submitting ? null : _chooseSchedule,
+                onRemove: _submitting ? null : () => setState(() => _scheduledFor = null),
+                removeLabel: l10n.composerScheduleRemove,
+              ),
+          ],
+        ),
+        if (scheduledFor != null && _canSchedule)
+          TextButton(
+            onPressed: () => context.push('/posts/scheduled'),
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: Text(l10n.scheduledPostsOpen),
+          ),
+      ],
+    );
   }
 
   Future<bool> _confirmDiscard() async {
@@ -613,7 +731,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                       )
-                    : Text(l10n.actionPost),
+                    : Text(
+                        _scheduledFor != null && _canSchedule ? l10n.composerScheduleAction : l10n.actionPost,
+                      ),
               ),
             ),
           ],
@@ -656,41 +776,80 @@ class _ComposerScreenState extends State<ComposerScreen> {
                 ),
             ],
             if (_pollEnabled) ...[const SizedBox(height: Space.x8), _pollEditor(context)],
+            if (_feeling != null || _place != null || _scheduledFor != null) ...[
+              const SizedBox(height: Space.x8),
+              _extras(context),
+            ],
             const SizedBox(height: Space.x16),
             Divider(color: colors.border),
             Row(
               children: [
-                IconButton(
-                  onPressed: _submitting ? null : _pickImages,
-                  icon: const Icon(Icons.image_outlined),
-                  tooltip: l10n.composerAddPhoto,
-                ),
-                if (_gifAllowed)
-                  IconButton(
-                    onPressed: _submitting ? null : _pickGif,
-                    icon: const Icon(Icons.gif_box_outlined),
-                    tooltip: l10n.composerAddGif,
+                // Scrolls rather than wraps: seven tools do not fit a 360 dp phone, and a second row of icons
+                // would push the reply settings below the keyboard.
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        IconButton(
+                          onPressed: _submitting ? null : _pickImages,
+                          icon: const Icon(Icons.image_outlined),
+                          tooltip: l10n.composerAddPhoto,
+                        ),
+                        if (_gifAllowed)
+                          IconButton(
+                            onPressed: _submitting ? null : _pickGif,
+                            icon: const Icon(Icons.gif_box_outlined),
+                            tooltip: l10n.composerAddGif,
+                          ),
+                        if (_config.videoUploadAvailable)
+                          IconButton(
+                            onPressed: _submitting ? null : _pickVideo,
+                            icon: const Icon(Icons.videocam_outlined),
+                            tooltip: l10n.composerAddVideo,
+                          ),
+                        IconButton(
+                          onPressed: _submitting
+                              ? null
+                              : () => setState(() {
+                                  _pollEnabled = !_pollEnabled;
+                                  // A poll cannot be scheduled; the server refuses the combination.
+                                  if (_pollEnabled) _scheduledFor = null;
+                                  if (_pollEnabled && _pollOptions.isEmpty) {
+                                    _pollOptions.addAll([TextEditingController(), TextEditingController()]);
+                                  }
+                                }),
+                          icon: Icon(_pollEnabled ? Icons.poll : Icons.poll_outlined),
+                          tooltip: l10n.composerPoll,
+                          color: _pollEnabled ? colors.accent : null,
+                        ),
+                        IconButton(
+                          key: const Key('composer-feeling'),
+                          onPressed: _submitting ? null : _chooseFeeling,
+                          icon: const Icon(Icons.mood_outlined),
+                          tooltip: l10n.composerFeelingAdd,
+                          color: _feeling != null ? colors.accent : null,
+                        ),
+                        IconButton(
+                          key: const Key('composer-place'),
+                          onPressed: _submitting ? null : _choosePlace,
+                          icon: const Icon(Icons.add_location_alt_outlined),
+                          tooltip: l10n.composerLocationAdd,
+                          color: _place != null ? colors.accent : null,
+                        ),
+                        if (_canSchedule)
+                          IconButton(
+                            key: const Key('composer-schedule'),
+                            onPressed: _submitting ? null : _chooseSchedule,
+                            icon: const Icon(Icons.schedule),
+                            tooltip: l10n.composerSchedule,
+                            color: _scheduledFor != null ? colors.accent : null,
+                          ),
+                      ],
+                    ),
                   ),
-                if (_config.videoUploadAvailable)
-                  IconButton(
-                    onPressed: _submitting ? null : _pickVideo,
-                    icon: const Icon(Icons.videocam_outlined),
-                    tooltip: l10n.composerAddVideo,
-                  ),
-                IconButton(
-                  onPressed: _submitting
-                      ? null
-                      : () => setState(() {
-                          _pollEnabled = !_pollEnabled;
-                          if (_pollEnabled && _pollOptions.isEmpty) {
-                            _pollOptions.addAll([TextEditingController(), TextEditingController()]);
-                          }
-                        }),
-                  icon: Icon(_pollEnabled ? Icons.poll : Icons.poll_outlined),
-                  tooltip: l10n.composerPoll,
-                  color: _pollEnabled ? colors.accent : null,
                 ),
-                const Spacer(),
+                const SizedBox(width: Space.x8),
                 Text(
                   '$remaining',
                   style: TextStyle(

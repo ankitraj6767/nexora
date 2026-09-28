@@ -89,13 +89,23 @@ variable "database_username" {
     Master username.
 
     Not `postgres` and not `admin`: both are the first guesses in a credential-stuffing attempt against
-    a database that has somehow become reachable. Also note this is the *owner*, and TODO.md records
-    that the application connecting as the owner is why the append-only grant layer on
-    security_audit_event is not yet in force — a non-owner application role is the fix and is a
-    separate change.
+    a database that has somehow become reachable. This is the schema *owner*: Flyway runs as it
+    (NEXORA_DB_MIGRATION_USER). The application connects as `database_app_username` instead, once the
+    environment enables `use_dedicated_database_role` — an owner cannot be revoked from, so that split
+    is what puts the audit log's grant layer in force.
   EOT
   type        = string
   default     = "nexora_admin"
+}
+
+variable "database_app_username" {
+  description = <<-EOT
+    The application's login: a LOGIN role, member of the `nexora_app` group role, that owns nothing.
+    V1050 grants `nexora_app` its privileges; the bootstrap step in docs/operations/DATABASE_ACCESS.md
+    §2.3 creates this login with the password from the `<prefix>/database/app` secret.
+  EOT
+  type        = string
+  default     = "nexora_api"
 }
 
 variable "multi_az" {
@@ -108,16 +118,16 @@ variable "backup_retention_days" {
   description = <<-EOT
     Automated backup retention, days.
 
-    7 in staging, 30 in production. DISASTER_RECOVERY.md §6 sets RPO at 5 minutes, which comes from the
-    transaction-log interval rather than from this — this sets how far back a point-in-time restore can
-    reach.
+    7 in staging, 35 in production (DISASTER_RECOVERY.md §2 and the §6 check "PITR window covers the full 35
+    days"). The RPO of 5 minutes comes from the transaction-log interval rather than from this — this sets how
+    far back a point-in-time restore can reach. Any value >= 1 enables PITR; 35 is the RDS maximum.
   EOT
   type        = number
   default     = 30
 
   validation {
-    condition     = var.backup_retention_days >= 1
-    error_message = "Backups must be retained for at least one day. Zero disables point-in-time recovery entirely."
+    condition     = var.backup_retention_days >= 1 && var.backup_retention_days <= 35
+    error_message = "backup_retention_days must be 1-35. Zero disables point-in-time recovery entirely; RDS allows at most 35."
   }
 }
 

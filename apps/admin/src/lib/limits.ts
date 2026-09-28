@@ -17,3 +17,34 @@ export const REASON_MAX = 500;
 
 /** `StaffRoleService`: a grant's expiry may be at most this far in the future. */
 export const GRANT_MAX_DAYS = 365;
+
+/**
+ * The shortest `note` the triage, approval-decision and dead-letter bodies accept (`@Size(min = 3)`).
+ *
+ * The console asks for more than this where the note is the only record of why — see each form — but
+ * never less, because a note the server would refuse is a round trip that can only fail.
+ */
+export const NOTE_MIN = 3;
+
+/** `DeadLetterController.NoteRequest`: `@Size(max = 900)`. */
+export const DEAD_LETTER_NOTE_MAX = 900;
+
+/** Approval request bodies: `justification` / `reason` are `@Size(min = 10, max = 500)`. */
+export const APPROVAL_REASON_MIN = 10;
+
+/** `AnnouncementController.AnnouncementRequest`: title and body maxima. */
+export const ANNOUNCEMENT_TITLE_MAX = 200;
+export const ANNOUNCEMENT_BODY_MAX = 2000;
+
+/** `AccountRiskService`: a trust-level override may run for at most this long. */
+export const TRUST_OVERRIDE_MAX_DAYS = 90;
+/** `ModerationConsoleController.OpenCaseRequest.note`: `@Size(min = 10, max = 1000)`. */
+export const CASE_NOTE_MIN = 10;
+export const CASE_NOTE_MAX = 1000;
+
+/** `AdminStaffController.InvitationRequest.email`: `@Size(max = 254)`. */
+export const INVITATION_EMAIL_MAX = 254;
+/** `StaffAccountService.INVITATION_TTL`: how long an invitation link works. */
+export const INVITATION_TTL_DAYS = 7;
+/** `StaffInvitationController.AcceptRequest.token`: `@Size(max = 200)`. */
+export const INVITATION_TOKEN_MAX = 200;

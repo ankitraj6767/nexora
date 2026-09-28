@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
 import { unsavePost } from '../bookmark-actions';
 
 /**
@@ -11,6 +12,7 @@ import { unsavePost } from '../bookmark-actions';
  * acknowledgement rather than vanishing silently — the same honesty the feed's hide affordance uses.
  */
 export function UnsaveButton({ postId }: { postId: string }) {
+  const t = useT();
   const [isPending, startTransition] = useTransition();
   const [removed, setRemoved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -18,7 +20,7 @@ export function UnsaveButton({ postId }: { postId: string }) {
   if (removed) {
     return (
       <p className="text-xs text-text-muted" aria-live="polite">
-        Removed from saved.
+        {t('saved.removed')}
       </p>
     );
   }
@@ -30,7 +32,7 @@ export function UnsaveButton({ postId }: { postId: string }) {
       if (result.ok) {
         setRemoved(true);
       } else {
-        setError(result.error ?? 'We could not remove that.');
+        setError(result.error ?? t('saved.removeFailed'));
       }
     });
   }
@@ -48,7 +50,7 @@ export function UnsaveButton({ postId }: { postId: string }) {
         disabled={isPending}
         className="nx-btn-ghost px-12 text-xs"
       >
-        {isPending ? 'Removing…' : 'Remove'}
+        {isPending ? t('saved.removing') : t('common.remove')}
       </button>
     </div>
   );

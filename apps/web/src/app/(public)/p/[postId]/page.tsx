@@ -3,9 +3,17 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
-import type { CommentView, PostView, ProfileView } from '@/lib/types';
+import type {
+  CaptionTrackView,
+  CommentView,
+  PostInsights,
+  PostView,
+  ProfileView,
+} from '@/lib/types';
 import { absoluteTime, audienceLabel, relativeTime } from '@/lib/format';
 import { postByline } from '@/lib/byline';
+import { postContextLine } from '@/lib/feelings';
+import { getFeelings } from '@/lib/meta';
 import { getViewer } from '@/lib/viewer';
 import { NOINDEX, absoluteUrl, describe, postIndexable, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
@@ -18,9 +26,14 @@ import { reportReasons } from '@/app/(app)/report-actions';
 import { PostActions } from '@/app/_post/PostActions';
 import { PollCard } from '@/app/_post/PollCard';
 import { SharedPostCard } from '@/app/_post/SharedPostCard';
+import { LinkPreviewCard } from '@/app/_post/LinkPreviewCard';
 import { CommentThread } from './CommentThread';
+import { HeldComments } from './HeldComments';
 import { PostOwnerActions } from './PostOwnerActions';
+import { PostInsightsPanel } from './PostInsightsPanel';
+import { CaptionsPanel } from './CaptionsPanel';
 import { SaveButton } from './SaveButton';
+import { TrackPostOpened } from '@/app/_analytics/TrackEvent';
 
 /**
  * A single post, with its comments.
@@ -42,6 +55,9 @@ import { SaveButton } from './SaveButton';
 
 const COMMENT_PAGE_SIZE = 50;
 
+/** `comments/api/CommentSort`. `OLDEST` is the server's default. */
+const COMMENT_SORTS = ['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'] as const;
+
 /** The author's profile as a stranger sees it, for the indexability decision. */
 async function publicAuthor(post: PostView): Promise<ProfileView | null> {
   if (!post.authorHandle) {
@@ -57,7 +73,7 @@ export async function generateMetadata({
 }: {
   params: Promise<{ postId: string }>;
 }): Promise<Metadata> {
-  const { postId } = await params;
+  const [{ postId }, t] = await Promise.all([params, getT()]);
 
   /*
    * Built from an anonymous read, never the viewer's session — see the note on the profile page. A FRIENDS post
@@ -68,7 +84,7 @@ export async function generateMetadata({
     () => null,
   );
   if (!post || post.audience !== 'PUBLIC') {
-    return { title: 'Post', robots: NOINDEX };
+    return { title: t('post.metaTitle'), robots: NOINDEX };
   }
 
   // Resolved through the shared helper so a page post's title says the page's name rather than
@@ -77,7 +93,7 @@ export async function generateMetadata({
   const author = await publicAuthor(post);
   const description = describe(post.body) ?? describe(post.poll?.question);
   return publicMetadata({
-    title: `${byline.name} on ${brand.name}`,
+    title: t('post.metaTitleBy', { name: byline.name, brand: brand.name }),
     ...(description ? { description } : {}),
     path: `/p/${post.id}`,
     type: 'article',
@@ -87,8 +103,17 @@ export async function generateMetadata({
   });
 }
 
-export default async function PostPage({ params }: { params: Promise<{ postId: string }> }) {
+export default async function PostPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ postId: string }>;
+  searchParams: Promise<{ sort?: string }>;
+}) {
   const { postId } = await params;
+  const { sort: requestedSort } = await searchParams;
+  // Only the server's own values reach the query string; anything else is the default order.
+  const sort = COMMENT_SORTS.find((candidate) => candidate === requestedSort) ?? 'OLDEST';
   const [viewer, t] = await Promise.all([getViewer(), getT()]);
   const anonymous = viewer.kind !== 'signed-in';
 
@@ -113,15 +138,43 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
    * Comments, report reasons and (for strangers) the author's indexability, in parallel, each allowed to fail
    * independently. A comment thread that fails to load must not take the post down with it.
    */
-  const [comments, reasons, author] = await Promise.all([
-    api<CommentView[]>(`/api/v1/posts/${postId}/comments?limit=${COMMENT_PAGE_SIZE}`, {
+  // The author's own processed videos, which can carry caption tracks.
+  const ownVideos =
+    post.isOwn && !anonymous
+      ? (post.media ?? []).filter((item) => item.kind === 'VIDEO' && item.status === 'READY')
+      : [];
+  const [comments, reasons, author, feelings, insights, captionLists, held] = await Promise.all([
+    api<CommentView[]>(`/api/v1/posts/${postId}/comments?limit=${COMMENT_PAGE_SIZE}&sort=${sort}`, {
       anonymous,
     }).catch(() => null),
     post.isOwn || anonymous ? Promise.resolve([]) : reportReasons(),
     anonymous ? publicAuthor(post) : Promise.resolve(null),
+    // The edit dialog's feeling picker; only the author can open it.
+    post.isOwn ? getFeelings() : Promise.resolve([]),
+    // The author's own numbers. Anybody else is refused with a 404, and so is a failure here: the panel is
+    // simply not drawn, and the post is unaffected.
+    post.isOwn && !anonymous
+      ? api<PostInsights>(`/api/v1/posts/${postId}/insights`).catch(() => null)
+      : Promise.resolve(null),
+    // Each video's tracks. A refusal (e.g. a page's post whose video another member uploaded) is null, and a
+    // video nobody here can manage gets no caption controls at all.
+    Promise.all(
+      ownVideos.map((video) =>
+        api<CaptionTrackView[]>(`/api/v1/media/${video.id}/captions`)
+          .then((tracks) => ({ id: video.id, tracks }))
+          .catch(() => ({ id: video.id, tracks: null })),
+      ),
+    ),
+    // The author's approval queue: comments held by their own controls, by a restriction, or by interaction
+    // limits. Only the author may read it, and a failure leaves the queue undrawn rather than the page broken.
+    post.isOwn && !anonymous
+      ? api<CommentView[]>(`/api/v1/posts/${postId}/comments/held`).catch(() => [])
+      : Promise.resolve([]),
   ]);
+  const manageableVideos = captionLists.filter((video) => video.tracks !== null);
 
   const byline = postByline(post);
+  const contextLine = postContextLine(t, post);
 
   /*
    * Structured data: only for a stranger's render of an indexable post, so it can only ever contain what the
@@ -162,11 +215,17 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
   return (
     <div className="space-y-16">
       {structured ? <JsonLd data={structured} /> : null}
+      {anonymous ? null : <TrackPostOpened postId={post.id} />}
       <article className="nx-card p-16">
         <header className="mb-12 flex items-start justify-between gap-8">
           <div className="flex min-w-0 items-center gap-8">
             {byline.href ? (
-              <Link href={byline.href} className="nx-focusable rounded-full">
+              <Link
+                href={byline.href}
+                className="nx-focusable rounded-full"
+                tabIndex={-1}
+                aria-hidden="true"
+              >
                 <Avatar displayName={byline.name} size="md" />
               </Link>
             ) : (
@@ -219,15 +278,12 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
         </header>
 
         <PostBody body={post.body} entities={post.entities} linkTags={!anonymous} />
-        {post.poll ? <PollCard poll={post.poll} /> : null}
+        {post.poll ? <PollCard poll={post.poll} postId={post.id} interactive={!anonymous} /> : null}
         <PostMedia media={post.media} all={true} />
+        {post.linkPreview ? <LinkPreviewCard preview={post.linkPreview} /> : null}
         {post.originalPost ? <SharedPostCard shared={post.originalPost} /> : null}
 
-        {post.locationName || post.feeling ? (
-          <p className="mt-8 text-xs text-text-muted">
-            {[post.feeling, post.locationName].filter(Boolean).join(' · ')}
-          </p>
-        ) : null}
+        {contextLine ? <p className="mt-8 text-xs text-text-muted">{contextLine}</p> : null}
 
         <footer className="mt-16 border-t border-border pt-8">
           <div className="flex flex-wrap items-center gap-4">
@@ -237,14 +293,22 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
               <div className="ms-auto flex items-center gap-4">
                 <SaveButton postId={post.id} />
                 {post.isOwn ? (
-                  <PostOwnerActions postId={post.id} />
+                  <PostOwnerActions
+                    postId={post.id}
+                    body={post.body}
+                    locationName={post.location?.name ?? post.locationName}
+                    feeling={post.feeling}
+                    feelings={feelings}
+                    // A repost carries no words of its own to edit; a quote does.
+                    editable={post.kind !== 'REPOST'}
+                  />
                 ) : (
                   // A disclosure so the report control is not a permanent button competing with the
                   // content, but is still one keystroke away.
                   <details className="relative">
                     <summary
                       className="nx-btn-ghost cursor-pointer list-none px-12 text-xs marker:content-none"
-                      aria-label="More actions for this post"
+                      aria-label={t('post.moreActions')}
                     >
                       <span aria-hidden="true">···</span>
                     </summary>
@@ -252,7 +316,7 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
                       <ReportDialog
                         targetType="POST"
                         targetId={post.id}
-                        targetLabel="this post"
+                        targetLabel={t('post.reportTarget')}
                         sourceSurface="POST_DETAIL"
                         reasons={reasons}
                       />
@@ -265,6 +329,14 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
         </footer>
       </article>
 
+      {insights ? <PostInsightsPanel insights={insights} /> : null}
+
+      {manageableVideos.length > 0 ? (
+        <CaptionsPanel postId={post.id} videos={manageableVideos} />
+      ) : null}
+
+      {held.length > 0 ? <HeldComments postId={post.id} comments={held} /> : null}
+
       {comments === null ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{t('comments.loadError')}</p>
@@ -276,6 +348,11 @@ export default async function PostPage({ params }: { params: Promise<{ postId: s
         <CommentThread
           postId={post.id}
           comments={comments}
+          sort={sort}
+          sorts={COMMENT_SORTS}
+          pageSize={COMMENT_PAGE_SIZE}
+          // Pinning is the post author's, and the server refuses anybody else.
+          canPin={post.isOwn && !anonymous}
           interactive={!anonymous}
           // The server's own answer about this viewer and this post, covering the author's comment
           // controls, blocks and account standing. Guessing from the audience would get it wrong.

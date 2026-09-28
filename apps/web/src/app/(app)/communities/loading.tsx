@@ -1,3 +1,5 @@
+import { getT } from '@/i18n/server';
+
 /**
  * Communities discovery skeleton.
  *
@@ -8,10 +10,11 @@
  * skeleton for them would promise something usually absent and then vanish, which is a worse flicker than either
  * appearing on its own.
  */
-export default function CommunitiesLoading() {
+export default async function CommunitiesLoading() {
+  const t = await getT();
   return (
     <div className="space-y-24" aria-busy="true">
-      <span className="sr-only">Loading communities…</span>
+      <span className="sr-only">{t('communities.loadingCommunities')}</span>
 
       <div className="flex items-center gap-12">
         <div className="nx-skeleton h-24 w-96" />

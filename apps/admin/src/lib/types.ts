@@ -139,7 +139,14 @@ export interface DashboardOverview {
   activeLast30d: number;
   staffAccounts: number;
   caveats: string[];
+  /**
+   * Per figure, keyed by the field name above (`totalAccounts`, `activeLast24h`, …). Additive on the server,
+   * so optional here: an older API omits it, and a missing entry renders as no source rather than a guess.
+   */
+  metricSources?: Record<string, MetricSource>;
 }
+/** `AdminDashboardService.MetricSource`: read from a rollup row, or computed from the owning table. */
+export type MetricSource = 'ROLLUP' | 'LIVE';
 
 export interface AuditEntry {
   id: string;
@@ -403,3 +410,696 @@ export const DURATION_REQUIRED: readonly DecisionAction[] = [
   'FEATURE_RESTRICTION',
   'TEMPORARY_SUSPENSION',
 ];
+
+// ---------------------------------------------------------------- platform envelopes
+
+/**
+ * `platform.pagination.Page` — every cursor-paged list.
+ *
+ * `totalCount` is serialised even when null (`@JsonInclude(ALWAYS)`) and null means "not provided", never
+ * zero. `nextCursor` is null at the end of the list.
+ */
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+  totalCount: number | null;
+}
+
+/** `NexoraException.FieldError` — one entry of `error.details` on a `400 VALIDATION_FAILED`. */
+export interface FieldError {
+  field: string;
+  code: string;
+  message: string;
+}
+
+// ---------------------------------------------------------------- announcements
+
+export type AnnouncementSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
+
+/** Derived server-side from `startsAt`, `endsAt` and `withdrawnAt`; never stored. */
+export type AnnouncementStatus = 'ACTIVE' | 'SCHEDULED' | 'ENDED' | 'WITHDRAWN';
+
+/** `AnnouncementService.Target`. Empty lists mean "everyone" on that axis. */
+export interface AnnouncementTarget {
+  platforms: string[];
+  countries: string[];
+  locales: string[];
+}
+
+/**
+ * `AnnouncementService.StaffView`.
+ *
+ * `dismissals` is present only on the single read (`GET /admin/announcements/{id}`), never on the list.
+ */
+export interface Announcement {
+  id: string;
+  title: string;
+  body: string;
+  severity: AnnouncementSeverity;
+  target: AnnouncementTarget;
+  startsAt: string;
+  endsAt?: string;
+  dismissible: boolean;
+  status: AnnouncementStatus;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+  updatedBy?: string;
+  withdrawnAt?: string;
+  dismissals?: number;
+}
+
+// ---------------------------------------------------------------- approvals
+
+export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'EXPIRED';
+
+/** `ApprovalService.View`. `action` is `ROLE_GRANT` or `ACCOUNT_BAN`. */
+export interface Approval {
+  id: string;
+  action: 'ROLE_GRANT' | 'ACCOUNT_BAN';
+  scope: string;
+  targetUserId: string;
+  role?: Role;
+  grantExpiresAt?: string;
+  requesterId: string;
+  justification: string;
+  status: ApprovalStatus;
+  createdAt: string;
+  expiresAt: string;
+  deciderId?: string;
+  decidedAt?: string;
+  decisionNote?: string;
+  executedAt?: string;
+}
+
+// ---------------------------------------------------------------- dead letters
+
+/**
+ * `DeadLetterQueueService.Entry`. Carries no payload by design; the single read adds it.
+ *
+ * `consumerName` absent means the event failed before reaching any handler — a producer-side fault.
+ */
+export interface DeadLetterEntry {
+  id: string;
+  originalEventId: string;
+  eventType: string;
+  aggregateType?: string;
+  aggregateId?: string;
+  consumerName?: string;
+  error?: string;
+  attempts: number;
+  createdAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  resolutionNote?: string;
+}
+
+/** `DeadLetterQueueService.Detail`. `replayable` = unresolved and the outbox row exists unpublished. */
+export interface DeadLetterDetail {
+  entry: DeadLetterEntry;
+  payload?: unknown;
+  outboxRowExists: boolean;
+  outboxPublished: boolean;
+  outboxAttempts?: number;
+  replayable: boolean;
+}
+
+export interface DeadLetterBreakdown {
+  eventType: string;
+  consumerName?: string;
+  count: number;
+}
+
+/** `DeadLetterQueueService.Queue` — `GET /admin/dead-letters/summary`. */
+export interface DeadLetterQueue {
+  unresolved: number;
+  oldestCreatedAt?: string;
+  breakdown: DeadLetterBreakdown[];
+  entries: DeadLetterEntry[];
+  note?: string;
+}
+
+// ---------------------------------------------------------------- runtime configuration
+
+/**
+ * `RuntimeConfigService.Setting`.
+ *
+ * `min`/`max` are inclusive and, for `DURATION` settings, rendered as ISO-8601 durations. `override` is
+ * absent when the default applies. `version` is the optimistic-concurrency token for `expectedVersion`.
+ */
+export interface RuntimeSetting {
+  key: string;
+  type: 'INTEGER' | 'DURATION';
+  description: string;
+  min: string;
+  max: string;
+  defaultValue: string;
+  override?: string;
+  effectiveValue: string;
+  rateLimit: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+  version: number;
+}
+
+/** `RuntimeConfigService.HistoryEntry`. `newValue` absent is a revert to the default. */
+export interface ConfigHistoryEntry {
+  id: string;
+  key: string;
+  oldValue?: string;
+  newValue?: string;
+  version: number;
+  reason?: string;
+  changedBy: string;
+  changedAt: string;
+}
+
+// ---------------------------------------------------------------- security review
+
+export type SignalStatus = 'OPEN' | 'ACKNOWLEDGED' | 'DISMISSED';
+
+/** `SecurityReviewService.SignalView`. */
+export interface SecuritySignal {
+  id: string;
+  type: string;
+  subjectType: string;
+  subjectUserId?: string;
+  score: number;
+  detector: string;
+  detail: Record<string, string>;
+  occurrences: number;
+  status: SignalStatus;
+  triagedBy?: string;
+  triagedAt?: string;
+  triageNote?: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface SignalTypeCount {
+  type: string;
+  signals: number;
+  occurrences: number;
+  accounts: number;
+}
+
+export interface SignalTopAccount {
+  userId: string;
+  signals: number;
+  occurrences: number;
+  lastSeenAt: string;
+}
+
+/** `SecurityReviewService.GroupSummary`. */
+export interface SignalGroupSummary {
+  group: 'SUSPICIOUS_LOGINS' | 'SUSPECTED_BOTS' | 'ATO_SEQUENCES' | 'RATE_LIMIT_VIOLATIONS';
+  types: string[];
+  signals: number;
+  occurrences: number;
+  open: number;
+  lastSeenAt?: string;
+  byType: SignalTypeCount[];
+  topAccounts: SignalTopAccount[];
+}
+
+/** `SecurityReviewService.Summary` — `GET /admin/security/summary`. */
+export interface SecuritySummary {
+  windowStart: string;
+  generatedAt: string;
+  groups: SignalGroupSummary[];
+}
+
+/** Mirrors `NexoraPrincipal.TrustLevel`. `TR` is restricted. */
+export type TrustLevel = 'T0' | 'T1' | 'T2' | 'T3' | 'TR';
+
+/** `RiskScorer.Factor`. */
+export interface RiskFactor {
+  code: string;
+  points: number;
+  evidence: number;
+}
+
+/** `AccountRiskService.OverrideView`. */
+export interface RiskOverride {
+  trustLevel: TrustLevel;
+  reason: string;
+  setBy: string;
+  createdAt: string;
+  expiresAt: string;
+  previousLevel?: TrustLevel;
+}
+
+/** `AccountRiskService.RiskView` — `GET /admin/security/accounts/{userId}/risk`. */
+export interface AccountRisk {
+  userId: string;
+  score: number;
+  computedLevel: TrustLevel;
+  effectiveLevel: TrustLevel;
+  factors: RiskFactor[];
+  signalCount: number;
+  stale: boolean;
+  computedAt?: string;
+  override?: RiskOverride;
+  thresholds: { restricted: number; low: number; t2MaxScore: number; t3MaxScore: number };
+}
+
+export type LinkVerdict = 'BLOCKED' | 'SUSPICIOUS' | 'ALLOWED';
+
+/** `LinkReputationService.Entry`. */
+export interface LinkReputationEntry {
+  id: string;
+  domain: string;
+  verdict: LinkVerdict;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+  expiresAt?: string;
+}
+
+/** `LinkReputationService.CheckResult`. `matched` is absent when no entry decides the host. */
+export interface LinkCheckResult {
+  host: string;
+  candidates: string[];
+  /** `NONE` when no entry decides the host. */
+  verdict: LinkVerdict | 'NONE';
+  matched?: LinkReputationEntry;
+}
+
+// ---------------------------------------------------------------- data requests
+
+export type DataRequestType = 'EXPORT' | 'DELETION' | 'CORRECTION' | 'RESTRICTION' | 'OBJECTION';
+
+export type DataRequestStatus =
+  | 'RECEIVED'
+  | 'VERIFIED'
+  | 'IN_PROGRESS'
+  | 'COMPLETED'
+  | 'PARTIALLY_FULFILLED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+/**
+ * `DataRequestAdminService.View`. Lifecycle only, never content.
+ *
+ * `canCancel`, `canExpedite` and `canRerun` are the server's own answer for this request's state, so the
+ * console offers exactly the transitions that would be accepted.
+ */
+export interface DataRequest {
+  id: string;
+  userId: string;
+  type: DataRequestType;
+  status: DataRequestStatus;
+  createdAt: string;
+  graceEndsAt?: string;
+  startedAt?: string;
+  completedAt?: string;
+  exportAvailable: boolean;
+  exportExpiresAt?: string;
+  failureReason?: string;
+  canCancel: boolean;
+  canExpedite: boolean;
+  canRerun: boolean;
+}
+// ---------------------------------------------------------------- moderation browse
+/** Mirrors `ModerationBrowseService.CASE_STATUSES`. */
+export const CASE_STATUSES = ['OPEN', 'IN_REVIEW', 'DECIDED', 'CLOSED', 'REOPENED'] as const;
+export type CaseStatus = (typeof CASE_STATUSES)[number];
+/** The report browser's `status` filter: `WITHDRAWN`, or the linked case's status. */
+export const REPORT_STATUSES = ['WITHDRAWN', ...CASE_STATUSES] as const;
+/** Mirrors `ModerationBrowseService.TARGET_TYPES` — what the report and case lists accept. */
+export const LIST_TARGET_TYPES = [
+  'POST',
+  'COMMENT',
+  'MESSAGE',
+  'STORY',
+  'SHORT_VIDEO',
+  'PROFILE',
+  'COMMUNITY',
+  'PAGE',
+] as const;
+/**
+ * `StaffTargetResolver.SUPPORTED`, with `USER` as the server's alias for `PROFILE`. What the content lookup
+ * and a staff-raised case accept; `MESSAGE` is always a `403` there and is not offered.
+ */
+export const LOOKUP_TARGET_TYPES = [
+  'POST',
+  'COMMENT',
+  'STORY',
+  'PAGE',
+  'COMMUNITY',
+  'PROFILE',
+] as const;
+export type LookupTargetType = (typeof LOOKUP_TARGET_TYPES)[number];
+/** `ReportController.ReasonOption` — `GET /api/v1/reports/reasons`. */
+export interface ReasonOption {
+  reason: string;
+  isCatchAll: boolean;
+}
+/**
+ * `ModerationBrowseService.ReportView`. No reporter id and no reporter text, by design on the server.
+ *
+ * `status` is `WITHDRAWN` or the linked case's status; `caseStatus` is always the case's.
+ */
+export interface ReportView {
+  reportId: string;
+  reason: string;
+  targetType: string;
+  targetId: string;
+  subjectUserId?: string;
+  caseId?: string;
+  status: string;
+  caseStatus?: string;
+  withdrawn: boolean;
+  withdrawnAt?: string;
+  createdAt: string;
+}
+/** `ModerationBrowseService.AppealState`. */
+export interface DecisionAppealState {
+  appealId: string;
+  status: string;
+  outcome?: string;
+}
+/**
+ * `ModerationBrowseService.DecisionView`.
+ *
+ * `decidedBy` is absent — withheld, not unknown — unless the caller holds `audit:log:search` or made the
+ * decision; `decidedByYou` is always present. The server's `decided_by` column is `NOT NULL`, so its absence
+ * never means "no reviewer".
+ */
+export interface DecisionView {
+  decisionId: string;
+  caseId: string;
+  action: string;
+  caseReason: string;
+  policyRule: string;
+  policyVersion: number;
+  subjectUserId?: string;
+  decidedBy?: string;
+  decidedByYou: boolean;
+  createdAt: string;
+  reversed: boolean;
+  reversedAt?: string;
+  requiresConfirmation: boolean;
+  confirmed: boolean;
+  appeal?: DecisionAppealState;
+}
+/** `ModerationBrowseService.LabelView`. At most one active per target. */
+export interface SafetyLabel {
+  labelId: string;
+  labelType: string;
+  reason?: string;
+  caseId?: string;
+  appliedAt: string;
+}
+/**
+ * `ModerationBrowseService.ContentSnapshot` — `GET /moderation/content/{type}/{id}`.
+ *
+ * `content` is type-specific (`PostCaseSnapshots.Snapshot`, `CommentCaseSnapshots.Snapshot`,
+ * `StoryCaseSnapshots.Snapshot`, `PageAccess.Summary`, `CommunityAccess.Summary` or
+ * `StaffTargetResolver.AccountFacts`), so it is kept as untrusted JSON and rendered field by field.
+ */
+export interface ContentSnapshot {
+  targetType: string;
+  targetId: string;
+  ownerId?: string;
+  content?: Record<string, unknown>;
+  labels: SafetyLabel[];
+  openCases: CaseSummary[];
+  readAt: string;
+}
+/**
+ * `StaffCaseService.Opened` — `POST /moderation/cases`. `201` with `created: true`, `200` with the case
+ * already open on the target otherwise. `summary` is absent when that existing case sits outside the caller's
+ * queues or opt-outs.
+ */
+export interface StaffCaseOpened {
+  created: boolean;
+  caseId: string;
+  summary?: CaseSummary;
+  contained: boolean;
+}
+
+// ------------------------------------------------------------------ transparency reports
+
+/** `DRAFT` until the second, deliberate publish step; `PUBLISHED` is served by the anonymous routes. */
+export type TransparencyReportStatus = 'DRAFT' | 'PUBLISHED';
+
+/**
+ * `TransparencyStatistics.Cell` as serialised: the count, or the suppression marker (`"<10"`) when the
+ * count was under the threshold. A suppressed cell carries no value at all, so it is rendered verbatim.
+ */
+export type TransparencyCell = number | string;
+
+/** A total and its breakdown. The breakdown lists every known category, including empty ones. */
+export interface TransparencyTable {
+  total: TransparencyCell;
+  breakdown: Record<string, TransparencyCell>;
+}
+
+/** `TransparencyStatistics.Decisions`. `reversed`: decided in the period, reversed since. */
+export interface TransparencyDecisions {
+  total: TransparencyCell;
+  byAction: Record<string, TransparencyCell>;
+  byReason: Record<string, TransparencyCell>;
+  reversed: TransparencyCell;
+}
+
+export interface TransparencyAppeals {
+  filed: TransparencyCell;
+  decided: TransparencyCell;
+  overturned: TransparencyCell;
+  byOutcome: Record<string, TransparencyCell>;
+}
+
+/** `medianSeconds` is null when too few cases were decided for a median to be published. */
+export interface TransparencyTimeToDecision {
+  decidedCases: TransparencyCell;
+  medianSeconds: number | null;
+}
+
+/** `GEO_RESTRICTION` decisions; `fromLegalNotices` is those raised by a legal notice or legal-removal report. */
+export interface TransparencyGeoRestrictions {
+  total: TransparencyCell;
+  fromLegalNotices: TransparencyCell;
+}
+
+/** `TransparencyStatistics.Report` — the stored snapshot a report's `body` holds. */
+export interface TransparencyReportBody {
+  periodStart: string;
+  periodEnd: string;
+  suppressionThreshold: number;
+  reports: TransparencyTable;
+  cases: TransparencyTable;
+  decisions: TransparencyDecisions;
+  appeals: TransparencyAppeals;
+  timeToDecision: TransparencyTimeToDecision;
+  geoRestrictions: TransparencyGeoRestrictions;
+}
+
+/** `TransparencyReportService.StaffSummary` — one row of `GET /admin/transparency-reports`. */
+export interface TransparencyReportSummary {
+  id: string;
+  /** ISO dates (`YYYY-MM-DD`), both inclusive, UTC. */
+  periodStart: string;
+  periodEnd: string;
+  status: TransparencyReportStatus;
+  generatedAt: string;
+  publishedAt?: string | null;
+}
+
+/** `TransparencyReportService.StaffView` — the single read, and the answer to generate and publish. */
+export interface TransparencyReport extends TransparencyReportSummary {
+  suppressionThreshold: number;
+  generatedBy: string;
+  publishedBy?: string | null;
+  body: TransparencyReportBody;
+}
+
+/** `RankingVariant`. `CONTROL` is the shipped weights; `TREATMENT` is the personalised ranking. */
+export type RankingVariant = 'CONTROL' | 'TREATMENT';
+
+/**
+ * `FeedExperimentService.DailyAggregate` — one day's counts for one variant.
+ *
+ * `negative` is hides plus not-interested. `negativePerImpression` is null on a day with no impressions,
+ * rather than a misleading zero.
+ */
+export interface FeedExperimentDay {
+  /** ISO date (`YYYY-MM-DD`), UTC. */
+  day: string;
+  variant: RankingVariant;
+  pagesServed: number;
+  itemsServed: number;
+  impressions: number;
+  hidePost: number;
+  hideAuthor: number;
+  notInterested: number;
+  negative: number;
+  negativePerImpression: number | null;
+}
+
+/** `FeedExperimentService.GuardrailConfig` — `nexora.feed.personalisation.guardrail`. */
+export interface FeedGuardrailConfig {
+  enabled: boolean;
+  windowDays: number;
+  minImpressions: number;
+  maxRelativeIncrease: number;
+  minNegativeEvents: number;
+}
+
+/**
+ * `FeedExperimentService.GuardrailState` — the persisted row.
+ *
+ * `lastOutcome` is a `GuardrailDecision.Outcome` name (`WITHIN_THRESHOLD`, `REGRESSION`,
+ * `INSUFFICIENT_DATA`) or the worker's idle outcomes (`FLAG_OFF`, `FLAG_MISSING`).
+ */
+export interface FeedGuardrailState {
+  flagKey: string;
+  state: 'ARMED' | 'TRIPPED';
+  armedFrom: string | null;
+  lastEvaluatedAt: string | null;
+  lastOutcome: string | null;
+  controlImpressions: number;
+  controlNegative: number;
+  treatmentImpressions: number;
+  treatmentNegative: number;
+  controlRate: number | null;
+  treatmentRate: number | null;
+  trippedAt: string | null;
+  detail: string | null;
+}
+
+/** `FeedExperimentService.Overview` — `GET /admin/feed/experiments`. */
+export interface FeedExperimentOverview {
+  flagKey: string;
+  /** `nexora.feed.personalisation.enabled`. */
+  experimentEnabled: boolean;
+  /** The flag's master switch now. */
+  flagEnabled: boolean;
+  rolloutPercent: number;
+  guardrailConfig: FeedGuardrailConfig;
+  /** Null until the guardrail has evaluated once. */
+  guardrail: FeedGuardrailState | null;
+  /** Newest day first, up to two rows per day (one per variant). */
+  days: FeedExperimentDay[];
+  /** Pass as `before` for older days; null when there are none. */
+  nextCursor: string | null;
+}
+
+/** The names `GET /admin/dashboard/series` accepts (`AdminDashboardSeriesService.SeriesMetric`). */
+export type DashboardSeriesMetric =
+  | 'dau'
+  | 'wau'
+  | 'mau'
+  | 'new_registrations'
+  | 'report_rate_per_1k'
+  | 'activation_rate'
+  | 'feed_ctr'
+  | 'time_spent_minutes_per_actor'
+  | 'feed_composition_followed_share'
+  | 'feed_composition_follow_share'
+  | 'feed_composition_friend_share'
+  | 'feed_composition_community_share'
+  | 'feed_composition_page_share'
+  | 'feed_composition_recommendation_share'
+  | 'weighted_video_watch_minutes_per_viewer'
+  | 'retention_d1'
+  | 'retention_d7'
+  | 'retention_d30';
+
+/** `AdminDashboardSeriesService.Point`. `sampleSize` is distinct actors, or the cohort size. */
+export interface DashboardSeriesPoint {
+  date: string;
+  value: number;
+  sampleSize: number | null;
+}
+
+/** `AdminDashboardSeriesService.Series`. */
+export interface DashboardSeries {
+  metric: DashboardSeriesMetric;
+  /** The rollup table read: `analytics_daily_metric` or `analytics_cohort`. */
+  source: string;
+  from: string;
+  to: string;
+  points: DashboardSeriesPoint[];
+  /** Cohort dates dropped under the minimum-bucket rule. Always 0 for metric series, which refuse instead. */
+  withheldDays: number;
+  caveats: string[];
+}
+
+// ------------------------------------------------------------------ staff accounts
+
+/**
+ * `StaffAccountService.InvitationView.status`. `EXPIRED` is derived by the server for a `PENDING` row whose
+ * link has lapsed; it is never stored, so it is not a filter the list accepts.
+ */
+export type StaffInvitationStatus = 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
+
+/** `Role.isStaff()`: the `STAFF` and `BREAK_GLASS` kinds. What a staff disable removes. */
+export const STAFF_ROLES: readonly Role[] = [
+  'SUPPORT',
+  'MODERATOR',
+  'SENIOR_MODERATOR',
+  'TRUST_SAFETY_ADMIN',
+  'ANALYST',
+  'OPERATIONS_ADMIN',
+  'ADMIN',
+  'SUPER_ADMIN',
+];
+
+/** What `GET /admin/staff/invitations?status=` accepts (`StaffAccountService.invitations`). */
+export const STAFF_INVITATION_FILTERS = ['PENDING', 'ACCEPTED', 'REVOKED'] as const;
+
+/**
+ * `StaffAccountService.InvitationView` — one invitation as the console shows it.
+ *
+ * Never the address and never the token: `emailHint` (`a•••@example.com`) is all the server keeps in a
+ * readable form, and the token exists only in the invitation mail.
+ */
+export interface StaffInvitation {
+  id: string;
+  emailHint: string;
+  role: Role;
+  /** When the granted role would lapse; absent for a permanent grant. */
+  grantExpiresAt?: string;
+  invitedBy: string;
+  justification: string;
+  status: StaffInvitationStatus;
+  createdAt: string;
+  /** When the link stops working. */
+  expiresAt: string;
+  acceptedAt?: string;
+  acceptedUserId?: string;
+  /** Set when acceptance opened a `ROLE_GRANT` approval instead of granting. */
+  approvalId?: string;
+  revokedAt?: string;
+}
+
+/** `StaffAccountService.AcceptResult` — `POST /staff/invitations/accept`. */
+export interface StaffInvitationAccepted {
+  invitationId: string;
+  role: Role;
+  outcome: 'GRANTED' | 'APPROVAL_PENDING';
+  /** Present when `outcome` is `APPROVAL_PENDING`. */
+  approvalId?: string;
+}
+
+/** `StaffAccountService.DisableResult` — `POST /admin/staff/{userId}/disable`. */
+export interface StaffDisabled {
+  userId: string;
+  rolesRemoved: Role[];
+  sessionsRevoked: number;
+}
+
+/**
+ * `StaffAccountService.EnableResult` — `POST /admin/staff/{userId}/enable`.
+ *
+ * `skipped` entries are the server's own sentences (`"ADMIN: above your own role"`), shown verbatim.
+ */
+export interface StaffEnabled {
+  userId: string;
+  restored: Role[];
+  pendingApprovals: string[];
+  skipped: string[];
+}

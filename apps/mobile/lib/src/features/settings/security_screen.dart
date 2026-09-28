@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../../config/environment.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../core/api_exception.dart';
 import '../../models/auth.dart';
@@ -14,6 +15,7 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/states.dart';
 import '../../widgets/step_up.dart';
+import 'passkey_enrolment.dart';
 
 /// Password, phone number, connected Google/Apple accounts, two-factor, passkeys and sign-in history.
 ///
@@ -160,7 +162,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final capabilities = NexoraScope.of(context).config.config;
+    final webauthn = NexoraScope.of(context).config.config.webauthnAvailable;
+    final passkeysEnrolable = webauthn && Environment.passkeysConfigured;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsSecurity)),
@@ -246,14 +249,28 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       ),
                       SettingsSection(
                         title: l10n.settingsPasskeys,
-                        // Stated rather than shown as a broken button. Registering a passkey needs a
-                        // platform authenticator binding this app does not implement yet; the web client
-                        // performs enrolment. Offering "Add passkey" here would be an affordance that
-                        // cannot complete, which brief §69 rules out.
-                        footnote: capabilities.capability('webauthn')
-                            ? l10n.securityScreenPasskeysFootnote
-                            : l10n.securityScreenPasskeysDisabled,
+                        // "Add passkey" only when the server can run the ceremony (`/meta/config`
+                        // capabilities.webauthn) and this build is associated with its relying party
+                        // (Environment.passkeysConfigured). Anywhere else the ceremony would be refused, so
+                        // the reason is stated instead of offering a button that cannot complete (brief §69).
+                        // Existing passkeys stay listed and removable either way.
+                        footnote: !webauthn
+                            ? l10n.securityScreenPasskeysDisabled
+                            : passkeysEnrolable
+                                ? l10n.securityScreenPasskeysEnrolFootnote
+                                : l10n.securityScreenPasskeysFootnote,
                         children: [
+                          if (passkeysEnrolable)
+                            ListTile(
+                              key: const Key('passkey-add'),
+                              leading: const Icon(Icons.add_moderator_outlined),
+                              title: Text(l10n.passkeyAddTitle),
+                              minTileHeight: 48,
+                              onTap: () async {
+                                final added = await enrolPasskey(context);
+                                if (added && mounted) await _load();
+                              },
+                            ),
                           if (_passkeys.isEmpty)
                             ListTile(
                               leading: const Icon(Icons.key_off_outlined),

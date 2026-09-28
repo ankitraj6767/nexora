@@ -25,8 +25,8 @@ class NxLightColors {
   static const border = Color(0xFFE4E7EE);
   static const borderStrong = Color(0xFFCFD4E0);
   static const text = Color(0xFF171B27);
-  static const textMuted = Color(0xFF6C7488);
-  static const textSubtle = Color(0xFF9AA2B6);
+  static const textMuted = Color(0xFF4E5568);
+  static const textSubtle = Color(0xFF666E82);
   static const textOnAccent = Color(0xFFFFFFFF);
   static const accent = Color(0xFF6360E8);
   static const accentHover = Color(0xFF4B47D6);
@@ -55,7 +55,7 @@ class NxDarkColors {
   static const borderStrong = Color(0xFF3A4054);
   static const text = Color(0xFFF1F3F7);
   static const textMuted = Color(0xFF9AA2B6);
-  static const textSubtle = Color(0xFF6C7488);
+  static const textSubtle = Color(0xFF8A92A6);
   static const textOnAccent = Color(0xFF0E1118);
   static const accent = Color(0xFF8B87F1);
   static const accentHover = Color(0xFFADAAF7);

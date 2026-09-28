@@ -4,6 +4,7 @@ import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import type { CommunityView } from '@/lib/types';
 import { viewerStanding } from '@/lib/communities';
+import { useT } from '@/i18n/client';
 import { joinCommunity, leaveCommunity } from '@/app/(app)/communities/community-actions';
 
 /**
@@ -25,6 +26,7 @@ import { joinCommunity, leaveCommunity } from '@/app/(app)/communities/community
  * getting back in means another review.
  */
 export function MembershipButton({ community }: { community: CommunityView }) {
+  const t = useT();
   const [outcome, setOutcome] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmingLeave, setConfirmingLeave] = useState(false);
@@ -38,12 +40,14 @@ export function MembershipButton({ community }: { community: CommunityView }) {
     startTransition(async () => {
       const result = await joinCommunity(community.id, community.slug);
       if (!result.ok) {
-        setError(result.error ?? 'We could not join that community.');
+        setError(result.error ?? t('communities.membership.joinError'));
         return;
       }
       // Branch on what the server did, not on what the button said it would do.
       setOutcome(
-        result.state === 'JOINED' ? 'You are in.' : 'Request sent. A moderator will review it.',
+        result.state === 'JOINED'
+          ? t('communities.membership.joined')
+          : t('communities.membership.requested'),
       );
       router.refresh();
     });
@@ -59,7 +63,7 @@ export function MembershipButton({ community }: { community: CommunityView }) {
       } else {
         // The owner's refusal arrives here, and its message is the server's own: transfer ownership or close
         // the community first. Surfaced verbatim rather than reworded — it names the two ways out.
-        setError(result.error ?? 'We could not leave that community.');
+        setError(result.error ?? t('communities.membership.leaveError'));
       }
     });
   }
@@ -79,23 +83,23 @@ export function MembershipButton({ community }: { community: CommunityView }) {
 
   if (standing === 'quarantined') {
     return (
-      <p className="shrink-0 text-xs text-text-subtle">
-        Joining is paused while this community is reviewed.
-      </p>
+      <p className="shrink-0 text-xs text-text-subtle">{t('communities.membership.paused')}</p>
     );
   }
 
   if (standing === 'pending') {
     return (
       <div className="shrink-0 text-end">
-        <p className="text-xs font-medium text-text">Request waiting</p>
+        <p className="text-xs font-medium text-text">{t('communities.requestWaiting')}</p>
         {/*
           Deliberately not a withdraw button. Withdrawing needs the *request* id, and `CommunityView` does not
           carry one — it only reports that a request is pending. The id lives on
           `GET /communities/join-requests/mine`, so the control belongs where that list is rendered rather than
           here, where it would need a second call on every community page to find an id it usually does not need.
         */}
-        <p className="text-2xs text-text-subtle">Manage it from Communities</p>
+        <p className="text-2xs text-text-subtle">
+          {t('communities.membership.manageFromCommunities')}
+        </p>
       </div>
     );
   }
@@ -105,8 +109,8 @@ export function MembershipButton({ community }: { community: CommunityView }) {
       return (
         <div className="shrink-0 space-y-4 rounded-md border border-danger p-8 text-end">
           <p className="text-2xs text-text">
-            Leave this community?
-            {community.approvalRequired ? ' Getting back in needs another review.' : ''}
+            {t('communities.membership.leaveConfirm')}
+            {community.approvalRequired ? ` ${t('communities.membership.leaveReview')}` : ''}
           </p>
           <div className="flex items-center justify-end gap-4">
             <button
@@ -115,7 +119,7 @@ export function MembershipButton({ community }: { community: CommunityView }) {
               disabled={isPending}
               className="nx-btn-danger px-12 text-xs"
             >
-              {isPending ? 'Leaving…' : 'Leave'}
+              {isPending ? t('communities.membership.leaving') : t('communities.membership.leave')}
             </button>
             <button
               type="button"
@@ -126,7 +130,7 @@ export function MembershipButton({ community }: { community: CommunityView }) {
               disabled={isPending}
               className="nx-btn-ghost px-12 text-xs"
             >
-              Stay
+              {t('communities.membership.stay')}
             </button>
           </div>
           {error ? (
@@ -141,7 +145,7 @@ export function MembershipButton({ community }: { community: CommunityView }) {
     return (
       <div className="shrink-0 text-end">
         <button type="button" onClick={() => setConfirmingLeave(true)} className="nx-btn-secondary">
-          Leave
+          {t('communities.membership.leave')}
         </button>
         {error ? (
           <p role="alert" className="mt-4 max-w-xs text-xs text-danger">
@@ -155,7 +159,11 @@ export function MembershipButton({ community }: { community: CommunityView }) {
   return (
     <div className="shrink-0 text-end">
       <button type="button" onClick={join} disabled={isPending} className="nx-btn-primary">
-        {isPending ? 'Working…' : community.approvalRequired ? 'Ask to join' : 'Join'}
+        {isPending
+          ? t('communityModeration.members.working')
+          : community.approvalRequired
+            ? t('communities.membership.askToJoin')
+            : t('communities.membership.join')}
       </button>
       {error ? (
         <p role="alert" className="mt-4 max-w-xs text-xs text-danger">

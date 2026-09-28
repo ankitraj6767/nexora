@@ -2,22 +2,25 @@
 
 import { useState, useTransition } from 'react';
 import { absoluteTime } from '@/lib/format';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
 import { fileAppeal } from './appeal-actions';
 
 const REASONS = [
-  { value: '', label: 'Choose a reason (optional)' },
-  { value: 'MISTAKE', label: 'I didn’t break the rules' },
-  { value: 'CONTEXT', label: 'The context was missed' },
-  { value: 'TOO_SEVERE', label: 'The action was too severe' },
-  { value: 'ACCOUNT_COMPROMISED', label: 'Someone else used my account' },
-  { value: 'OTHER', label: 'Something else' },
-] as const;
+  { value: '', label: 'standing.reason.none' },
+  { value: 'MISTAKE', label: 'standing.reason.MISTAKE' },
+  { value: 'CONTEXT', label: 'standing.reason.CONTEXT' },
+  { value: 'TOO_SEVERE', label: 'standing.reason.TOO_SEVERE' },
+  { value: 'ACCOUNT_COMPROMISED', label: 'standing.reason.ACCOUNT_COMPROMISED' },
+  { value: 'OTHER', label: 'standing.reason.OTHER' },
+] as const satisfies readonly { value: string; label: MessageKey }[];
 
 /**
  * Appeal one decision. Not optimistic: an appeal is a request to a person, and "sent" must mean the server has
  * it and a review deadline exists.
  */
 export function AppealForm({ decisionId }: { decisionId: string }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [statement, setStatement] = useState('');
   const [reason, setReason] = useState('');
@@ -36,7 +39,7 @@ export function AppealForm({ decisionId }: { decisionId: string }) {
   if (!open) {
     return (
       <button type="button" className="nx-btn-secondary mt-8" onClick={() => setOpen(true)}>
-        Appeal this decision
+        {t('standing.appealButton')}
       </button>
     );
   }
@@ -47,13 +50,13 @@ export function AppealForm({ decisionId }: { decisionId: string }) {
     startTransition(async () => {
       const result = await fileAppeal(decisionId, statement, reason || undefined);
       if (!result.ok) {
-        setError(result.error ?? 'We could not send your appeal.');
+        setError(result.error ?? t('standing.sendFailed'));
         return;
       }
       setSent(
         result.slaDeadline
-          ? `Appeal sent. A different reviewer will look at it by ${absoluteTime(result.slaDeadline)}.`
-          : 'Appeal sent. A different reviewer will look at it.',
+          ? t('standing.sentBy', { date: absoluteTime(result.slaDeadline) })
+          : t('standing.sent'),
       );
     });
   };
@@ -62,7 +65,7 @@ export function AppealForm({ decisionId }: { decisionId: string }) {
     <form onSubmit={submit} className="mt-8 space-y-8" noValidate>
       <div>
         <label htmlFor={`reason-${decisionId}`} className="nx-label">
-          Reason
+          {t('accountData.reason')}
         </label>
         <select
           id={`reason-${decisionId}`}
@@ -72,15 +75,15 @@ export function AppealForm({ decisionId }: { decisionId: string }) {
         >
           {REASONS.map((option) => (
             <option key={option.value} value={option.value}>
-              {option.label}
+              {t(option.label)}
             </option>
           ))}
         </select>
       </div>
       <div>
         <label htmlFor={`statement-${decisionId}`} className="nx-label">
-          Anything you want the reviewer to know{' '}
-          <span className="font-normal text-text-muted">(optional)</span>
+          {t('standing.statement')}{' '}
+          <span className="font-normal text-text-muted">{t('accountData.optional')}</span>
         </label>
         <textarea
           id={`statement-${decisionId}`}
@@ -103,10 +106,10 @@ export function AppealForm({ decisionId }: { decisionId: string }) {
           disabled={pending}
           onClick={() => setOpen(false)}
         >
-          Cancel
+          {t('common.cancel')}
         </button>
         <button type="submit" className="nx-btn-primary" disabled={pending}>
-          <span aria-live="polite">{pending ? 'Sending…' : 'Send appeal'}</span>
+          <span aria-live="polite">{pending ? t('common.sending') : t('standing.send')}</span>
         </button>
       </div>
     </form>

@@ -36,14 +36,15 @@ export async function generateMetadata({
   params: Promise<{ pageId: string }>;
 }): Promise<Metadata> {
   const { pageId } = await params;
+  const t = await getT();
   // An anonymous read, as on every public route: metadata may only describe what a stranger may see.
   const page = await api<PageView>(pagePath(pageId), { anonymous: true }).catch(() => null);
   if (!page || page.state !== 'PUBLISHED') {
-    return { title: 'Page', robots: NOINDEX };
+    return { title: t('post.page'), robots: NOINDEX };
   }
   // A published page is public by definition and is indexable.
   return publicMetadata({
-    title: `${page.name} on ${brand.name}`,
+    title: t('pages.metaTitle', { name: page.name, brand: brand.name }),
     description: describe(page.description) ?? `${page.name} · ${page.category}`,
     path: `/pages/${page.id}`,
     indexable: true,
@@ -144,7 +145,7 @@ export default async function PageDetail({
                 {t('public.signInToFollow')}
               </Link>
             ) : isRoleHolder ? (
-              <span className="nx-btn-secondary pointer-events-none">You manage this</span>
+              <span className="nx-btn-secondary pointer-events-none">{t('pages.youManage')}</span>
             ) : (
               <FollowPageButton pageId={page.id} following={page.viewerFollows} />
             )}
@@ -157,7 +158,7 @@ export default async function PageDetail({
           <dl className="mt-16 grid gap-8 text-sm sm:grid-cols-2">
             {page.websiteUrl ? (
               <div>
-                <dt className="text-text-subtle">Website</dt>
+                <dt className="text-text-subtle">{t('pages.website')}</dt>
                 <dd className="truncate">
                   <a
                     href={page.websiteUrl}
@@ -172,20 +173,18 @@ export default async function PageDetail({
             ) : null}
             {page.contactEmail ? (
               <div>
-                <dt className="text-text-subtle">Contact</dt>
+                <dt className="text-text-subtle">{t('pages.contact')}</dt>
                 <dd className="truncate">{page.contactEmail}</dd>
               </div>
             ) : null}
             <div>
-              <dt className="text-text-subtle">On {brand.name} since</dt>
+              <dt className="text-text-subtle">{t('pages.onBrandSince', { brand: brand.name })}</dt>
               <dd>{absoluteTime(page.createdAt)}</dd>
             </div>
           </dl>
 
           {isRoleHolder ? (
-            <p className="mt-16 text-xs text-text-muted">
-              Posting, insights and settings for this page live in Creator Studio.
-            </p>
+            <p className="mt-16 text-xs text-text-muted">{t('pages.studioNote')}</p>
           ) : null}
         </div>
       </article>
@@ -203,7 +202,7 @@ export default async function PageDetail({
           </div>
         ) : posts.length === 0 ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
-            {before ? t('common.endOfList') : `${page.name} has not posted yet.`}
+            {before ? t('common.endOfList') : t('pages.noPostsYet', { name: page.name })}
           </p>
         ) : (
           <>
@@ -234,7 +233,7 @@ export default async function PageDetail({
             <span aria-hidden="true" className="inline-block rtl:-scale-x-100">
               ←
             </span>{' '}
-            All pages
+            {t('pages.allPages')}
           </Link>
         </div>
       )}

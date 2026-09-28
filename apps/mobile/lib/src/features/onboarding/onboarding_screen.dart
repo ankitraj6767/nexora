@@ -22,19 +22,22 @@ import '../../widgets/avatar.dart';
 import '../../util/l10n_format.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
+import '../profile/handle_editor.dart';
+import '../profile/interests.dart';
 import '../settings/notification_settings_screen.dart';
 
 /// Onboarding.
 ///
 /// Every step is **skippable** and every step does real work — the photo step uploads through the media
-/// pipeline and sets `avatarMediaId`, the profile step writes through `PATCH /users/me/profile`, the people
-/// step actually follows, the notifications step writes preferences and only then asks the OS, and the
-/// privacy step actually writes a privacy setting. A tour that collects answers and discards them is worse than no tour, because the user believes
-/// they have configured something.
+/// pipeline and sets `avatarMediaId`, the username step changes the handle through `PATCH /users/me/handle`,
+/// the profile step writes through `PATCH /users/me/profile`, the interests step replaces the account's
+/// topics with `PUT /users/me/interests`, the people step actually follows, the notifications step writes
+/// preferences and only then asks the OS, and the privacy step actually writes a privacy setting. A tour
+/// that collects answers and discards them is worse than no tour, because the user believes they have
+/// configured something.
 ///
-/// Interests are deliberately absent: there is no interests endpoint on this server, and a screen that
-/// harvested topic choices into nothing would be exactly the kind of decorative step this rule exists to
-/// prevent. When `user_interests` gets a writer, this is where its step goes.
+/// There is no display-name step: no route changes the display name after registration, where it was
+/// already chosen.
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
 
@@ -46,7 +49,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final _controller = PageController();
   int _index = 0;
 
-  static const _steps = 6;
+  static const _steps = 8;
 
   @override
   void dispose() {
@@ -104,7 +107,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         children: [
           _WelcomeStep(onNext: _next),
           _PhotoStep(onNext: _next),
+          _HandleStep(onNext: _next),
           _ProfileStep(onNext: _next),
+          OnboardingInterestsStep(onNext: _next, skip: _NotNow(onPressed: _next)),
           _PeopleStep(onNext: _next),
           _NotificationsStep(onNext: _next),
           _PrivacyStep(onDone: _finish),
@@ -153,6 +158,36 @@ class _WelcomeStep extends StatelessWidget {
             width: double.infinity,
             child: FilledButton(onPressed: onNext, child: Text(l10n.actionNext)),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The username: shown as it is, changeable if the person wants a different one. Registration already chose
+/// a handle, so "Not now" keeps it.
+class _HandleStep extends StatelessWidget {
+  const _HandleStep({required this.onNext});
+
+  final VoidCallback onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    return SingleChildScrollView(
+      padding: const EdgeInsetsDirectional.all(Space.x24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: Space.x16),
+          Text(l10n.onboardingHandleTitle, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: Space.x8),
+          Text(l10n.onboardingHandleBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
+          const SizedBox(height: Space.x24),
+          HandleEditor(onChanged: (_) => onNext()),
+          const SizedBox(height: Space.x8),
+          _NotNow(onPressed: onNext),
         ],
       ),
     );
@@ -323,7 +358,10 @@ class _PeopleStepState extends State<_PeopleStep> {
     setState(() => _followed.add(recommendation.candidateId));
     try {
       await services.social.follow(recommendation.candidateId);
-      services.analytics.record('follow_created', properties: {'source': 'onboarding'});
+      services.analytics.record('follow_created', properties: {
+        'targetUserId': recommendation.candidateId,
+        'source': 'onboarding',
+      });
       await services.discovery.acceptRecommendation(
         domain: recommendation.domain,
         candidateId: recommendation.candidateId,

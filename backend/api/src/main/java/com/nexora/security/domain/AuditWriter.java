@@ -59,11 +59,13 @@ public class AuditWriter implements DecisionService.ModerationAuditPort,
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final AuditSealVerifier seals;
 
-    public AuditWriter(JdbcTemplate jdbc, ObjectMapper objectMapper, Clock clock) {
+    public AuditWriter(JdbcTemplate jdbc, ObjectMapper objectMapper, Clock clock, AuditSealVerifier seals) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.seals = seals;
     }
 
     @Override
@@ -580,10 +582,12 @@ public class AuditWriter implements DecisionService.ModerationAuditPort,
      *
      * <h2>What a pass proves, and what it does not</h2>
      * It proves that no row was altered or removed <em>in place</em> without also rewriting every subsequent
-     * row in its shard. It does <b>not</b> prove rows were not removed from the end of a shard, because the
-     * chain has no head that is known independently of the database being checked. {@code headProtected} is
-     * therefore returned as {@code false} and will stay false until the off-account archive exists — reported
-     * rather than omitted, so a green result is not mistaken for a stronger claim.
+     * row in its shard. The chain alone cannot prove rows were not removed from the end of a shard, because it
+     * has no head known independently of the database being checked; {@link AuditSealVerifier} supplies one by
+     * comparing each shard's tip with its latest seal in the off-account archive, and its findings are added
+     * to the breaks. {@code headProtected} is true only when that comparison anchored every shard and was
+     * cross-checked against the archive itself — reported rather than omitted, so a green result is not
+     * mistaken for a stronger claim.
      *
      * <h2>Why it verifies within a window</h2>
      * The chain is continuous, so verifying a window means starting mid-chain, where the correct predecessor
@@ -664,6 +668,10 @@ public class AuditWriter implements DecisionService.ModerationAuditPort,
             }
         }
 
+        // The tip-against-seal comparison. Independent of the window: truncation is about the end of the shard.
+        AuditSealVerifier.Result sealResult = seals.check(SHARDS);
+        breaks.addAll(sealResult.breaks());
+
         boolean intact = breaks.isEmpty();
         if (intact) {
             log.info("Audit chain verified: {} row(s) across {} shard(s) intact", rowsChecked, shardsChecked);
@@ -675,10 +683,12 @@ public class AuditWriter implements DecisionService.ModerationAuditPort,
         }
 
         return new ChainVerification(intact, rowsChecked, shardsChecked, java.util.List.copyOf(breaks),
-                // Always false. The chain head is not anchored anywhere outside this database, so the
-                // verification cannot detect truncation. Hard-coded rather than configurable because a
-                // configuration flag would let somebody claim the protection by editing a file.
-                false);
+                // Computed, never configured: true only when the seal comparison anchored every shard and read
+                // the archive to do it. A flag would let somebody claim the protection by editing a file.
+                intact && sealResult.headAnchored() && sealResult.archiveCrossChecked(),
+                sealResult.archiveEnabled(),
+                sealResult.archiveCrossChecked(),
+                sealResult.checks());
     }
 
     private java.util.List<ChainRow> readShard(int shard, java.time.Instant from,

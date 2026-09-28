@@ -61,13 +61,16 @@ public class OAuthService {
     private final OwnerConfirmation owner;
     private final AuthMailer mailer;
     private final RateLimiter rateLimiter;
+    /** The signup meter and invite attribution shared with email and phone registration. */
+    private final SignupRules signup;
     private final DomainEventPublisher events;
     private final Clock clock;
 
     public OAuthService(OAuthProviders providers, OAuthProperties properties, OAuthAuthorizationStore authorizations,
                         OAuthIdentityRepository identities, OAuthSignupRepository signups, AccountDirectory accounts,
                         LoginService login, OwnerConfirmation owner, AuthMailer mailer, RateLimiter rateLimiter,
-                        DomainEventPublisher events, Clock clock) {
+                        DomainEventPublisher events, Clock clock, SignupRules signup) {
+        this.signup = signup;
         this.providers = providers;
         this.properties = properties;
         this.authorizations = authorizations;
@@ -109,8 +112,13 @@ public class OAuthService {
         }
     }
 
+    /** @param inviteToken from an invite link, may be null; never logged */
     public record SignupCommand(String handle, String displayName, LocalDate birthDate, String countryCode,
-                                String locale, String timezone) {
+                                String locale, String timezone, String inviteToken) {
+        @Override
+        public String toString() {
+            return "SignupCommand[handle=%s, country=%s]".formatted(handle, countryCode);
+        }
     }
 
     public record Connected(OAuthProvider provider, String email, Instant linkedAt) {
@@ -248,9 +256,7 @@ public class OAuthService {
     @Transactional
     public LoginOutcome completeSignup(String ticket, SignupCommand command, ClientContext client) {
         Instant now = clock.instant();
-        rateLimiter.consumeAllOrThrow(List.of(
-                RateLimiter.Bucket.of(RateLimitPolicy.SIGNUP_PER_IP, RateLimiter.ipKey(client.ipAddress())),
-                RateLimiter.Bucket.of(RateLimitPolicy.SIGNUP_PER_SUBNET, RateLimiter.subnetKey(client.ipAddress()))));
+        signup.meter(client);
 
         OAuthSignupEntity pending = signups.findByTicketHash(Hashing.sha256(ticket == null ? "" : ticket))
                 .filter(row -> row.isOpen(now))
@@ -281,6 +287,9 @@ public class OAuthService {
         accounts.completeEmailVerification(provisioned.userId(), pending.getEmail());
         identities.save(new OAuthIdentityEntity(Uuid7.generate(), provisioned.userId(), pending.getProvider(),
                 pending.getSubject(), pending.getEmail(), now));
+        // The provider verified the email, so there is no later verification step to complete the invite at: it is
+        // attributed and completed here, inside the same transaction as the account.
+        signup.recordAndCompleteInvite(command.inviteToken(), provisioned.userId());
 
         AccountDirectory.Account account = accounts.findById(provisioned.userId())
                 .orElseThrow(() -> new NexoraException(ErrorCode.INTERNAL_ERROR));

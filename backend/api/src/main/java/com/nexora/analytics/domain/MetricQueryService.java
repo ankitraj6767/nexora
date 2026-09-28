@@ -36,7 +36,7 @@ import java.util.List;
  * missing bucket by subtraction, which is the standard complementary-release attack on suppressed cells.
  */
 @Service
-public class MetricQueryService {
+public class MetricQueryService implements com.nexora.analytics.api.DailyMetrics {
 
     private final AnalyticsMetricStore store;
 
@@ -50,6 +50,7 @@ public class MetricQueryService {
      * @throws NexoraException {@code AGGREGATE_MINIMUM_NOT_MET} when any bucket in the range is computed over
      *                         fewer than {@link MetricKey#MINIMUM_BUCKET_SIZE} actors
      */
+    @Override
     @Transactional(readOnly = true)
     public List<MetricPoint> series(MetricKey metric, LocalDate from, LocalDate to) {
         List<MetricPoint> series = store.readSeries(metric, from, to);
@@ -76,6 +77,7 @@ public class MetricQueryService {
      * not worth reasoning about. A metric point's sample size is metadata about a value that looks
      * authoritative on its own, which is why that one has to be enforced.
      */
+    @Override
     @Transactional(readOnly = true)
     public List<CohortRow> cohorts(LocalDate from, LocalDate to) {
         return store.readCohorts(from, to);

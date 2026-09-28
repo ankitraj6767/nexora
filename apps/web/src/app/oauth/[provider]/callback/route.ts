@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { api, ApiError } from '@/lib/api';
 import { applyLoginOutcome } from '@/lib/login-outcome';
+import { queueAnalyticsEvent } from '@/lib/analytics/pending';
 import {
   hasAttempt,
   isProvider,
@@ -189,12 +190,16 @@ async function complete(
       },
       outcome.signup.expiresAt,
     );
+    await queueAnalyticsEvent('registration_started', { method: provider });
     return go('/register/oauth');
   }
 
   const applied = await applyLoginOutcome(outcome);
   if ('error' in applied) {
     return failTo(applied.code);
+  }
+  if (outcome.status === 'AUTHENTICATED') {
+    await queueAnalyticsEvent('login_completed', { method: provider, mfaUsed: false });
   }
   return go(applied.next);
 }

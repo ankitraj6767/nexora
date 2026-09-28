@@ -37,8 +37,15 @@ import java.util.UUID;
  * experience and a way to re-deliver something the user had explicitly stopped. {@code UserUnblocked} is
  * therefore not handled here.
  *
+ * <h2>And the groups those rows fronted</h2>
+ * A deleted row may have been the face of an open notification group ("Priya and 4 others reacted"). Left open
+ * with no row, that group swallowed every later actor on the same target — including people who had nothing to do
+ * with the block — because {@code notify} adds to an open group rather than writing a row. So the orphaned groups of
+ * both parties are closed in the same transaction ({@link NotificationGroupStore#closeOrphanedOpen});
+ * {@link NotificationUnblockHandler} repeats that on unblock for groups orphaned before this fix.
+ *
  * <h2>Idempotent by construction</h2>
- * A delete. A redelivered event matches nothing.
+ * A delete and a conditional close. A redelivered event matches nothing.
  */
 @Component
 public class NotificationPurgeHandler implements DomainEventHandler {
@@ -46,9 +53,15 @@ public class NotificationPurgeHandler implements DomainEventHandler {
     private static final Logger log = LoggerFactory.getLogger(NotificationPurgeHandler.class);
 
     private final NotificationRepository notifications;
+    private final com.nexora.notifications.infrastructure.NotificationGroupStore groups;
+    private final java.time.Clock clock;
 
-    public NotificationPurgeHandler(NotificationRepository notifications) {
+    public NotificationPurgeHandler(NotificationRepository notifications,
+                                    com.nexora.notifications.infrastructure.NotificationGroupStore groups,
+                                    java.time.Clock clock) {
         this.notifications = notifications;
+        this.groups = groups;
+        this.clock = clock;
     }
 
     @Override
@@ -68,6 +81,8 @@ public class NotificationPurgeHandler implements DomainEventHandler {
         }
 
         int removed = notifications.deleteBetween(blockerId, blockedId);
+        // After the delete, which Hibernate executes immediately as a bulk statement, so the JDBC close sees it.
+        groups.closeOrphanedOpen(java.util.List.of(blockerId, blockedId), clock.instant());
         if (removed > 0) {
             log.info("Purged {} notification(s) between {} and {} after a block",
                     removed, blockerId, blockedId);

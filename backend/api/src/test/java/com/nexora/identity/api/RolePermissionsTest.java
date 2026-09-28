@@ -113,6 +113,24 @@ class RolePermissionsTest {
         }
 
         /**
+         * Opening a case without a user report is a reviewer capability. Support escalates an existing case and an
+         * analyst reads aggregates; neither puts new content in front of reviewers, and neither does ADMIN, which
+         * holds no enforcement power at all.
+         */
+        @Test
+        void onlyReviewerRolesCanOpenACase() {
+            for (Role role : Set.of(Role.MODERATOR, Role.SENIOR_MODERATOR, Role.TRUST_SAFETY_ADMIN)) {
+                assertThat(RolePermissions.forRole(role)).as("%s", role)
+                        .contains(Permission.MODERATION_CASE_CREATE);
+            }
+            for (Role role : Set.of(Role.USER, Role.SUPPORT, Role.ANALYST, Role.ADMIN, Role.OPERATIONS_ADMIN,
+                    Role.SUPER_ADMIN, Role.SERVICE_ACCOUNT)) {
+                assertThat(RolePermissions.forRole(role)).as("%s", role)
+                        .doesNotContain(Permission.MODERATION_CASE_CREATE);
+            }
+        }
+
+        /**
          * The audit trail is readable by the roles above the ones whose work it mostly records. A
          * {@code MODERATOR} searching the trail could review the record of their own colleagues' decisions,
          * and most of what it contains is moderator activity.
@@ -123,6 +141,24 @@ class RolePermissionsTest {
                     .doesNotContain(Permission.AUDIT_LOG_SEARCH);
             assertThat(RolePermissions.forRole(Role.SENIOR_MODERATOR))
                     .contains(Permission.AUDIT_LOG_SEARCH);
+        }
+
+        /**
+         * Transparency reports are generated and published by the T&amp;S lead and by ADMIN, and by nobody below: a
+         * published report is a statement on the platform's behalf. The permission is aggregate-only, which is what
+         * lets ADMIN hold it without breaking {@link #adminCanGrantRolesAndCannotModerate}.
+         */
+        @Test
+        void onlyTrustAndSafetyAdminsAndAdminsPublishTransparencyReports() {
+            for (Role role : Set.of(Role.TRUST_SAFETY_ADMIN, Role.ADMIN, Role.SUPER_ADMIN)) {
+                assertThat(RolePermissions.forRole(role)).as("%s", role)
+                        .contains(Permission.ADMIN_TRANSPARENCY_REPORT_WRITE);
+            }
+            for (Role role : Set.of(Role.USER, Role.CREATOR, Role.SUPPORT, Role.MODERATOR, Role.SENIOR_MODERATOR,
+                    Role.ANALYST, Role.OPERATIONS_ADMIN, Role.SERVICE_ACCOUNT)) {
+                assertThat(RolePermissions.forRole(role)).as("%s", role)
+                        .doesNotContain(Permission.ADMIN_TRANSPARENCY_REPORT_WRITE);
+            }
         }
 
         /** Everybody can read the record of their own actions, which is not the same capability. */
@@ -211,6 +247,18 @@ class RolePermissionsTest {
             assertThat(RolePermissions.forRole(Role.BUSINESS)).containsAll(user);
             assertThat(RolePermissions.forRole(Role.CREATOR))
                     .isEqualTo(RolePermissions.forRole(Role.BUSINESS));
+        }
+
+        /** Invite links are a product capability; no staff role mints them. */
+        @Test
+        void invitesAreAProductCapabilityOnly() {
+            assertThat(RolePermissions.forRole(Role.USER)).contains(Permission.USERS_INVITE_WRITE_OWN);
+            for (Role role : Role.values()) {
+                if (role.isStaff()) {
+                    assertThat(RolePermissions.forRole(role)).as("%s", role)
+                            .doesNotContain(Permission.USERS_INVITE_WRITE_OWN);
+                }
+            }
         }
 
         /** The feed permissions a signed-in person needs, including the impression write. */

@@ -54,6 +54,8 @@ final class NotificationCopy {
             case CREATOR_UPDATE -> who + " posted something new";
             case SECURITY_ALERT -> "Security alert: there was a change to your account";
             case ENFORCEMENT_NOTICE -> "There's an update about your account";
+            case DATA_REQUEST_READY -> "Your data export is ready to download";
+            case INVITE_ACCEPTED -> who + " joined through your invite";
         };
     }
 
@@ -77,6 +79,8 @@ final class NotificationCopy {
             case CREATOR_UPDATE -> who + " ने कुछ नया पोस्ट किया";
             case SECURITY_ALERT -> "सुरक्षा अलर्ट: आपके खाते में बदलाव हुआ";
             case ENFORCEMENT_NOTICE -> "आपके खाते के बारे में एक अपडेट है";
+            case DATA_REQUEST_READY -> "आपका डेटा एक्सपोर्ट डाउनलोड के लिए तैयार है";
+            case INVITE_ACCEPTED -> who + " आपके आमंत्रण से जुड़े";
         };
     }
 
@@ -85,6 +89,8 @@ final class NotificationCopy {
         return switch (category) {
             case SECURITY_ALERT -> "/settings/security/sessions";
             case ENFORCEMENT_NOTICE -> "/settings/standing";
+            // The settings page, never the archive: the download link is minted there after a password check.
+            case DATA_REQUEST_READY -> "/settings/account";
             case FRIEND_REQUEST, FOLLOW_REQUEST -> "/requests";
             case MESSAGE, MESSAGE_REQUEST_ACCEPTED ->
                     targetId != null && "CONVERSATION".equals(targetType) ? "/messages/" + targetId : "/messages";

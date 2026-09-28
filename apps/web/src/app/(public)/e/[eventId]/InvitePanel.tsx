@@ -2,6 +2,8 @@
 
 import { useMemo, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { brand } from '@nexora/design-tokens';
+import { useT } from '@/i18n/client';
 import { inviteToEvent } from '@/app/(app)/events/event-actions';
 
 export interface InviteCandidate {
@@ -29,6 +31,7 @@ export function InvitePanel({
   candidates: InviteCandidate[];
 }) {
   const router = useRouter();
+  const t = useT();
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +52,7 @@ export function InvitePanel({
   if (candidates.length === 0) {
     return (
       <p className="text-sm text-text-muted">
-        Invitations go to your friends. Once you have friends on Nexora, you can invite them here.
+        {t('events.invite.noFriends', { brand: brand.name })}
       </p>
     );
   }
@@ -71,16 +74,16 @@ export function InvitePanel({
     startTransition(async () => {
       const result = await inviteToEvent(eventId, [...chosen]);
       if (!result.ok || !result.receipt) {
-        setError(result.error ?? 'We could not send those invitations.');
+        setError(result.error ?? t('events.invite.sendError'));
         return;
       }
       const sent = result.receipt.invited.length;
       const skipped = result.receipt.skipped;
       setReceipt(
-        `${sent === 0 ? 'No invitations sent' : `Invited ${sent} ${sent === 1 ? 'person' : 'people'}`}${
+        `${sent === 0 ? t('events.invite.noneSent') : t('events.invite.sent', { count: sent })}${
           skipped > 0
-            ? `. ${skipped} couldn’t be invited — their settings or an earlier invitation meant it wasn’t sent.`
-            : '.'
+            ? t('events.invite.skippedSuffix', { count: skipped })
+            : t('events.invite.fullStop')
         }`,
       );
       setChosen(new Set());
@@ -92,7 +95,7 @@ export function InvitePanel({
     <div className="space-y-12">
       <div>
         <label htmlFor="invite-search" className="nx-label">
-          Find a friend
+          {t('events.invite.findFriend')}
         </label>
         <input
           id="invite-search"
@@ -104,7 +107,7 @@ export function InvitePanel({
         />
       </div>
       <ul
-        aria-label="Friends you can invite"
+        aria-label={t('events.invite.listLabel')}
         className="max-h-[320px] divide-y divide-border overflow-y-auto rounded-md border border-border"
       >
         {shown.map((candidate) => (
@@ -124,7 +127,7 @@ export function InvitePanel({
           </li>
         ))}
         {shown.length === 0 ? (
-          <li className="p-12 text-sm text-text-muted">No friends match “{query}”.</li>
+          <li className="p-12 text-sm text-text-muted">{t('events.invite.noMatch', { query })}</li>
         ) : null}
       </ul>
       <div aria-live="polite" className="text-sm">
@@ -146,10 +149,10 @@ export function InvitePanel({
       >
         <span aria-live="polite">
           {pending
-            ? 'Sending…'
+            ? t('common.sending')
             : chosen.size === 0
-              ? 'Choose people to invite'
-              : `Invite ${chosen.size}`}
+              ? t('events.invite.choose')
+              : t('events.invite.inviteCount', { count: chosen.size })}
         </span>
       </button>
     </div>

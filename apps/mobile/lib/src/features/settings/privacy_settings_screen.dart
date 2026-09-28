@@ -60,10 +60,13 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
   Future<void> _change(PrivacySetting setting, String value) async {
     if (value == setting.value) return;
     final l10n = L10n.of(context);
+    final services = NexoraScope.of(context);
     setState(() => _saving.add(setting.key));
     try {
-      final updated =
-          await NexoraScope.of(context).account.updatePrivacy({setting.key: value});
+      final updated = await services.account.updatePrivacy({setting.key: value});
+      // Applied before anything else: a withdrawal of analytics consent must stop collection now, not at the
+      // next launch.
+      services.analytics.applyPrivacySettings(updated);
       if (!mounted) return;
       setState(() => _settings = updated);
 

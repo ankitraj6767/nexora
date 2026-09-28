@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../l10n/generated/app_localizations.dart';
+import '../../models/media.dart';
 import '../../models/story.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
@@ -83,22 +84,37 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   void _startCurrent() {
     if (_index < 0 || _index >= _stories.length) return;
     final story = _stories[_index];
+    final services = NexoraScope.of(context);
     _progress
       ..stop()
-      ..duration = story.displayDuration
-      ..forward(from: 0);
+      ..duration = story.displayDuration;
+    // Under data saver a video frame waits on its poster for a tap, and the clock waits with it (see the
+    // player's `onStarted`); anything else starts at once.
+    final waitsForTap = story.isVideo && services.dataSaver.active;
+    if (waitsForTap) {
+      _progress.value = 0;
+    } else {
+      _progress.forward(from: 0);
+    }
 
     if (_viewed.add(story.id)) {
-      NexoraScope.of(context).stories.markViewed(story.id);
-      NexoraScope.of(context).analytics.record('story_viewed', properties: {'storyId': story.id});
+      services.stories.markViewed(story.id);
+      services.analytics.record('story_viewed', properties: {
+        'storyId': story.id,
+        'authorId': story.authorId,
+        'position': _index,
+      });
     }
   }
 
   void _onProgressStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed) {
-      NexoraScope.of(context)
-          .analytics
-          .record('story_completed', properties: {'storyId': _stories[_index].id});
+      final story = _stories[_index];
+      NexoraScope.of(context).analytics.record('story_completed', properties: {
+        'storyId': story.id,
+        'watchedMs': story.displayDuration.inMilliseconds,
+        'segmentIndex': _index,
+      });
       _advance();
     }
   }
@@ -395,9 +411,15 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         key: ValueKey('story-video-${story.id}'),
         asset: media,
         interactive: false,
+        analyticsItemId: story.id,
+        onStarted: () {
+          // A data-saver frame's clock starts with the tap; for an autoplaying one it is already running.
+          if (mounted && !_progress.isAnimating && _progress.value == 0) _progress.forward(from: 0);
+        },
       );
     }
-    final url = media?.renditionFor(targetWidth: 1080)?.url;
+    final saveData = NexoraScope.of(context).dataSaver.active;
+    final url = media?.renditionFor(targetWidth: MediaAsset.imageWidth(saveData: saveData))?.url;
     if (url == null) {
       return Container(
         color: Colors.black,

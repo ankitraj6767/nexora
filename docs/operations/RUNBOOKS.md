@@ -91,7 +91,10 @@ unclosed stream. Longer term: pgbouncer (`../architecture/SCALING_STRATEGY.md` �
 · a bulk backfill worker.
 
 **Do:** pause any running backfill worker first — that is the usual cause. Route reads back to the
-primary by clearing `NEXORA_DATASOURCE_REPLICA_URL` if lag makes reads visibly stale. Watch primary
+primary by clearing `NEXORA_DB_REPLICA_URL` if lag makes reads visibly stale. The router already
+does this on its own above `NEXORA_DB_REPLICA_MAX_LAG` (2 s) — check
+`nexora_db_route_total{reason="replica_lagging"}` and `nexora_db_replica_lag_seconds` before
+assuming users see stale data ([DATABASE_ACCESS.md](DATABASE_ACCESS.md) §3). Watch primary
 saturation; if it climbs, flip the ranker to chronological to cut query cost.
 
 ---
@@ -312,6 +315,55 @@ Sometimes the right move is to _choose_ degradation.
 
 Use when the primary database is degraded but readable, during an emergency migration, or while
 containing an active abuse campaign.
+
+---
+
+## RB-31 — Rotating the data-encryption key (SecretBox)
+
+`SecretBox` seals the values that must be recoverable — today only TOTP seeds
+(`auth_mfa_totp.secret_encrypted`). Every ciphertext names its key: a version-2 envelope carries the key id,
+and a version-1 envelope (everything sealed before the keyring) belongs to the key with id `legacy`, which is
+`NEXORA_DATA_ENCRYPTION_KEY`. Rotation is **add, switch, re-seal, then retire** — never replace, because replacing
+the key in place locks every enrolled user out of their second factor.
+
+Scheduled (annual) or on suspected exposure of the key. On exposure, treat the database as exposed too: the old key
+opens any backup taken before the re-seal finished, so it stays SEV1 until the backups age out.
+
+```
+1. Generate:      openssl rand -base64 32
+   Store it in Secrets Manager beside the current key; pick an id (1-32 of [A-Za-z0-9._-]), e.g. 2026q3.
+2. Add it, still inactive, and deploy everywhere:
+     NEXORA_SECRETS_DATAENCRYPTIONKEYS_0_ID=2026q3
+     NEXORA_SECRETS_DATAENCRYPTIONKEYS_0_KEY=<key>
+   Every instance can now OPEN values sealed with it. Keep NEXORA_DATA_ENCRYPTION_KEY set (it is "legacy").
+3. Switch writes, and deploy:
+     NEXORA_DATA_ENCRYPTION_ACTIVE_KEY_ID=2026q3
+   Only after step 2 is on every instance: an instance without the key cannot open what the others now write.
+   While the active id is "legacy", writes stay version 1, so a previous release reads them.
+4. Re-seal the stored values, on one or more instances:
+     NEXORA_SECRET_REENCRYPTION_ENABLED=true   (NEXORA_SECRET_REENCRYPTION_INTERVAL, default PT10M)
+   SecretReencryptionWorker sweeps every registered SealedColumn in keyset batches of 200, one transaction per
+   batch, compare-and-swap per row. Idempotent: rows already on the active key are skipped from the header alone,
+   and a user re-enrolling mid-sweep keeps the new seed.
+5. Verify: a pass logs nothing (it logs only when it re-sealed or failed something),
+   nexora_secret_reencryption_total{outcome="resealed"} stops increasing and {outcome="failed"} is 0. The header
+   is readable in SQL — byte 0 is the version, byte 1 the id length, then the id — so no row is left on another key:
+     SELECT count(*) FROM auth_mfa_totp
+      WHERE substring(secret_encrypted from 1 for 2 + octet_length('2026q3'))
+            <> '\x02'::bytea || set_byte('\x00'::bytea, 0, octet_length('2026q3')) || convert_to('2026q3', 'UTF8');
+   returns 0. Then set NEXORA_SECRET_REENCRYPTION_ENABLED=false.
+6. Retire the previous key only after the backup retention window has passed since step 5 — a restore from an
+   older backup brings back rows sealed with it. For a non-legacy key: remove its _N_ID/_N_KEY pair.
+```
+
+- **`failed` > 0** means a row names a key id that is not configured — the log line names the row id and the
+  key (`Ciphertext is sealed with data-encryption key '<id>', which is not configured`). Restore that key from
+  Secrets Manager. Never "fix" it by re-enrolling users or deleting rows.
+- **`legacy` cannot be removed from configuration yet.** `NEXORA_DATA_ENCRYPTION_KEY` is also the (domain-separated)
+  HMAC key for HLS playlist signing in `media.HlsService`, and `NexoraProperties` requires it. After a rotation it
+  opens nothing sealed, but it must stay set until HLS signing moves to its own key.
+- A module that starts sealing a new column must declare a `SealedColumn` bean (see `auth.infrastructure.AuthSealedColumns`),
+  or step 4 will not reach it and step 6 will lock its rows.
 
 ---
 

@@ -2,11 +2,13 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { CommunityView, InviteCount, Page } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { CommunityCard } from './CommunityCard';
 
-export const metadata: Metadata = {
-  title: 'Communities',
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('nav.communities') };
+}
 
 /**
  * Community discovery, search, and the caller's own communities.
@@ -38,6 +40,7 @@ export default async function CommunitiesPage({
 }) {
   const { q, cursor, category } = await searchParams;
   const query = (q ?? '').trim();
+  const t = await getT();
 
   // Search replaces discovery rather than sitting beside it: two lists of communities on one screen, one ranked
   // by size and one by relevance, is a screen nobody can read.
@@ -53,20 +56,18 @@ export default async function CommunitiesPage({
 
         {results === null ? (
           <div role="alert" className="nx-card p-24 text-center">
-            <p className="text-sm text-text">We could not run that search.</p>
+            <p className="text-sm text-text">{t('communities.searchError')}</p>
           </div>
         ) : results.length === 0 ? (
           <div className="nx-card p-24 text-center">
-            <p className="text-sm font-medium text-text">No communities found for “{query}”.</p>
+            <p className="text-sm font-medium text-text">{t('communities.noResults', { query })}</p>
             <p className="mt-4 text-xs text-text-muted">
               {/*
                 Both reasons are worth naming. The two-character rule is a real server behaviour — a shorter
                 query returns an empty list with a 200 rather than an error — and somebody typing "go" deserves
                 to know that rather than concluding no communities exist.
               */}
-              {query.length < 2
-                ? 'Try at least two characters.'
-                : 'Private communities never appear in search, even by an exact name.'}
+              {query.length < 2 ? t('communities.tooShort') : t('communities.privateNotSearchable')}
             </p>
           </div>
         ) : (
@@ -84,9 +85,7 @@ export default async function CommunitiesPage({
           silently re-ran the same query would be worse than saying the list is bounded.
         */}
         {results && results.length >= 25 ? (
-          <p className="text-center text-xs text-text-subtle">
-            Showing the first 25 matches. Narrow the search to see different ones.
-          </p>
+          <p className="text-center text-xs text-text-subtle">{t('communities.first25')}</p>
         ) : null}
       </section>
     );
@@ -126,10 +125,10 @@ export default async function CommunitiesPage({
           </span>
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-semibold text-text">
-              {invites.pending === 1 ? 'One invitation' : `${invites.pending} invitations`}
+              {t('communities.invitations', { count: invites.pending })}
             </span>
             <span className="block text-xs text-text-muted">
-              Communities you have been invited to join.
+              {t('communities.invitationsHint')}
             </span>
           </span>
           <span aria-hidden="true" className="shrink-0 text-text-subtle">
@@ -143,7 +142,7 @@ export default async function CommunitiesPage({
       {mine && mine.items.length > 0 ? (
         <section aria-labelledby="mine-heading" className="space-y-8">
           <h2 id="mine-heading" className="text-base font-semibold text-text">
-            Your communities
+            {t('communities.yours')}
           </h2>
           <ul className="nx-card divide-y divide-border">
             {mine.items.map((community) => (
@@ -159,7 +158,7 @@ export default async function CommunitiesPage({
           */}
           {mine.items.length >= PAGE_SIZE ? (
             <p className="text-xs text-text-subtle">
-              Showing {PAGE_SIZE}. Paging through your memberships is not built yet.
+              {t('communities.mineCapped', { count: PAGE_SIZE })}
             </p>
           ) : null}
         </section>
@@ -169,31 +168,31 @@ export default async function CommunitiesPage({
 
       <section aria-labelledby="discover-heading" className="space-y-8">
         <h2 id="discover-heading" className="text-base font-semibold text-text">
-          {category ? `Communities in ${category}` : 'Discover'}
+          {category ? t('communities.inCategory', { category }) : t('communities.discover')}
         </h2>
 
         {!discover.ok ? (
           <div role="alert" className="nx-card p-24 text-center">
-            <p className="text-sm text-text">We could not load communities just now.</p>
+            <p className="text-sm text-text">{t('communities.loadError')}</p>
             <Link href="/communities" className="nx-btn-secondary mt-16">
-              Try again
+              {t('common.retry')}
             </Link>
           </div>
         ) : discover.page.items.length === 0 ? (
           <div className="nx-card p-24 text-center">
             <p className="text-sm font-medium text-text">
-              {cursor ? 'No more communities.' : 'No communities yet.'}
+              {cursor ? t('communities.noMore') : t('communities.none')}
             </p>
             <p className="mt-4 text-xs text-text-muted">
-              {cursor ? 'You have reached the end of the list.' : 'Be the first to create one.'}
+              {cursor ? t('communities.endReached') : t('communities.beFirst')}
             </p>
             {cursor ? (
               <Link href="/communities" className="nx-btn-secondary mt-16">
-                Back to the top
+                {t('communities.backToTop')}
               </Link>
             ) : (
               <Link href="/communities/new" className="nx-btn-primary mt-16">
-                Create a community
+                {t('communities.createCommunity')}
               </Link>
             )}
           </div>
@@ -213,14 +212,14 @@ export default async function CommunitiesPage({
               the cursor rather than silently paging through the wrong set.
             */}
             {discover.page.nextCursor ? (
-              <nav aria-label="Pagination" className="flex justify-center">
+              <nav aria-label={t('communities.pagination')} className="flex justify-center">
                 <Link
                   href={`/communities?cursor=${encodeURIComponent(discover.page.nextCursor)}${
                     category ? `&category=${encodeURIComponent(category)}` : ''
                   }`}
                   className="nx-btn-secondary"
                 >
-                  More communities
+                  {t('communities.more')}
                 </Link>
               </nav>
             ) : null}
@@ -231,14 +230,15 @@ export default async function CommunitiesPage({
   );
 }
 
-function Header() {
+async function Header() {
+  const t = await getT();
   return (
     <div className="flex items-center gap-12">
       <h1 id="communities-heading" className="text-xl font-bold text-text">
-        Communities
+        {t('nav.communities')}
       </h1>
       <Link href="/communities/new" className="nx-btn-primary ms-auto">
-        Create
+        {t('communities.createButton')}
       </Link>
     </div>
   );
@@ -250,23 +250,24 @@ function Header() {
  * Note it posts to `/communities`, not to a separate route: an empty `q` falls back to discovery, which makes
  * clearing the box the same action as going back to browsing.
  */
-function SearchForm({ initialQuery }: { initialQuery: string }) {
+async function SearchForm({ initialQuery }: { initialQuery: string }) {
+  const t = await getT();
   return (
     <form action="/communities" method="get" role="search" className="flex gap-8">
       <label htmlFor="community-query" className="sr-only">
-        Search communities
+        {t('communities.searchLabel')}
       </label>
       <input
         id="community-query"
         name="q"
         type="search"
         defaultValue={initialQuery}
-        placeholder="Search communities"
+        placeholder={t('communities.searchLabel')}
         autoComplete="off"
         className="nx-input"
       />
       <button type="submit" className="nx-btn-secondary shrink-0">
-        Search
+        {t('common.search')}
       </button>
     </form>
   );

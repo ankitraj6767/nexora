@@ -30,6 +30,19 @@ export async function phoneSignInAvailable(): Promise<boolean> {
   return (await signInCapabilities()).phone;
 }
 
+/**
+ * Whether passkey ceremonies can run on this deployment (`capabilities.webauthn`). Passkey controls are hidden
+ * when it is false — or unreadable, failing closed like the rest of this file.
+ */
+export async function webauthnAvailable(): Promise<boolean> {
+  try {
+    const config = await api<MetaConfig>('/api/v1/meta/config', { anonymous: true });
+    return Boolean(config.capabilities?.webauthn);
+  } catch {
+    return false;
+  }
+}
+
 /** Whether the API can transcode video, so the composers offer it. */
 export async function videoUploadAvailable(): Promise<boolean> {
   try {

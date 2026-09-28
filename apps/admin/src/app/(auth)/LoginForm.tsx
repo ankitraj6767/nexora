@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useActionState } from 'react';
 import { signIn, completeMfa, type AuthFormState } from './actions';
 
@@ -10,8 +11,11 @@ import { signIn, completeMfa, type AuthFormState } from './actions';
  * device-bound ticket, so navigating between routes to reach it means either putting the ticket in a
  * URL — where it lands in history and any referrer — or holding it in a store that a refresh empties.
  * Keeping both steps in one component keeps the ticket in memory for exactly as long as it is valid.
+ *
+ * `returnTo` is a same-origin path the page has already checked; both steps carry it so the step that
+ * completes sign-in can go there instead of the overview. The server actions check it again.
  */
-export function LoginForm() {
+export function LoginForm({ returnTo }: { returnTo?: string }) {
   const [passwordState, passwordAction, passwordPending] = useActionState<AuthFormState, FormData>(
     signIn,
     {},
@@ -32,6 +36,7 @@ export function LoginForm() {
     return (
       <form action={mfaAction} className="space-y-16" noValidate>
         <input type="hidden" name="mfaTicket" value={ticket} />
+        {returnTo ? <input type="hidden" name="next" value={returnTo} /> : null}
 
         <div>
           <h1 className="text-xl">Confirm it&rsquo;s you</h1>
@@ -87,12 +92,28 @@ export function LoginForm() {
 
   return (
     <form action={passwordAction} className="space-y-16" noValidate>
+      {returnTo ? <input type="hidden" name="next" value={returnTo} /> : null}
       <div>
         <h1 className="text-xl">Console sign-in</h1>
         <p className="mt-4 text-sm text-text-muted">
           For trust &amp; safety and operations staff. Every action here is recorded.
         </p>
       </div>
+
+      {returnTo ? (
+        /*
+          The session cookies are `sameSite: strict`, so a browser withholds them on a link followed from
+          another site — a mail client, for an invitation. Somebody already signed in lands here anyway;
+          following this link is a same-site navigation, which does carry them.
+        */
+        <p className="rounded-md bg-surface-sunken px-12 py-8 text-xs text-text-muted">
+          Sign in to continue. Already signed in to this console in this browser?{' '}
+          <Link href={returnTo} className="nx-focusable rounded-sm text-accent-text underline">
+            Continue without signing in again
+          </Link>{' '}
+          — links opened from an email don&rsquo;t carry your console session.
+        </p>
+      ) : null}
 
       {passwordState.error ? (
         <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">

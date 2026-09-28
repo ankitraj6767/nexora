@@ -76,8 +76,8 @@ class NexoraColors {
     border: Color(0xFFE4E7EE),
     borderStrong: Color(0xFFCFD4E0),
     text: Color(0xFF171B27),
-    textMuted: Color(0xFF6C7488),
-    textSubtle: Color(0xFF9AA2B6),
+    textMuted: Color(0xFF4E5568),
+    textSubtle: Color(0xFF666E82),
     textOnAccent: Color(0xFFFFFFFF),
     accent: Color(0xFF6360E8),
     accentHover: Color(0xFF4B47D6),
@@ -106,7 +106,7 @@ class NexoraColors {
     borderStrong: Color(0xFF3A4054),
     text: Color(0xFFF1F3F7),
     textMuted: Color(0xFF9AA2B6),
-    textSubtle: Color(0xFF6C7488),
+    textSubtle: Color(0xFF8A92A6),
     textOnAccent: Color(0xFF0E1118),
     accent: Color(0xFF8B87F1),
     accentHover: Color(0xFFADAAF7),
@@ -130,7 +130,7 @@ class NexoraColors {
     'LOVE': Color(0xFFF85639),
     'LAUGH': Color(0xFFFBBF24),
     'WOW': Color(0xFFF59E0B),
-    'SAD': Color(0xFF6C7488),
+    'SAD': Color(0xFF666E82),
     'SUPPORT': Color(0xFF16A886),
   };
 }

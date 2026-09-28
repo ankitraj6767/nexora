@@ -24,5 +24,32 @@
       "maxRouteFirstLoadJsKb": 130,
       "routes": {}
     }
+  },
+  "vitals": {
+    "$comment": [
+      "Lab Core Web Vitals for apps/web, enforced by scripts/check-web-vitals.mjs against a running `next start`.",
+      "Median of `runs` cold, anonymous loads per page on `device` with CPU slowed `cpuSlowdown`x; `settleMs` after load bounds the TBT window.",
+      "`defaults` are the ceilings; a page's `budget` overrides them. Ceilings are Google's 'good' thresholds (LCP 2.5 s, CLS 0.1, INP 200 ms) and Lighthouse's TBT 'good' (200 ms).",
+      "Local reference (Apple silicon, Pixel 7 profile, CPU 4x, local API): landing LCP ~150 ms, TBT ~30 ms; public post LCP ~250 ms, TBT ~30 ms; CLS 0 on both. CI runners are slower; tighten per page once CI numbers exist.",
+      "Recalibrating is a reviewed change: say what changed and on which conditions it was measured."
+    ],
+    "device": "Pixel 7",
+    "cpuSlowdown": 4,
+    "runs": 3,
+    "settleMs": 3000,
+    "defaults": {
+      "lcpMs": 2500,
+      "cls": 0.1,
+      "tbtMs": 200,
+      "inpMs": 200
+    },
+    "pages": {
+      "landing": {
+        "path": "/"
+      },
+      "post": {
+        "path": "/p/{postId}"
+      }
+    }
   }
 }

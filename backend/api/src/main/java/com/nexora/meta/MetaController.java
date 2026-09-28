@@ -182,7 +182,10 @@ public class MetaController {
                 new Capabilities(false, false, false, phoneSignIn(),
                         signInWith(com.nexora.auth.api.SignInMethods::googleSignIn),
                         signInWith(com.nexora.auth.api.SignInMethods::appleSignIn),
-                        videoUpload()),
+                        videoUpload(),
+                        // The same derivation GET /auth/mfa reports as webauthnAvailable, so the passkey
+                        // button a client draws before sign-in and the one it draws in MFA settings agree.
+                        properties.webauthn() != null && properties.webauthn().configured()),
                 new AttachmentConfig(
                         attachments.maxPerMessage(),
                         attachments.allowedAudioTypes(),
@@ -320,6 +323,9 @@ public class MetaController {
      * @param appleSignIn  the same for Apple
      * @param videoUpload  whether video uploads are accepted (a transcoder is installed). {@code allowedVideoTypes}
      *                     lists what would be accepted; this says whether anything is
+     * @param webauthn     whether passkey / security-key ceremonies can run here: true exactly when
+     *                     {@code nexora.webauthn} has an RP id and at least one origin
+     *                     ({@code NexoraProperties.Webauthn#configured()}). Additive; older clients ignore it
      */
     public record Capabilities(boolean endToEndEncryptedMessaging,
                                boolean automatedContentClassification,
@@ -327,7 +333,8 @@ public class MetaController {
                                boolean phoneSignIn,
                                boolean googleSignIn,
                                boolean appleSignIn,
-                               boolean videoUpload) {
+                               boolean videoUpload,
+                               boolean webauthn) {
     }
 
     public record ReactionType(String key, String iconKey, int sortOrder) {

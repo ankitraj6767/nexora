@@ -205,6 +205,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/admin/audit`                                                   | `audit:log:search`                                                   |
 | POST   | `/api/v1/admin/audit/verify`                                            | `audit:integrity:verify`                                             |
 | GET    | `/api/v1/admin/dashboard`                                               | `analytics:dashboard:read`                                           |
+| GET    | `/api/v1/admin/dashboard/series`                                        | `analytics:dashboard:read`                                           |
 | GET    | `/api/v1/admin/dead-letters`                                            | `admin:dead-letter:read`                                             |
 | GET    | `/api/v1/admin/dead-letters/summary`                                    | `admin:dead-letter:read`                                             |
 | GET    | `/api/v1/admin/dead-letters/{entryId}`                                  | `admin:dead-letter:read`                                             |
@@ -212,6 +213,11 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/admin/dead-letters/{entryId}/replay`                           | `admin:dead-letter:resolve`                                          |
 | GET    | `/api/v1/admin/permissions`                                             | `admin:permission:read`                                              |
 | GET    | `/api/v1/admin/staff`                                                   | `admin:staff:read`                                                   |
+| GET    | `/api/v1/admin/staff/invitations`                                       | `admin:staff:read`                                                   |
+| POST   | `/api/v1/admin/staff/invitations`                                       | `admin:staff:create`                                                 |
+| DELETE | `/api/v1/admin/staff/invitations/{invitationId}`                        | `admin:staff:create`                                                 |
+| POST   | `/api/v1/admin/staff/{userId}/disable`                                  | `admin:staff:disable`                                                |
+| POST   | `/api/v1/admin/staff/{userId}/enable`                                   | `admin:staff:disable`                                                |
 | GET    | `/api/v1/admin/users`                                                   | `admin:user:search`                                                  |
 | GET    | `/api/v1/admin/users/{userId}`                                          | `admin:user:read`                                                    |
 | GET    | `/api/v1/admin/users/{userId}/contact`                                  | `admin:user:contact:read:case`                                       |
@@ -223,6 +229,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/admin/users/{userId}/state`                                    | `admin:user:state:write`                                             |
 | GET    | `/api/v1/announcements`                                                 | _anonymous_                                                          |
 | POST   | `/api/v1/announcements/{announcementId}/dismiss`                        | `notifications:write:own`                                            |
+| POST   | `/api/v1/staff/invitations/accept`                                      | `users:account:read:own`                                             |
 |        | **`analytics`**                                                         |                                                                      |
 | GET    | `/api/v1/admin/cohorts`                                                 | `analytics:cohort:read:aggregate`                                    |
 | GET    | `/api/v1/admin/metrics`                                                 | `analytics:metric:read:aggregate`                                    |
@@ -259,9 +266,13 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/auth/oauth/{provider}/unlink`                                  | `users:contact:change:own`                                           |
 | POST   | `/api/v1/auth/password/change`                                          | `auth:password:change:own`                                           |
 | POST   | `/api/v1/auth/password/forgot`                                          | _anonymous_                                                          |
+| POST   | `/api/v1/auth/password/forgot/phone`                                    | _anonymous_                                                          |
 | POST   | `/api/v1/auth/password/reset`                                           | _anonymous_                                                          |
+| POST   | `/api/v1/auth/password/reset/phone`                                     | _anonymous_                                                          |
 | POST   | `/api/v1/auth/refresh`                                                  | _anonymous_                                                          |
 | POST   | `/api/v1/auth/register`                                                 | _anonymous_                                                          |
+| POST   | `/api/v1/auth/register/phone/start`                                     | _anonymous_                                                          |
+| POST   | `/api/v1/auth/register/phone/verify`                                    | _anonymous_                                                          |
 | POST   | `/api/v1/auth/resend-verification`                                      | _anonymous_                                                          |
 | GET    | `/api/v1/auth/sessions`                                                 | `auth:session:list:own`                                              |
 | POST   | `/api/v1/auth/sessions/revoke-others`                                   | `auth:session:revoke:own`                                            |
@@ -328,6 +339,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | PATCH  | `/api/v1/communities/{communityId}/rules/{ruleId}`                      | `communities:rule:write:moderator`                                   |
 |        | **`creators`**                                                          |                                                                      |
 | GET    | `/api/v1/creators/me/dashboard`                                         | `analytics:creator-insights:read:own`                                |
+| GET    | `/api/v1/creators/me/followers/series`                                  | `analytics:creator-insights:read:own`                                |
 | GET    | `/api/v1/creators/me/pages/{pageId}`                                    | `analytics:creator-insights:read:own`                                |
 |        | **`events`**                                                            |                                                                      |
 | GET    | `/api/v1/communities/{communityId}/events`                              | _anonymous_                                                          |
@@ -353,6 +365,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | PUT    | `/api/v1/admin/flags/{flagKey}/rollout`                                 | `flags:write`                                                        |
 | GET    | `/api/v1/flags`                                                         | _anonymous_                                                          |
 |        | **`feed`**                                                              |                                                                      |
+| GET    | `/api/v1/admin/feed/experiments`                                        | `flags:read`                                                         |
 | GET    | `/api/v1/feed`                                                          | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/communities`                                              | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/discover`                                                 | `feed:read:own`                                                      |
@@ -366,7 +379,12 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | DELETE | `/api/v1/media/{assetId}`                                               | `media:asset:delete:own`                                             |
 | GET    | `/api/v1/media/{assetId}`                                               | `media:asset:read`                                                   |
 | PATCH  | `/api/v1/media/{assetId}/alt-text`                                      | `media:alt-text:write:own`                                           |
+| GET    | `/api/v1/media/{assetId}/captions`                                      | `media:asset:read`                                                   |
+| POST   | `/api/v1/media/{assetId}/captions`                                      | `media:alt-text:write:own`                                           |
+| DELETE | `/api/v1/media/{assetId}/captions/{language}`                           | `media:asset:delete:own`                                             |
 | POST   | `/api/v1/media/{assetId}/complete`                                      | `media:upload:ticket:create`                                         |
+| GET    | `/api/v1/media/{assetId}/hls/captions/{language}.m3u8`                  | _anonymous_                                                          |
+| GET    | `/api/v1/media/{assetId}/hls/captions/{language}.vtt`                   | _anonymous_                                                          |
 | GET    | `/api/v1/media/{assetId}/hls/master.m3u8`                               | _anonymous_                                                          |
 | GET    | `/api/v1/media/{assetId}/hls/{height}.m3u8`                             | _anonymous_                                                          |
 | GET    | `/api/v1/media/{assetId}/hls/{height}/{segment:seg_\\d{4}\\.ts}`        | _anonymous_                                                          |
@@ -410,25 +428,36 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/meta/status`                                                   | _anonymous_                                                          |
 |        | **`moderation`**                                                        |                                                                      |
 | GET    | `/api/v1/account-status`                                                | `users:account:read:own`                                             |
+| GET    | `/api/v1/admin/transparency-reports`                                    | `admin:transparency-report:write`                                    |
+| POST   | `/api/v1/admin/transparency-reports`                                    | `admin:transparency-report:write`                                    |
+| GET    | `/api/v1/admin/transparency-reports/{reportId}`                         | `admin:transparency-report:write`                                    |
+| POST   | `/api/v1/admin/transparency-reports/{reportId}/publish`                 | `admin:transparency-report:write`                                    |
 | GET    | `/api/v1/appeals`                                                       | `appeals:appeal:read:own`                                            |
 | POST   | `/api/v1/appeals`                                                       | `appeals:appeal:create:own`                                          |
 | GET    | `/api/v1/moderation/appeals`                                            | `appeals:appeal:read:any`                                            |
 | POST   | `/api/v1/moderation/appeals/{appealId}/assign`                          | `appeals:appeal:assign`                                              |
 | POST   | `/api/v1/moderation/appeals/{appealId}/decision`                        | `appeals:appeal:decide`                                              |
+| GET    | `/api/v1/moderation/cases`                                              | `moderation:case:read`                                               |
+| POST   | `/api/v1/moderation/cases`                                              | `moderation:case:create`                                             |
 | GET    | `/api/v1/moderation/cases/mine`                                         | `moderation:case:read`                                               |
 | GET    | `/api/v1/moderation/cases/{caseId}`                                     | `moderation:case:read`                                               |
 | POST   | `/api/v1/moderation/cases/{caseId}/decision`                            | `moderation:decision:create`                                         |
 | POST   | `/api/v1/moderation/cases/{caseId}/escalate`                            | `moderation:case:escalate`                                           |
 | POST   | `/api/v1/moderation/cases/{caseId}/release`                             | `moderation:case:release`                                            |
+| GET    | `/api/v1/moderation/content/{targetType}/{targetId}`                    | `posts:post:read:case`                                               |
+| GET    | `/api/v1/moderation/decisions`                                          | `moderation:case:read`                                               |
 | GET    | `/api/v1/moderation/decisions/awaiting-confirmation`                    | `moderation:case:read`                                               |
 | POST   | `/api/v1/moderation/decisions/{decisionId}/confirm`                     | `moderation:decision:create:severe`                                  |
 | GET    | `/api/v1/moderation/queues`                                             | `moderation:queue:read`                                              |
 | GET    | `/api/v1/moderation/queues/{queueName}/cases`                           | `moderation:queue:read`                                              |
 | POST   | `/api/v1/moderation/queues/{queueName}/claim`                           | `moderation:case:assign:self`                                        |
+| GET    | `/api/v1/moderation/reports`                                            | `reports:report:read:any`                                            |
 | GET    | `/api/v1/reports`                                                       | `reports:report:read:own`                                            |
 | POST   | `/api/v1/reports`                                                       | `reports:report:create`                                              |
 | GET    | `/api/v1/reports/reasons`                                               | _anonymous_                                                          |
 | DELETE | `/api/v1/reports/{reportId}`                                            | `reports:report:withdraw:own`                                        |
+| GET    | `/api/v1/transparency/reports`                                          | _anonymous_                                                          |
+| GET    | `/api/v1/transparency/reports/{reportId}`                               | _anonymous_                                                          |
 |        | **`notifications`**                                                     |                                                                      |
 | GET    | `/api/v1/notifications`                                                 | `notifications:read:own`                                             |
 | GET    | `/api/v1/notifications/devices`                                         | `notifications:read:own`                                             |
@@ -467,8 +496,10 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/bookmarks/collections`                                         | `posts:bookmark:write:own`                                           |
 | POST   | `/api/v1/bookmarks/collections/rename`                                  | `posts:bookmark:write:own`                                           |
 | GET    | `/api/v1/bookmarks/count`                                               | `posts:bookmark:write:own`                                           |
+| GET    | `/api/v1/hashtags/{tag}`                                                | _anonymous_                                                          |
 | DELETE | `/api/v1/hashtags/{tag}/follow`                                         | `posts:hashtag:follow:own`                                           |
 | PUT    | `/api/v1/hashtags/{tag}/follow`                                         | `posts:hashtag:follow:own`                                           |
+| GET    | `/api/v1/hashtags/{tag}/posts`                                          | _anonymous_                                                          |
 | POST   | `/api/v1/posts`                                                         | `posts:post:create`                                                  |
 | GET    | `/api/v1/posts/by/{authorId}`                                           | _anonymous_                                                          |
 | GET    | `/api/v1/posts/by/{authorId}/media`                                     | _anonymous_                                                          |
@@ -488,6 +519,9 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | PATCH  | `/api/v1/posts/{postId}/audience`                                       | `posts:post:audience:write:own`                                      |
 | DELETE | `/api/v1/posts/{postId}/bookmark`                                       | `posts:bookmark:write:own`                                           |
 | PUT    | `/api/v1/posts/{postId}/bookmark`                                       | `posts:bookmark:write:own`                                           |
+| GET    | `/api/v1/posts/{postId}/insights`                                       | `posts:insights:read:own`                                            |
+| DELETE | `/api/v1/posts/{postId}/polls/{pollId}/vote`                            | `posts:post:read`                                                    |
+| PUT    | `/api/v1/posts/{postId}/polls/{pollId}/vote`                            | `posts:post:read`                                                    |
 | POST   | `/api/v1/posts/{postId}/publish-now`                                    | `posts:schedule:write:own`                                           |
 | PATCH  | `/api/v1/posts/{postId}/schedule`                                       | `posts:schedule:write:own`                                           |
 | DELETE | `/api/v1/posts/{postId}/share`                                          | `posts:share:write`                                                  |
@@ -498,6 +532,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | PATCH  | `/api/v1/privacy/settings`                                              | `users:privacy:write:own`                                            |
 |        | **`profiles`**                                                          |                                                                      |
 | GET    | `/api/v1/interests`                                                     | _anonymous_                                                          |
+| GET    | `/api/v1/invites/{token}`                                               | _anonymous_                                                          |
 | GET    | `/api/v1/users/me`                                                      | `users:account:read:own`                                             |
 | GET    | `/api/v1/users/me/interests`                                            | `users:account:read:own`                                             |
 | PUT    | `/api/v1/users/me/interests`                                            | `users:profile:write:own`                                            |
@@ -509,6 +544,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/reactions/{targetType}/{targetId}`                             | _anonymous_                                                          |
 | PUT    | `/api/v1/reactions/{targetType}/{targetId}`                             | `posts:reaction:write`                                               |
 | GET    | `/api/v1/reactions/{targetType}/{targetId}/actors`                      | `posts:post:read`                                                    |
+| GET    | `/api/v1/reactions/{targetType}/{targetId}/actors/page`                 | `posts:post:read`                                                    |
 |        | **`recommendations`**                                                   |                                                                      |
 | GET    | `/api/v1/recommendations/communities`                                   | `recommendations:read:own`                                           |
 | GET    | `/api/v1/recommendations/creators`                                      | `recommendations:read:own`                                           |
@@ -574,11 +610,20 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/graph/friend-requests/{targetId}`                              | `users:friend:request:write:own`                                     |
 | DELETE | `/api/v1/graph/friends/{targetId}`                                      | `users:friend:request:write:own`                                     |
 | GET    | `/api/v1/graph/friends/{targetId}`                                      | `users:friendlist:read`                                              |
+| DELETE | `/api/v1/graph/muted-keywords`                                          | `users:mute:write:own`                                               |
+| GET    | `/api/v1/graph/muted-keywords`                                          | `users:mute:write:own`                                               |
+| POST   | `/api/v1/graph/muted-keywords`                                          | `users:mute:write:own`                                               |
 | DELETE | `/api/v1/graph/mutes/{targetId}`                                        | `users:mute:write:own`                                               |
 | POST   | `/api/v1/graph/mutes/{targetId}`                                        | `users:mute:write:own`                                               |
 | GET    | `/api/v1/graph/relationship/{targetId}`                                 | `users:profile:read:public`                                          |
 | DELETE | `/api/v1/graph/restrictions/{targetId}`                                 | `users:restrict:write:own`                                           |
 | POST   | `/api/v1/graph/restrictions/{targetId}`                                 | `users:restrict:write:own`                                           |
+| GET    | `/api/v1/invites`                                                       | `users:invite:write:own`                                             |
+| POST   | `/api/v1/invites`                                                       | `users:invite:write:own`                                             |
+| DELETE | `/api/v1/invites/{inviteId}`                                            | `users:invite:write:own`                                             |
+| DELETE | `/api/v1/users/me/interaction-limits`                                   | `users:restrict:write:own`                                           |
+| GET    | `/api/v1/users/me/interaction-limits`                                   | `users:restrict:write:own`                                           |
+| PUT    | `/api/v1/users/me/interaction-limits`                                   | `users:restrict:write:own`                                           |
 |        | **`stories`**                                                           |                                                                      |
 | POST   | `/api/v1/stories`                                                       | `posts:story:create`                                                 |
 | GET    | `/api/v1/stories/archive`                                               | `posts:story:read`                                                   |
@@ -605,7 +650,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**389 routes.** Regenerate with `scripts/list-routes.sh`.
+**434 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -639,92 +684,253 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/auth/passkeys` · DELETE `/auth/passkeys/{id}` | U    |                                          |                                                                                                              |
 | POST   | `/auth/oauth/{provider}/exchange`               | —    | —                                        | `google` \| `apple`. Returns `501 NOT_IMPLEMENTED` when the provider is unconfigured, rather than pretending |
 
+**Breached passwords.** Register, password change and password reset also check the new password against the Pwned
+Passwords range API (k-anonymity: only the first five hex characters of its SHA-1 are sent, with
+`Add-Padding: true`). A password seen at least `nexora.auth.breached-password.minimum-count` times (default 1) is
+refused with the existing `422 PASSWORD_BREACHED`, the same shape as the local deny-list. The check fails **open**
+after 2 s or on any error, so these routes never depend on the third party; it is off in the `local` and `test`
+profiles (`NEXORA_BREACHED_PASSWORD_CHECK_ENABLED`). `/meta/config` does not report it yet.
+
+**Phone-first registration.** `POST /auth/register/phone/start` `{phoneE164, locale?}` → `202`
+`{destinationHint, channel: "SMS", validForSeconds}` — the same shape `/auth/register` returns. It refuses numbers
+outside `NEXORA_SMS_ALLOWED_PREFIXES` (`CONTACT_NOT_ACCEPTED`), meters the text per number and per IP (fail-closed),
+and answers **identically whether or not the number is already on an account**; a taken number is texted nothing
+(no code, no "someone tried to sign up" notice — the notice would be an unsolicited text any stranger could trigger
+at an existing member, and would not hide anything `/login/phone` does not already reveal).
+`POST /auth/register/phone/verify` `{phone, code, handle, displayName, password?, birthDate, country, locale?,
+timezone?, clientFingerprint?, inviteToken?}` redeems the code (`PHONE_REGISTRATION` purpose), applies the signup
+meters and exactly the email registration's age, country→region, handle, password-policy/breach and clustering
+rules, and creates an `ACTIVE` account whose verified phone is its primary recovery channel and which has no email.
+Returns the `/verify-email` token response. A wrong code and a number that turned out to be taken are both
+`OTP_INVALID`. Without `password` the account signs in by texted code and can set one through phone recovery. A
+phone-first account's number can be changed but not removed (`409 CONFLICT`), because it is the only way back in.
+
+**Password recovery by phone.** `POST /auth/password/forgot/phone` `{phone, locale?}` → `202`, identical for a known
+and an unknown number; `POST /auth/password/reset/phone` `{phone, code, newPassword}` → `204`, ending every session,
+exactly as the emailed-link reset does (and creating the first password of a passwordless account).
+
+**Invite links on OAuth and phone sign-up.** `inviteToken` is accepted on `POST /auth/oauth/signup` and
+`/auth/register/phone/verify`. Both contacts are verified as the account is created, so the invite is recorded and
+completed (the inviter is followed) in the same transaction; email registration still completes at verification.
+
 ### 2.2 `/api/v1/users`, `/api/v1/profiles`
 
-| Method | Path                                                                                                     | Auth | Perm                                                             |
-| ------ | -------------------------------------------------------------------------------------------------------- | ---- | ---------------------------------------------------------------- |
-| GET    | `/users/me`                                                                                              | U    | `users:account:read:own`                                         |
-| PATCH  | `/users/me`                                                                                              | U    | `users:profile:write:own`                                        |
-| GET    | `/users/handle-available?handle=`                                                                        | U    | — (rate limited 30/h)                                            |
-| GET    | `/users/{handle}`                                                                                        | —    | `users:profile:read:public`                                      |
-| GET    | `/users/{userId}/posts`                                                                                  | —    | `posts:post:read`                                                |
-| GET    | `/users/{userId}/media` · `/tagged`                                                                      | —    | `posts:post:read`                                                |
-| GET    | `/users/{userId}/followers` · `/following` · `/friends`                                                  | —    | `users:followerslist:read` etc.                                  |
-| GET    | `/users/{userId}/mutual-friends`                                                                         | U    | —                                                                |
-| GET    | `/users/me/privacy` · PUT · PATCH                                                                        | U    | `users:privacy:read/write:own`                                   |
-| GET    | `/users/me/notification-preferences` · PUT                                                               | U    | `users:notification-prefs:write:own`                             |
-| GET    | `/users/me/onboarding` · POST `/users/me/onboarding/steps/{step}` · POST `/users/me/onboarding/complete` | U    | —                                                                |
-| GET    | `/users/me/blocks` · POST `/users/{userId}/block` · DELETE                                               | U    | `users:block:*:own`                                              |
-| POST   | `/users/{userId}/mute` · DELETE · POST `/users/{userId}/restrict` · DELETE                               | U    | `users:mute/restrict:write:own`                                  |
-| GET    | `/users/me/account-status`                                                                               | U    | — (active strikes, expiry dates, appeal state — no hidden score) |
-| POST   | `/users/me/data/exports` · GET `/users/me/data/exports/{id}`                                             | U    | `users:account:export:own`                                       |
-| POST   | `/users/me/deactivate`                                                                                   | U    | `users:account:deactivate:own`                                   |
-| DELETE | `/users/me`                                                                                              | U    | `users:account:delete:own`                                       |
-| POST   | `/users/me/deletion/cancel`                                                                              | —    | — (deletion token from the verified contact)                     |
-| POST   | `/users/me/contacts/email` · `/phone`                                                                    | U    | `users:contact:change:own`                                       |
-| POST   | `/identity/contacts/discover`                                                                            | U    | `users:discovery:contacts` (hashed contacts only)                |
-| GET    | `/users/me/audit`                                                                                        | U    | `audit:log:read:own-actions`                                     |
+| Method | Path                                                                                                     | Auth | Perm                                                                                                                  |
+| ------ | -------------------------------------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/users/me`                                                                                              | U    | `users:account:read:own` — `ProfileView` now carries `canSchedulePosts` (self-reads only; absent on others' profiles) |
+| PATCH  | `/users/me`                                                                                              | U    | `users:profile:write:own`                                                                                             |
+| PATCH  | `/users/me/profile` — optional `displayName`                                                             | U    | `users:profile:write:own` — see below                                                                                 |
+| GET    | `/users/handle-available?handle=`                                                                        | U    | — (rate limited 30/h)                                                                                                 |
+| GET    | `/users/{handle}`                                                                                        | —    | `users:profile:read:public`                                                                                           |
+| GET    | `/users/{userId}/posts`                                                                                  | —    | `posts:post:read`                                                                                                     |
+| GET    | `/users/{userId}/media` · `/tagged`                                                                      | —    | `posts:post:read`                                                                                                     |
+| GET    | `/users/{userId}/followers` · `/following` · `/friends`                                                  | —    | `users:followerslist:read` etc.                                                                                       |
+| GET    | `/users/{userId}/mutual-friends`                                                                         | U    | —                                                                                                                     |
+| GET    | `/users/me/privacy` · PUT · PATCH                                                                        | U    | `users:privacy:read/write:own`                                                                                        |
+| GET    | `/users/me/notification-preferences` · PUT                                                               | U    | `users:notification-prefs:write:own`                                                                                  |
+| GET    | `/users/me/onboarding` · POST `/users/me/onboarding/steps/{step}` · POST `/users/me/onboarding/complete` | U    | —                                                                                                                     |
+| GET    | `/users/me/blocks` · POST `/users/{userId}/block` · DELETE                                               | U    | `users:block:*:own`                                                                                                   |
+| POST   | `/users/{userId}/mute` · DELETE · POST `/users/{userId}/restrict` · DELETE                               | U    | `users:mute/restrict:write:own`                                                                                       |
+| GET    | `/users/me/account-status`                                                                               | U    | — (active strikes, expiry dates, appeal state — no hidden score)                                                      |
+| POST   | `/users/me/data/exports` · GET `/users/me/data/exports/{id}`                                             | U    | `users:account:export:own`                                                                                            |
+| POST   | `/users/me/deactivate`                                                                                   | U    | `users:account:deactivate:own`                                                                                        |
+| DELETE | `/users/me`                                                                                              | U    | `users:account:delete:own`                                                                                            |
+| POST   | `/users/me/deletion/cancel`                                                                              | —    | — (deletion token from the verified contact)                                                                          |
+| POST   | `/users/me/contacts/email` · `/phone`                                                                    | U    | `users:contact:change:own`                                                                                            |
+| POST   | `/identity/contacts/discover`                                                                            | U    | `users:discovery:contacts` (hashed contacts only)                                                                     |
+| GET    | `/users/me/audit`                                                                                        | U    | `audit:log:read:own-actions`                                                                                          |
+
+**`PATCH /users/me/profile` — `displayName`.** Optional; absent leaves the name alone, and there is no "clear".
+Stripped, then refused with a `displayName` field error when blank (`BLANK`), longer than
+`limits.display-name-max-chars` (the `displayNameMaxChars` in `/meta/config`, counted in code points, never above
+the 50-character column; `TOO_LONG`), or containing controls, bidi embeddings/overrides/isolates, LRM/RLM,
+zero-width space, BOM, soft hyphen, Hangul fillers, private-use or unassigned code points
+(`INVALID_CHARACTERS`). ZWJ/ZWNJ are allowed. Confusables are not folded, matching registration. A refused name
+refuses the whole PATCH. The name lives on the account (`identity`), so every surface that shows it reads the
+new value at once; people-search picks it up on its reconciliation pass.
+
+**`canSchedulePosts`** (on `ProfileView`): `true` when the caller holds `posts:schedule:write:own` (CREATOR,
+BUSINESS), `false` when not — on a self-read only. On anybody else's profile it is absent.
+
+**Data export: media originals and parts.** The archive now carries the originals of the account's images, audio and
+documents under `files/media/<assetId>.<ext>`, streamed from storage into the ZIP; each part's `manifest.json` has a
+`files` array mapping every asset id to its file with size and SHA-256 (`status: "unavailable"` for an object that
+could not be read). Videos keep no original and are stated as an omission. Past `nexora.users.export.max-part-bytes`
+the export is split into numbered ZIPs, each with its own README, index and manifest (`part`, `partCount`).
+`POST /users/me/export/{requestId}/download` accepts an optional `?part=N` (default 1) and each part is its own
+password-checked call returning its own short-lived URL; the response adds `part`, `partCount` and `partBytes`, and
+`GET /users/me/data-requests` adds `exportPartCount`. A single-part export keeps its key, its layout and its
+response exactly as before, so a client that never sends `part` still gets the whole archive. The archive also
+includes invite links and redemptions (`socialgraph_invites`, `socialgraph_invite_redemptions`, never the link
+secret) and the follower-loss counters.
+
+**`/users/me/interaction-limits` — temporary interaction limits** (`users:restrict:write:own`, served by
+`socialgraph`). A 1–28 day victim-protective mode.
+
+| Method | Body / response                                                                                                                                                                                                                                                                                                                                                                  |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `{active, enabledAt, expiresAt, surfaces, nonFollowers, recentFollowers}`; `{active: false, surfaces: [], …}` when none is in force                                                                                                                                                                                                                                              |
+| PUT    | Body, every field optional: `{durationDays: 1-28 (default 7), surfaces: [COMMENTS, MESSAGES, MENTIONS] (default all), nonFollowers: bool (default true), recentFollowers: bool (default true)}`. Replaces any current limit; the duration runs from now. `400 VALIDATION_FAILED` for `durationDays` out of range (`OUT_OF_RANGE`) or both audiences false. Returns the GET shape |
+| DELETE | `204`, idempotent. Ends the limit now                                                                                                                                                                                                                                                                                                                                            |
+
+`nonFollowers` covers accounts with no active follow of the caller; `recentFollowers` covers active follows younger
+than 7 days (counted from the follow request). Friends and accounts the caller follows are never limited. What a
+limited account experiences: a **comment** on the caller's post is held silently (it looks published to them; the
+caller approves or deletes it from `GET /posts/{postId}/comments/held`), a **direct message** goes to the caller's
+message requests (an already-accepted conversation keeps flowing), a **mention** is stored as plain text and
+notifies nobody, and comment/reply/mention notifications from them are not raised. Nothing tells them a limit is
+on. The limit **expires on its own**: every read filters `expires_at > now`, so there is no job to wait for.
 
 ### 2.3 `/api/v1/graph`
 
 Built and served under `/api/v1/graph`, **not** `/api/v1/social` as earlier drafts of this document
 said. The authoritative list is §2.0; this section adds the semantics a path table cannot carry.
 
-| Method        | Path                                                     | Perm                             | Semantics that matter                                                                                                                                                                                                 |
-| ------------- | -------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| POST · DELETE | `/graph/follows/{targetId}`                              | `users:follow:write:own`         | `POST` returns `{following, pending}`. `pending: true` when the target requires approval, and a pending edge grants **no** visibility. Refuses a third follow of the same account inside 7 days                       |
-| GET           | `/graph/follow-requests`                                 | `users:follow:write:own`         | Queue for `follow_approval_required`. Without this and approve, that setting stopped _everyone_ from following rather than restricting who could                                                                      |
-| GET           | `/graph/follow-requests/count`                           | `users:follow:write:own`         | Badge count                                                                                                                                                                                                           |
-| POST          | `/graph/follow-requests/{followId}/approve`              | `users:follow:write:own`         | Re-checks reachability, so a block applied while the request sat pending wins                                                                                                                                         |
-| DELETE        | `/graph/follow-requests/{followId}`                      | `users:follow:write:own`         | Rejects by deleting the pending edge. No cooldown: the account requires approval from everyone, so a re-request costs the owner one tap rather than being a way to pester them                                        |
-| POST          | `/graph/friend-requests/{targetId}`                      | `users:friend:request:write:own` | `201 {requestId, state}`. `state` is `ACCEPTED` when the target had already sent one — a reciprocal send completes the friendship instead of creating a mirrored second request. Optional `{message}`, ≤300 chars     |
-| GET           | `/graph/friend-requests/incoming` · `/outgoing`          | `users:friend:request:write:own` | `PENDING` only, keyset by `before=createdAt`. A declined request simply leaves the list; the requester cannot watch it turn into a decline                                                                            |
-| GET           | `/graph/friend-requests/incoming/count`                  | `users:friend:request:write:own` | Badge count                                                                                                                                                                                                           |
-| POST          | `/graph/friend-requests/{requestId}/accept` · `/decline` | `users:friend:request:write:own` | Addressee only. Wrong addressee is `404`, never `403` — a `403` confirms the id exists, which reveals that two other people are talking                                                                               |
-| DELETE        | `/graph/friend-requests/{requestId}`                     | `users:friend:request:write:own` | Requester withdraws. Recorded `CANCELLED`, which starts **no** cooldown                                                                                                                                               |
-| DELETE        | `/graph/friends/{targetId}`                              | `users:friend:request:write:own` | Unfriend. Also drops close-friend grants both ways, so a `CLOSE_FRIENDS` post cannot outlive the friendship it relied on. Absent friendship is a no-op `204`, not `404`                                               |
-| GET           | `/graph/friends/{targetId}`                              | `users:friendlist:read`          | Gated by `FRIENDS_LIST_VISIBILITY`. Hidden is `403 FRIENDS_LIST_PRIVATE`, never an empty array — an empty array is a lie a client renders as "no friends"                                                             |
-| POST · DELETE | `/graph/blocks/{targetId}`                               | `users:block:write:own`          | Not rate limited: blocking is what someone reaches for while being harassed. Cascades away follows, the friendship and close-friend grants. Unblocking restores none of them, by design                               |
-| GET           | `/graph/blocks`                                          | `users:block:read:own`           | **Required, not a convenience.** A blocked profile returns `404` to the blocker too, so this is the only surface that can name someone you blocked and the only route back to an unblock                              |
-| POST · DELETE | `/graph/mutes/{targetId}`                                | `users:mute:write:own`           | `?days=N` for a self-expiring mute honoured in the query, so no cleanup job is needed. Shapes distribution, never access                                                                                              |
-| POST · DELETE | `/graph/restrictions/{targetId}`                         | `users:restrict:write:own`       | Never reported over any read API. Restriction is invisible by design; an API that reported it would convert a de-escalation tool into a notification                                                                  |
-| POST · DELETE | `/graph/close-friends/{targetId}`                        | `users:closefriends:write:own`   | Requires an existing friendship — a close-friends tier that could include a non-friend makes the name misleading                                                                                                      |
-| GET           | `/graph/relationship/{targetId}`                         | `users:profile:read:public`      | One call for the whole relationship, so a client never makes five. Carries **no** `blocked` field: reaching this response at all means the pair is not blocked, since the gate `404`s a blocked pair from either side |
-| GET           | `/graph/counts/{targetId}`                               | `users:profile:read:public`      | `null` rather than `0` for a count the viewer may not see. Zero would be a lie a client renders as a fact                                                                                                             |
+| Method        | Path                                                     | Perm                             | Semantics that matter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------- | -------------------------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST · DELETE | `/graph/follows/{targetId}`                              | `users:follow:write:own`         | `POST` returns `{following, pending}`. `pending: true` when the target requires approval, and a pending edge grants **no** visibility. Refuses a third follow of the same account inside 7 days                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| GET           | `/graph/follow-requests`                                 | `users:follow:write:own`         | Queue for `follow_approval_required`. Without this and approve, that setting stopped _everyone_ from following rather than restricting who could                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| GET           | `/graph/follow-requests/count`                           | `users:follow:write:own`         | Badge count                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| POST          | `/graph/follow-requests/{followId}/approve`              | `users:follow:write:own`         | Re-checks reachability, so a block applied while the request sat pending wins                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| DELETE        | `/graph/follow-requests/{followId}`                      | `users:follow:write:own`         | Rejects by deleting the pending edge. No cooldown: the account requires approval from everyone, so a re-request costs the owner one tap rather than being a way to pester them                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| POST          | `/graph/friend-requests/{targetId}`                      | `users:friend:request:write:own` | `201 {requestId, state}`. `state` is `ACCEPTED` when the target had already sent one — a reciprocal send completes the friendship instead of creating a mirrored second request. Optional `{message}`, ≤300 chars                                                                                                                                                                                                                                                                                                                                                                                                       |
+| GET           | `/graph/friend-requests/incoming` · `/outgoing`          | `users:friend:request:write:own` | `PENDING` only, keyset by `before=createdAt`. A declined request simply leaves the list; the requester cannot watch it turn into a decline                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| GET           | `/graph/friend-requests/incoming/count`                  | `users:friend:request:write:own` | Badge count                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| POST          | `/graph/friend-requests/{requestId}/accept` · `/decline` | `users:friend:request:write:own` | Addressee only. Wrong addressee is `404`, never `403` — a `403` confirms the id exists, which reveals that two other people are talking                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| DELETE        | `/graph/friend-requests/{requestId}`                     | `users:friend:request:write:own` | Requester withdraws. Recorded `CANCELLED`, which starts **no** cooldown                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| DELETE        | `/graph/friends/{targetId}`                              | `users:friend:request:write:own` | Unfriend. Also drops close-friend grants both ways, so a `CLOSE_FRIENDS` post cannot outlive the friendship it relied on. Absent friendship is a no-op `204`, not `404`                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| GET           | `/graph/friends/{targetId}?before=&beforeId=&limit=`     | `users:friendlist:read`          | Gated by `FRIENDS_LIST_VISIBILITY`. Hidden is `403 FRIENDS_LIST_PRIVATE`, never an empty array — an empty array is a lie a client renders as "no friends". Bare array `[{userId, since}]`, newest first; keyset below, `limit` default 20, max 50                                                                                                                                                                                                                                                                                                                                                                       |
+| GET           | `/graph/followers/{targetId}?before=&beforeId=&limit=`   | `users:followerslist:read`       | Profile gate (`404 USER_NOT_FOUND`) then `FOLLOWERS_LIST_VISIBILITY` (`403 FOLLOWERS_LIST_PRIVATE`). Bare array `[{userId, handle, displayName, since}]`, newest edge first; `limit` default 50, max 100                                                                                                                                                                                                                                                                                                                                                                                                                |
+| GET           | `/graph/following/{targetId}?before=&beforeId=&limit=`   | `users:followinglist:read`       | As followers, gated by `FOLLOWING_LIST_VISIBILITY` (`403 FOLLOWING_LIST_PRIVATE`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| POST · DELETE | `/graph/blocks/{targetId}`                               | `users:block:write:own`          | Not rate limited: blocking is what someone reaches for while being harassed. Cascades away follows, the friendship and close-friend grants. Unblocking restores none of them, by design                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| GET           | `/graph/blocks`                                          | `users:block:read:own`           | **Required, not a convenience.** A blocked profile returns `404` to the blocker too, so this is the only surface that can name someone you blocked and the only route back to an unblock                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| POST · DELETE | `/graph/mutes/{targetId}`                                | `users:mute:write:own`           | `?days=N` for a self-expiring mute honoured in the query, so no cleanup job is needed. Shapes distribution, never access                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| POST · DELETE | `/graph/restrictions/{targetId}`                         | `users:restrict:write:own`       | Never reported over any read API. Restriction is invisible by design; an API that reported it would convert a de-escalation tool into a notification. **Enforced:** the target's comments on the owner's posts are held silently (they see them as published; the owner approves or deletes them through `/posts/{postId}/comments/held` and `/comments/{id}/approve` · `DELETE /comments/{id}`), their direct messages go to the owner's message requests, they see neither the owner's read receipts nor online status, and their mentions/comments/replies do not notify the owner                                   |
+| GET           | `/graph/muted-keywords`                                  | `users:mute:write:own`           | The caller's active keyword mutes, `[{keyword, scope, expiresAt, createdAt}]`, newest first. `keyword` is the stored (folded) form                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| POST          | `/graph/muted-keywords`                                  | `users:mute:write:own`           | `201`. Body `{keyword, scope?: ALL\|FEED\|NOTIFICATIONS (default ALL), days?: 1-3650}`; absent `days` is indefinite. A word, a phrase or `#hashtag`; stored case- and accent-folded, so re-muting replaces scope/expiry. Max 100 per account, 80 chars each (`400 TOO_MANY` / `TOO_LONG`). Matching is whole-word: `cat` matches `Cat!` and `#cat`, never `category`; `#tag` matches only the hashtag; a phrase matches in order and as the joined hashtag. Applied to comment threads (`ALL`, `FEED`: collapsed), notifications (`ALL`, `NOTIFICATIONS`: not raised) and, via `posts.api.MutedKeywordFilter`, the feed |
+| DELETE        | `/graph/muted-keywords?keyword=`                         | `users:mute:write:own`           | `204`, idempotent. A query parameter because a phrase or hashtag is awkward in a path                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| POST · DELETE | `/graph/close-friends/{targetId}`                        | `users:closefriends:write:own`   | Requires an existing friendship — a close-friends tier that could include a non-friend makes the name misleading                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| GET           | `/graph/relationship/{targetId}`                         | `users:profile:read:public`      | One call for the whole relationship, so a client never makes five. Carries **no** `blocked` field: reaching this response at all means the pair is not blocked, since the gate `404`s a blocked pair from either side                                                                                                                                                                                                                                                                                                                                                                                                   |
+| GET           | `/graph/counts/{targetId}`                               | `users:profile:read:public`      | `null` rather than `0` for a count the viewer may not see. Zero would be a lie a client renders as a fact                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
-**Not built yet:** follower and following list endpoints. The settings that gate them
-(`FOLLOWERS_LIST_VISIBILITY`, `FOLLOWING_LIST_VISIBILITY`) are enforced on `/graph/counts`, and the
-queries exist in `FollowRepository`, but only the friends list has a route. Tracked in `TODO.md`.
+**Paging the three lists.** Keyset on `(since, userId)`, newest first, never offset. Pass the last row's
+`since` as `before` (ISO-8601 instant) and its `userId` as `beforeId`. Both optional and additive: no cursor
+is the first page, exactly as before; `before` alone means "strictly older than this instant", which can skip
+an entry sharing the boundary timestamp — `beforeId` is the tiebreak that closes that. Responses stay bare
+arrays. A short page is **not** the end (accounts that no longer resolve are dropped after the fetch); an
+empty page is. Served by the V1038 keyset indexes.
+
+#### Invite links — `/api/v1/invites`
+
+| Method | Path                      | Perm                     | Shape                                                                                                                                                                    |
+| ------ | ------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| POST   | `/invites`                | `users:invite:write:own` | Body optional `{maxUses?: 1..1000, expiresAt?: instant, 1 h..1 y ahead}`. `201 {token, invite}`; the 22-char base64url token (128 bits) is in this response only. 20/day |
+| GET    | `/invites?cursor=&limit=` | `users:invite:write:own` | `Page<{id, maxUses, useCount, expiresAt, revokedAt, createdAt, status}>`, newest first; `status` is `ACTIVE`, `REVOKED`, `EXPIRED` or `EXHAUSTED`. Never the token       |
+| DELETE | `/invites/{inviteId}`     | `users:invite:write:own` | `204`, idempotent. Somebody else's id is `404`                                                                                                                           |
+| GET    | `/invites/{token}`        | anonymous                | `{handle, displayName, avatar}` (`avatar` is a `MediaView`). 60/hour per IP                                                                                              |
+
+Only the SHA-256 of a token is stored. The preview is resolved for a signed-out viewer: `handle` and `avatar` are
+`null` unless the inviter's profile is visible to signed-out readers; `displayName` is always present, since
+handing out the link is the inviter choosing to be named to its holder. An unknown, revoked, expired or used-up
+token, and an inviter who is not `ACTIVE`, are all the same `404 NOT_FOUND`.
+
+`POST /auth/register` accepts an optional `inviteToken`. A dead token is ignored, never refused. The redemption is
+recorded pending and **completed at email verification**: the use is counted then, the new account follows the
+inviter (or sends a follow request when the inviter has `follow_approval_required` — a link is an invitation to
+join, not consent to be followed by whoever it was forwarded to), and the inviter receives `INVITE_ACCEPTED` plus
+the usual `FOLLOW` / `FOLLOW_REQUEST`. A block either way skips the follow. For 30 days the inviter is also the top
+`PEOPLE` suggestion (reason `INVITED_YOU`) while no follow edge exists, unless they turned off
+`profile.suggest_to_others`.
 
 ### 2.4 `/api/v1/posts`, `/api/v1/comments`, `/api/v1/reactions`
 
-| Method                | Path                                                             | Perm                                                                                   |
-| --------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| POST                  | `/posts`                                                         | `posts:post:create`                                                                    |
-| GET                   | `/posts/{id}`                                                    | `posts:post:read`                                                                      |
-| PATCH                 | `/posts/{id}`                                                    | `posts:post:update:own` (24-hour edit window)                                          |
-| PUT                   | `/posts/{id}/audience`                                           | `posts:post:audience:write:own`                                                        |
-| DELETE                | `/posts/{id}`                                                    | `posts:post:delete:own`                                                                |
-| POST                  | `/posts/{id}/pin` · DELETE                                       | `posts:post:pin:own`                                                                   |
-| POST                  | `/posts/{id}/repost` · `/quote`                                  | `posts:share:write`                                                                    |
-| POST                  | `/posts/{id}/bookmark` · DELETE · GET `/users/me/bookmarks`      | `posts:bookmark:write:own`                                                             |
-| GET                   | `/posts/{id}/insights`                                           | `posts:insights:read:own`                                                              |
-| POST                  | `/posts/{id}/polls/{pollId}/vote`                                | `posts:post:read`                                                                      |
-| GET/POST/PATCH/DELETE | `/posts/drafts` (`/{id}`)                                        | `posts:draft:write:own`                                                                |
-| GET                   | `/posts/{id}/comments?sort=relevant\|newest\|oldest\|most_liked` | `comments:comment:read`                                                                |
-| POST                  | `/posts/{id}/comments`                                           | `comments:comment:create`                                                              |
-| GET                   | `/comments/{id}/replies`                                         | `comments:comment:read`                                                                |
-| PATCH · DELETE        | `/comments/{id}`                                                 | `comments:comment:update/delete:own` (15-minute edit window)                           |
-| POST                  | `/comments/{id}/hide` · `/pin`                                   | `comments:comment:hide/pin:on-own-content`                                             |
-| GET · POST            | `/posts/{id}/comment-approvals` (`/{commentId}/approve`)         | `comments:approval:manage:own`                                                         |
-| PUT                   | `/posts/{id}/reactions`                                          | `posts:reaction:write` — body `{ "type": "LOVE" }`; idempotent, changing type replaces |
-| DELETE                | `/posts/{id}/reactions`                                          | `posts:reaction:write`                                                                 |
-| GET                   | `/posts/{id}/reactions?type=`                                    | `posts:post:read`                                                                      |
-| PUT · DELETE          | `/comments/{id}/reactions`                                       | `comments:reaction:write`                                                              |
-| GET                   | `/reactions/types`                                               | — (the configurable reaction set)                                                      |
+| Method                | Path                                                              | Perm                                                                                                                                |
+| --------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| POST                  | `/posts`                                                          | `posts:post:create`                                                                                                                 |
+| GET                   | `/posts/{id}`                                                     | `posts:post:read`                                                                                                                   |
+| PATCH                 | `/posts/{id}`                                                     | `posts:post:update:own` (24-hour edit window)                                                                                       |
+| PUT                   | `/posts/{id}/audience`                                            | `posts:post:audience:write:own`                                                                                                     |
+| DELETE                | `/posts/{id}`                                                     | `posts:post:delete:own`                                                                                                             |
+| POST                  | `/posts/{id}/pin` · DELETE                                        | `posts:post:pin:own`                                                                                                                |
+| POST                  | `/posts/{id}/repost` · `/quote`                                   | `posts:share:write`                                                                                                                 |
+| POST                  | `/posts/{id}/bookmark` · DELETE · GET `/users/me/bookmarks`       | `posts:bookmark:write:own`                                                                                                          |
+| GET                   | `/posts/{id}/insights`                                            | `posts:insights:read:own` — author, or any role on the page it was published as; `404 POST_NOT_FOUND` for everybody else. See below |
+| GET                   | `/hashtags/{tag}`                                                 | — (anonymous; `following` only when signed in)                                                                                      |
+| GET                   | `/hashtags/{tag}/posts?cursor=&limit=`                            | — (anonymous sees `PUBLIC` only; gated per post)                                                                                    |
+| PUT · DELETE          | `/posts/{id}/polls/{pollId}/vote` — body `{ "optionIds": [...] }` | `posts:post:read` — replaces the whole ballot; DELETE withdraws                                                                     |
+| GET/POST/PATCH/DELETE | `/posts/drafts` (`/{id}`)                                         | `posts:draft:write:own`                                                                                                             |
+| GET                   | `/posts/{id}/comments?sort=relevant\|newest\|oldest\|most_liked`  | `comments:comment:read`                                                                                                             |
+| POST                  | `/posts/{id}/comments`                                            | `comments:comment:create`                                                                                                           |
+| GET                   | `/comments/{id}/replies`                                          | `comments:comment:read`                                                                                                             |
+| PATCH · DELETE        | `/comments/{id}`                                                  | `comments:comment:update/delete:own` (15-minute edit window)                                                                        |
+| POST                  | `/comments/{id}/hide` · `/pin`                                    | `comments:comment:hide/pin:on-own-content`                                                                                          |
+| GET · POST            | `/posts/{id}/comment-approvals` (`/{commentId}/approve`)          | `comments:approval:manage:own`                                                                                                      |
+| PUT                   | `/posts/{id}/reactions`                                           | `posts:reaction:write` — body `{ "type": "LOVE" }`; idempotent, changing type replaces                                              |
+| DELETE                | `/posts/{id}/reactions`                                           | `posts:reaction:write`                                                                                                              |
+| GET                   | `/posts/{id}/reactions?type=`                                     | `posts:post:read`                                                                                                                   |
+| PUT · DELETE          | `/comments/{id}/reactions`                                        | `comments:reaction:write`                                                                                                           |
+| GET                   | `/reactions/types`                                                | — (the configurable reaction set)                                                                                                   |
 
 `PUT` rather than `POST` for reactions is deliberate: reacting is idempotent, and a double-tap on a
 flaky connection must not create two reactions or need an `Idempotency-Key`.
+
+**Who reacted, paged.** `GET /reactions/{type}/{id}/actors/page?type=&cursor=&limit=` (`posts:post:read`) →
+`{items: [{userId, reactionType, reactedAt}], nextCursor, totalCount}`, newest first, keyset on
+`(created_at, actor_id)` with a signed cursor bound to the caller, the target and the `type` filter. `totalCount` is
+filled on the first page only. A new path rather than a flag on `/actors`, so every route keeps a single response
+schema; `GET /reactions/{type}/{id}/actors` still returns the bare id array for existing clients. The gate is
+identical on both: the target's own privacy resolver, with ids hydrated through the profile endpoint's gate.
+
+#### Post insights — `GET /posts/{postId}/insights`
+
+```json
+{
+  "postId": "…",
+  "reactions": 12,
+  "comments": 4,
+  "shares": 3,
+  "reposts": 2,
+  "quotes": 1,
+  "impressions": 240,
+  "uniqueViewers": 187,
+  "asOf": "2026-…Z"
+}
+```
+
+Totals since publication. `reactions`, `comments` and `shares` are the post's maintained counters (what
+`PostView` shows); `reposts` and `quotes` are counted live. `impressions` (additive, V1044) counts viewers other
+than the author shown the post, as their client reported it (`POST /feed/impressions`), at most once per viewer per
+seven-day seen-marker window; it lags by about a minute (`FeedImpressionWorker`). `uniqueViewers` is a HyperLogLog
+estimate (±3% at scale, near exact when small, never above `impressions`) over keyed viewer hashes — no route or
+table names who viewed. Owner-only as before. **Absent on purpose:** reactions by type (owned by `reactions` — use
+`GET /reactions/POST/{postId}`); saves (`posts_bookmark` is never surfaced to the author, not even as a count).
+
+#### Hashtags — `GET /hashtags/{tag}` and `GET /hashtags/{tag}/posts`
+
+`{tag}` is normalised as `/hashtags/{tag}/follow` normalises it (no `#`, lower-cased); a malformed tag is
+`400 tag/INVALID_HASHTAG` and a T&S-blocked tag is `404 NOT_FOUND` on both routes.
+
+- `GET /hashtags/{tag}` → `{ "tag": "cricket", "following": true, "postCount": 1234 }`. `following` is absent
+  for an anonymous caller. `postCount` is **approximate**: every publication that ever carried the tag, of any
+  audience, with deletions not subtracted — render it as "about N posts". `0` for a tag never used.
+- `GET /hashtags/{tag}/posts` → `Page<PostView>` (`{items, nextCursor, totalCount: null}`), newest first, keyset
+  by signed `cursor`, `limit` default 20, max `page-size-max`. Every post passes the same gate as every other
+  list (audience, blocks either way, author settings, safety labels, community container). An anonymous caller's
+  candidates are `audience = PUBLIC` in the query itself, as on `/posts/public`. Withheld posts are dropped, so a
+  page can be short or empty with a non-null `nextCursor`; only a null `nextCursor` is the end.
+
+#### Link previews — `PostView.linkPreview`
+
+Additive, absent when there is none: `{ "url", "title", "description", "imageUrl", "siteName" }`, any of the last
+four possibly absent. After a post is published its **first** `http(s)` link is fetched asynchronously
+(`PostCreated` → queue → `LinkPreviewWorker`), so a post read straight after creation has no card yet. Fetched
+only through `SafeHttpClient` (https only — `http://` links are upgraded — port 443, private and metadata ranges
+refused on every redirect hop, 512 KB ceiling, `NEXORA_LINK_PREVIEWS_TIMEOUT` per host). Domains the link
+reputation list marks `BLOCKED` or `SUSPICIOUS` get no card and are never fetched; a post flagged
+`link_suspicious` shows none. `url` is the link the author posted, never the page's self-declared canonical.
+`imageUrl` is https and points at the site itself — the server never fetches or proxies it. All text is plain,
+entity-decoded third-party text: **render it as text**, like `body`. Editing the body replaces the card.
+Disable with `NEXORA_LINK_PREVIEWS_ENABLED=false`.
 
 #### Publishing as a page
 
@@ -774,6 +980,16 @@ itself, whereas editing puts new words in somebody else's byline.
 Resharing **as** a page is not built. A reshare is always by the account, including when the original was by a
 page — it would need its own publish gate and its own answer to whose engagement the reshare counts toward.
 
+**Comment threads: keyword mutes and silent holds.** `GET /posts/{postId}/comments` accepts `showMuted=true|false`
+(default `false`). Each `CommentView` gains `collapsed: boolean` — true when the body matches one of the viewer's
+`ALL`/`FEED` muted keywords (whole-word, case- and accent-insensitive, hashtags included). A collapsed comment keeps
+its place and its replies (each judged on its own words) but its `body` is `null` unless `showMuted=true`, so a client
+that predates the field renders an empty comment rather than the muted words. The viewer's own comments are never
+collapsed. A comment held because the post author **restricts** its author, or has **interaction limits** covering
+them, is a _silent_ hold: to its author it reads `state: "PUBLISHED"`, `pendingReview: false`; the post author sees it
+as `HELD` in `GET /posts/{postId}/comments/held` and approves (`POST /comments/{id}/approve`) or deletes
+(`DELETE /comments/{id}`) it as usual. Holds from the post author's own controls stay labelled (`pendingReview: true`).
+
 ### 2.5 `/api/v1/feed`
 
 | Method | Path                                      | Notes                                                                                               |
@@ -786,6 +1002,19 @@ page — it would need its own publish gate and its own answer to whose engageme
 | POST   | `/feed/impressions`                       | Batched impression reporting (feeds ranking and the `feed_impression` analytics event)              |
 | POST   | `/feed/{postId}/not-interested` · `/hide` | Explicit negative feedback — a first-class signal, not a hidden one                                 |
 
+#### Personalised-ranking experiment — `GET /admin/feed/experiments?before=&days=` (`flags:read`)
+
+Home pages rank with `TREATMENT` (relationship/interest-boosted weights, `rankingVersion` 2) for accounts the
+`feed.personalised-ranking` flag buckets in, `CONTROL` otherwise; any ranking failure falls back to control, then to
+newest-first (`rankingVersion` 0). Response: `{flagKey, experimentEnabled, flagEnabled, rolloutPercent,
+guardrailConfig, guardrail: {state: ARMED|TRIPPED, armedFrom, lastEvaluatedAt, lastOutcome, controlImpressions,
+controlNegative, treatmentImpressions, treatmentNegative, controlRate, treatmentRate, trippedAt, detail},
+days: [{day, variant, pagesServed, itemsServed, impressions, hidePost, hideAuthor, notInterested, negative,
+negativePerImpression}], nextCursor}` — newest day first, keyset on `before` (a UTC date, exclusive), `days`
+1–90 (default 14). Counts only: no user or post ids. The guardrail turns the flag off (audited as the system actor,
+`featureflags.flag.auto-disabled`) when treatment's negative feedback per impression exceeds control's by more than
+`max-relative-increase` with both sample floors met; turning the flag back on re-arms it from the next day.
+
 ### 2.6 `/api/v1/media`
 
 | Method | Path                       | Perm                                                                              |
@@ -796,6 +1025,24 @@ page — it would need its own publish gate and its own answer to whose engageme
 | GET    | `/media/{id}/url?variant=` | `media:asset:read` → a 5-minute signed URL (60 minutes for `PUBLIC`)              |
 | PATCH  | `/media/{id}/alt-text`     | `media:alt-text:write:own`                                                        |
 | DELETE | `/media/{id}`              | `media:asset:delete:own`                                                          |
+
+#### Video captions (WebVTT) — `/media/{videoId}/captions`
+
+Upload the `.vtt` like any asset (`POST /media/tickets {contentType: "text/vtt", byteSize}` — at most
+`nexora.media.captions.max-bytes`, 512 KB — then `PUT`, then `/complete`). Processing parses it strictly and
+re-serialises it as timings plus plain text: tags, styles, regions, notes, identifiers and cue settings are dropped;
+a malformed file is `REJECTED` with `failureCode` `CAPTION_<reason>` (`MISSING_HEADER`, `BAD_TIMING`,
+`END_BEFORE_START`, `OUT_OF_ORDER`, `ARROW_IN_TEXT`, `TOO_MANY_CUES`, `CUE_TOO_LONG`, `NOT_UTF8`, `NUL`, …).
+
+- `POST /media/{videoId}/captions` `{captionAssetId, language, label}` → `201 {language, label, captionAssetId,
+url, expiresAt, createdAt}`. Both assets must be the caller's (`404 MEDIA_NOT_FOUND` otherwise). `language` is
+  BCP-47, canonicalised (`en-gb` → `en-GB`); `label` 1–80 chars, no quotes. One track per language: posting a
+  language again replaces it. `409` while the caption file is still processing or is used by another track.
+- `GET /media/{videoId}/captions` → the owner's tracks (≤ 30, not paged).
+- `DELETE /media/{videoId}/captions/{language}` → `204`, idempotent; deletes the caption asset.
+- Viewers get `MediaView.captions: [{language, label, url, expiresAt}]` on a READY video, signed like the HLS links
+  (`/media/{id}/hls/captions/{language}.vtt`), and the master playlist lists the same tracks as a `SUBTITLES` group
+  (`/hls/captions/{language}.m3u8`). Captions are not separately reportable; they go with the video's content.
 
 ### 2.7 `/api/v1/messaging`
 
@@ -815,6 +1062,17 @@ page — it would need its own publish gate and its own answer to whose engageme
 | POST          | `/messaging/requests/{id}/accept` · `/decline` · `/decline-all`     | `messaging:request:manage:own`                                                                           |
 | POST          | `/messaging/conversations/{id}/report`                              | `messaging:conversation:report:member` — the **only** path that can ever expose message content to staff |
 
+**Restrict and interaction limits in messaging.** No new route or field. A direct message from an account the
+recipient restricts goes to the recipient's message requests — a request the recipient had accepted is reopened, and
+one is opened even in a conversation that was flowing without one; the recipient's own replies still deliver. A
+message from an account the recipient's interaction limits cover (`MESSAGES`) goes to requests unless the
+recipient already accepted that conversation. The sender's response is unchanged either way. A restricted account
+gets `Presence.hidden()` for the restrictor from `POST /presence/query` (and so cannot subscribe to their presence
+channel), never sees the restrictor in `readBy`, and in a direct conversation the restrictor's read writes no shared
+receipt at all — each indistinguishable from the restrictor having that setting off. The WebSocket gateway applies
+the same rule at delivery (§3): no `RECEIPT` frame for the restrictor's reads in a group, and no `PRESENCE` frame on
+the restrictor's presence channel, including on a subscription made before the restriction.
+
 ### 2.8 `/api/v1/notifications`
 
 | Method        | Path                                                                |
@@ -824,6 +1082,20 @@ page — it would need its own publish gate and its own answer to whose engageme
 | POST          | `/notifications/read` (bulk by id) · `/notifications/read-all`      |
 | POST          | `/notifications/{id}/open` (CTR analytics)                          |
 | POST · DELETE | `/notifications/device-tokens` (`/{token}`)                         |
+
+`DATA_REQUEST_READY` is written when a data export finishes (target `DATA_REQUEST`, opens `/settings/account`). It
+queues no generic activity email: `users` sends the dedicated `users.export-ready` mail from the same
+`users.DataExportReady` event, which links to the settings page and never to the archive. The mail is sent with the
+`log` provider too (to the application log), so the flow is visible locally and in Mailpit.
+
+`INVITE_ACCEPTED` goes to an inviter when somebody who registered through their link verifies their email (actor
+and target: the new account, target type `USER`). In-app and push by default, no email. Permitted by V1042.
+
+**Suppressed before they are raised.** `MENTION`, `COMMENT` and `REPLY` notifications are not created when the
+recipient restricts the actor, when the recipient's interaction limits cover the actor (`MENTIONS` for mentions,
+`COMMENTS` for comments and replies), or when the post/comment text matches one of the recipient's `ALL` or
+`NOTIFICATIONS` muted keywords. Suppressed notifications do not spend the per-pair budget. Critical categories are
+never suppressed.
 
 ### 2.9 `/api/v1/search`
 
@@ -883,6 +1155,13 @@ the truth is "nobody saw it", and the two call for opposite responses from whoev
 `totalFollowers` is a sum across pages rather than a reach figure — somebody following three of these pages is
 counted three times.
 
+**`GET /creators/me/followers/series?days=30`** (`analytics:creator-insights:read:own`) → `{from, to, followers,
+days: [{date, gained, lost, net, total}]}`, one point per UTC day, oldest first, `days` clamped to `1..90`. The
+caller's own account only. `gained` counts follows begun that day (still standing, plus since removed); `lost`
+counts active follows removed that day by an unfollow or a block (V1048 counter — history starts when it was
+deployed). `total` is reconstructed backwards from today's live count and is `null` where that history is not held
+(removals by account erasure, or before the counter). Counts only: nothing says who unfollowed.
+
 There are deliberately **no audience demographics**: no age bands, no locations, no gender split. Inferring them
 means processing personal data for profiling, which needs a lawful basis this product has not established, and
 the platform stores no such attributes to aggregate. A panel of plausible demographic charts would be the most
@@ -927,6 +1206,67 @@ convincing piece of fiction in the product.
 | GET · PUT  | `/moderation/policy`                                                               | `moderation:policy:write`                                                   |
 | POST       | `/moderation/wellbeing/opt-outs`                                                   | `moderation:wellbeing:optout:own`                                           |
 
+#### Staff browse, lookup and intake (implemented)
+
+All five are `audited = true` and write a purpose-built `security_audit_event` row in the request's transaction
+(`moderation.reports.listed`, `moderation.decisions.listed`, `moderation.cases.listed`, `moderation.content.read`,
+`moderation.case.opened` / `moderation.case.joined`). Every list is keyset-paged — `?cursor=&limit=` (default 50,
+max 100), response `{ items, nextCursor, totalCount: null }` — and excludes, **in SQL**, the specialist queues the
+caller's roles do not admit (`SEV_CRITICAL`, `MINOR_SAFETY`, `IP_LEGAL`, `QUALITY_SAMPLE`, `LEGAL_ORDERS`) and the
+categories they have opted out of.
+
+| Method | Path                                                                                    | Perm                                                           |
+| ------ | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| GET    | `/moderation/reports?status=&reason=&targetType=&cursor=&limit=`                        | `reports:report:read:any`                                      |
+| GET    | `/moderation/decisions?action=&actorId=&subjectUserId=&since=&until=&cursor=&limit=`    | `moderation:case:read` (+ `audit:log:search` for a colleague)  |
+| GET    | `/moderation/cases?targetType=&targetId=&status=&reason=&subjectUserId=&cursor=&limit=` | `moderation:case:read`                                         |
+| GET    | `/moderation/content/{targetType}/{targetId}`                                           | `posts:post:read:case` + `X-Nexora-Justification` (≥ 20 chars) |
+| POST   | `/moderation/cases`                                                                     | `moderation:case:create`                                       |
+
+- **Reports** — item: `{ reportId, reason, targetType, targetId, subjectUserId, caseId, status, caseStatus,
+withdrawn, withdrawnAt, createdAt }`. `status` is `WITHDRAWN` or the linked case's status, and the `status` filter
+  takes the same values. **No reporter id and no reporter text**, following `CaseService.CaseDetail` and
+  `reports:reporter:identity:read:case` in `RBAC_MATRIX.md`. `targetType` accepts `USER` as `PROFILE`.
+- **Decisions** — item: `{ decisionId, caseId, action, caseReason, policyRule, policyVersion, subjectUserId,
+decidedBy, decidedByYou, createdAt, reversed, reversedAt, requiresConfirmation, confirmed,
+appeal: { appealId, status, outcome } | null }`. No rationale. `decidedBy` is null on other reviewers' decisions
+  unless the caller holds `audit:log:search`, and `actorId` other than the caller's own id is `403` without it —
+  the audit-trail separation from `RBAC_MATRIX.md` §5, which this list would otherwise route around. `since`
+  inclusive, `until` exclusive, ISO-8601.
+- **Cases** — item: the queue's `CaseSummary`. `targetId` requires `targetType`.
+- **Content** — `{ targetType, targetId, ownerId, content, labels: [{ labelId, labelType, reason, caseId,
+appliedAt }], openCases: [CaseSummary], readAt }`. `targetType` ∈ `POST`, `COMMENT`, `STORY`, `PAGE`, `COMMUNITY`,
+  `USER`; `content` is the module's case snapshot (`PostCaseSnapshots`, `CommentCaseSnapshots`,
+  `StoryCaseSnapshots`), `PageAccess.Summary`, `CommunityAccess.Summary`, or `{ userId, handle, displayName, state,
+staff }` for a user. `PAGE`, `COMMUNITY` and `USER` additionally need `pages:page:read`,
+  `communities:community:read` and `admin:user:read`. **`MESSAGE` is always `403`**: message content reaches staff
+  only through a participant report's evidence window. A draft or deleted page is `404` (the only page read
+  `PageAccess` offers).
+- **Open a case** — body `{ targetType, targetId, reason, note (10–1000), severity? (1–5) }`. `201` with
+  `{ created: true, caseId, summary, contained }`, or `200` with `created: false` and the open case already on that
+  target (the note is attached to it; `summary` is null when that case is outside the caller's queues or
+  opt-outs). The case is `source_type = STAFF_RAISED`, routed and scored like report intake, contained
+  (`PENDING_REVIEW`) for an immediate-escalation reason, and decided through `POST /moderation/cases/{id}/decision`
+  after an ordinary claim. `severity` can raise the reason's policy severity, never lower it. `MESSAGE` is `403`.
+
+#### Transparency reports (implemented)
+
+| Method | Path                                             | Perm                                            | Shape                                                                                                           |
+| ------ | ------------------------------------------------ | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| POST   | `/admin/transparency-reports`                    | `admin:transparency-report:write` **(audited)** | `{periodStart, periodEnd}` ISO dates, both inclusive (UTC), last day before today, ≤ 366 days. `201` staff view |
+| GET    | `/admin/transparency-reports?cursor=&limit=`     | `admin:transparency-report:write`               | `Page<{id, periodStart, periodEnd, status, generatedAt, publishedAt}>`, newest first                            |
+| GET    | `/admin/transparency-reports/{reportId}`         | `admin:transparency-report:write`               | Staff view: the summary fields + `suppressionThreshold`, `generatedBy`, `publishedBy`, `body`                   |
+| POST   | `/admin/transparency-reports/{reportId}/publish` | `admin:transparency-report:write` **(audited)** | Idempotent; returns the staff view                                                                              |
+| GET    | `/transparency/reports?cursor=&limit=`           | anonymous                                       | Published only: `Page<{id, periodStart, periodEnd, publishedAt}>`, newest publication first                     |
+| GET    | `/transparency/reports/{reportId}`               | anonymous                                       | `{id, periodStart, periodEnd, publishedAt, suppressionThreshold, body}`; a draft is `404`                       |
+
+`body` is the stored snapshot (`moderation_transparency_report`, V1043): `reports {total, breakdown}` (by reason),
+`cases {total, breakdown}` (by source), `decisions {total, byAction, byReason, reversed}`, `appeals {filed, decided,
+overturned, byOutcome}`, `timeToDecision {decidedCases, medianSeconds}` and `geoRestrictions {total,
+fromLegalNotices}`. Every cell is a number or the string `"<10"`; the suppression rules are in
+`MODERATION_SYSTEM.md`. Held by `TRUST_SAFETY_ADMIN` and `ADMIN` (so `SUPER_ADMIN`). Served by `moderation`, whose
+`TransparencyStatistics` api port is the only aggregate read of moderation data and returns suppressed cells only.
+
 ### 2.14 `/api/v1/admin` (staff)
 
 | Method              | Path                                                   | Perm                                    |
@@ -946,16 +1286,25 @@ convincing piece of fiction in the product.
 | GET · POST          | `/admin/data-requests` (`/{id}/execute`)               | `admin:data-request:execute`            |
 | GET                 | `/admin/metrics?metric=&from=&to=`                     | `analytics:metric:read:aggregate`       |
 
+**`GET /admin/dashboard/series?metric=&days=30`** (`analytics:dashboard:read`) → `{metric, source, from, to,
+points: [{date, value, sampleSize}], withheldDays, caveats}` from the analytics rollups (`analytics.api.DailyMetrics`).
+`metric` is one of `dau`, `wau`, `mau`, `report_rate_per_1k` (`analytics_daily_metric`), `new_registrations` (the
+D1 cohort size, i.e. `registration_completed` per day) and `retention_d1`/`_d7`/`_d30` (`analytics_cohort`;
+additionally needs `analytics:cohort:read:aggregate`). `days` is clamped to `1..92`. Daily **counts** of posts,
+comments, messages and reports are not rolled up by `DailyMetricsWorker` (only ratios, or a combined total), so they
+are refused with `400` rather than invented. Metric series carry the analytics minimum-bucket refusal (`422
+AGGREGATE_MINIMUM_NOT_MET`); cohort dates under 25 accounts are withheld and counted in `withheldDays`.
+
 ### 2.15 `/api/v1/meta`
 
-| Method | Path                                            | Auth         | Notes                                                                                                               |
-| ------ | ----------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/meta/status`                                  | —            | Degradation advertisement: `{ "readOnly": false, "degraded": ["search"] }`. Clients use this to show honest banners |
-| GET    | `/meta/minimum-versions`                        | —            | Per-platform floors so a stale client can learn it must upgrade                                                     |
-| GET    | `/meta/config`                                  | —            | Client-relevant limits: max upload size, video duration, body lengths, story duration, supported locales            |
-| GET    | `/meta/flags`                                   | U            | Evaluated flags for this principal                                                                                  |
-| GET    | `/meta/reaction-types` · `/meta/report-reasons` | —            | Configurable enumerations                                                                                           |
-| GET    | `/actuator/health` · `/actuator/prometheus`     | — (internal) | Not exposed publicly                                                                                                |
+| Method | Path                                            | Auth         | Notes                                                                                                                                                                                                                                 |
+| ------ | ----------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/meta/status`                                  | —            | Degradation advertisement: `{ "readOnly": false, "degraded": ["search"] }`. Clients use this to show honest banners                                                                                                                   |
+| GET    | `/meta/minimum-versions`                        | —            | Per-platform floors so a stale client can learn it must upgrade                                                                                                                                                                       |
+| GET    | `/meta/config`                                  | —            | Client-relevant limits: max upload size, video duration, body lengths, story duration, supported locales. `capabilities.webauthn` (additive): true when an RP id and at least one origin are configured, i.e. passkeys can be offered |
+| GET    | `/meta/flags`                                   | U            | Evaluated flags for this principal                                                                                                                                                                                                    |
+| GET    | `/meta/reaction-types` · `/meta/report-reasons` | —            | Configurable enumerations                                                                                                                                                                                                             |
+| GET    | `/actuator/health` · `/actuator/prometheus`     | — (internal) | Not exposed publicly                                                                                                                                                                                                                  |
 
 ---
 
@@ -995,6 +1344,14 @@ placeholder with the server-assigned id — the mechanism that makes optimistic 
 A domain refusal — a block, a rate limit, an empty body — is an `ERROR` frame and the connection stays
 open. Only a protocol error closes: closing on a refused send would make one rejected message look like
 a network failure.
+
+**Restriction is re-checked per delivery, silently.** A `RECEIPT` frame is not sent to an account the reader
+restricts, and a `PRESENCE` frame is not sent to an account the presence subject restricts. The check runs when
+each frame is delivered — not only at `SUB` — so a subscription made before the restriction stops receiving them.
+The subscription is left open and no frame or close signals the change: to the restricted client it looks the same
+as the other person having read receipts or online status off, and an unrestrict takes effect on the next frame
+with nothing to resubscribe. `MSG` and `TYPING` are unaffected (a restricted sender's messages are already routed
+to requests by the send path). A later change to `SHOW_ONLINE_STATUS` is still only applied at `SUB` time.
 
 `community:{id}` is part of the namespace and is currently **refused** with `4403`. The `communities`
 module does not exist, so there is no membership to check, and an ungated channel keyed by any UUID

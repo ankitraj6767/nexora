@@ -12,10 +12,10 @@ import com.nexora.socialgraph.api.SocialGraph;
 import com.nexora.socialgraph.infrastructure.FollowRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -85,20 +85,46 @@ public class GraphListService {
      */
     @Transactional(readOnly = true)
     public List<SocialGraph.GraphMember> followersOf(NexoraPrincipal viewer, UUID targetId, int limit) {
+        return followersOf(viewer, targetId, null, null, limit);
+    }
+
+    /**
+     * A page of an account's followers, newest edge first.
+     *
+     * <h2>The cursor is the last row, and hydration cannot move it</h2>
+     * {@code before}/{@code beforeId} are the previous page's last {@code since} and {@code userId}. Rows whose
+     * account no longer resolves are dropped by {@link #hydrate} after the fetch, so a page can be short; the last
+     * row a client <em>received</em> is still a valid cursor, because the keyset is on the edge and every edge
+     * between two served rows was either served or dropped. A short page therefore never means "no more" — only an
+     * empty one does.
+     *
+     * @param before   exclusive upper bound on {@code since}; null for the first page
+     * @param beforeId tiebreak for rows sharing {@code before}; null keeps the timestamp-only meaning
+     */
+    @Transactional(readOnly = true)
+    public List<SocialGraph.GraphMember> followersOf(NexoraPrincipal viewer, UUID targetId,
+                                                     Instant before, UUID beforeId, int limit) {
         gate(viewer, targetId, PrivacySetting.FOLLOWERS_LIST_VISIBILITY,
                 ErrorCode.FOLLOWERS_LIST_PRIVATE);
 
-        List<FollowEntity> edges = follows.findFollowers(targetId, Limit.of(capped(limit)));
+        List<FollowEntity> edges = follows.findFollowers(targetId, before, beforeId, capped(limit));
         return hydrate(edges, FollowEntity::getFollowerId);
     }
 
     /** The accounts an account follows. */
     @Transactional(readOnly = true)
     public List<SocialGraph.GraphMember> followingOf(NexoraPrincipal viewer, UUID targetId, int limit) {
+        return followingOf(viewer, targetId, null, null, limit);
+    }
+
+    /** A page of the accounts an account follows. Same cursor contract as {@link #followersOf}. */
+    @Transactional(readOnly = true)
+    public List<SocialGraph.GraphMember> followingOf(NexoraPrincipal viewer, UUID targetId,
+                                                     Instant before, UUID beforeId, int limit) {
         gate(viewer, targetId, PrivacySetting.FOLLOWING_LIST_VISIBILITY,
                 ErrorCode.FOLLOWING_LIST_PRIVATE);
 
-        List<FollowEntity> edges = follows.findFollowing(targetId, Limit.of(capped(limit)));
+        List<FollowEntity> edges = follows.findFollowing(targetId, before, beforeId, capped(limit));
         return hydrate(edges, FollowEntity::getFolloweeId);
     }
 

@@ -79,6 +79,7 @@ public class CredentialEntity {
         this.updatedAt = now;
     }
 
+    /** When the current hash's password was checked against the breach corpus; null clears it. */
     public void markBreachChecked(Instant now) {
         this.breachCheckedAt = now;
     }

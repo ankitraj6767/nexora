@@ -3,9 +3,12 @@ import { redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 import { hasSession } from '@/lib/session';
 import { phoneSignInAvailable } from '@/lib/capabilities';
+import { getT } from '@/i18n/server';
 import { PhoneSignIn } from './PhoneSignIn';
 
-export const metadata: Metadata = { title: 'Sign in with a text message' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('auth.phoneSignIn') };
+}
 
 /**
  * Sign in with a code texted to a number already verified on an account. Only reachable when the server
@@ -19,21 +22,19 @@ export default async function PhoneLoginPage() {
   if (!(await phoneSignInAvailable())) {
     redirect('/login');
   }
+  const t = await getT();
 
   return (
     <>
-      <h1 className="mb-4 text-xl">Sign in with a text message</h1>
-      <p className="mb-24 text-sm text-text-muted">
-        We’ll text a code to the number on your account. If you use an authenticator app or a
-        passkey, you’ll still be asked for it.
-      </p>
-      <PhoneSignIn hint="Include the country code, like +91." />
+      <h1 className="mb-4 text-xl">{t('auth.phoneSignIn')}</h1>
+      <p className="mb-24 text-sm text-text-muted">{t('auth.phoneLogin.lead')}</p>
+      <PhoneSignIn hint={t('auth.phoneLogin.hint')} />
       <p className="mt-24 text-center text-sm text-text-muted">
         <Link
           href="/login"
           className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
         >
-          Sign in with your password instead
+          {t('auth.phoneLogin.usePassword')}
         </Link>
       </p>
     </>

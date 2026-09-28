@@ -79,6 +79,10 @@ spec:
               value: api
             # Only the workers deployable runs the scheduled jobs. Running them here
             # too would double every fan-out and every media pass.
+            # Migrations run in the migrate Job (migrate.yaml), not here, so this pod
+            # never needs the schema owner's credential (DATABASE_ACCESS.md §2.5).
+            - name: NEXORA_FLYWAY_ENABLED
+              value: 'false'
             - name: NEXORA_OUTBOX_DRAIN_ENABLED
               value: 'false'
             - name: NEXORA_MEDIA_PROCESSING_ENABLED
@@ -99,6 +103,22 @@ spec:
             # Secret in git is a secret in git.
             - secretRef:
                 name: nexora-secrets
+            # Optional, and listed after nexora-secrets so its keys win (envFrom: last
+            # source wins). Holds the database login split of V1050:
+            #   SPRING_DATASOURCE_USERNAME / _PASSWORD    non-owner login (nexora_api)
+            # The owner login (NEXORA_DB_MIGRATION_*) is NOT here any more: it lives in
+            # nexora-db-migration, mounted only by the migrate Job.
+            # Absent, nexora-secrets' master credentials serve both, as before.
+            # docs/operations/DATABASE_ACCESS.md §2.
+            - secretRef:
+                name: nexora-db-roles
+                optional: true
+            # Optional read replica: NEXORA_DB_REPLICA_URL (and _USERNAME/_PASSWORD
+            # when they differ from the primary's). Absent, there is one pool and no
+            # routing. API only: workers and realtime never read from a replica.
+            - secretRef:
+                name: nexora-db-replica
+                optional: true
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -106,10 +126,11 @@ spec:
               mountPath: /var/export
           # Three probes, and they are three different questions.
           #
-          # startup:   "has it finished booting?" Flyway applies migrations at
-          #            startup, so a cold start against a fresh database is
-          #            legitimately slow. Without this, the liveness probe would kill
-          #            the pod mid-migration and retry forever.
+          # startup:   "has it finished booting?" A cold JVM with Hibernate schema
+          #            validation is slow. (Flyway no longer runs here — the migrate
+          #            Job does — but a pod started before the Job finished fails
+          #            validation and is held here rather than served.) Without this,
+          #            the liveness probe would kill a slow boot and retry forever.
           # readiness: "should it receive traffic?" Fails on a lost database
           #            connection, which takes the pod out of the Service without
           #            restarting it — correct, because restarting does not fix a

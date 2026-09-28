@@ -4,19 +4,23 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { ConversationView, MessageView, ProfileView, TypingState } from '@/lib/types';
 import { conversationTitle, otherParticipants, participantName } from '@/lib/conversations';
+import { getMetaConfig } from '@/lib/meta';
 import { Avatar } from '../../Avatar';
 import { MessageBubble } from './MessageBubble';
 import { MessageComposer } from './MessageComposer';
 import { MarkRead } from './MarkRead';
 import { LiveConversation } from './LiveConversation';
+import { getT } from '@/i18n/server';
 import { RequestDecision } from './RequestDecision';
 
-export const metadata: Metadata = {
-  // Deliberately generic. A conversation title is the name of the person you are talking to, and
-  // putting that in the document title writes it into browser history and into any screen-sharing
-  // window preview. The heading on the page says who it is; the title bar does not need to.
-  title: 'Conversation',
-};
+export async function generateMetadata(): Promise<Metadata> {
+  return {
+    // Deliberately generic. A conversation title is the name of the person you are talking to, and
+    // putting that in the document title writes it into browser history and into any screen-sharing
+    // window preview. The heading on the page says who it is; the title bar does not need to.
+    title: (await getT())('messages.conversationTitle'),
+  };
+}
 
 const PAGE_SIZE = 30;
 
@@ -45,6 +49,7 @@ export default async function ConversationPage({
 }) {
   const { conversationId } = await params;
   const { before, omitted } = await searchParams;
+  const t = await getT();
 
   const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
   if (before) {
@@ -77,6 +82,8 @@ export default async function ConversationPage({
     throw error;
   }
 
+  // Voice-note limits and types. Fails soft: without them the recorder is simply not offered.
+  const meta = await getMetaConfig();
   const viewerId = me.userId ?? '';
   const title = conversationTitle(conversation, viewerId);
   const others = otherParticipants(conversation, viewerId);
@@ -132,7 +139,7 @@ export default async function ConversationPage({
       <header className="nx-card flex items-center gap-12 p-12">
         <Link
           href="/messages"
-          aria-label="Back to messages"
+          aria-label={t('messages.backToInbox')}
           className="nx-btn-ghost px-8 lg:hidden"
         >
           <span aria-hidden="true">←</span>
@@ -146,12 +153,12 @@ export default async function ConversationPage({
           </h1>
           <p className="truncate text-xs text-text-muted">
             {conversation.type === 'GROUP'
-              ? `${conversation.participants.length} members${
-                  conversation.participants.length >= 16 ? ' shown' : ''
-                }`
+              ? conversation.participants.length >= 16
+                ? t('messages.membersShown', { count: conversation.participants.length })
+                : t('common.members', { count: conversation.participants.length })
               : others[0]?.handle
                 ? `@${others[0].handle}`
-                : 'Account unavailable'}
+                : t('messages.accountUnavailable')}
           </p>
         </div>
 
@@ -162,11 +169,11 @@ export default async function ConversationPage({
         */}
         {conversation.type === 'GROUP' ? (
           <Link href={`/messages/${conversation.id}/details`} className="nx-btn-secondary">
-            Details
+            {t('messages.details')}
           </Link>
         ) : (
           <Link href={`/messages/${conversation.id}/details`} className="nx-btn-ghost">
-            Options
+            {t('messages.options')}
           </Link>
         )}
       </header>
@@ -178,33 +185,28 @@ export default async function ConversationPage({
       {omitted && Number(omitted) > 0 ? (
         <div className="nx-card border-warning bg-warning-subtle p-12">
           <p className="text-sm text-text">
-            {Number(omitted) === 1
-              ? 'One person could not be added.'
-              : `${Number(omitted)} people could not be added.`}
+            {t('messages.omittedCount', { count: Number(omitted) })}
           </p>
-          <p className="mt-2 text-xs text-text-muted">
-            Their settings control who can add them to a group. We can’t say which accounts these
-            were.
-          </p>
+          <p className="mt-2 text-xs text-text-muted">{t('messages.omittedHint')}</p>
         </div>
       ) : null}
 
       {conversation.muted ? (
         <p className="text-xs text-text-muted">
-          This conversation is muted. You will not be notified about new messages.{' '}
+          {t('messages.mutedNote')}{' '}
           <Link href={`/messages/${conversation.id}/details`} className="underline">
-            Change
+            {t('messages.change')}
           </Link>
         </p>
       ) : null}
 
       {olderCursor ? (
-        <nav aria-label="Older messages" className="flex justify-center">
+        <nav aria-label={t('messages.olderMessages')} className="flex justify-center">
           <Link
             href={`/messages/${conversation.id}?before=${encodeURIComponent(olderCursor)}`}
             className="nx-btn-secondary"
           >
-            Older messages
+            {t('messages.olderMessages')}
           </Link>
         </nav>
       ) : null}
@@ -212,12 +214,10 @@ export default async function ConversationPage({
       {ordered.length === 0 ? (
         <div className="nx-card p-24 text-center">
           <p className="text-sm font-medium text-text">
-            {before ? 'No older messages.' : 'No messages yet.'}
+            {before ? t('messages.noOlderMessages') : t('messages.noMessages')}
           </p>
           <p className="mt-4 text-xs text-text-muted">
-            {before
-              ? 'You have reached the beginning of this conversation.'
-              : 'Say something to get started.'}
+            {before ? t('messages.startOfConversation') : t('messages.noMessagesHint')}
           </p>
         </div>
       ) : (
@@ -256,18 +256,29 @@ export default async function ConversationPage({
         */
         <p aria-live="polite" className="px-12 text-xs italic text-text-muted">
           {typingNames.length === 1
-            ? `${typingNames[0]} is typing…`
-            : `${typingNames.length} people are typing…`}
+            ? t('messages.typingOne', { name: typingNames[0] ?? '' })
+            : t('messages.typingMany', { count: typingNames.length })}
         </p>
       ) : null}
 
       {pendingIncoming ? (
         <RequestDecision
           requestId={pendingIncoming.requestId}
-          senderName={others[0] ? participantName(others[0]) : 'This person'}
+          senderName={others[0] ? participantName(others[0]) : t('messages.thisPerson')}
         />
       ) : (
-        <MessageComposer conversationId={conversation.id} />
+        <MessageComposer
+          conversationId={conversation.id}
+          voice={
+            meta?.attachments
+              ? {
+                  allowedTypes: meta.attachments.allowedAudioTypes,
+                  maxSeconds: meta.attachments.maxAudioSeconds,
+                  maxBytes: meta.attachments.maxAudioBytes,
+                }
+              : undefined
+          }
+        />
       )}
     </section>
   );

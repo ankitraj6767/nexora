@@ -49,7 +49,8 @@ class PendingFriendRequestLookupTest {
             Mockito.mock(RestrictRepository.class),
             Mockito.mock(MuteRepository.class),
             requests,
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            Mockito.mock(com.nexora.socialgraph.infrastructure.GraphCounterStore.class));
 
     @Test
     @DisplayName("a request the viewer sent is the outgoing half")

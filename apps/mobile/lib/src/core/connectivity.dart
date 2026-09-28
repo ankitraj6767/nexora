@@ -15,6 +15,21 @@ abstract class ConnectivitySource {
   Future<bool?> current();
 }
 
+/// What kind of network the device is on, as far as the platform says.
+///
+/// Only [cellular] is treated as metered. That is a simplification with a known edge — a phone tethered to
+/// another phone's hotspot reports wifi — but it is the signal the platform actually gives, and data saver's
+/// "on mobile data" setting means exactly this.
+enum NetworkKind { wifi, cellular, ethernet, other, none, unknown }
+
+/// The interface type, for data saver and the analytics context. Separate from [ConnectivitySource] so a
+/// source that only knows online/offline (a test fake) does not have to invent a type.
+abstract class NetworkKindSource {
+  Stream<NetworkKind> get kinds;
+
+  Future<NetworkKind> currentKind();
+}
+
 /// `connectivity_plus`, reduced to one boolean.
 ///
 /// The plugin reports *interfaces* (wifi, mobile, ethernet, vpn…), not reachability: a phone on a captive
@@ -23,7 +38,7 @@ abstract class ConnectivitySource {
 /// request to time out. Anything else only means "worth trying again", which [NetworkStatus] turns into a
 /// probe and an outbox drain; the API client's own reachability signal still decides whether the banner
 /// clears.
-class PlatformConnectivity implements ConnectivitySource {
+class PlatformConnectivity implements ConnectivitySource, NetworkKindSource {
   PlatformConnectivity([Connectivity? connectivity]) : _connectivity = connectivity ?? Connectivity();
 
   final Connectivity _connectivity;
@@ -48,6 +63,36 @@ class PlatformConnectivity implements ConnectivitySource {
       return _online(await _connectivity.checkConnectivity());
     } catch (_) {
       return null;
+    }
+  }
+
+  /// The most specific interface up. Cellular wins over "other" (a VPN over mobile data is still mobile data),
+  /// and wifi or ethernet win over cellular, because a phone on both routes over wifi.
+  static NetworkKind _kind(List<ConnectivityResult> results) {
+    if (results.contains(ConnectivityResult.wifi)) return NetworkKind.wifi;
+    if (results.contains(ConnectivityResult.ethernet)) return NetworkKind.ethernet;
+    if (results.contains(ConnectivityResult.mobile)) return NetworkKind.cellular;
+    if (results.isEmpty || results.every((result) => result == ConnectivityResult.none)) {
+      return NetworkKind.none;
+    }
+    return NetworkKind.other;
+  }
+
+  @override
+  Stream<NetworkKind> get kinds {
+    try {
+      return _connectivity.onConnectivityChanged.map(_kind).handleError((Object _) {});
+    } catch (_) {
+      return const Stream<NetworkKind>.empty();
+    }
+  }
+
+  @override
+  Future<NetworkKind> currentKind() async {
+    try {
+      return _kind(await _connectivity.checkConnectivity());
+    } catch (_) {
+      return NetworkKind.unknown;
     }
   }
 }
@@ -76,6 +121,19 @@ class SilentConnectivity implements ConnectivitySource {
 class NetworkStatus extends ChangeNotifier {
   bool _deviceOnline = true;
   bool _apiReachable = true;
+  NetworkKind _kind = NetworkKind.unknown;
+
+  /// The interface type, when the platform reports one. `unknown` until it does.
+  NetworkKind get kind => _kind;
+
+  /// Whether the connection costs the user per byte. Cellular only; see [NetworkKind].
+  bool get isMetered => _kind == NetworkKind.cellular;
+
+  void reportKind(NetworkKind kind) {
+    if (_kind == kind) return;
+    _kind = kind;
+    notifyListeners();
+  }
 
   /// Fires when the device regains an interface, before the API has confirmed anything. The services
   /// container uses it to probe and drain.

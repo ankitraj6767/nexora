@@ -53,11 +53,15 @@ public class AccountAdministrationService implements AccountAdministration {
     private final UserRoleRepository roles;
     private final PrincipalLoader principalLoader;
     private final int pageSizeMax;
+    /** Role grants and revocations (IdentityEvents), in the same transaction as the role row. */
+    private final com.nexora.platform.event.DomainEventPublisher events;
 
     public AccountAdministrationService(UserRepository users,
                                         UserRoleRepository roles,
                                         PrincipalLoader principalLoader,
-                                        NexoraProperties properties) {
+                                        NexoraProperties properties,
+                                        com.nexora.platform.event.DomainEventPublisher events) {
+        this.events = events;
         this.users = users;
         this.roles = roles;
         this.principalLoader = principalLoader;
@@ -222,6 +226,8 @@ public class AccountAdministrationService implements AccountAdministration {
             users.save(user);
         }
 
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserRoleGranted(
+                com.nexora.platform.id.Uuid7.generate(), userId, role, grantedBy, expiresAt, now));
         log.info("Granted {} to {} by {} (expires={})", role, userId, grantedBy, expiresAt);
         return true;
     }
@@ -244,6 +250,8 @@ public class AccountAdministrationService implements AccountAdministration {
         roles.deleteByUserIdAndRole(userId, role);
         principalLoader.invalidate(userId);
 
+        events.publish(new com.nexora.identity.api.IdentityEvents.UserRoleRevoked(
+                com.nexora.platform.id.Uuid7.generate(), userId, role, now));
         log.info("Revoked {} from {}", role, userId);
         return true;
     }

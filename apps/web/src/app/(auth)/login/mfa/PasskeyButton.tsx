@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
 import { beginPasskeySignIn, finishPasskeySignIn } from '../../actions';
 import { describeWebauthnError, getAssertion, webauthnSupported } from '@/lib/webauthn-client';
 
@@ -10,13 +11,14 @@ import { describeWebauthnError, getAssertion, webauthnSupported } from '@/lib/we
  * On success `finishPasskeySignIn` redirects, so the only state this renders is idle, pending or failed.
  */
 export function PasskeyButton({ primary }: { primary: boolean }) {
+  const t = useT();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
   const run = () => {
     setError(null);
     if (!webauthnSupported()) {
-      setError('This browser does not support passkeys. Use your authenticator app instead.');
+      setError(t('auth.mfa.noPasskeySupport'));
       return;
     }
     startTransition(async () => {
@@ -55,7 +57,9 @@ export function PasskeyButton({ primary }: { primary: boolean }) {
         disabled={pending}
         className={`${primary ? 'nx-btn-primary' : 'nx-btn-secondary'} w-full`}
       >
-        <span aria-live="polite">{pending ? 'Waiting for your passkey…' : 'Use a passkey'}</span>
+        <span aria-live="polite">
+          {pending ? t('auth.mfa.waitingPasskey') : t('auth.mfa.usePasskey')}
+        </span>
       </button>
     </div>
   );

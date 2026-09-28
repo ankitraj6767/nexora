@@ -6,39 +6,82 @@ import {
   type CategoryPreference,
   type NotificationPreferencesView,
 } from './notification-actions';
+import { useT } from '@/i18n/client';
+import type { MessageKey, Translator } from '@/i18n/translate';
 
 /** What each category means to a person. Anything unlisted falls back to a readable form of its name. */
-const LABELS: Record<string, { label: string; group: string }> = {
-  FOLLOW: { label: 'New followers', group: 'People' },
-  FOLLOW_REQUEST: { label: 'Follow requests', group: 'People' },
-  FRIEND_REQUEST: { label: 'Friend requests', group: 'People' },
-  FRIEND_ACCEPTED: { label: 'Accepted friend requests', group: 'People' },
-  REACTION: { label: 'Reactions to your posts', group: 'Your posts' },
-  COMMENT: { label: 'Comments on your posts', group: 'Your posts' },
-  REPLY: { label: 'Replies to your comments', group: 'Your posts' },
-  MENTION: { label: 'Mentions and tags', group: 'Your posts' },
-  MESSAGE: { label: 'New messages', group: 'Messages' },
-  MESSAGE_REQUEST_ACCEPTED: { label: 'Accepted message requests', group: 'Messages' },
-  COMMUNITY_INVITE: { label: 'Community invitations', group: 'Communities and events' },
-  COMMUNITY_JOIN_REQUEST: {
-    label: 'Requests to join communities you run',
-    group: 'Communities and events',
+const LABELS: Record<string, { label: MessageKey; group: MessageKey }> = {
+  FOLLOW: { label: 'notificationPrefs.category.FOLLOW', group: 'notificationPrefs.group.people' },
+  FOLLOW_REQUEST: {
+    label: 'notificationPrefs.category.FOLLOW_REQUEST',
+    group: 'notificationPrefs.group.people',
   },
-  EVENT_INVITE: { label: 'Event invitations', group: 'Communities and events' },
-  EVENT_REMINDER: { label: 'Event reminders', group: 'Communities and events' },
-  PAGE_ACTIVITY: { label: 'Activity on pages you manage', group: 'Pages and creators' },
-  CREATOR_UPDATE: { label: 'Updates from creators you follow', group: 'Pages and creators' },
+  FRIEND_REQUEST: {
+    label: 'notificationPrefs.category.FRIEND_REQUEST',
+    group: 'notificationPrefs.group.people',
+  },
+  FRIEND_ACCEPTED: {
+    label: 'notificationPrefs.category.FRIEND_ACCEPTED',
+    group: 'notificationPrefs.group.people',
+  },
+  REACTION: {
+    label: 'notificationPrefs.category.REACTION',
+    group: 'notificationPrefs.group.posts',
+  },
+  COMMENT: { label: 'notificationPrefs.category.COMMENT', group: 'notificationPrefs.group.posts' },
+  REPLY: { label: 'notificationPrefs.category.REPLY', group: 'notificationPrefs.group.posts' },
+  MENTION: { label: 'notificationPrefs.category.MENTION', group: 'notificationPrefs.group.posts' },
+  MESSAGE: {
+    label: 'notificationPrefs.category.MESSAGE',
+    group: 'notificationPrefs.group.messages',
+  },
+  MESSAGE_REQUEST_ACCEPTED: {
+    label: 'notificationPrefs.category.MESSAGE_REQUEST_ACCEPTED',
+    group: 'notificationPrefs.group.messages',
+  },
+  COMMUNITY_INVITE: {
+    label: 'notificationPrefs.category.COMMUNITY_INVITE',
+    group: 'notificationPrefs.group.communities',
+  },
+  COMMUNITY_JOIN_REQUEST: {
+    label: 'notificationPrefs.category.COMMUNITY_JOIN_REQUEST',
+    group: 'notificationPrefs.group.communities',
+  },
+  EVENT_INVITE: {
+    label: 'notificationPrefs.category.EVENT_INVITE',
+    group: 'notificationPrefs.group.communities',
+  },
+  EVENT_REMINDER: {
+    label: 'notificationPrefs.category.EVENT_REMINDER',
+    group: 'notificationPrefs.group.communities',
+  },
+  PAGE_ACTIVITY: {
+    label: 'notificationPrefs.category.PAGE_ACTIVITY',
+    group: 'notificationPrefs.group.pages',
+  },
+  CREATOR_UPDATE: {
+    label: 'notificationPrefs.category.CREATOR_UPDATE',
+    group: 'notificationPrefs.group.pages',
+  },
+  DATA_REQUEST_READY: {
+    label: 'notificationPrefs.category.DATA_REQUEST_READY',
+    group: 'notificationPrefs.group.account',
+  },
+  INVITE_ACCEPTED: {
+    label: 'notificationPrefs.category.INVITE_ACCEPTED',
+    group: 'notificationPrefs.group.people',
+  },
 };
-
-function describe(category: string) {
-  return (
-    LABELS[category] ?? {
-      label: category.charAt(0) + category.slice(1).toLowerCase().replace(/_/g, ' '),
-      group: 'Other',
-    }
-  );
+function describe(category: string, t: Translator): { label: string; group: MessageKey } {
+  const known = LABELS[category];
+  if (known) {
+    return { label: t(known.label), group: known.group };
+  }
+  return {
+    label: category.charAt(0) + category.slice(1).toLowerCase().replace(/_/g, ' '),
+    group: 'notificationPrefs.group.misc',
+  };
 }
-
 type Channel = 'inApp' | 'push' | 'email';
 
 /**
@@ -49,6 +92,7 @@ type Channel = 'inApp' | 'push' | 'email';
  * provider exists, so nobody relies on one for something they care about.
  */
 export function PreferencesForm({ initial }: { initial: NotificationPreferencesView }) {
+  const t = useT();
   const [rows, setRows] = useState<CategoryPreference[]>(initial.categories);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -74,23 +118,23 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
       const result = await setCategoryChannels(category, after);
       if (!result.ok) {
         setRows((current) => current.map((row) => (row.category === category ? before : row)));
-        setError(result.error ?? 'We could not save that change.');
+        setError(result.error ?? t('notificationPrefs.saveFailed'));
         return;
       }
-      setSaved(`${describe(category).label}: saved.`);
+      setSaved(t('notificationPrefs.savedOne', { label: describe(category, t).label }));
     });
   };
 
-  const groups = new Map<string, CategoryPreference[]>();
+  const groups = new Map<MessageKey, CategoryPreference[]>();
   for (const row of rows) {
-    const { group } = describe(row.category);
+    const { group } = describe(row.category, t);
     groups.set(group, [...(groups.get(group) ?? []), row]);
   }
 
   const channels: { key: Channel; label: string }[] = [
-    { key: 'inApp', label: 'In app' },
-    { key: 'push', label: 'Push' },
-    { key: 'email', label: 'Email' },
+    { key: 'inApp', label: t('notificationPrefs.channelInApp') },
+    { key: 'push', label: t('notificationPrefs.channelPush') },
+    { key: 'email', label: t('notificationPrefs.channelEmail') },
   ];
 
   return (
@@ -98,10 +142,10 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
       {!initial.pushAvailable || !initial.emailAvailable ? (
         <p className="nx-card p-12 text-xs text-text-muted">
           {!initial.pushAvailable && !initial.emailAvailable
-            ? 'Push and email notifications are not available yet, so only in-app notifications can be changed.'
+            ? t('notificationPrefs.noPushNoEmail')
             : !initial.pushAvailable
-              ? 'Push notifications are not available yet.'
-              : 'Email notifications are not available yet.'}
+              ? t('notificationPrefs.noPush')
+              : t('notificationPrefs.noEmail')}
         </p>
       ) : null}
 
@@ -116,13 +160,13 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
       </div>
 
       {[...groups.entries()].map(([group, items]) => (
-        <section key={group} aria-label={group} className="nx-card overflow-hidden">
+        <section key={group} aria-label={t(group)} className="nx-card overflow-hidden">
           <table className="w-full text-sm">
-            <caption className="px-16 pt-16 text-start text-base font-semibold">{group}</caption>
+            <caption className="px-16 pt-16 text-start text-base font-semibold">{t(group)}</caption>
             <thead>
               <tr className="text-xs text-text-muted">
                 <th scope="col" className="px-16 py-8 text-start font-normal">
-                  <span className="sr-only">Notification</span>
+                  <span className="sr-only">{t('notificationPrefs.notificationColumn')}</span>
                 </th>
                 {channels.map((channel) => (
                   <th key={channel.key} scope="col" className="w-64 px-8 py-8 font-normal">
@@ -133,7 +177,7 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
             </thead>
             <tbody className="divide-y divide-border">
               {items.map((row) => {
-                const { label } = describe(row.category);
+                const { label } = describe(row.category, t);
                 return (
                   <tr key={row.category}>
                     <th scope="row" className="px-16 py-12 text-start font-normal text-text">
@@ -147,7 +191,10 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
                           checked={available[channel.key] ? row[channel.key] : false}
                           disabled={!available[channel.key] || pending}
                           onChange={() => toggle(row.category, channel.key)}
-                          aria-label={`${label} — ${channel.label}`}
+                          aria-label={t('notificationPrefs.cellLabel', {
+                            label,
+                            channel: channel.label,
+                          })}
                         />
                       </td>
                     ))}
@@ -159,10 +206,7 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
         </section>
       ))}
 
-      <p className="text-xs text-text-subtle">
-        Security alerts and notices about your account can’t be turned off. They are how you would
-        find out that somebody else changed your password.
-      </p>
+      <p className="text-xs text-text-subtle">{t('notificationPrefs.footer')}</p>
     </div>
   );
 }

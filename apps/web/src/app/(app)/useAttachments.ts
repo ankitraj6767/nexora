@@ -8,6 +8,7 @@ import {
   UploadAborted,
   type UploadHandle,
 } from '@/lib/upload-client';
+import { useT } from '@/i18n/client';
 import { completeUpload, discardMedia, requestUploadTicket } from './media-actions';
 
 export type AttachmentState = 'uploading' | 'finishing' | 'done' | 'failed';
@@ -34,6 +35,7 @@ export interface Attachment {
  * and the words in the composer are untouched.
  */
 export function useAttachments(max: number, options: { allowVideo?: boolean } = {}) {
+  const t = useT();
   const allowVideo = options.allowVideo ?? false;
   const [items, setItems] = useState<Attachment[]>([]);
   const handles = useRef(new Map<string, UploadHandle>());
@@ -53,7 +55,7 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
       if (!issued.ok || !issued.ticket) {
         patch(localId, {
           state: 'failed',
-          error: issued.error ?? 'We could not start that upload.',
+          error: issued.error ?? t('attachments.startFailed'),
         });
         return;
       }
@@ -73,7 +75,7 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
         }
         patch(localId, {
           state: 'failed',
-          error: error instanceof Error ? error.message : 'The upload failed.',
+          error: error instanceof Error ? error.message : t('attachments.uploadFailed'),
         });
         return;
       }
@@ -82,12 +84,15 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
       patch(localId, { state: 'finishing' });
       const completed = await completeUpload(ticket.assetId);
       if (!completed.ok) {
-        patch(localId, { state: 'failed', error: completed.error ?? 'The upload failed.' });
+        patch(localId, {
+          state: 'failed',
+          error: completed.error ?? t('attachments.uploadFailed'),
+        });
         return;
       }
       patch(localId, { state: 'done', progress: 1 });
     },
-    [patch],
+    [patch, t],
   );
 
   /** Adds files, refusing what cannot work before spending any bandwidth on it. */
@@ -99,8 +104,8 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
       if (chosen.length > room) {
         problems.push(
           room <= 0
-            ? `You can add up to ${max} photos.`
-            : `Only ${room} more ${room === 1 ? 'photo fits' : 'photos fit'}; the rest were left out.`,
+            ? t('attachments.tooMany', { count: max })
+            : t('attachments.onlyRoom', { count: room }),
         );
       }
       const accepted: Attachment[] = [];
@@ -114,14 +119,14 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
         // A video post carries one video and nothing else: the reader gets a player, not a gallery.
         const existing = itemsRef.current.length + accepted.length;
         if (video && existing > 0) {
-          problems.push(`${file.name}: a video has to be posted on its own.`);
+          problems.push(t('attachments.videoAlone', { name: file.name }));
           continue;
         }
         if (
           !video &&
           (itemsRef.current.some((item) => item.video) || accepted.some((item) => item.video))
         ) {
-          problems.push(`${file.name}: remove the video to add photos instead.`);
+          problems.push(t('attachments.removeVideo', { name: file.name }));
           continue;
         }
         accepted.push({
@@ -142,7 +147,7 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
       }
       return problems;
     },
-    [max, run, allowVideo],
+    [max, run, allowVideo, t],
   );
 
   const remove = useCallback((localId: string) => {

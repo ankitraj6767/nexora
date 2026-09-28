@@ -94,7 +94,8 @@ public class OAuthController {
         LoginOutcome outcome = oauth.completeSignup(request.ticket(), new OAuthService.SignupCommand(
                 request.handle(), request.displayName(), request.birthDate(), request.countryCode(),
                 request.locale() == null || request.locale().isBlank() ? "en-IN" : request.locale(),
-                request.timezone() == null || request.timezone().isBlank() ? "Asia/Kolkata" : request.timezone()),
+                request.timezone() == null || request.timezone().isBlank() ? "Asia/Kolkata" : request.timezone(),
+                request.inviteToken()),
                 ClientContexts.from(http));
         return login(outcome);
     }
@@ -224,8 +225,16 @@ public class OAuthController {
             @NotNull @Past LocalDate birthDate,
             @Pattern(regexp = "^[A-Za-z]{2}$", message = "Use a two-letter country code.") String countryCode,
             @Size(max = 10) String locale,
-            @Size(max = 64) String timezone
+            @Size(max = 64) String timezone,
+            /**
+             * The token from an invite link, optional and additive. Ignored rather than refused when unknown, revoked,
+             * expired or used up. The provider verified the email, so the invite completes (and the inviter is
+             * followed) as the account is created.
+             */
+            @Size(max = 64) @Pattern(regexp = "^[A-Za-z0-9_-]*$", message = "That invite link isn't valid.")
+            String inviteToken
     ) {
+        /** Never prints the ticket or the invite token. */
         @Override
         public String toString() {
             return "SignupRequest[handle=%s]".formatted(handle);

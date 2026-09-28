@@ -3,6 +3,8 @@ package com.nexora.moderation.infrastructure;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -13,14 +15,27 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The filtered, paged reads the moderation console needs and the repositories' derived queries cannot express:
- * case lists with keyset cursors, the decision list, and case notes.
+ * The filtered, keyset-paged reads the staff console needs and the repositories' derived queries cannot express:
+ * the case list, the report browser, the decision list, and case notes.
  *
- * <p>Every method returns ids (or small rows); the service loads entities and projects them through the same
- * summarisers the existing routes use, so a case looks identical wherever it is listed.
+ * <h2>Every list carries the reviewer's two exclusions in the predicate</h2>
+ * {@code deniedQueues} (the specialist queues the reviewer's roles do not admit) and {@code excludedReasons} (their
+ * wellbeing opt-outs) are applied in SQL, never after the fetch — the same rule as {@code CaseRepository.claimNext}:
+ * a row that is read and then dropped has still been read, and an opt-out that only hides a title is not one. Both
+ * collections always carry a sentinel, because an empty {@code ANY (?)} array is valid but an empty caller-side set
+ * is the kind of thing that later becomes an {@code IN ()}.
+ *
+ * <h2>Full-precision keyset</h2>
+ * Cursors carry the row's {@code created_at} as returned by <em>this</em> query ({@link Keyed#at()}), at the
+ * database's microsecond precision, and the predicate compares {@code (created_at, id)} directly. The earlier
+ * version truncated to milliseconds on both sides, which is correct but defeats the {@code (created_at DESC, id
+ * DESC)} indexes; carrying the exact value keeps the scan on the index.
  */
 @Component
 public class ModerationQueryStore {
+
+    /** The case statuses that count as "open" for lookups and idempotency. */
+    public static final List<String> OPEN_STATUSES = List.of("OPEN", "IN_REVIEW", "REOPENED");
 
     private final JdbcTemplate jdbc;
 
@@ -30,28 +45,19 @@ public class ModerationQueryStore {
 
     // ------------------------------------------------------------------ cases
 
-    /**
-     * Cases newest first.
-     *
-     * @param queues          the queues the reviewer may read; never empty
-     * @param excludedReasons wellbeing opt-outs, always including a sentinel
-     */
-    public List<UUID> cases(Collection<String> queues, Collection<String> excludedReasons, CaseFilter filter,
-                            Instant cursorAt, UUID cursorId, int fetch) {
-        StringBuilder sql = new StringBuilder("SELECT c.id FROM moderation_case c WHERE c.queue_name = ANY (?)"
-                + " AND NOT (c.reason = ANY (?))");
+    /** Cases newest first, as ids with their sort key. */
+    public List<Keyed> cases(Collection<String> deniedQueues, Collection<String> excludedReasons, CaseFilter filter,
+                             Instant cursorAt, UUID cursorId, int fetch) {
+        StringBuilder sql = new StringBuilder("SELECT c.id, c.created_at FROM moderation_case c"
+                + " WHERE NOT (c.queue_name = ANY (?)) AND NOT (c.reason = ANY (?))");
         List<Object> args = new ArrayList<>();
-        args.add(queues.toArray(String[]::new));
+        args.add(deniedQueues.toArray(String[]::new));
         args.add(excludedReasons.toArray(String[]::new));
         appendFilter(sql, args, filter);
-        if (cursorAt != null) {
-            sql.append(" AND (date_trunc('milliseconds', c.created_at), c.id) < (?, ?)");
-            args.add(Timestamp.from(cursorAt));
-            args.add(cursorId);
-        }
-        sql.append(" ORDER BY date_trunc('milliseconds', c.created_at) DESC, c.id DESC LIMIT ?");
+        appendKeyset(sql, args, "c", cursorAt, cursorId);
+        sql.append(" ORDER BY c.created_at DESC, c.id DESC LIMIT ?");
         args.add(fetch);
-        return query(sql.toString(), args);
+        return jdbc.query(sql.toString(), ModerationQueryStore::keyed, args.toArray());
     }
 
     /**
@@ -73,7 +79,7 @@ public class ModerationQueryStore {
                 + " c.id ASC OFFSET ? LIMIT ?");
         args.add(Math.max(0, offset));
         args.add(fetch);
-        return query(sql.toString(), args);
+        return jdbc.queryForList(sql.toString(), UUID.class, args.toArray());
     }
 
     /** Which of these cases a reviewer escalated (an ESCALATION note exists). */
@@ -90,9 +96,9 @@ public class ModerationQueryStore {
         if (f == null) {
             return;
         }
-        if (f.status() != null) {
-            sql.append(" AND c.status = ?");
-            args.add(f.status());
+        if (f.statuses() != null && !f.statuses().isEmpty()) {
+            sql.append(" AND c.status = ANY (?)");
+            args.add(f.statuses().toArray(String[]::new));
         }
         if (f.reason() != null) {
             sql.append(" AND c.reason = ?");
@@ -110,6 +116,10 @@ public class ModerationQueryStore {
             sql.append(" AND c.target_type = ?");
             args.add(f.targetType());
         }
+        if (f.targetId() != null) {
+            sql.append(" AND c.target_id = ?");
+            args.add(f.targetId());
+        }
         if (Boolean.TRUE.equals(f.overdue())) {
             sql.append(" AND c.sla_deadline < now() AND c.status IN ('OPEN', 'REOPENED', 'IN_REVIEW')");
         }
@@ -120,11 +130,86 @@ public class ModerationQueryStore {
         }
     }
 
+    // ------------------------------------------------------------------ reports
+
+    /**
+     * Reports newest first, joined to their case for its status and for the reviewer's exclusions.
+     *
+     * <p>The reporter id is not selected. {@code CaseService.detail} withholds it from reviewers and
+     * {@code RBAC_MATRIX.md} puts it behind {@code reports:reporter:identity:read:case}; a column that is never read
+     * cannot leak through a later change to the view. {@code detail} (the reporter's own words) is not selected
+     * either: the browser is a metadata surface, and the words are on the case, behind the case read.
+     *
+     * <p>Both reasons are excluded — the report's and the case's — because a case keeps its first reason while its
+     * reports carry their own, and an opted-out reviewer must not see either.
+     */
+    public List<ReportRow> reports(Collection<String> deniedQueues, Collection<String> excludedReasons,
+                                   ReportFilter f, Instant cursorAt, UUID cursorId, int fetch) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT r.id, r.reason, r.target_type, r.target_id, r.target_user_id, r.case_id, r.withdrawn_at,
+                       r.created_at, c.status
+                  FROM moderation_report r
+                  JOIN moderation_case c ON c.id = r.case_id
+                 WHERE NOT (c.queue_name = ANY (?)) AND NOT (c.reason = ANY (?)) AND NOT (r.reason = ANY (?))
+                """);
+        List<Object> args = new ArrayList<>();
+        args.add(deniedQueues.toArray(String[]::new));
+        String[] excluded = excludedReasons.toArray(String[]::new);
+        args.add(excluded);
+        args.add(excluded);
+        if (f.withdrawn() != null) {
+            sql.append(f.withdrawn() ? " AND r.withdrawn_at IS NOT NULL" : " AND r.withdrawn_at IS NULL");
+        }
+        if (f.caseStatus() != null) {
+            sql.append(" AND c.status = ?");
+            args.add(f.caseStatus());
+        }
+        if (f.reason() != null) {
+            sql.append(" AND r.reason = ?");
+            args.add(f.reason());
+        }
+        if (f.targetType() != null) {
+            sql.append(" AND r.target_type = ?");
+            args.add(f.targetType());
+        }
+        appendKeyset(sql, args, "r", cursorAt, cursorId);
+        sql.append(" ORDER BY r.created_at DESC, r.id DESC LIMIT ?");
+        args.add(fetch);
+        return jdbc.query(sql.toString(), (rs, i) -> new ReportRow(
+                rs.getObject("id", UUID.class),
+                rs.getString("reason"),
+                rs.getString("target_type"),
+                rs.getObject("target_id", UUID.class),
+                rs.getObject("target_user_id", UUID.class),
+                rs.getObject("case_id", UUID.class),
+                instant(rs, "withdrawn_at"),
+                instant(rs, "created_at"),
+                rs.getString("status")), args.toArray());
+    }
+
     // ------------------------------------------------------------------ decisions
 
-    public List<UUID> decisions(DecisionFilter f, Instant cursorAt, UUID cursorId, int fetch) {
-        StringBuilder sql = new StringBuilder("SELECT d.id FROM moderation_decision d WHERE 1 = 1");
+    /**
+     * Decisions newest first, with the case's reason and the appeal's state.
+     *
+     * <p>The appeal is a {@code LEFT JOIN} on a unique key ({@code moderation_appeal_decision_unique}), so it adds
+     * at most one row per decision and costs one index probe. The rationale is not selected: it is staff prose about
+     * a user, kept on the decision row for the case view, and it has no business in a list.
+     */
+    public List<DecisionRow> decisions(Collection<String> deniedQueues, Collection<String> excludedReasons,
+                                       DecisionFilter f, Instant cursorAt, UUID cursorId, int fetch) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT d.id, d.case_id, d.action, d.subject_user_id, d.decided_by, d.policy_rule, d.policy_version,
+                       d.created_at, d.reversed_at, d.confirmed_at, c.reason AS case_reason,
+                       a.id AS appeal_id, a.status AS appeal_status, a.outcome AS appeal_outcome
+                  FROM moderation_decision d
+                  JOIN moderation_case c ON c.id = d.case_id
+                  LEFT JOIN moderation_appeal a ON a.decision_id = d.id
+                 WHERE NOT (c.queue_name = ANY (?)) AND NOT (c.reason = ANY (?))
+                """);
         List<Object> args = new ArrayList<>();
+        args.add(deniedQueues.toArray(String[]::new));
+        args.add(excludedReasons.toArray(String[]::new));
         if (f.caseId() != null) {
             sql.append(" AND d.case_id = ?");
             args.add(f.caseId());
@@ -141,21 +226,32 @@ public class ModerationQueryStore {
             sql.append(" AND d.action = ?");
             args.add(f.action());
         }
-        if (f.reversed() != null) {
-            sql.append(f.reversed() ? " AND d.reversed_at IS NOT NULL" : " AND d.reversed_at IS NULL");
-        }
         if (f.since() != null) {
             sql.append(" AND d.created_at >= ?");
             args.add(Timestamp.from(f.since()));
         }
-        if (cursorAt != null) {
-            sql.append(" AND (date_trunc('milliseconds', d.created_at), d.id) < (?, ?)");
-            args.add(Timestamp.from(cursorAt));
-            args.add(cursorId);
+        if (f.until() != null) {
+            sql.append(" AND d.created_at < ?");
+            args.add(Timestamp.from(f.until()));
         }
-        sql.append(" ORDER BY date_trunc('milliseconds', d.created_at) DESC, d.id DESC LIMIT ?");
+        appendKeyset(sql, args, "d", cursorAt, cursorId);
+        sql.append(" ORDER BY d.created_at DESC, d.id DESC LIMIT ?");
         args.add(fetch);
-        return query(sql.toString(), args);
+        return jdbc.query(sql.toString(), (rs, i) -> new DecisionRow(
+                rs.getObject("id", UUID.class),
+                rs.getObject("case_id", UUID.class),
+                rs.getString("action"),
+                rs.getObject("subject_user_id", UUID.class),
+                rs.getObject("decided_by", UUID.class),
+                rs.getString("policy_rule"),
+                rs.getInt("policy_version"),
+                rs.getString("case_reason"),
+                instant(rs, "created_at"),
+                instant(rs, "reversed_at"),
+                instant(rs, "confirmed_at"),
+                rs.getObject("appeal_id", UUID.class),
+                rs.getString("appeal_status"),
+                rs.getString("appeal_outcome")), args.toArray());
     }
 
     // ------------------------------------------------------------------ notes
@@ -177,18 +273,63 @@ public class ModerationQueryStore {
                 caseId, limit);
     }
 
-    private List<UUID> query(String sql, List<Object> args) {
-        return jdbc.queryForList(sql, UUID.class, args.toArray());
+    // ------------------------------------------------------------------ plumbing
+
+    private static void appendKeyset(StringBuilder sql, List<Object> args, String alias, Instant cursorAt,
+                                     UUID cursorId) {
+        if (cursorAt != null && cursorId != null) {
+            sql.append(" AND (").append(alias).append(".created_at, ").append(alias).append(".id) < (?, ?)");
+            args.add(Timestamp.from(cursorAt));
+            args.add(cursorId);
+        }
+    }
+
+    private static Keyed keyed(ResultSet rs, int row) throws SQLException {
+        return new Keyed(rs.getObject(1, UUID.class), rs.getTimestamp(2).toInstant());
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp value = rs.getTimestamp(column);
+        return value == null ? null : value.toInstant();
     }
 
     // ------------------------------------------------------------------ types
 
-    public record CaseFilter(String status, String reason, UUID subjectUserId, Integer minSeverity,
-                             String targetType, Boolean overdue, Boolean escalated) {
+    /** An id with the exact sort key the next page's predicate compares against. */
+    public record Keyed(UUID id, Instant at) {
     }
 
-    public record DecisionFilter(UUID caseId, UUID subjectUserId, UUID decidedBy, String action, Boolean reversed,
-                                 Instant since) {
+    /**
+     * @param statuses case statuses to include; null or empty for all
+     */
+    public record CaseFilter(List<String> statuses, String reason, UUID subjectUserId, Integer minSeverity,
+                             String targetType, UUID targetId, Boolean overdue, Boolean escalated) {
+
+        public static CaseFilter forTarget(String targetType, UUID targetId, List<String> statuses) {
+            return new CaseFilter(statuses, null, null, null, targetType, targetId, null, null);
+        }
+    }
+
+    /**
+     * @param withdrawn  true for withdrawn reports only, false for live reports only, null for both
+     * @param caseStatus the linked case's status, or null
+     */
+    public record ReportFilter(Boolean withdrawn, String caseStatus, String reason, String targetType) {
+    }
+
+    public record DecisionFilter(UUID caseId, UUID subjectUserId, UUID decidedBy, String action, Instant since,
+                                 Instant until) {
+    }
+
+    /** One report, without the reporter and without the reporter's words. */
+    public record ReportRow(UUID id, String reason, String targetType, UUID targetId, UUID targetUserId,
+                            UUID caseId, Instant withdrawnAt, Instant createdAt, String caseStatus) {
+    }
+
+    public record DecisionRow(UUID id, UUID caseId, String action, UUID subjectUserId, UUID decidedBy,
+                              String policyRule, int policyVersion, String caseReason, Instant createdAt,
+                              Instant reversedAt, Instant confirmedAt, UUID appealId, String appealStatus,
+                              String appealOutcome) {
     }
 
     public record NoteRow(UUID id, UUID authorId, String kind, String body, String fromQueue, String toQueue,

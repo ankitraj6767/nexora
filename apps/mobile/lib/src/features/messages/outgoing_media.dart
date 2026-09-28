@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart';
 
@@ -7,7 +8,7 @@ import '../../services/media_service.dart';
 import '../../util/video_pick.dart';
 import '../../widgets/states.dart';
 
-/// Where one outgoing photo or video message is: uploading, sending, failed at either step, or done.
+/// Where one outgoing photo, video or voice-note message is: uploading, sending, failed at either step, or done.
 enum OutgoingStage { uploading, sending, uploadFailed, sendFailed, sent, cancelled }
 
 /// One attachment message on its way out: the upload, then the `POST /messages` carrying its asset id.
@@ -33,7 +34,9 @@ class OutgoingMedia extends ChangeNotifier {
     required Future<Message> Function(String assetId) send,
     this.bytes,
     this.video,
-  })  : assert(bytes != null || video != null),
+    this.audio,
+    this.audioDuration,
+  })  : assert(bytes != null || video != null || audio != null),
         _media = media,
         _send = send;
 
@@ -46,10 +49,18 @@ class OutgoingMedia extends ChangeNotifier {
   /// The picked video, streamed from disk rather than read into memory.
   final PickedVideo? video;
 
+  /// A recorded voice note, streamed from disk like a video.
+  final File? audio;
+
+  /// How long the recording is, measured while recording — shown in the bubble until the server's own
+  /// probe replaces it.
+  final Duration? audioDuration;
+
   final MediaService _media;
   final Future<Message> Function(String assetId) _send;
 
   bool get isVideo => video != null;
+  bool get isAudio => audio != null;
 
   OutgoingStage _stage = OutgoingStage.uploading;
   UploadPhase _phase = UploadPhase.requestingTicket;
@@ -76,9 +87,9 @@ class OutgoingMedia extends ChangeNotifier {
     _error = null;
     notifyListeners();
 
-    final file = video;
+    final file = video?.file ?? audio;
     final stream = file != null
-        ? _media.uploadFile(file: file.file, contentType: contentType)
+        ? _media.uploadFile(file: file, contentType: contentType)
         : _media.upload(bytes: bytes!, contentType: contentType);
     _upload = stream.listen(
       _onProgress,

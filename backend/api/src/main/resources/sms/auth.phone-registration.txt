@@ -1,0 +1,2 @@
+{{code}} is your {{productName}} code to create your account. It expires in {{validForMinutes}} min. If you did not ask for it, ignore this text. We will never ask you for this code.
+@{{webHost}} #{{code}}

@@ -1,3 +1,5 @@
+import { getT } from '@/i18n/server';
+
 /**
  * Inbox skeleton.
  *
@@ -9,10 +11,11 @@
  * for it would promise something that is usually not there and then vanish, which is a worse flicker than
  * the banner appearing on its own.
  */
-export default function MessagesLoading() {
+export default async function MessagesLoading() {
+  const t = await getT();
   return (
     <div className="space-y-16" aria-busy="true">
-      <span className="sr-only">Loading messages…</span>
+      <span className="sr-only">{t('messages.loadingInbox')}</span>
 
       <div className="flex items-center gap-12">
         <div className="nx-skeleton h-24 w-96" />

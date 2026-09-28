@@ -5,6 +5,7 @@ import type { MediaRendition, MediaView } from '@/lib/types';
 import { useT } from '@/i18n/client';
 import { Lightbox, type LightboxImage } from '../_ui/Lightbox';
 import { VideoPlayer } from './VideoPlayer';
+import { useDataSaver } from '../_data-saver/DataSaverProvider';
 
 /**
  * A post's photos.
@@ -44,14 +45,27 @@ function placeholder(blurhash: string | undefined): string | undefined {
   return `linear-gradient(135deg, ${pixel(0)}, ${pixel(5)}, ${pixel(11)})`;
 }
 
-function srcSet(renditions: MediaRendition[]): string {
+/** Under data saver only the two smallest sizes are offered, so a high-density screen cannot pick MEDIUM. */
+const DATA_SAVER_VARIANTS = new Set(['THUMB', 'SMALL']);
+
+function srcSet(renditions: MediaRendition[], saving = false): string {
   return renditions
     .filter((rendition) => rendition.variant !== 'ORIGINAL' && rendition.width > 0)
+    .filter((rendition) => !saving || DATA_SAVER_VARIANTS.has(rendition.variant))
     .map((rendition) => `${rendition.url} ${rendition.width}w`)
     .join(', ');
 }
 
-function best(renditions: MediaRendition[]): MediaRendition | undefined {
+function best(renditions: MediaRendition[], saving = false): MediaRendition | undefined {
+  if (saving) {
+    // SMALL (480 px) is the data-saver size; THUMB is always produced, so it is the fallback before MEDIUM.
+    return (
+      renditions.find((rendition) => rendition.variant === 'SMALL') ??
+      renditions.find((rendition) => rendition.variant === 'THUMB') ??
+      renditions.find((rendition) => rendition.variant === 'MEDIUM') ??
+      renditions[0]
+    );
+  }
   return (
     renditions.find((rendition) => rendition.variant === 'MEDIUM') ??
     renditions.find((rendition) => rendition.variant === 'SMALL') ??
@@ -101,8 +115,10 @@ function Tile({
   onOpen?: () => void;
   openLabel?: string;
 }) {
+  const t = useT();
+  const saving = useDataSaver();
   const renditions = media.renditions ?? [];
-  const chosen = best(renditions);
+  const chosen = best(renditions, saving);
   const ratio =
     single && media.width && media.height
       ? Math.min(Math.max(media.width / media.height, 0.8), 1.91)
@@ -121,7 +137,7 @@ function Tile({
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={chosen.url}
-          srcSet={srcSet(renditions) || undefined}
+          srcSet={srcSet(renditions, saving) || undefined}
           sizes={sizes}
           alt={media.altText ?? ''}
           loading="lazy"
@@ -158,10 +174,10 @@ function Tile({
       className={`${frame} flex items-center justify-center`}
       style={style}
       role="img"
-      aria-label={failed ? 'Photo unavailable' : 'Photo still processing'}
+      aria-label={failed ? t('attachments.photoUnavailable') : t('attachments.photoProcessing')}
     >
       <span className="rounded-sm bg-surface/90 px-8 py-2 text-xs text-text-muted">
-        {failed ? 'This photo couldn’t be shown' : 'Processing photo…'}
+        {failed ? t('attachments.photoFailed') : t('attachments.processingPhoto')}
       </span>
     </div>
   );
@@ -224,7 +240,10 @@ export function PostMedia({
   const extra = media.length - shown.length;
   return (
     <>
-      <ul aria-label={`${media.length} photos`} className="mt-12 grid grid-cols-2 gap-4">
+      <ul
+        aria-label={t('attachments.gallery', { count: media.length })}
+        className="mt-12 grid grid-cols-2 gap-4"
+      >
         {shown.map((item, index) => (
           <li key={item.id} className="relative">
             <Tile
@@ -237,7 +256,7 @@ export function PostMedia({
               // pointer-events-none so a tap on the "+N" still lands on the photo button beneath it.
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-md bg-surface/70 text-lg font-semibold text-text">
                 +{extra}
-                <span className="sr-only"> more photos, open the post to see them</span>
+                <span className="sr-only"> {t('attachments.morePhotos')}</span>
               </span>
             ) : null}
           </li>

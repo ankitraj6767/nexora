@@ -38,6 +38,20 @@ public interface AccountDirectory {
      */
     ProvisionResult provision(ProvisionCommand command);
 
+    /**
+     * Creates an account whose only contact is a phone number the caller has <em>already proven</em> it controls
+     * (a registration code texted to it was redeemed), and activates it in the same step.
+     *
+     * <p>Runs exactly the handle, age, country/region and signup-clustering rules {@link #provision} runs — one code
+     * path, not a copy — and differs only in the contact: no {@code identity_email} row is written, and the number
+     * is stored verified and primary, so it is the account's recovery channel. {@code command.emailAddress()} must
+     * be null.
+     *
+     * <p>Returns {@link ProvisionOutcome#DUPLICATE_CONTACT} without creating anything when the number already
+     * belongs to a verified account; the attempt is recorded for clustering like an email duplicate.
+     */
+    ProvisionResult provisionWithVerifiedPhone(ProvisionCommand command, PhoneNumber phone);
+
     /** Verified-email lookup. The login path. Never matches an unverified row. */
     Optional<Account> findByVerifiedEmail(String rawEmailAddress);
 
@@ -148,6 +162,23 @@ public interface AccountDirectory {
 
     /** When this account may next change its handle; empty when it may now. */
     Optional<java.time.Instant> nextHandleChangeAt(UUID userId, java.time.Instant now);
+
+    /**
+     * Changes an account's display name.
+     *
+     * <p>Stripped, non-blank, at most {@code limits.display-name-max-chars} code points, and free of invisible or
+     * text-reordering characters — see {@code DisplayNames}. Setting the current name again is a no-op, not an
+     * error: a profile form resubmits every field. Invalidates the cached principal in the same transaction, as
+     * every mutation here does.
+     *
+     * <p>No event is raised. People-search picks the new name up on its reconciliation pass
+     * ({@code SearchReconciliationWorker}), the same way it picks up a bio change; list surfaces read the name
+     * live through {@link #findAllById}, so nothing else holds a copy to go stale.
+     *
+     * @throws com.nexora.platform.error.NexoraException {@code USER_NOT_FOUND}, or {@code VALIDATION_FAILED} on
+     *         field {@code displayName} ({@code BLANK}, {@code TOO_LONG}, {@code INVALID_CHARACTERS})
+     */
+    Account changeDisplayName(UUID userId, String displayName);
 
     /**
      * @param nextChangeAt when another change becomes possible

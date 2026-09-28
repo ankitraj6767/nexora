@@ -1,5 +1,6 @@
 package com.nexora.admin.web;
 
+import com.nexora.admin.domain.StaffAccountService;
 import com.nexora.admin.domain.StaffRoleService;
 import com.nexora.identity.api.AccountAdministration;
 import com.nexora.identity.api.RolePermissionCatalogue;
@@ -45,9 +46,75 @@ import java.util.UUID;
 public class AdminStaffController {
 
     private final StaffRoleService staff;
+    private final StaffAccountService staffAccounts;
 
-    public AdminStaffController(StaffRoleService staff) {
+    public AdminStaffController(StaffRoleService staff, StaffAccountService staffAccounts) {
         this.staff = staff;
+        this.staffAccounts = staffAccounts;
+    }
+
+    // ------------------------------------------------------------------ staff accounts
+
+    /**
+     * Invites an email address to a staff role.
+     *
+     * <p>The only way this API creates a staff account, and it never sets a credential: the address receives an
+     * enrolment link, and the role is granted when its owner accepts with a verified matching email and the factor the
+     * role requires ({@code POST /api/v1/staff/invitations/accept}). {@code TRUST_SAFETY_ADMIN} and {@code ADMIN}
+     * then still wait for a second approver. Step-up and justification, like a direct grant.
+     */
+    @PostMapping("/staff/invitations")
+    @RequiresPermission(value = Permission.ADMIN_STAFF_CREATE, stepUpMinutes = 15,
+            requiresJustification = true, audited = true)
+    public StaffAccountService.InvitationView invite(@Valid @RequestBody InvitationRequest request) {
+        return staffAccounts.invite(CurrentPrincipal.require(), request.email(), request.role(),
+                request.expiresAt(), request.justification());
+    }
+
+    /** Invitations, newest first. Masked addresses only; the token is never returned by anything. */
+    @GetMapping("/staff/invitations")
+    @RequiresPermission(value = Permission.ADMIN_STAFF_READ, audited = true)
+    public List<StaffAccountService.InvitationView> invitations(
+            @RequestParam(name = "status", required = false) String status) {
+        return staffAccounts.invitations(status);
+    }
+
+    /** Withdraws a pending invitation; its link stops working at once. */
+    @DeleteMapping("/staff/invitations/{invitationId}")
+    @RequiresPermission(value = Permission.ADMIN_STAFF_CREATE, requiresJustification = true, audited = true)
+    public StaffAccountService.InvitationView revokeInvitation(
+            @PathVariable UUID invitationId,
+            @org.springframework.web.bind.annotation.RequestHeader(
+                    com.nexora.platform.web.RequestContext.HEADER_JUSTIFICATION) String justification) {
+        return staffAccounts.revokeInvitation(CurrentPrincipal.require(), invitationId, justification);
+    }
+
+    /**
+     * Disables a staff account: removes its staff role grants and ends every session. The account can still sign in
+     * as a person, with no staff capability. Step-up protected: it is how one administrator locks out another.
+     */
+    @PostMapping("/staff/{userId}/disable")
+    @RequiresPermission(value = Permission.ADMIN_STAFF_DISABLE, stepUpMinutes = 15,
+            requiresJustification = true, audited = true)
+    public StaffAccountService.DisableResult disable(
+            @PathVariable UUID userId,
+            @org.springframework.web.bind.annotation.RequestHeader(
+                    com.nexora.platform.web.RequestContext.HEADER_JUSTIFICATION) String justification) {
+        return staffAccounts.disable(CurrentPrincipal.require(), userId, justification);
+    }
+
+    /**
+     * Re-enables a disabled staff account, restoring the grants the disable removed — through approval for the roles
+     * that need two people. The response says what was restored, what is waiting for approval and what was not.
+     */
+    @PostMapping("/staff/{userId}/enable")
+    @RequiresPermission(value = Permission.ADMIN_STAFF_DISABLE, stepUpMinutes = 15,
+            requiresJustification = true, audited = true)
+    public StaffAccountService.EnableResult enable(
+            @PathVariable UUID userId,
+            @org.springframework.web.bind.annotation.RequestHeader(
+                    com.nexora.platform.web.RequestContext.HEADER_JUSTIFICATION) String justification) {
+        return staffAccounts.enable(CurrentPrincipal.require(), userId, justification);
     }
 
     /**
@@ -135,5 +202,23 @@ public class AdminStaffController {
     }
 
     public record RevokedResponse(Role role, boolean revoked) {
+    }
+
+    /**
+     * @param email         the address to invite; not stored, only its hash and a masked hint
+     * @param expiresAt     when the granted role lapses; null for permanent (logged), at most 365 days
+     * @param justification recorded on the invitation, the grant and the audit trail
+     */
+    public record InvitationRequest(
+            @NotBlank @Size(max = 254) String email,
+            @NotNull Role role,
+            Instant expiresAt,
+            @NotBlank @Size(min = 10, max = 500) String justification
+    ) {
+        /** Never prints the address. */
+        @Override
+        public String toString() {
+            return "InvitationRequest[role=%s, email withheld]".formatted(role);
+        }
     }
 }

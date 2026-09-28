@@ -263,4 +263,52 @@ class MediaService {
 
   Future<void> delete(String assetId) =>
       _api.delete('/api/v1/media/${Uri.encodeComponent(assetId)}');
+
+  // ------------------------------------------------------------------ captions
+
+  /// The ticket content type for a caption file — `CaptionProperties.CONTENT_TYPE`. Uploaded through
+  /// [upload] like any asset; the processing worker parses it strictly and it becomes `READY` (attachable)
+  /// or `REJECTED` with a `CAPTION_<reason>` failure code.
+  static const captionContentType = 'text/vtt';
+
+  /// Server-side default ceiling for one caption file (`nexora.media.captions.max-bytes`, 512 KB). The
+  /// ticket endpoint is authoritative — a deployment may lower it — so this only spares an upload that
+  /// cannot succeed on the default configuration.
+  static const captionMaxBytes = 512 * 1024;
+
+  String _captionsPath(String videoId) => '/api/v1/media/${Uri.encodeComponent(videoId)}/captions';
+
+  /// `GET /media/{videoId}/captions` — the caller's own video's tracks, by language. Not paged: the server
+  /// bounds it by `max-per-video`.
+  Future<List<CaptionTrack>> captions(String videoId) async {
+    final json = await _api.get(_captionsPath(videoId));
+    return (json as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(CaptionTrack.fromJson)
+        .toList(growable: false);
+  }
+
+  /// `POST /media/{videoId}/captions` — attaches a `READY` caption asset. A language the video already has
+  /// is replaced (and the old file deleted) by the server.
+  Future<CaptionTrack> attachCaption(
+    String videoId, {
+    required String captionAssetId,
+    required String language,
+    required String label,
+  }) async {
+    final json = await _api.post(_captionsPath(videoId), body: {
+      'captionAssetId': captionAssetId,
+      'language': language,
+      'label': label,
+    });
+    return CaptionTrack.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// `DELETE /media/{videoId}/captions/{language}` — removes the track and deletes its caption asset.
+  /// Idempotent on the server.
+  Future<void> removeCaption(String videoId, String language) =>
+      _api.delete('${_captionsPath(videoId)}/${Uri.encodeComponent(language)}');
+
+  /// The text of a track, from its signed URL (no bearer token; see [NexoraApiClient.fetchSignedText]).
+  Future<String> captionText(String url) => _api.fetchSignedText(url);
 }

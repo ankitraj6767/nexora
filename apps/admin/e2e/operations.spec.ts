@@ -1,0 +1,246 @@
+import { test, expect, type Page } from '@playwright/test';
+import { createAccount, enrolTotp, grantRole, signIn, type StaffAccount } from './helpers/staff';
+
+/**
+ * The operations screens added on top of the console: announcements, runtime configuration, the
+ * dead-letter queue, and the refusals around them — end to end, against the real API.
+ *
+ * Follows `panels.spec.ts`: `OPERATIONS_ADMIN` is the widest role reachable with an authenticator code and
+ * holds `admin:announcement:write`, `config:write` and `admin:dead-letter:*`. `MODERATOR` holds none of the
+ * writes and is used for the named refusals.
+ *
+ * <h2>What is deliberately not exercised</h2>
+ * A successful runtime-config write. `PUT /admin/config` is step-up protected, and the step-up prompt needs
+ * a fresh TOTP code inside the same console session — reachable, but it changes a live limit on a shared
+ * development API. The test instead proves the server's `OUT_OF_BOUNDS` refusal is rendered next to the
+ * input, which exercises the whole path up to the handler without changing anything. Replay and discard
+ * of a dead letter need a real failed event, which the suite cannot manufacture without breaking a
+ * handler; the queue screens are asserted as rendering, and the detail screen when an entry exists.
+ */
+
+const NO_ACCESS = /You don[’']t have access to this section\./;
+
+async function staff(prefix: string, ...roles: string[]): Promise<StaffAccount> {
+  const { account, accessToken } = await createAccount(prefix);
+  await enrolTotp(account, accessToken);
+  for (const role of roles) {
+    grantRole(account, role);
+  }
+  return account;
+}
+
+/** Opens a `ConfirmButton`'s dialogue and presses its confirm action. */
+async function confirm(page: Page, trigger: RegExp | string, action: RegExp | string) {
+  await page.getByRole('button', { name: trigger }).first().click();
+  const dialog = page.getByRole('dialog').filter({ visible: true });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: action }).click();
+  await expect(dialog).toBeHidden();
+}
+
+test.describe('announcements', () => {
+  test('an operations admin schedules an announcement, edits it and withdraws it', async ({
+    page,
+  }) => {
+    const operator = await staff('csann', 'OPERATIONS_ADMIN');
+    await signIn(page, operator);
+    await page.getByRole('link', { name: 'Announcements' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Announcements', level: 1 })).toBeVisible();
+    await expect(page.getByText(NO_ACCESS)).toHaveCount(0);
+
+    /*
+     * Scheduled a day ahead and targeted at the admin platform only, so no product viewer is shown a test
+     * notice even for the seconds it exists.
+     */
+    const title = `Playwright notice ${Date.now().toString(36)}`;
+    const start = new Date(Date.now() + 86_400_000);
+    const pad = (value: number) => String(value).padStart(2, '0');
+    const local = `${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}T${pad(start.getHours())}:${pad(start.getMinutes())}`;
+
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page
+      .getByLabel('Body', { exact: true })
+      .fill('Scheduled by the console suite and withdrawn.');
+    await page.getByLabel('Admin console', { exact: true }).check();
+    await page.getByLabel('Starts', { exact: true }).fill(local);
+    await confirm(page, 'Publish announcement', 'Schedule');
+
+    // Creation navigates to the announcement's own screen.
+    await expect(page.getByRole('heading', { name: title, level: 1 })).toBeVisible();
+    await expect(page.getByText('Scheduled', { exact: true }).first()).toBeVisible();
+
+    // A critical notice cannot be dismissible: the control is forced off rather than refused later.
+    await page.getByLabel('Critical', { exact: false }).check();
+    await expect(page.getByLabel('Viewers can dismiss it')).toBeDisabled();
+    await expect(page.getByLabel('Viewers can dismiss it')).not.toBeChecked();
+    await page.getByLabel('Info', { exact: false }).check();
+
+    // The server's own field error lands under the end input: an end before the start.
+    const before = new Date(start.getTime() - 3_600_000);
+    await page
+      .getByLabel('Ends', { exact: true })
+      .fill(
+        `${before.getFullYear()}-${pad(before.getMonth() + 1)}-${pad(before.getDate())}T${pad(before.getHours())}:${pad(before.getMinutes())}`,
+      );
+    await confirm(page, 'Save changes', 'Save');
+    await expect(page.getByText('The end has to be after the start.').first()).toBeVisible();
+
+    await page.getByLabel('Ends', { exact: true }).fill('');
+    await confirm(page, 'Save changes', 'Save');
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+
+    // Withdraw: disabled until the reason is long enough, then confirmed.
+    await page
+      .getByLabel(/^Why it is being withdrawn/)
+      .fill('Console suite clean-up after the scheduling round trip.');
+    await confirm(page, /^Withdraw$/, /^Withdraw$/);
+    // The refresh re-renders the screen as withdrawn: the editor and the withdraw control are gone, because
+    // the server refuses to edit a withdrawn announcement.
+    await expect(page.getByText('Withdrawn', { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save changes' })).toHaveCount(0);
+  });
+
+  test('a moderator is refused announcements with the permission named', async ({ page }) => {
+    const moderator = await staff('csanm', 'MODERATOR');
+    await signIn(page, moderator);
+    await page.goto('/announcements');
+    await expect(page.getByText(NO_ACCESS)).toBeVisible();
+    await expect(page.getByText('admin:announcement:write').first()).toBeVisible();
+  });
+});
+
+test.describe('runtime configuration', () => {
+  test('lists settings with bounds and renders an out-of-bounds refusal next to the value', async ({
+    page,
+  }) => {
+    const operator = await staff('cscfg', 'OPERATIONS_ADMIN');
+    await signIn(page, operator);
+    await page.getByRole('link', { name: 'Runtime config' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Runtime configuration' })).toBeVisible();
+    await expect(page.getByText(NO_ACCESS)).toHaveCount(0);
+
+    const firstEdit = page.getByText(/^Edit /).first();
+    test.skip((await firstEdit.count()) === 0, 'no overridable settings in this build');
+    await expect(page.getByText(/bounds .+–.+ · default/).first()).toBeVisible();
+
+    const row = page.locator('li', { has: firstEdit });
+    await firstEdit.click();
+    // Far outside any sensible bound for either type; an ISO duration field rejects it as well.
+    const value = row.getByLabel(/^New value/);
+    await value.fill('999999999999');
+    await row.getByLabel(/^Why/).fill('Playwright bound check; the server must refuse this value.');
+    await row.getByRole('button', { name: 'Apply value' }).click();
+    await page
+      .getByRole('dialog')
+      .filter({ visible: true })
+      .getByRole('button', { name: 'Apply' })
+      .click();
+
+    // Either the step-up prompt (the write reached the permission check and wants a fresh factor) or the
+    // server's bounds refusal under the input. Both prove the write went to the route; neither changes
+    // anything.
+    await expect(
+      row
+        .getByRole('alert')
+        .filter({ hasText: /Allowed|between|bounds|at most|at least/i })
+        .or(row.getByText('Confirm it’s you'))
+        .first(),
+    ).toBeVisible();
+  });
+
+  test('opens a setting’s history', async ({ page }) => {
+    const operator = await staff('cscfh', 'OPERATIONS_ADMIN');
+    await signIn(page, operator);
+    await page.goto('/config');
+    const history = page.getByRole('link', { name: 'History' }).first();
+    test.skip((await history.count()) === 0, 'no overridable settings in this build');
+    await history.click();
+    await expect(page.getByRole('heading', { name: 'History' })).toBeVisible();
+    await expect(
+      page.getByText('Never changed.').or(page.getByRole('table', { name: /Changes to/ })),
+    ).toBeVisible();
+  });
+
+  test('a moderator can read settings and is refused a write with the permission named', async ({
+    page,
+  }) => {
+    const moderator = await staff('cscfm', 'MODERATOR');
+    await signIn(page, moderator);
+    await page.goto('/config');
+    await expect(page.getByText(NO_ACCESS)).toHaveCount(0);
+    const firstEdit = page.getByText(/^Edit /).first();
+    test.skip((await firstEdit.count()) === 0, 'no overridable settings in this build');
+    const row = page.locator('li', { has: firstEdit });
+    await firstEdit.click();
+    // Any value different from the current one enables Apply; the refusal comes before validation.
+    const value = row.getByLabel(/^New value/);
+    await value.fill((await value.inputValue()) === '1' ? '2' : '1');
+    await row.getByLabel(/^Why/).fill('Should be refused: moderators cannot write configuration.');
+    await row.getByRole('button', { name: /Apply value/ }).click();
+    await page
+      .getByRole('dialog')
+      .filter({ visible: true })
+      .getByRole('button', { name: 'Apply' })
+      .click();
+    await expect(row.getByRole('alert').first()).toContainText('config:write');
+  });
+});
+
+test.describe('dead-letter queue', () => {
+  test('an operations admin sees the summary and the entries, and can open one', async ({
+    page,
+  }) => {
+    const operator = await staff('csdlq', 'OPERATIONS_ADMIN');
+    await signIn(page, operator);
+    await page.getByRole('link', { name: 'Dead-letter queue' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Dead-letter queue' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Unresolved' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Entries' })).toBeVisible();
+    await expect(page.getByText(NO_ACCESS)).toHaveCount(0);
+
+    // The status filter round-trips through the URL.
+    await page.getByLabel('Status', { exact: true }).selectOption('ALL');
+    await page.getByRole('button', { name: 'Filter' }).click();
+    await expect(page).toHaveURL(/status=ALL/);
+
+    const entry = page
+      .getByRole('table', { name: 'Dead-letter entries' })
+      .getByRole('link')
+      .first();
+    test.skip((await entry.count()) === 0, 'the dead-letter queue is empty in this deployment');
+    await entry.click();
+    await expect(page.getByRole('heading', { name: 'Failure' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Payload' })).toBeVisible();
+  });
+
+  test('a moderator is refused the queue with the permission named', async ({ page }) => {
+    const moderator = await staff('csdlm', 'MODERATOR');
+    await signIn(page, moderator);
+    await page.goto('/dead-letters');
+    await expect(page.getByText(NO_ACCESS).first()).toBeVisible();
+    await expect(page.getByText('admin:dead-letter:read').first()).toBeVisible();
+  });
+});
+
+test.describe('review screens', () => {
+  test('security review, approvals and data requests refuse or render per role', async ({
+    page,
+  }) => {
+    // OPERATIONS_ADMIN holds security:alert:read but none of the approval or data-request permissions.
+    const operator = await staff('csrev', 'OPERATIONS_ADMIN');
+    await signIn(page, operator);
+
+    await page.goto('/security');
+    await expect(page.getByRole('heading', { name: 'Summary' })).toBeVisible();
+    await expect(page.getByText(NO_ACCESS)).toHaveCount(0);
+
+    await page.goto('/approvals');
+    await expect(page.getByText(NO_ACCESS).first()).toBeVisible();
+
+    await page.goto('/data-requests');
+    await expect(page.getByText('admin:data-request:execute').first()).toBeVisible();
+
+    await page.goto('/moderation-history');
+    await expect(page.getByText('audit:log:search').first()).toBeVisible();
+  });
+});

@@ -1,3 +1,5 @@
+import { getT } from '@/i18n/server';
+
 /**
  * Profile skeleton.
  *
@@ -9,10 +11,11 @@
  * placeholder, so announcing "Loading profile" once is right, and animating shapes are meaningless to
  * a screen reader. The `.nx-skeleton` sweep is already disabled under `prefers-reduced-motion`.
  */
-export default function ProfileLoading() {
+export default async function ProfileLoading() {
+  const t = await getT();
   return (
     <div className="space-y-16" aria-busy="true">
-      <span className="sr-only">Loading profile…</span>
+      <span className="sr-only">{t('profile.loading')}</span>
 
       <div className="nx-card overflow-hidden">
         <div className="nx-skeleton h-64 rounded-none sm:h-96" />

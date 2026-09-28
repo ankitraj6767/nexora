@@ -3,9 +3,12 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
 import type { StoryTrayEntry } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { Avatar } from '../Avatar';
-
-export const metadata: Metadata = { title: 'Stories' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('nav.stories') };
+}
 
 /**
  * The story tray, grouped by author.
@@ -15,24 +18,25 @@ export const metadata: Metadata = { title: 'Stories' };
  * `unwatchedCount`, which is the viewer's own fact.
  */
 export default async function StoriesPage() {
+  const t = await getT();
   let tray: StoryTrayEntry[] = [];
   let error: string | null = null;
 
   try {
     tray = await api<StoryTrayEntry[]>('/api/v1/stories/tray');
   } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : 'We could not load stories.';
+    error = caught instanceof ApiError ? caught.message : t('stories.loadError');
   }
 
   return (
     <div className="space-y-16">
       <header className="flex items-center justify-between gap-12">
         <div>
-          <h1 className="text-xl">Stories</h1>
-          <p className="mt-4 text-sm text-text-muted">They disappear after 24 hours.</p>
+          <h1 className="text-xl">{t('nav.stories')}</h1>
+          <p className="mt-4 text-sm text-text-muted">{t('stories.lead')}</p>
         </div>
         <Link href="/stories/new" className="nx-btn-primary">
-          Add story
+          {t('stories.addStory')}
         </Link>
       </header>
 
@@ -44,10 +48,9 @@ export default async function StoriesPage() {
 
       {!error && tray.length === 0 ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg">No stories right now</h2>
+          <h2 className="text-lg">{t('stories.emptyTitle')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-            When people you follow post a story, it appears here. Add one of your own to get
-            started.
+            {t('stories.emptyBody')}
           </p>
         </div>
       ) : null}
@@ -68,7 +71,7 @@ export default async function StoriesPage() {
                   <Avatar displayName={entry.authorDisplayName} size="lg" />
                 </span>
                 <span className="w-full truncate text-xs font-medium text-text">
-                  {entry.isSelf ? 'Your story' : entry.authorDisplayName}
+                  {entry.isSelf ? t('stories.yourStory') : entry.authorDisplayName}
                 </span>
                 <span className="text-2xs text-text-subtle">{relativeTime(entry.newestAt)}</span>
               </Link>

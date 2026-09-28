@@ -94,6 +94,80 @@ public interface ReactionRepository extends JpaRepository<ReactionEntity, UUID> 
             """)
     long countForTarget(@Param("targetType") String targetType, @Param("targetId") UUID targetId);
 
+    @Query("""
+            SELECT COUNT(r) FROM ReactionEntity r
+             WHERE r.targetType = :targetType AND r.targetId = :targetId AND r.reactionType = :reactionType
+            """)
+    long countForTargetAndType(@Param("targetType") String targetType, @Param("targetId") UUID targetId,
+                               @Param("reactionType") String reactionType);
+
+    // ------------------------------------------------------------------ paged actors
+    //
+    // Keyset on (created_at DESC, actor_id DESC), served by reactions_reaction_target_recent_idx (V1049). Native for
+    // the row-value comparison, which is what lets the page boundary be a single index condition. Four statements
+    // rather than `(:type IS NULL OR ...)` for the untyped-null reason on findActorIds; the defaults dispatch.
+
+    @Query(value = """
+            SELECT * FROM reactions_reaction r
+             WHERE r.target_type = :targetType AND r.target_id = :targetId
+             ORDER BY r.created_at DESC, r.actor_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<ReactionEntity> findActorsFirstPage(@Param("targetType") String targetType,
+                                             @Param("targetId") UUID targetId,
+                                             @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM reactions_reaction r
+             WHERE r.target_type = :targetType AND r.target_id = :targetId AND r.reaction_type = :reactionType
+             ORDER BY r.created_at DESC, r.actor_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<ReactionEntity> findActorsFirstPageOfType(@Param("targetType") String targetType,
+                                                   @Param("targetId") UUID targetId,
+                                                   @Param("reactionType") String reactionType,
+                                                   @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM reactions_reaction r
+             WHERE r.target_type = :targetType AND r.target_id = :targetId
+               AND (r.created_at, r.actor_id) < (:before, :beforeId)
+             ORDER BY r.created_at DESC, r.actor_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<ReactionEntity> findActorsPageBefore(@Param("targetType") String targetType,
+                                              @Param("targetId") UUID targetId,
+                                              @Param("before") Instant before,
+                                              @Param("beforeId") UUID beforeId,
+                                              @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM reactions_reaction r
+             WHERE r.target_type = :targetType AND r.target_id = :targetId AND r.reaction_type = :reactionType
+               AND (r.created_at, r.actor_id) < (:before, :beforeId)
+             ORDER BY r.created_at DESC, r.actor_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<ReactionEntity> findActorsPageOfTypeBefore(@Param("targetType") String targetType,
+                                                    @Param("targetId") UUID targetId,
+                                                    @Param("reactionType") String reactionType,
+                                                    @Param("before") Instant before,
+                                                    @Param("beforeId") UUID beforeId,
+                                                    @Param("max") int max);
+
+    default List<ReactionEntity> findActorsFirst(String targetType, UUID targetId, String reactionType, int max) {
+        return reactionType == null
+                ? findActorsFirstPage(targetType, targetId, max)
+                : findActorsFirstPageOfType(targetType, targetId, reactionType, max);
+    }
+
+    default List<ReactionEntity> findActorsBefore(String targetType, UUID targetId, String reactionType,
+                                                  Instant before, UUID beforeId, int max) {
+        return reactionType == null
+                ? findActorsPageBefore(targetType, targetId, before, beforeId, max)
+                : findActorsPageOfTypeBefore(targetType, targetId, reactionType, before, beforeId, max);
+    }
+
     /**
      * Per-actor reaction rate, for the abuse brake.
      *

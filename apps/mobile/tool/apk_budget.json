@@ -1,0 +1,10 @@
+{
+  "description": "Size budget for the universal (all-ABI) release APK. Enforced by tool/check_apk_size.sh and the `mobile` CI job. See README.md, 'APK size budget'.",
+  "apk": "build/app/outputs/flutter-apk/app-release.apk",
+  "maxBytes": 41943040,
+  "warnAtPercent": 90,
+  "estimateBytes": 33554432,
+  "estimateBasis": "Estimated, not measured: no Android SDK was available where the budget was set. Flutter 3.44 universal release APK (arm, arm64, x64) ~17 MiB engine baseline + ~9 MiB AOT app code for ~3 MiB of Dart source incl. generated l10n + ~5 MiB of R8-shrunk plugin code (firebase_messaging, google_sign_in, media3 via video_player/just_audio, passkeys, record, image/file pickers) + tree-shaken icon fonts = ~32 MiB. The 40 MiB ceiling is ~25% headroom over that.",
+  "recalibrate": "Replace estimateBytes with the size the first CI run prints, then set maxBytes to roughly that plus 15-20%. Raise maxBytes only in a reviewed change that says what grew and why.",
+  "reviewed": "2026-09-28"
+}

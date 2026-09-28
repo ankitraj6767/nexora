@@ -3,6 +3,8 @@
 import { useEffect, useId, useRef, useState, useTransition } from 'react';
 import { brand } from '@nexora/design-tokens';
 import type { ReasonOption } from '@/lib/types';
+import { useT } from '@/i18n/client';
+import type { MessageKey, Translator } from '@/i18n/translate';
 import { fileReport } from './report-actions';
 
 /**
@@ -35,46 +37,45 @@ import { fileReport } from './report-actions';
  * plain and non-clinical: somebody reaching this form is often upset, and "Intimate images shared
  * without consent" is findable in a way that "NCII" is not.
  */
-const REASON_LABELS: Record<string, string> = {
-  CHILD_SAFETY: 'Child safety',
-  TERRORISM_OR_VIOLENT_EXTREMISM: 'Terrorism or violent extremism',
-  NON_CONSENSUAL_INTIMATE_IMAGERY: 'Intimate images shared without consent',
-  VIOLENT_THREAT: 'Violent threat',
-  HUMAN_EXPLOITATION: 'Human exploitation or trafficking',
-  SELF_HARM_OR_SUICIDE: 'Self-harm or suicide',
-  UNDERAGE_USER: 'This account belongs to a child',
-  HATE_SPEECH: 'Hate speech',
-  HARASSMENT_OR_BULLYING: 'Harassment or bullying',
-  HARASSMENT_BRIGADING: 'Coordinated harassment',
-  HARASSMENT_BLOCK_EVASION: 'Evading a block',
-  GRAPHIC_VIOLENCE: 'Graphic violence',
-  SEXUAL_SOLICITATION: 'Sexual solicitation',
-  ADULT_SEXUAL_CONTENT: 'Adult sexual content',
-  MALWARE_OR_PHISHING_LINK: 'Malware or phishing link',
-  SCAM_OR_FRAUD: 'Scam or fraud',
-  PRIVACY_VIOLATION: 'Shares private information',
-  ACCOUNT_COMPROMISED: 'This account has been hacked',
-  COORDINATED_INAUTHENTIC_BEHAVIOUR: 'Coordinated inauthentic behaviour',
-  PLATFORM_MANIPULATION: 'Platform manipulation',
-  FAKE_ENGAGEMENT: 'Fake likes, followers or views',
-  LEGAL_REMOVAL_REQUEST: 'Legal removal request',
-  REGULATED_GOODS: 'Regulated or illegal goods',
-  IMPERSONATION: 'Impersonation',
-  ANIMAL_ABUSE: 'Animal abuse',
-  EATING_DISORDER_PROMOTION: 'Promoting an eating disorder',
-  MISINFORMATION_HARMFUL: 'Harmful false information',
-  CIVIC_INTEGRITY: 'Election or civic misinformation',
-  INTELLECTUAL_PROPERTY: 'Copyright or trademark',
-  SPAM: 'Spam',
-  OFF_TOPIC_OR_COMMUNITY_RULE: 'Breaks a community rule',
-  SOMETHING_ELSE: 'Something else',
-};
+const KNOWN_REASONS = new Set([
+  'CHILD_SAFETY',
+  'TERRORISM_OR_VIOLENT_EXTREMISM',
+  'NON_CONSENSUAL_INTIMATE_IMAGERY',
+  'VIOLENT_THREAT',
+  'HUMAN_EXPLOITATION',
+  'SELF_HARM_OR_SUICIDE',
+  'UNDERAGE_USER',
+  'HATE_SPEECH',
+  'HARASSMENT_OR_BULLYING',
+  'HARASSMENT_BRIGADING',
+  'HARASSMENT_BLOCK_EVASION',
+  'GRAPHIC_VIOLENCE',
+  'SEXUAL_SOLICITATION',
+  'ADULT_SEXUAL_CONTENT',
+  'MALWARE_OR_PHISHING_LINK',
+  'SCAM_OR_FRAUD',
+  'PRIVACY_VIOLATION',
+  'ACCOUNT_COMPROMISED',
+  'COORDINATED_INAUTHENTIC_BEHAVIOUR',
+  'PLATFORM_MANIPULATION',
+  'FAKE_ENGAGEMENT',
+  'LEGAL_REMOVAL_REQUEST',
+  'REGULATED_GOODS',
+  'IMPERSONATION',
+  'ANIMAL_ABUSE',
+  'EATING_DISORDER_PROMOTION',
+  'MISINFORMATION_HARMFUL',
+  'CIVIC_INTEGRITY',
+  'INTELLECTUAL_PROPERTY',
+  'SPAM',
+  'OFF_TOPIC_OR_COMMUNITY_RULE',
+  'SOMETHING_ELSE',
+]);
 
 /** Sentence-cases an unknown enum value so a newly added server reason is still readable. */
-function reasonLabel(reason: string): string {
-  const known = REASON_LABELS[reason];
-  if (known) {
-    return known;
+function reasonLabel(t: Translator, reason: string): string {
+  if (KNOWN_REASONS.has(reason)) {
+    return t(`report.reasons.${reason}` as MessageKey);
   }
   const words = reason.toLowerCase().replace(/_/g, ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
@@ -98,6 +99,7 @@ export function ReportDialog({
   reasons: ReasonOption[];
   offerBlock?: boolean;
 }) {
+  const t = useT();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
@@ -128,7 +130,7 @@ export function ReportDialog({
     if (a.isCatchAll !== b.isCatchAll) {
       return Number(a.isCatchAll) - Number(b.isCatchAll);
     }
-    return reasonLabel(a.reason).localeCompare(reasonLabel(b.reason));
+    return reasonLabel(t, a.reason).localeCompare(reasonLabel(t, b.reason));
   });
 
   const detailLength = Array.from(detail).length;
@@ -148,7 +150,7 @@ export function ReportDialog({
       if (result.ok) {
         setSent(true);
       } else {
-        setError(result.error ?? 'We could not send that report.');
+        setError(result.error ?? t('report.sendFailed'));
       }
     });
   }
@@ -160,7 +162,7 @@ export function ReportDialog({
         onClick={() => setOpen(true)}
         className="nx-btn-ghost w-full justify-start px-12 text-xs"
       >
-        Report
+        {t('report.open')}
       </button>
 
       {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions --
@@ -190,7 +192,7 @@ export function ReportDialog({
           {sent ? (
             <>
               <h2 id={`${formId}-title`} className="text-lg">
-                Thanks — we have it
+                {t('report.sentTitle')}
               </h2>
               {/*
                 Deliberately vague about the outcome. We do not say the content will be removed,
@@ -198,36 +200,33 @@ export function ReportDialog({
                 decided, because that is another account's enforcement history.
               */}
               <p className="mt-8 text-sm text-text-muted">
-                A reviewer will look at this. {targetLabel} will not be told who reported them.
-                {alsoBlock ? ' You have also blocked them.' : ''}
+                {t('report.sentBody', { name: targetLabel })}
+                {alsoBlock ? ` ${t('report.sentBlocked')}` : ''}
               </p>
               <div className="mt-24 flex justify-end">
                 <button type="button" onClick={() => setOpen(false)} className="nx-btn-primary">
-                  Done
+                  {t('common.done')}
                 </button>
               </div>
             </>
           ) : (
             <>
               <h2 id={`${formId}-title`} className="text-lg">
-                Report {targetLabel}
+                {t('report.title', { name: targetLabel })}
               </h2>
-              <p className="mt-4 text-sm text-text-muted">
-                Tell us what is wrong. Reports are never shown to the person you are reporting.
-              </p>
+              <p className="mt-4 text-sm text-text-muted">{t('report.lead')}</p>
 
               {ordered.length === 0 ? (
                 // The reasons failed to load. A form with no reasons must not look submittable, so
                 // there is no select and no submit button in this branch at all.
                 <p role="alert" className="mt-16 text-sm text-danger">
-                  We could not load the list of reasons, so this form is not ready. Close this and
-                  try again in a moment.
+                  {t('report.reasonsError')}
                 </p>
               ) : (
                 <>
                   <div className="mt-16">
                     <label htmlFor={`${formId}-reason`} className="nx-label">
-                      Reason
+                      {t('report.reason')}
                     </label>
                     <select
                       id={`${formId}-reason`}
@@ -238,10 +237,10 @@ export function ReportDialog({
                       {/* An empty default rather than a preselected first reason: preselecting
                           "Adult sexual content" because it sorts first would attach a serious
                           accusation to an accidental submit. */}
-                      <option value="">Choose a reason…</option>
+                      <option value="">{t('report.chooseReason')}</option>
                       {ordered.map((option) => (
                         <option key={option.reason} value={option.reason}>
-                          {reasonLabel(option.reason)}
+                          {reasonLabel(t, option.reason)}
                         </option>
                       ))}
                     </select>
@@ -249,7 +248,8 @@ export function ReportDialog({
 
                   <div className="mt-16">
                     <label htmlFor={`${formId}-detail`} className="nx-label">
-                      Anything else? <span className="font-normal text-text-muted">(optional)</span>
+                      {t('report.detail')}{' '}
+                      <span className="font-normal text-text-muted">{t('report.optional')}</span>
                     </label>
                     <textarea
                       id={`${formId}-detail`}
@@ -259,7 +259,7 @@ export function ReportDialog({
                       className="nx-input resize-y"
                       // Free text on purpose: a taxonomy is always incomplete, and the thing that
                       // happened may not fit one.
-                      placeholder="In your own words."
+                      placeholder={t('report.detailPlaceholder')}
                     />
                     {detailLength > MAX_DETAIL * 0.8 ? (
                       <p
@@ -280,10 +280,9 @@ export function ReportDialog({
                         className="nx-focusable mt-4"
                       />
                       <span>
-                        Also block them
+                        {t('report.alsoBlock')}
                         <span className="block text-xs text-text-muted">
-                          You will not see each other anywhere on {brand.name}. You can undo this in
-                          settings.
+                          {t('report.alsoBlockHelp', { brand: brand.name })}
                         </span>
                       </span>
                     </label>
@@ -301,7 +300,7 @@ export function ReportDialog({
                       onClick={() => setOpen(false)}
                       className="nx-btn-secondary"
                     >
-                      Cancel
+                      {t('common.cancel')}
                     </button>
                     <button
                       type="button"
@@ -309,7 +308,9 @@ export function ReportDialog({
                       disabled={isPending || reason === '' || detailOver}
                       className="nx-btn-primary"
                     >
-                      <span aria-live="polite">{isPending ? 'Sending…' : 'Send report'}</span>
+                      <span aria-live="polite">
+                        {isPending ? t('common.sending') : t('report.send')}
+                      </span>
                     </button>
                   </div>
                 </>

@@ -1,5 +1,5 @@
 import { api, ApiError } from './api';
-import type { CohortView, MetricResponse } from './types';
+import type { CohortView, DashboardSeries, DashboardSeriesMetric, MetricResponse } from './types';
 
 /**
  * Reading the aggregate analytics surface, with every non-answer kept distinct.
@@ -66,4 +66,20 @@ export function readCohorts(window: {
 }): Promise<Aggregate<CohortView[]>> {
   const query = new URLSearchParams({ from: window.from, to: window.to });
   return aggregate<CohortView[]>(`/api/v1/admin/cohorts?${query.toString()}`);
+}
+
+/**
+ * `GET /admin/dashboard/series`: one of the dashboard's daily rollups over the trailing `days` (the server
+ * defaults to 30 and caps at 92).
+ *
+ * Needs `analytics:dashboard:read`; the `retention_*` metrics additionally need
+ * `analytics:cohort:read:aggregate`, which the server checks per metric and answers with a `403`. A metric
+ * series can still be refused as `AGGREGATE_MINIMUM_NOT_MET`, so every outcome stays distinct here too.
+ */
+export function readDashboardSeries(
+  metric: DashboardSeriesMetric,
+  days: number,
+): Promise<Aggregate<DashboardSeries>> {
+  const query = new URLSearchParams({ metric, days: String(days) });
+  return aggregate<DashboardSeries>(`/api/v1/admin/dashboard/series?${query.toString()}`);
 }

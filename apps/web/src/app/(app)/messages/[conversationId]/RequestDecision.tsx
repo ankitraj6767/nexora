@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { acceptMessageRequest, declineMessageRequest } from '../messaging-actions';
 
 /**
@@ -29,6 +30,7 @@ export function RequestDecision({
   requestId: string;
   senderName: string;
 }) {
+  const t = useT();
   const [error, setError] = useState<string | null>(null);
   const [confirmingDecline, setConfirmingDecline] = useState(false);
   const [isPending, startTransition] = useTransition();
@@ -39,7 +41,7 @@ export function RequestDecision({
     startTransition(async () => {
       const result = await action();
       if (!result.ok) {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('messages.actionFailed'));
         return;
       }
       if (thenGoToInbox) {
@@ -55,19 +57,15 @@ export function RequestDecision({
   return (
     <div className="nx-card space-y-12 p-16">
       <div>
-        <h2 className="text-sm font-semibold text-text">Message request</h2>
+        <h2 className="text-sm font-semibold text-text">{t('messages.requestHeading')}</h2>
         <p className="mt-4 text-xs text-text-muted">
-          {senderName} isn’t someone you follow or are friends with. They can’t tell whether you
-          have seen this, and they won’t be told if you decline.
+          {t('messages.requestLead', { name: senderName })}
         </p>
       </div>
 
       {confirmingDecline ? (
         <div className="space-y-8 rounded-md border border-danger p-12">
-          <p className="text-xs text-text">
-            Decline permanently? They won’t be notified, and they won’t be able to message you
-            again.
-          </p>
+          <p className="text-xs text-text">{t('messages.declineConfirm')}</p>
           <div className="flex items-center gap-8">
             <button
               type="button"
@@ -75,7 +73,7 @@ export function RequestDecision({
               disabled={isPending}
               className="nx-btn-danger px-12 text-xs"
             >
-              {isPending ? 'Declining…' : 'Decline'}
+              {isPending ? t('messages.declining') : t('messages.decline')}
             </button>
             <button
               type="button"
@@ -83,7 +81,7 @@ export function RequestDecision({
               disabled={isPending}
               className="nx-btn-ghost px-12 text-xs"
             >
-              Go back
+              {t('messages.goBack')}
             </button>
           </div>
         </div>
@@ -95,7 +93,7 @@ export function RequestDecision({
             disabled={isPending}
             className="nx-btn-primary"
           >
-            {isPending ? 'Accepting…' : 'Accept and reply'}
+            {isPending ? t('messages.accepting') : t('messages.acceptReply')}
           </button>
           <button
             type="button"
@@ -103,7 +101,7 @@ export function RequestDecision({
             disabled={isPending}
             className="nx-btn-secondary"
           >
-            Decline
+            {t('messages.decline')}
           </button>
           {/*
             Deliberately not a "Block" button. Blocking is the right tool for harassment and it exists on

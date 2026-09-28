@@ -2,9 +2,12 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { CommunityView, Page } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { CreateEventForm, type HostableCommunity } from './CreateEventForm';
-
-export const metadata: Metadata = { title: 'Create an event' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('events.createAnEvent') };
+}
 
 /** `/communities/mine` caps a page at 50 and never returns a cursor, so this is every membership it will give. */
 const COMMUNITY_LIMIT = 50;
@@ -36,16 +39,17 @@ export default async function NewEventPage({
 }) {
   const [{ community }, communities] = await Promise.all([searchParams, hostableCommunities()]);
   // A preselection only counts when it names one of the caller's own communities.
+  const t = await getT();
   const initialCommunityId = communities.some((c) => c.id === community) ? community : undefined;
 
   return (
     <section aria-labelledby="new-event-heading" className="space-y-16">
       <div className="flex items-center gap-12">
-        <Link href="/events" aria-label="Back to events" className="nx-btn-ghost px-8">
+        <Link href="/events" aria-label={t('events.backToEvents')} className="nx-btn-ghost px-8">
           <span aria-hidden="true">←</span>
         </Link>
         <h1 id="new-event-heading" className="text-xl font-bold text-text">
-          Create an event
+          {t('events.createAnEvent')}
         </h1>
       </div>
 

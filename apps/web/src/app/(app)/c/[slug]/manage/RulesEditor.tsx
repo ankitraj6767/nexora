@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import type { CommunityRuleView } from '@/lib/types';
+import { useT } from '@/i18n/client';
 import { addRule, removeRule } from '../../../communities/community-actions';
 
 /** The server's cap. Surfaced so the limit is visible before it is hit. */
@@ -34,6 +35,7 @@ export function RulesEditor({
   slug: string;
   rules: CommunityRuleView[];
 }) {
+  const t = useT();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +53,7 @@ export function RulesEditor({
         onDone?.();
         router.refresh();
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('communities.actionFailed'));
       }
     });
   }
@@ -59,12 +61,9 @@ export function RulesEditor({
   return (
     <section aria-labelledby="rules-editor-heading" className="space-y-8">
       <h2 id="rules-editor-heading" className="text-base font-semibold text-text">
-        Rules
+        {t('communityManage.rules.title')}
       </h2>
-      <p className="text-xs text-text-subtle">
-        Anybody who can see this community can read its rules, including people who have not joined
-        — they are the terms somebody agrees to by joining.
-      </p>
+      <p className="text-xs text-text-subtle">{t('communityManage.rules.intro')}</p>
 
       {rules.length > 0 ? (
         <ul className="nx-card divide-y divide-border">
@@ -78,7 +77,9 @@ export function RulesEditor({
               </span>
               <div className="min-w-0 flex-1">
                 <h3 className="text-sm font-semibold text-text">
-                  <span className="sr-only">Rule {rule.sortOrder}: </span>
+                  <span className="sr-only">
+                    {t('communityManage.rules.ruleLabel', { number: rule.sortOrder })}{' '}
+                  </span>
                   {rule.title}
                 </h3>
                 {rule.description ? (
@@ -90,7 +91,9 @@ export function RulesEditor({
 
               {removing === rule.id ? (
                 <div className="shrink-0 space-y-4 text-end">
-                  <p className="text-2xs text-text">Remove rule {rule.sortOrder}?</p>
+                  <p className="text-2xs text-text">
+                    {t('communityManage.rules.removeConfirm', { number: rule.sortOrder })}
+                  </p>
                   <div className="flex items-center justify-end gap-4">
                     <button
                       type="button"
@@ -103,7 +106,7 @@ export function RulesEditor({
                       disabled={isPending}
                       className="nx-btn-danger px-8 text-2xs"
                     >
-                      {isPending ? 'Removing…' : 'Remove'}
+                      {isPending ? t('communityManage.rules.removing') : t('common.remove')}
                     </button>
                     <button
                       type="button"
@@ -111,7 +114,7 @@ export function RulesEditor({
                       disabled={isPending}
                       className="nx-btn-ghost px-8 text-2xs"
                     >
-                      Keep
+                      {t('communities.keep')}
                     </button>
                   </div>
                 </div>
@@ -119,25 +122,26 @@ export function RulesEditor({
                 <button
                   type="button"
                   onClick={() => setRemoving(rule.id)}
-                  aria-label={`Remove rule ${rule.sortOrder}, ${rule.title}`}
+                  aria-label={t('communityManage.rules.removeLabel', {
+                    number: rule.sortOrder,
+                    title: rule.title,
+                  })}
                   className="nx-focusable shrink-0 rounded-sm px-8 text-2xs text-danger hover:underline"
                 >
-                  Remove
+                  {t('common.remove')}
                 </button>
               )}
             </li>
           ))}
         </ul>
       ) : (
-        <p className="nx-card p-24 text-center text-sm text-text-muted">No rules yet.</p>
+        <p className="nx-card p-24 text-center text-sm text-text-muted">
+          {t('communityManage.rules.empty')}
+        </p>
       )}
 
       {rules.length > 0 ? (
-        <p className="text-2xs text-text-subtle">
-          Rule numbers never change, even after a removal — so a gap in the numbering is expected.
-          Past moderation decisions refer to these numbers, and renumbering would make an old
-          decision point at a different rule.
-        </p>
+        <p className="text-2xs text-text-subtle">{t('communityManage.rules.numbersNote')}</p>
       ) : null}
 
       <form
@@ -158,7 +162,7 @@ export function RulesEditor({
       >
         <div>
           <label htmlFor="rule-title" className="nx-label">
-            New rule
+            {t('communityManage.rules.newRule')}
           </label>
           <input
             id="rule-title"
@@ -166,13 +170,13 @@ export function RulesEditor({
             onChange={(event) => setTitle(event.target.value)}
             maxLength={160}
             disabled={atCap}
-            placeholder="Be kind"
+            placeholder={t('communityManage.rules.newRulePlaceholder')}
             className="nx-input"
           />
         </div>
         <div>
           <label htmlFor="rule-description" className="nx-label">
-            Detail (optional)
+            {t('communityManage.rules.detail')}
           </label>
           <textarea
             id="rule-description"
@@ -191,12 +195,12 @@ export function RulesEditor({
             disabled={isPending || atCap || title.trim() === ''}
             className="nx-btn-secondary"
           >
-            {isPending ? 'Adding…' : 'Add rule'}
+            {isPending ? t('communityManage.rules.adding') : t('communityManage.rules.add')}
           </button>
           <p className="text-2xs text-text-subtle">
             {atCap
-              ? `This community has the maximum of ${MAX_RULES} rules. Remove one to add another.`
-              : `${rules.length} of ${MAX_RULES}`}
+              ? t('communityManage.rules.atCap', { max: MAX_RULES })
+              : t('communityManage.rules.count', { count: rules.length, max: MAX_RULES })}
           </p>
         </div>
       </form>

@@ -1,5 +1,6 @@
 package com.nexora.reactions.web;
 
+import com.nexora.platform.pagination.Page;
 import com.nexora.platform.security.CurrentPrincipal;
 import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.PermitAnonymous;
@@ -96,6 +97,28 @@ public class ReactionController {
                              @PathVariable UUID targetId,
                              @RequestParam(name = "type", required = false) String reactionType) {
         return reactions.actors(CurrentPrincipal.require(), targetType, targetId, reactionType);
+    }
+
+    /**
+     * Who reacted, paged: {@code {items: [{userId, reactionType, reactedAt}], nextCursor, totalCount}}.
+     *
+     * <p>A new path rather than a flag on {@code /actors}, so each route has exactly one response shape — a
+     * {@code ?paged=true} that turned a bare array into an object would be one URL with two schemas, which is the
+     * surprising version for a generated client. {@code /actors} is unchanged for existing clients.
+     *
+     * <p>Same gate and the same absence of per-actor filtering as {@code /actors}: the target's privacy gate decides
+     * whether the caller may see the list at all, and each id is hydrated through the profile endpoint's gate.
+     * {@code totalCount} is filled on the first page only (it is a count query) and null after.
+     */
+    @GetMapping("/{targetType}/{targetId}/actors/page")
+    @RequiresPermission(Permission.POSTS_POST_READ)
+    public Page<ReactionService.ReactionActor> actorsPage(
+            @PathVariable ReactionTarget targetType,
+            @PathVariable UUID targetId,
+            @RequestParam(name = "type", required = false) String reactionType,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", required = false) Integer limit) {
+        return reactions.actorsPage(CurrentPrincipal.require(), targetType, targetId, reactionType, cursor, limit);
     }
 
     /** @param reactionType a key from {@code GET /api/v1/meta/reaction-types}, never a hardcoded string */

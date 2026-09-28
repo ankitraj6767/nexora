@@ -8,6 +8,7 @@ import { applyLoginOutcome } from '@/lib/login-outcome';
 import { clearPendingSignup, readPendingSignup } from '@/lib/oauth';
 import type { LoginResponse } from '@/lib/types';
 import type { FormState } from './actions';
+import { queueAnalyticsEvent } from '@/lib/analytics/pending';
 
 /** `undefined` for an empty field. */
 function field(data: FormData, name: string): string | undefined {
@@ -74,5 +75,6 @@ export async function completeOAuthSignup(
   if ('error' in applied) {
     return applied;
   }
+  await queueAnalyticsEvent('registration_completed', { method: pending.provider });
   redirect(applied.next);
 }

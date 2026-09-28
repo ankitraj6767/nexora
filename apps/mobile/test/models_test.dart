@@ -93,6 +93,48 @@ void main() {
       expect(post.isRepost, isTrue);
       expect(post.originalPost?.body, 'original');
     });
+
+    test('parses a link preview, falling back to the host for the site', () {
+      final post = Post.fromJson({
+        'id': 'p1',
+        'linkPreview': {
+          'url': 'https://example.org/article',
+          'title': 'An article',
+          'description': null,
+          'imageUrl': 'https://example.org/og.png',
+          'siteName': null,
+        },
+      });
+      final preview = post.linkPreview!;
+      expect(preview.url, 'https://example.org/article');
+      expect(preview.title, 'An article');
+      expect(preview.description, isNull);
+      expect(preview.imageUrl, 'https://example.org/og.png');
+      expect(preview.displaySite, 'example.org');
+      // Survives the offline cache.
+      expect(Post.fromJson(post.toCacheJson()).linkPreview?.url, preview.url);
+    });
+
+    test('a missing or url-less link preview is null, and a plain-http image is dropped', () {
+      expect(Post.fromJson({'id': 'p1'}).linkPreview, isNull);
+      expect(Post.fromJson({'id': 'p1', 'linkPreview': {'title': 'No url'}}).linkPreview, isNull);
+      final preview = Post.fromJson({
+        'id': 'p1',
+        'linkPreview': {'url': 'https://a.example', 'imageUrl': 'http://a.example/i.png', 'siteName': 'A'},
+      }).linkPreview!;
+      expect(preview.imageUrl, isNull);
+      expect(preview.displaySite, 'A');
+    });
+
+    test('a hashtag summary keeps an absent following as null', () {
+      final anonymous = HashtagSummary.fromJson({'tag': 'dart', 'postCount': 12}, fallbackTag: 'x');
+      expect(anonymous.following, isNull);
+      expect(anonymous.postCount, 12);
+      final followed = HashtagSummary.fromJson({'following': true}, fallbackTag: 'dart');
+      expect(followed.tag, 'dart');
+      expect(followed.following, isTrue);
+      expect(followed.postCount, 0);
+    });
   });
 
   group('MediaAsset', () {
@@ -213,6 +255,26 @@ void main() {
       expect(restored.followerCount, 12);
       expect(restored.verified, isTrue);
       expect(restored.joinedAt, original.joinedAt);
+    });
+
+    test('canSchedulePosts is read on the own profile and absent elsewhere', () {
+      final own = Profile.fromJson({'userId': 'u1', 'isSelf': true, 'canSchedulePosts': false});
+      expect(own.canSchedulePosts, isFalse);
+      expect(Profile.fromJson(own.toJson()).canSchedulePosts, isFalse);
+      // Absent on somebody else's profile, and on an older server: unknown, not false.
+      expect(Profile.fromJson({'userId': 'u2', 'isSelf': false}).canSchedulePosts, isNull);
+    });
+  });
+
+  group('GraphMember', () {
+    test('its cursor is the row\'s since and userId', () {
+      final member = GraphMember.fromJson(
+          {'userId': 'u9', 'handle': 'nine', 'displayName': null, 'since': '2026-02-01T10:00:00Z'});
+      expect(member.person.handle, 'nine');
+      expect(member.cursor!.toQuery(), {'before': '2026-02-01T10:00:00.000Z', 'beforeId': 'u9'});
+      // A friends row carries only the id and the time.
+      expect(GraphMember.fromJson({'userId': 'u1', 'since': '2026-02-01T10:00:00Z'}).person.title, 'Someone');
+      expect(GraphMember.fromJson({'userId': 'u1'}).cursor, isNull);
     });
   });
 
@@ -405,6 +467,13 @@ void main() {
         'capabilities': {'videoUpload': true},
       });
       expect(withVideo.videoUploadAvailable, isTrue);
+    });
+
+    test('webauthn is read from capabilities and off when absent', () {
+      expect(AppConfig.fallback.webauthnAvailable, isFalse);
+      expect(AppConfig.fromJson({'capabilities': {'webauthn': true}}).webauthnAvailable, isTrue);
+      expect(AppConfig.fromJson({'capabilities': {'webauthn': false}}).webauthnAvailable, isFalse);
+      expect(AppConfig.fromJson({'capabilities': {'videoUpload': true}}).webauthnAvailable, isFalse);
     });
 
     test('falls back conservatively for missing limits', () {

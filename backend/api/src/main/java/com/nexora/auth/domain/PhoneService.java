@@ -67,11 +67,13 @@ public class PhoneService {
     private final SmsProperties sms;
     private final DomainEventPublisher events;
     private final Clock clock;
+    private final SmsGate gate;
 
     public PhoneService(OtpService otp, AccountDirectory accounts, AuthTexts texts, AuthMailer mailer,
                         SessionService sessions, LoginService login, OwnerConfirmation owner,
                         RateLimiter rateLimiter, SmsProperties sms,
-                        DomainEventPublisher events, Clock clock) {
+                        DomainEventPublisher events, Clock clock, SmsGate gate) {
+        this.gate = gate;
         this.otp = otp;
         this.accounts = accounts;
         this.texts = texts;
@@ -213,6 +215,15 @@ public class PhoneService {
         Instant now = clock.instant();
         confirmIdentity(actor, currentPassword, now);
 
+        if (accounts.primaryEmailAddress(userId).isEmpty()) {
+            // A phone-first account has no email: the number is its only recovery channel (password reset by text,
+            // new-device codes, phone sign-in). Removing it would leave an account nobody can recover, so it can be
+            // replaced — requestNumber/confirmNumber — but not removed.
+            throw new NexoraException(ErrorCode.CONFLICT,
+                    "This number is how you get back into your account, so it can't be removed. "
+                            + "You can change it to a different number instead.");
+        }
+
         PhoneNumber removed = accounts.removePhone(userId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
@@ -286,33 +297,23 @@ public class PhoneService {
         owner.confirm(actor, currentPassword, now);
     }
 
+    // The gate is shared with phone-first registration and phone recovery (SmsGate), so the allow-list and the
+    // meters cannot differ between the flows. These delegates keep the call sites above unchanged.
+
     private void requireAvailable() {
-        if (!texts.available()) {
-            throw new NexoraException(ErrorCode.NOT_IMPLEMENTED, "Text messages aren't available here.");
-        }
+        gate.requireAvailable();
     }
 
     private PhoneNumber sendable(PhoneNumber phone) {
-        if (!sms.allows(phone.e164())) {
-            throw new NexoraException(ErrorCode.CONTACT_NOT_ACCEPTED,
-                    "We can't send texts to numbers in that country yet.");
-        }
-        return phone;
+        return gate.sendable(phone);
     }
 
     private void meterSend(PhoneNumber phone, ClientContext client, UUID userId) {
-        List<RateLimiter.Bucket> buckets = new java.util.ArrayList<>(List.of(
-                RateLimiter.Bucket.of(RateLimitPolicy.SMS_SEND_PER_NUMBER, RateLimiter.accountKey(numberKey(phone))),
-                RateLimiter.Bucket.of(RateLimitPolicy.SMS_SEND_PER_IP, RateLimiter.ipKey(client.ipAddress()))));
-        if (userId != null) {
-            buckets.add(RateLimiter.Bucket.of(RateLimitPolicy.OTP_SEND, RateLimiter.accountKey(userId.toString())));
-        }
-        rateLimiter.consumeAllOrThrow(buckets);
+        gate.meterSend(phone, client, userId);
     }
 
-    /** The limiter key for a number: a digest, so Redis holds no phone numbers. */
     private static String numberKey(PhoneNumber phone) {
-        return "tel:" + Hashing.toHex(Hashing.sha256(phone.e164())).substring(0, 32);
+        return SmsGate.numberKey(phone);
     }
 
     private void requireOutsideCoolingPeriod(UUID userId, Instant now) {

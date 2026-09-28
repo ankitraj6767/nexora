@@ -46,6 +46,82 @@ class Rendition {
       );
 }
 
+/// One caption track of a video, as a viewer receives it — the API's `MediaView.Caption`.
+///
+/// [url] is a signed `text/vtt` link minted under the same gate as the video's renditions, so it expires
+/// with them ([expiresAt]) and is fetched without the session's bearer token. The server lists a track
+/// here only once both the video and the caption file are `READY`.
+class MediaCaption {
+  const MediaCaption({
+    required this.language,
+    required this.label,
+    required this.url,
+    this.expiresAt,
+  });
+
+  /// Canonical BCP-47 tag (`en`, `pt-BR`). Unique per video.
+  final String language;
+
+  /// The author's name for the track, shown in the caption menu.
+  final String label;
+  final String url;
+  final DateTime? expiresAt;
+
+  factory MediaCaption.fromJson(Map<String, dynamic> json) {
+    final language = json['language'] as String? ?? '';
+    final label = json['label'] as String?;
+    return MediaCaption(
+      language: language,
+      label: label == null || label.trim().isEmpty ? language : label,
+      url: json['url'] as String? ?? '',
+      expiresAt: _date(json['expiresAt']),
+    );
+  }
+
+  /// Tolerant of a server that predates captions (field absent) and of malformed entries, which are
+  /// dropped: a track without a URL or a language can be neither played nor named.
+  static List<MediaCaption> listFromJson(Object? value) => (value is List ? value : const <Object?>[])
+      .whereType<Map<String, dynamic>>()
+      .map(MediaCaption.fromJson)
+      .where((c) => c.language.isNotEmpty && c.url.isNotEmpty)
+      .toList(growable: false);
+}
+
+/// A caption track as its owner manages it — `CaptionService.CaptionView` from
+/// `GET|POST /api/v1/media/{videoId}/captions`.
+///
+/// [url] is null until both the video and the caption file are ready, so a track attached to a video that
+/// is still transcoding is listed but not yet playable.
+class CaptionTrack {
+  const CaptionTrack({
+    required this.language,
+    required this.label,
+    required this.captionAssetId,
+    this.url,
+    this.expiresAt,
+    this.createdAt,
+  });
+
+  /// Canonical BCP-47 tag — also the path segment `DELETE …/captions/{language}` takes.
+  final String language;
+  final String label;
+  final String captionAssetId;
+  final String? url;
+  final DateTime? expiresAt;
+  final DateTime? createdAt;
+
+  bool get isPlayable => url?.isNotEmpty ?? false;
+
+  factory CaptionTrack.fromJson(Map<String, dynamic> json) => CaptionTrack(
+        language: json['language'] as String? ?? '',
+        label: json['label'] as String? ?? '',
+        captionAssetId: json['captionAssetId'] as String? ?? '',
+        url: json['url'] as String?,
+        expiresAt: _date(json['expiresAt']),
+        createdAt: _date(json['createdAt']),
+      );
+}
+
 /// A media asset — the API's `MediaAssetView`.
 ///
 /// [status] is the pipeline state, and the UI must respect it rather than assuming a posted asset is
@@ -65,14 +141,15 @@ class MediaAsset {
     this.blurhash,
     this.failureCode,
     required this.renditions,
+    this.captions = const [],
   });
 
   final String id;
 
-  /// `IMAGE` | `VIDEO` | `GIF`.
+  /// `IMAGE` | `VIDEO` | `GIF` | `AUDIO` | `DOCUMENT` (the last two in messages only).
   final String kind;
 
-  /// `PENDING` | `UPLOADED` | `PROCESSING` | `READY` | `FAILED`.
+  /// `PENDING` | `UPLOADED` | `PROCESSING` | `READY` | `FAILED` | `REJECTED`.
   final String status;
   final String? contentType;
   final int? width;
@@ -83,10 +160,25 @@ class MediaAsset {
   final String? failureCode;
   final List<Rendition> renditions;
 
+  /// Caption tracks of a `READY` video, by language; empty for every other asset and when the server
+  /// omits the field.
+  final List<MediaCaption> captions;
   bool get isReady => status == 'READY';
-  bool get hasFailed => status == 'FAILED';
+  /// `FAILED` (ours, retryable) or `REJECTED` (a policy decision about the file) — both terminal, so
+  /// neither is polled again.
+  bool get hasFailed => status == 'FAILED' || status == 'REJECTED';
   bool get isPending => status == 'PENDING' || status == 'UPLOADED' || status == 'PROCESSING';
   bool get isVideo => kind == 'VIDEO';
+  bool get isAudio => kind == 'AUDIO';
+
+  /// The unmodified upload — what an audio asset is played from, since the pipeline promotes the original
+  /// rather than transcoding it.
+  Rendition? get original {
+    for (final r in renditions) {
+      if (r.variant == 'ORIGINAL' && r.url.isNotEmpty) return r;
+    }
+    return null;
+  }
 
   /// Width over height, or 1 when the server did not report dimensions.
   ///
@@ -151,6 +243,17 @@ class MediaAsset {
     return rungs.isEmpty ? null : rungs.first.url;
   }
 
+  /// What to give a video player under data saver: the lowest HLS rung (`HLS_360`) on its own, so the platform
+  /// player cannot climb the ladder, falling back to the master only when no rung is listed.
+  String? get dataSaverPlaybackUrl {
+    final rungs = renditions.where((r) => r.variant.startsWith('HLS_') && r.url.isNotEmpty).toList()
+      ..sort((a, b) => (a.height ?? 0).compareTo(b.height ?? 0));
+    return rungs.isEmpty ? playbackUrl : rungs.first.url;
+  }
+
+  /// The picture width to ask for: [full] normally, the 480 px `SMALL` rendition under data saver.
+  static double imageWidth({required bool saveData, double full = 1080}) => saveData ? 480 : full;
+
   factory MediaAsset.fromJson(Map<String, dynamic> json) => MediaAsset(
         id: json['id'] as String,
         kind: json['kind'] as String? ?? 'IMAGE',
@@ -166,6 +269,7 @@ class MediaAsset {
             .whereType<Map<String, dynamic>>()
             .map(Rendition.fromJson)
             .toList(growable: false),
+        captions: MediaCaption.listFromJson(json['captions']),
       );
 }
 

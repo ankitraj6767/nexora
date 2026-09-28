@@ -9,6 +9,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui"
   },
@@ -22,6 +24,7 @@
     "react-dom": "19.0.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.13.0",
     "@nexora/eslint-config": "workspace:*",
     "@playwright/test": "1.63.0",
     "@types/node": "22.10.7",
@@ -32,6 +35,8 @@
     "jsqr": "1.4.0",
     "postcss": "8.5.28",
     "tailwindcss": "3.4.17",
-    "typescript": "5.7.3"
+    "typescript": "5.7.3",
+    "vitest": "5.0.2",
+    "web-vitals": "6.2.2"
   }
 }

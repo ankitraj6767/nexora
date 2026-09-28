@@ -58,7 +58,11 @@ export default async function FlagsPage() {
         ) : (
           <ul className="divide-y divide-border">
             {ordered.map((flag) => (
-              <li key={flag.key} className="px-16 py-12 text-sm">
+              <li
+                key={flag.key}
+                id={`flag-${flag.key}`}
+                className="scroll-mt-64 px-16 py-12 text-sm"
+              >
                 <div className="flex flex-wrap items-center gap-8">
                   <code className="font-medium text-text">{flag.key}</code>
                   <span className={flag.killSwitch ? 'nx-pill-warning' : 'nx-pill-neutral'}>

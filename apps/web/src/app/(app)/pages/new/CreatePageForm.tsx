@@ -1,6 +1,7 @@
 'use client';
 
 import { useActionState, useState } from 'react';
+import { useT } from '@/i18n/client';
 import { createPage, type CreatePageState } from '../../pages-actions';
 
 /**
@@ -12,6 +13,7 @@ import { createPage, type CreatePageState } from '../../pages-actions';
  * rule forbids it, and this is a content page.
  */
 export function CreatePageForm() {
+  const t = useT();
   const [state, action, pending] = useActionState<CreatePageState, FormData>(createPage, {});
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
@@ -35,7 +37,7 @@ export function CreatePageForm() {
 
       <div>
         <label htmlFor="name" className="nx-label">
-          Page name
+          {t('pages.form.name')}
         </label>
         <input
           id="name"
@@ -55,7 +57,7 @@ export function CreatePageForm() {
 
       <div>
         <label htmlFor="slug" className="nx-label">
-          Address
+          {t('pages.form.address')}
         </label>
         <div className="flex items-center gap-4">
           <span className="text-sm text-text-subtle">/</span>
@@ -71,10 +73,7 @@ export function CreatePageForm() {
             required
           />
         </div>
-        <p className="mt-4 text-xs text-text-subtle">
-          Lowercase letters, numbers and hyphens. This is how people link to your page and cannot be
-          changed later.
-        </p>
+        <p className="mt-4 text-xs text-text-subtle">{t('pages.form.addressHint')}</p>
         {state.fieldErrors?.slug ? (
           <p className="mt-4 text-xs text-danger">{state.fieldErrors.slug}</p>
         ) : null}
@@ -82,14 +81,14 @@ export function CreatePageForm() {
 
       <div>
         <label htmlFor="category" className="nx-label">
-          Category
+          {t('pages.form.category')}
         </label>
         <input
           id="category"
           name="category"
           className="nx-input"
           list="page-categories"
-          placeholder="e.g. Musician, Restaurant, Nonprofit"
+          placeholder={t('pages.form.categoryPlaceholder')}
           required
         />
         <datalist id="page-categories">
@@ -109,14 +108,15 @@ export function CreatePageForm() {
 
       <div>
         <label htmlFor="description" className="nx-label">
-          Description <span className="font-normal text-text-subtle">(optional)</span>
+          {t('pages.form.description')}{' '}
+          <span className="font-normal text-text-subtle">{t('pages.form.optional')}</span>
         </label>
         <textarea id="description" name="description" rows={3} className="nx-input resize-y" />
       </div>
 
       <div className="flex justify-end">
         <button type="submit" className="nx-btn-primary" disabled={pending}>
-          {pending ? 'Creating…' : 'Create page'}
+          {pending ? t('pages.form.creating') : t('pages.form.submit')}
         </button>
       </div>
     </form>

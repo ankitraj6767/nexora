@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
 import { unblock } from '../../graph-actions';
 
 /**
@@ -16,6 +17,7 @@ import { unblock } from '../../graph-actions';
  * destroys follow edges in both directions and unblocking does not bring them back.
  */
 export function UnblockButton({ targetId, handle }: { targetId: string; handle?: string }) {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
@@ -24,7 +26,7 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
   if (done) {
     return (
       <p aria-live="polite" className="text-xs text-text-muted">
-        Unblocked
+        {t('settings.blockedPage.unblocked')}
       </p>
     );
   }
@@ -33,7 +35,7 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
     return (
       <div className="flex flex-col items-end gap-4">
         <p aria-live="polite" className="max-w-56 text-end text-xs text-text">
-          Unblock? They will be able to see your public posts and contact you again.
+          {t('settings.blockedPage.confirm')}
         </p>
         <div className="flex items-center gap-4">
           <button
@@ -42,7 +44,7 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
             disabled={isPending}
             className="nx-btn-ghost px-12 text-xs"
           >
-            Keep blocked
+            {t('settings.blockedPage.keep')}
           </button>
           <button
             type="button"
@@ -53,7 +55,7 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
                 if (result.ok) {
                   setDone(true);
                 } else {
-                  setError(result.error ?? 'We could not unblock that account.');
+                  setError(result.error ?? t('settings.blockedPage.unblockFailed'));
                   setConfirming(false);
                 }
               })
@@ -61,7 +63,9 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
             disabled={isPending}
             className="nx-btn-secondary px-12 text-xs"
           >
-            <span aria-live="polite">{isPending ? 'Unblocking…' : 'Unblock'}</span>
+            <span aria-live="polite">
+              {isPending ? t('settings.blockedPage.unblocking') : t('settings.blockedPage.unblock')}
+            </span>
           </button>
         </div>
         {error ? (
@@ -80,7 +84,7 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
         onClick={() => setConfirming(true)}
         className="nx-btn-secondary px-12 text-xs"
       >
-        Unblock
+        {t('settings.blockedPage.unblock')}
       </button>
       {error ? (
         <p role="alert" className="text-xs text-danger">

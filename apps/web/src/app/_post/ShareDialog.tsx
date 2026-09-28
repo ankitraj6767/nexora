@@ -6,6 +6,8 @@ import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { Dialog } from '../_ui/Dialog';
 import { sendPostToConversation, sharePost, shareTargets, type ShareTarget } from './post-actions';
+import { useAnalytics } from '../_analytics/AnalyticsProvider';
+import type { ShareChannel } from '@/lib/analytics/catalogue';
 
 /**
  * Every way to pass a post on, in one dialog: repost, quote, copy the link, the device's own share sheet, or
@@ -41,6 +43,7 @@ export function ShareDialog({
   const [audience, setAudience] = useState<string>('FOLLOWERS');
   const [quote, setQuote] = useState('');
   const [status, setStatus] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const { track } = useAnalytics();
   const [canNativeShare, setCanNativeShare] = useState(false);
   const [targets, setTargets] = useState<ShareTarget[] | null | 'error'>(null);
   const [pending, startTransition] = useTransition();
@@ -70,11 +73,16 @@ export function ShareDialog({
   // its refusal is shown verbatim.
   const reshareAllowed = post.allowReshare;
 
-  const run = (action: () => Promise<{ ok: boolean; error?: string }>, success: string) => {
+  const run = (
+    action: () => Promise<{ ok: boolean; error?: string }>,
+    success: string,
+    channel: ShareChannel,
+  ) => {
     setStatus(null);
     startTransition(async () => {
       const result = await action();
       if (result.ok) {
+        track('share_created', { postId: post.id, channel });
         setStatus({ tone: 'ok', text: success });
         setMode('menu');
         setQuote('');
@@ -88,6 +96,7 @@ export function ShareDialog({
     setStatus(null);
     try {
       await navigator.clipboard.writeText(url);
+      track('share_created', { postId: post.id, channel: 'copy_link' });
       setStatus({ tone: 'ok', text: t('post.linkCopied') });
     } catch {
       setStatus({ tone: 'error', text: t('post.copyFailed') });
@@ -98,6 +107,7 @@ export function ShareDialog({
     setStatus(null);
     try {
       await navigator.share({ url });
+      track('share_created', { postId: post.id, channel: 'external' });
     } catch (error) {
       // AbortError is the reader closing the sheet, which is not a failure worth reporting.
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
@@ -133,7 +143,9 @@ export function ShareDialog({
                     type="button"
                     className="nx-btn-primary"
                     disabled={pending}
-                    onClick={() => run(() => sharePost(post.id, { audience }), t('post.reposted'))}
+                    onClick={() =>
+                      run(() => sharePost(post.id, { audience }), t('post.reposted'), 'repost')
+                    }
                   >
                     {t('post.repost')}
                   </button>
@@ -179,7 +191,7 @@ export function ShareDialog({
             className="space-y-8"
             onSubmit={(event) => {
               event.preventDefault();
-              run(() => sharePost(post.id, { body: quote, audience }), t('post.quoted'));
+              run(() => sharePost(post.id, { body: quote, audience }), t('post.quoted'), 'quote');
             }}
           >
             <label htmlFor={`quote-${post.id}`} className="nx-label">
@@ -241,6 +253,7 @@ export function ShareDialog({
                         run(
                           () => sendPostToConversation(post.id, target.id),
                           t('post.sent', { name: target.title }),
+                          'dm',
                         )
                       }
                     >

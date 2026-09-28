@@ -97,6 +97,24 @@ public class MessageRequestEntity {
      * declined request by sending again would make the decline decorative, and the recipient would be back to
      * receiving what they refused.
      */
+    /**
+     * Puts an accepted request back in the recipient's requests.
+     *
+     * <p>Only for a restriction: the recipient restricted the requester after accepting, and a restricted account's
+     * messages go to requests. The requester is not told — nothing they can observe changes except that their
+     * messages stop producing notifications, which is also what an unread conversation looks like.
+     *
+     * @return whether the state changed
+     */
+    public boolean reopen() {
+        if (!MessageRequestState.ACCEPTED.name().equals(state)) {
+            return false;
+        }
+        this.state = MessageRequestState.PENDING.name();
+        this.decidedAt = null;
+        return true;
+    }
+
     public boolean decline(Instant now) {
         if (!MessageRequestState.PENDING.name().equals(state)) {
             return false;

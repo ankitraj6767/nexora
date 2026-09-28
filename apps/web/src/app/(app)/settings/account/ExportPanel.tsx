@@ -3,7 +3,30 @@
 import { useState, useTransition } from 'react';
 import type { DataRequestView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
+import { useLocale } from '@/i18n/client';
 import { downloadExport, requestExport } from './account-actions';
+
+/** One part already handed to the browser: its manifest checksum and, when known, its size. */
+interface FetchedPart {
+  sha256: string | null;
+  bytes: number | null;
+}
+
+function formatBytes(bytes: number, locale: string): string {
+  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte'] as const;
+  let value = bytes;
+  let index = 0;
+  while (value >= 1000 && index < units.length - 1) {
+    value /= 1000;
+    index += 1;
+  }
+  return new Intl.NumberFormat(locale, {
+    style: 'unit',
+    unit: units[index],
+    unitDisplay: 'short',
+    maximumFractionDigits: index === 0 ? 0 : 1,
+  }).format(value);
+}
 
 /**
  * Request and download a copy of your data.
@@ -23,6 +46,7 @@ import { downloadExport, requestExport } from './account-actions';
  * read it.
  */
 export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
+  const { t, formatLocale } = useLocale();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -30,7 +54,53 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
   // Which request is having its password collected. Null when no form is open.
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [password, setPassword] = useState('');
-  const [checksum, setChecksum] = useState<string | null>(null);
+  // Parts handed to the browser for `fetchedFor`, keyed by 1-based part number, and the part count the server
+  // last reported for it (which wins over the list's, should the list be stale).
+  const [fetchedFor, setFetchedFor] = useState<string | null>(null);
+  const [fetched, setFetched] = useState<Record<number, FetchedPart>>({});
+  const [reportedPartCount, setReportedPartCount] = useState<number | null>(null);
+  const [pendingPart, setPendingPart] = useState<number | null>(null);
+
+  const partCountOf = (request: DataRequestView) =>
+    Math.max(
+      1,
+      request.exportPartCount ?? 1,
+      fetchedFor === request.requestId ? (reportedPartCount ?? 1) : 1,
+    );
+
+  /**
+   * Mints one part's URL and navigates to it at once, as the single-part flow always has. A multi-part export
+   * keeps the form (and the typed password) open so the next part is one press away; each part is still its own
+   * server-side password check. Closing the form, or finishing the last part, forgets the password.
+   */
+  const fetchPart = (request: DataRequestView, part: number) =>
+    startTransition(async () => {
+      setError(null);
+      setPendingPart(part);
+      const result = await downloadExport(request.requestId, password, part);
+      setPendingPart(null);
+      if (!result.ok || !result.url) {
+        setError(result.error ?? t('accountData.downloadFailed'));
+        return;
+      }
+      const total = Math.max(1, result.partCount ?? partCountOf(request));
+      const next = {
+        ...(fetchedFor === request.requestId ? fetched : {}),
+        [part]: { sha256: result.manifestSha256 ?? null, bytes: result.partBytes ?? null },
+      };
+      setFetchedFor(request.requestId);
+      setFetched(next);
+      setReportedPartCount(total);
+      const allDone = Array.from({ length: total }, (_, index) => index + 1).every(
+        (n) => next[n] !== undefined,
+      );
+      if (total === 1 || allDone) {
+        setPassword('');
+        setDownloadingId(null);
+      }
+      // Used immediately rather than rendered. See the class comment.
+      window.location.href = result.url;
+    });
 
   const latest = requests[0];
   const inFlight = requests.some(
@@ -40,15 +110,10 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
   return (
     <section aria-labelledby="export-heading" className="nx-card p-16">
       <h2 id="export-heading" className="text-base font-semibold">
-        Download your data
+        {t('accountData.exportTitle')}
       </h2>
-      <p className="mt-4 text-xs text-text-muted">
-        A ZIP containing your posts, comments, messages, profile, settings and the accounts you have
-        blocked. Building it takes a few minutes, and we will keep it available for a limited time.
-      </p>
-      <p className="mt-4 text-xs text-text-subtle">
-        Confirming your password is required to download, because the archive is everything.
-      </p>
+      <p className="mt-4 text-xs text-text-muted">{t('accountData.exportBody')}</p>
+      <p className="mt-4 text-xs text-text-subtle">{t('accountData.exportPassword')}</p>
 
       <div className="mt-12">
         <button
@@ -59,20 +124,22 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
               setNotice(null);
               const result = await requestExport();
               if (!result.ok) {
-                setError(result.error ?? 'We could not start your export.');
+                setError(result.error ?? t('accountData.exportStartFailed'));
               } else if (result.alreadyQueued) {
                 // Not an error: the server returned the export that was already queued rather than
                 // making a second one. Saying so prevents somebody pressing it repeatedly.
-                setNotice('An export is already being prepared. We have not started a second one.');
+                setNotice(t('accountData.exportAlreadyQueued'));
               } else {
-                setNotice('Started. It will appear below when it is ready.');
+                setNotice(t('accountData.exportStarted'));
               }
             })
           }
           disabled={isPending}
           className="nx-btn-secondary"
         >
-          <span aria-live="polite">{isPending ? 'Working…' : 'Request an export'}</span>
+          <span aria-live="polite">
+            {isPending ? t('accountData.working') : t('accountData.requestExport')}
+          </span>
         </button>
       </div>
 
@@ -88,9 +155,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
       ) : null}
 
       {inFlight && !notice ? (
-        <p className="mt-8 text-xs text-text-muted">
-          An export is being prepared. Reload this page in a few minutes.
-        </p>
+        <p className="mt-8 text-xs text-text-muted">{t('accountData.exportInFlight')}</p>
       ) : null}
 
       {requests.length > 0 ? (
@@ -101,12 +166,16 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
                 <div className="min-w-0">
                   <p className="text-sm text-text">{request.status}</p>
                   <p className="text-xs text-text-muted">
-                    Requested{' '}
+                    {t('accountData.requested')}{' '}
                     <time dateTime={request.createdAt} title={absoluteTime(request.createdAt)}>
                       {relativeTime(request.createdAt)}
                     </time>
                     {request.downloadExpiresAt ? (
-                      <> · available until {absoluteTime(request.downloadExpiresAt)}</>
+                      <>
+                        {t('accountData.availableUntil', {
+                          date: absoluteTime(request.downloadExpiresAt),
+                        })}
+                      </>
                     ) : null}
                   </p>
                   {request.failureReason ? (
@@ -120,12 +189,16 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
                     onClick={() => {
                       setDownloadingId(request.requestId);
                       setPassword('');
-                      setChecksum(null);
                       setError(null);
+                      if (fetchedFor !== request.requestId) {
+                        setFetchedFor(request.requestId);
+                        setFetched({});
+                        setReportedPartCount(null);
+                      }
                     }}
                     className="nx-btn-primary px-16 text-xs"
                   >
-                    Download
+                    {t('settings.exportParts.get')}
                   </button>
                 ) : null}
               </div>
@@ -133,7 +206,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
               {downloadingId === request.requestId ? (
                 <div className="mt-12 space-y-8 border-t border-border pt-12">
                   <label htmlFor={`export-password-${request.requestId}`} className="nx-label">
-                    Confirm your password
+                    {t('accountData.confirmPassword')}
                   </label>
                   <input
                     id={`export-password-${request.requestId}`}
@@ -143,38 +216,95 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
                     autoComplete="current-password"
                     className="nx-input"
                   />
-                  <div className="flex items-center gap-8">
-                    <button
-                      type="button"
-                      onClick={() => setDownloadingId(null)}
-                      disabled={isPending}
-                      className="nx-btn-secondary px-12 text-xs"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        startTransition(async () => {
-                          setError(null);
-                          const result = await downloadExport(request.requestId, password);
-                          if (!result.ok || !result.url) {
-                            setError(result.error ?? 'We could not prepare your download.');
-                            return;
-                          }
-                          // Used immediately rather than rendered. See the class comment.
-                          setPassword('');
+                  {partCountOf(request) > 1 ? (
+                    <>
+                      <p className="text-xs text-text-muted">
+                        {t('settings.exportParts.lead', { count: partCountOf(request) })}
+                      </p>
+                      <ul className="space-y-4">
+                        {Array.from({ length: partCountOf(request) }, (_, index) => index + 1).map(
+                          (part) => {
+                            const done =
+                              fetchedFor === request.requestId ? fetched[part] : undefined;
+                            const label = t('settings.exportParts.part', {
+                              part,
+                              count: partCountOf(request),
+                            });
+                            return (
+                              <li
+                                key={part}
+                                className="flex flex-wrap items-center justify-between gap-8"
+                              >
+                                <span className="text-sm text-text">
+                                  {label}
+                                  {done?.bytes != null ? (
+                                    <span className="text-xs text-text-muted">
+                                      {' · '}
+                                      {formatBytes(done.bytes, formatLocale)}
+                                    </span>
+                                  ) : null}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => fetchPart(request, part)}
+                                  disabled={isPending || password === ''}
+                                  aria-label={t('settings.exportParts.downloadPart', { part })}
+                                  className={`${done ? 'nx-btn-secondary' : 'nx-btn-primary'} px-12 text-xs`}
+                                >
+                                  <span aria-live="polite">
+                                    {pendingPart === part
+                                      ? t('settings.exportParts.preparing')
+                                      : done
+                                        ? t('settings.exportParts.again')
+                                        : t('settings.exportParts.get')}
+                                  </span>
+                                </button>
+                              </li>
+                            );
+                          },
+                        )}
+                      </ul>
+                      <div className="flex items-center gap-8">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDownloadingId(null);
+                            setPassword('');
+                          }}
+                          disabled={isPending}
+                          className="nx-btn-secondary px-12 text-xs"
+                        >
+                          {t('settings.exportParts.close')}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex items-center gap-8">
+                      <button
+                        type="button"
+                        onClick={() => {
                           setDownloadingId(null);
-                          setChecksum(result.manifestSha256 ?? null);
-                          window.location.href = result.url;
-                        })
-                      }
-                      disabled={isPending || password === ''}
-                      className="nx-btn-primary px-12 text-xs"
-                    >
-                      <span aria-live="polite">{isPending ? 'Preparing…' : 'Get my data'}</span>
-                    </button>
-                  </div>
+                          setPassword('');
+                        }}
+                        disabled={isPending}
+                        className="nx-btn-secondary px-12 text-xs"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fetchPart(request, 1)}
+                        disabled={isPending || password === ''}
+                        className="nx-btn-primary px-12 text-xs"
+                      >
+                        <span aria-live="polite">
+                          {isPending
+                            ? t('settings.exportParts.preparing')
+                            : t('accountData.getData')}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : null}
             </li>
@@ -182,19 +312,28 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
         </ul>
       ) : null}
 
-      {checksum ? (
+      {fetchedFor !== null && Object.keys(fetched).length > 0 ? (
         <div className="mt-12 border-t border-border pt-12">
-          <p className="text-xs text-text-muted">
-            Your download should be starting. You can check the file you received against this
-            checksum:
-          </p>
-          {/* Surfaced so somebody can verify the archive is the one we produced. */}
-          <p className="mt-4 break-all font-mono text-2xs text-text-subtle">SHA-256 {checksum}</p>
+          <p className="text-xs text-text-muted">{t('accountData.checksum')}</p>
+          {/* Surfaced so somebody can verify the archive is the one we produced — per part, when split. */}
+          <ul className="mt-4 space-y-2">
+            {Object.entries(fetched)
+              .filter(([, part]) => part.sha256 !== null)
+              .sort(([a], [b]) => Number(a) - Number(b))
+              .map(([part, detail]) => (
+                <li key={part} className="break-all font-mono text-2xs text-text-subtle">
+                  {(reportedPartCount ?? 1) > 1
+                    ? `${t('settings.exportParts.part', { part: Number(part), count: reportedPartCount ?? 1 })} · `
+                    : null}
+                  SHA-256 {detail.sha256}
+                </li>
+              ))}
+          </ul>
         </div>
       ) : null}
 
       {latest === undefined ? (
-        <p className="mt-12 text-xs text-text-subtle">You have not requested an export before.</p>
+        <p className="mt-12 text-xs text-text-subtle">{t('accountData.noExports')}</p>
       ) : null}
     </section>
   );

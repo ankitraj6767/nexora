@@ -5,6 +5,15 @@ import { api, ApiError } from '@/lib/api';
 import { formString, formStringRaw } from '@/lib/form';
 import { setSession, clearSession, toSessionTokens } from '@/lib/session';
 import type { LoginResponse } from '@/lib/types';
+import { safeReturnPath } from '@/lib/validate';
+
+/**
+ * Where a completed sign-in goes: the form's `next` when it is a same-origin path, otherwise the overview.
+ * Re-checked here because a Server Action accepts whatever is posted to it.
+ */
+function afterSignIn(formData: FormData): string {
+  return safeReturnPath(formString(formData, 'next')) ?? '/';
+}
 
 /**
  * Staff sign-in.
@@ -86,7 +95,7 @@ export async function signIn(_previous: AuthFormState, formData: FormData): Prom
     return { error: 'The session could not be stored. Check that cookies are enabled.' };
   }
 
-  redirect('/');
+  redirect(afterSignIn(formData));
 }
 
 /** Completes the TOTP or recovery-code step. */
@@ -130,7 +139,7 @@ export async function completeMfa(
     return { error: 'The session could not be stored. Check that cookies are enabled.' };
   }
 
-  redirect('/');
+  redirect(afterSignIn(formData));
 }
 
 /**

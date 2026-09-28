@@ -53,9 +53,17 @@ public class PostEntityExtractor {
     private final AccountDirectory accounts;
     private final PrivacyDecisionService privacy;
 
-    public PostEntityExtractor(AccountDirectory accounts, PrivacyDecisionService privacy) {
+    /**
+     * The target's temporary interaction limits. A limited author's mention is stored as plain text, the same as a
+     * mention {@code WHO_CAN_MENTION} declines, so it neither links nor notifies.
+     */
+    private final com.nexora.socialgraph.api.InteractionLimits interactionLimits;
+
+    public PostEntityExtractor(AccountDirectory accounts, PrivacyDecisionService privacy,
+                               com.nexora.socialgraph.api.InteractionLimits interactionLimits) {
         this.accounts = accounts;
         this.privacy = privacy;
+        this.interactionLimits = interactionLimits;
     }
 
     /**
@@ -130,6 +138,12 @@ public class PostEntityExtractor {
                 PrivacySetting.WHO_CAN_MENTION, ErrorCode.FORBIDDEN).isAllowed();
         if (!permitted) {
             log.debug("Mention of {} declined by their settings; storing as plain text", targetId);
+            return null;
+        }
+        if (interactionLimits.limits(targetId, author.userId(),
+                com.nexora.socialgraph.api.InteractionLimits.Surface.MENTIONS)) {
+            // Collapsed into the same null as the other reasons: the author must not learn that a limit is on.
+            log.debug("Mention of {} declined by their interaction limits; storing as plain text", targetId);
             return null;
         }
         return targetId;

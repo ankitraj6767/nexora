@@ -60,6 +60,30 @@ public class HlsController {
                 .build();
     }
 
+    @GetMapping("/captions/{language}.m3u8")
+    @PermitAnonymous(reason = "A subtitle playlist, reached from a signed master. Same HMAC-and-expiry credential, "
+            + "bound to the language in the path.")
+    public ResponseEntity<String> captionPlaylist(@PathVariable UUID assetId, @PathVariable String language,
+                                                  @RequestParam long exp, @RequestParam String sig) {
+        return playlist(hls.captionPlaylist(assetId, language, exp, sig));
+    }
+
+    @GetMapping("/captions/{language}.vtt")
+    @PermitAnonymous(reason = "A caption track for a <track> element or an HLS player, neither of which can send a "
+            + "bearer token. The URL is minted with the rendition URLs after the content's privacy gate passed.")
+    public ResponseEntity<String> captionTrack(@PathVariable UUID assetId, @PathVariable String language,
+                                               @RequestParam long exp, @RequestParam String sig) {
+        return ResponseEntity.ok()
+                .contentType(CAPTIONS)
+                .cacheControl(CacheControl.noStore())
+                .header("X-Content-Type-Options", "nosniff")
+                // Plain text by construction (WebVttParser); the policy makes sure nothing sniffs it into more.
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                .body(hls.captionTrack(assetId, language, exp, sig));
+    }
+
+    private static final MediaType CAPTIONS = MediaType.parseMediaType("text/vtt;charset=UTF-8");
+
     private static ResponseEntity<String> playlist(String body) {
         return ResponseEntity.ok()
                 .contentType(PLAYLIST)

@@ -1,6 +1,5 @@
 package com.nexora.auth.domain;
 
-import com.nexora.auth.infrastructure.CredentialRepository;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
@@ -9,10 +8,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
-import java.util.List;
 
 /**
  * Registration.
@@ -40,30 +37,21 @@ public class RegistrationService {
     private static final Logger log = LoggerFactory.getLogger(RegistrationService.class);
 
     private final AccountDirectory accounts;
-    private final CredentialRepository credentials;
-    private final PasswordHasher passwordHasher;
-    private final PasswordPolicy passwordPolicy;
+    private final SignupRules signup;
     private final OtpService otp;
     private final AuthMailer mailer;
     private final RateLimiter rateLimiter;
-    private final Clock clock;
 
     public RegistrationService(AccountDirectory accounts,
-                              CredentialRepository credentials,
-                              PasswordHasher passwordHasher,
-                              PasswordPolicy passwordPolicy,
+                              SignupRules signup,
                               OtpService otp,
                               AuthMailer mailer,
-                              RateLimiter rateLimiter,
-                              Clock clock) {
+                              RateLimiter rateLimiter) {
         this.accounts = accounts;
-        this.credentials = credentials;
-        this.passwordHasher = passwordHasher;
-        this.passwordPolicy = passwordPolicy;
+        this.signup = signup;
         this.otp = otp;
         this.mailer = mailer;
         this.rateLimiter = rateLimiter;
-        this.clock = clock;
     }
 
     /**
@@ -75,15 +63,13 @@ public class RegistrationService {
     public RegistrationResult register(RegisterCommand command, ClientContext client) {
         // Fails CLOSED. Signup is the entry point for bulk account creation, and being briefly
         // unavailable is far better than permitting an unmetered registration burst (adr/0003).
-        rateLimiter.consumeAllOrThrow(List.of(
-                RateLimiter.Bucket.of(RateLimitPolicy.SIGNUP_PER_IP,
-                        RateLimiter.ipKey(client.ipAddress())),
-                RateLimiter.Bucket.of(RateLimitPolicy.SIGNUP_PER_SUBNET,
-                        RateLimiter.subnetKey(client.ipAddress()))));
+        signup.meter(client);
 
         // Validated before anything is written, and before the handle is checked, so a weak password
-        // never leaves a half-built account behind.
-        passwordPolicy.validate(command.password(), command.handle(), command.email());
+        // never leaves a half-built account behind. The breach check runs before the address is looked at,
+        // so a breached password is refused identically for a new and an already-registered address.
+        BreachedPasswordCheck.Result breach =
+                signup.checkPassword(command.password(), command.handle(), command.email());
 
         AccountDirectory.ProvisionResult provisioned = accounts.provision(
                 new AccountDirectory.ProvisionCommand(
@@ -106,11 +92,10 @@ public class RegistrationService {
             return uniformResult(command.email());
         }
 
-        credentials.save(new CredentialEntity(
-                provisioned.userId(),
-                passwordHasher.hash(command.password()),
-                passwordHasher.currentParams(),
-                clock.instant()));
+        signup.storeCredential(provisioned.userId(), command.password(), breach);
+
+        // Pending until the address is verified; an unknown or dead token is ignored, never refused.
+        signup.recordInvite(command.inviteToken(), provisioned.userId());
 
         OtpService.IssuedCode code = otp.issue(
                 provisioned.userId(),
@@ -201,6 +186,7 @@ public class RegistrationService {
      * @param birthDate         required; under-13 is refused
      * @param region            {@code EU_UK} | {@code IN} | {@code US_STATE} | {@code ROW}
      * @param clientFingerprint coarse client fingerprint for registration clustering, may be null
+     * @param inviteToken       from an invite link, may be null; never logged
      */
     public record RegisterCommand(
             String handle,
@@ -213,9 +199,10 @@ public class RegistrationService {
             String countryCode,
             String locale,
             String timezone,
-            String clientFingerprint
+            String clientFingerprint,
+            String inviteToken
     ) {
-        /** Never prints the password or the email. */
+        /** Never prints the password, the email or the invite token. */
         @Override
         public String toString() {
             return "RegisterCommand[handle=%s, region=%s, locale=%s]"

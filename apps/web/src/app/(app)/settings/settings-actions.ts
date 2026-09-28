@@ -3,6 +3,9 @@
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type { ProfileView } from '@/lib/types';
+import { getMetaConfig } from '@/lib/meta';
+import { getT } from '@/i18n/server';
+import type { MessageKey } from '@/i18n/translate';
 import type { ActionResult } from '../actions';
 
 function failure(error: unknown, fallback: string): ActionResult {
@@ -22,11 +25,30 @@ function failure(error: unknown, fallback: string): ActionResult {
  * impossible, which is exactly the case somebody deleting personal information needs.
  *
  * That is also why this does not strip empty values: the empty string is meaningful here.
+ *
+ * <h2>Display name is the exception</h2>
+ * It has no "clear": blank is refused (`BLANK`), as are names over the configured length (`TOO_LONG`, counted
+ * in code points) and names with invisible or bidi-control characters (`INVALID_CHARACTERS`). It is sent only
+ * when the form carried the field, and a refusal comes back tagged with the field so the form can put the
+ * message beside the input. Resubmitting the current name is a no-op server-side.
  */
+export interface ProfileActionResult extends ActionResult {
+  /** The field the server refused, when it named one the form renders inline. */
+  field?: 'displayName';
+  /** True only after a confirmed save — not on the form's first render. */
+  saved?: boolean;
+}
+
+const DISPLAY_NAME_CODES = {
+  BLANK: 'settings.displayNameBlank',
+  TOO_LONG: 'settings.displayNameTooLong',
+  INVALID_CHARACTERS: 'settings.displayNameInvalid',
+} as const satisfies Record<string, MessageKey>;
+
 export async function updateProfile(
-  _previous: ActionResult,
+  _previous: ProfileActionResult,
   data: FormData,
-): Promise<ActionResult> {
+): Promise<ProfileActionResult> {
   const field = (name: string): string => {
     const value = data.get(name);
     return typeof value === 'string' ? value.trim() : '';
@@ -36,6 +58,7 @@ export async function updateProfile(
     await api<ProfileView>('/api/v1/users/me/profile', {
       method: 'PATCH',
       body: {
+        ...(data.has('displayName') ? { displayName: field('displayName') } : {}),
         bio: field('bio'),
         pronouns: field('pronouns'),
         locationText: field('locationText'),
@@ -45,7 +68,24 @@ export async function updateProfile(
       },
     });
   } catch (error) {
-    return failure(error, 'We could not save your profile.');
+    const nameCode = error instanceof ApiError ? error.fieldCode('displayName') : undefined;
+    if (error instanceof ApiError && nameCode !== undefined) {
+      const serverMessage = error.fieldMessage('displayName') ?? error.message;
+      const key = Object.hasOwn(DISPLAY_NAME_CODES, nameCode)
+        ? DISPLAY_NAME_CODES[nameCode as keyof typeof DISPLAY_NAME_CODES]
+        : undefined;
+      // TOO_LONG names the limit; without it from /meta/config the server's own sentence is the honest one.
+      const max =
+        key === 'settings.displayNameTooLong' ? (await getMetaConfig())?.displayNameMaxChars : 0;
+      return {
+        ok: false,
+        field: 'displayName',
+        code: nameCode,
+        // Our own copy for the codes we know; the server's message for one we do not.
+        error: key && max !== undefined ? (await getT())(key, { max }) : serverMessage,
+      };
+    }
+    return failure(error, (await getT())('settings.profilePage.saveFailed'));
   }
 
   revalidatePath('/settings/profile');
@@ -55,7 +95,11 @@ export async function updateProfile(
   if (typeof handle === 'string' && handle !== '') {
     revalidatePath(`/u/${handle}`);
   }
-  return { ok: true };
+  // Every surface shows the display name — the shell, post bylines — so the whole layout is stale.
+  if (data.has('displayName')) {
+    revalidatePath('/', 'layout');
+  }
+  return { ok: true, saved: true };
 }
 
 /**
@@ -83,7 +127,7 @@ export async function updatePrivacySettings(
       body: { changes },
     });
   } catch (error) {
-    return failure(error, 'We could not save those settings.');
+    return failure(error, (await getT())('privacySettings.saveFailed'));
   }
 
   revalidatePath('/settings/privacy');
@@ -97,7 +141,7 @@ export async function requestDataExport(): Promise<ActionResult> {
   try {
     await api<unknown>('/api/v1/users/me/export', { method: 'POST' });
   } catch (error) {
-    return failure(error, 'We could not start your export.');
+    return failure(error, (await getT())('accountData.exportStartFailed'));
   }
 
   revalidatePath('/settings/account');
@@ -126,6 +170,6 @@ export async function updateProfileImage(
     revalidatePath('/', 'layout');
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not update that photo.');
+    return failure(error, (await getT())('settings.profilePage.photoFailed'));
   }
 }

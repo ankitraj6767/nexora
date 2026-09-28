@@ -158,16 +158,24 @@ public class AccountLifecycleController {
                     NexoraPrincipal.AccountState.SUSPENDED},
             because = "A right that lets you request a copy of your data and then refuses to hand it over is "
                     + "not a right. Same reasoning as requesting the export.")
-    public ExportDownloadResponse downloadExport(@PathVariable UUID requestId,
-                                                 @Valid @RequestBody ExportDownloadRequest request) {
-        AccountLifecycleService.ExportDownload download =
-                lifecycle.downloadExport(CurrentPrincipal.require(), requestId, request.password());
+    public ExportDownloadResponse downloadExport(
+            @PathVariable UUID requestId,
+            // Optional and additive: omitted means part 1, which for a single-part export is the whole archive, so a
+            // client that never heard of parts keeps working unchanged. partCount in the response says whether to ask
+            // for more.
+            @org.springframework.web.bind.annotation.RequestParam(name = "part", required = false) Integer part,
+            @Valid @RequestBody ExportDownloadRequest request) {
+        AccountLifecycleService.ExportDownload download = lifecycle.downloadExport(
+                CurrentPrincipal.require(), requestId, request.password(), part == null ? 1 : part);
         return new ExportDownloadResponse(
                 download.requestId(),
                 download.url(),
                 download.urlExpiresAt(),
                 download.archiveExpiresAt(),
-                download.manifestSha256());
+                download.manifestSha256(),
+                download.part(),
+                download.partCount(),
+                download.partBytes());
     }
 
     /**
@@ -188,6 +196,7 @@ public class AccountLifecycleController {
                         view.cancellable(),
                         view.downloadable(),
                         view.downloadExpiresAt(),
+                        view.exportPartCount(),
                         view.failureReason(),
                         view.createdAt(),
                         view.completedAt()))
@@ -254,10 +263,15 @@ public class AccountLifecycleController {
      * @param urlExpiresAt     when the link dies
      * @param archiveExpiresAt when the archive is deleted from storage. Different from the above by days, and it
      *                         is the one to show the person
-     * @param manifestSha256   so they can check the archive they downloaded is the one we produced
+     * @param manifestSha256   so they can check the archive they downloaded is the one we produced — this part's
+     *                         manifest, for a multi-part export
+     * @param part             which part the URL fetches, 1-based
+     * @param partCount        how many parts the export has; 1 for every export that fits one archive
+     * @param partBytes        this part's size, when known (null for an export produced before parts existed)
      */
     public record ExportDownloadResponse(UUID requestId, String url, Instant urlExpiresAt,
-                                         Instant archiveExpiresAt, String manifestSha256) {
+                                         Instant archiveExpiresAt, String manifestSha256,
+                                         int part, int partCount, Long partBytes) {
         /** Never prints the URL. This record can reach a log line through a generic response interceptor. */
         @Override
         public String toString() {
@@ -274,6 +288,8 @@ public class AccountLifecycleController {
             boolean cancellable,
             boolean downloadable,
             Instant downloadExpiresAt,
+            /** How many parts the export's archive has, while it is downloadable; null otherwise. */
+            Integer exportPartCount,
             String failureReason,
             Instant createdAt,
             Instant completedAt

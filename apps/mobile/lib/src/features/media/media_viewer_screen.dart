@@ -266,9 +266,11 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     Widget content;
     if (item.isVideo) {
       // Plays only while it is the visible page; paging away pauses it.
-      content = AssetVideoPlayer(asset: item, autoplay: index == _index);
+      content = AssetVideoPlayer(asset: item, autoplay: index == _index, analyticsItemId: item.id);
     } else {
-      final url = item.renditionFor(targetWidth: 2048)?.url;
+      // Opened on purpose, so still large — but the 1080 px rendition rather than 2048 under data saver.
+      final saveData = NexoraScope.of(context).dataSaver.active;
+      final url = item.renditionFor(targetWidth: saveData ? 1080 : 2048)?.url;
       if (url == null) {
         content = Center(
           child: Semantics(

@@ -1,6 +1,8 @@
 'use client';
 
 import { useMemo, useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
 import { updatePrivacySettings } from '../settings-actions';
 
 /**
@@ -23,23 +25,23 @@ import { updatePrivacySettings } from '../settings-actions';
 
 /** Levels, ordered from most open to most closed, so a select reads as a spectrum. */
 const LEVELS = [
-  { value: 'EVERYONE', label: 'Everyone' },
-  { value: 'FOLLOWERS', label: 'Followers' },
-  { value: 'FRIENDS_OF_FRIENDS', label: 'Friends of friends' },
-  { value: 'FRIENDS', label: 'Friends' },
-  { value: 'CLOSE_FRIENDS', label: 'Close friends' },
-  { value: 'NO_ONE', label: 'No one' },
-] as const;
+  { value: 'EVERYONE', label: 'privacySettings.level.EVERYONE' },
+  { value: 'FOLLOWERS', label: 'privacySettings.level.FOLLOWERS' },
+  { value: 'FRIENDS_OF_FRIENDS', label: 'privacySettings.level.FRIENDS_OF_FRIENDS' },
+  { value: 'FRIENDS', label: 'privacySettings.level.FRIENDS' },
+  { value: 'CLOSE_FRIENDS', label: 'privacySettings.level.CLOSE_FRIENDS' },
+  { value: 'NO_ONE', label: 'privacySettings.level.NO_ONE' },
+] as const satisfies readonly { value: string; label: MessageKey }[];
 
 const AUDIENCES = [
-  { value: 'PUBLIC', label: 'Public' },
-  { value: 'FOLLOWERS', label: 'Followers' },
-  { value: 'FRIENDS', label: 'Friends' },
-  { value: 'CLOSE_FRIENDS', label: 'Close friends' },
-  { value: 'PRIVATE', label: 'Only me' },
+  { value: 'PUBLIC', label: 'privacySettings.audience.PUBLIC' },
+  { value: 'FOLLOWERS', label: 'privacySettings.level.FOLLOWERS' },
+  { value: 'FRIENDS', label: 'privacySettings.level.FRIENDS' },
+  { value: 'CLOSE_FRIENDS', label: 'privacySettings.level.CLOSE_FRIENDS' },
+  { value: 'PRIVATE', label: 'privacySettings.audience.PRIVATE' },
   // CUSTOM is omitted: it is meaningless as a *default* audience, because a custom list is chosen per
   // post. Offering it here would create posts addressed to an empty list.
-] as const;
+] as const satisfies readonly { value: string; label: MessageKey }[];
 
 interface SettingValue {
   key: string;
@@ -55,90 +57,111 @@ interface SettingValue {
  * Keys absent from this map still render, with a label derived from the key. That fallback is deliberate:
  * a privacy setting the server offers and the client hides is an option the user cannot know exists.
  */
-const COPY: Record<string, { label: string; hint?: string }> = {
-  'privacy.profile.visibility': { label: 'Who can see your profile' },
+const COPY: Record<string, { label: MessageKey; hint?: MessageKey }> = {
+  'privacy.profile.visibility': { label: 'privacySettings.copy.profile_visibility.label' },
   'privacy.profile.searchability': {
-    label: 'Who can find you in search',
-    hint: 'Applied when the search runs, so a change takes effect immediately.',
+    label: 'privacySettings.copy.profile_searchability.label',
+    hint: 'privacySettings.copy.profile_searchability.hint',
   },
   'privacy.profile.suggest_to_others': {
-    label: 'Suggest your account to others',
-    hint: 'Whether you appear in “people you may know”.',
+    label: 'privacySettings.copy.profile_suggest_to_others.label',
+    hint: 'privacySettings.copy.profile_suggest_to_others.hint',
   },
-  'privacy.profile.bio_visibility': { label: 'Who can see your bio' },
-  'privacy.profile.location_visibility': { label: 'Who can see your location' },
-  'privacy.profile.work_education_visibility': { label: 'Who can see your work and education' },
-
-  'privacy.graph.friends_list_visibility': { label: 'Who can see your friends' },
-  'privacy.graph.following_list_visibility': { label: 'Who can see who you follow' },
-  'privacy.graph.followers_list_visibility': { label: 'Who can see your followers' },
+  'privacy.profile.bio_visibility': { label: 'privacySettings.copy.profile_bio_visibility.label' },
+  'privacy.profile.location_visibility': {
+    label: 'privacySettings.copy.profile_location_visibility.label',
+  },
+  'privacy.profile.work_education_visibility': {
+    label: 'privacySettings.copy.profile_work_education_visibility.label',
+  },
+  'privacy.graph.friends_list_visibility': {
+    label: 'privacySettings.copy.graph_friends_list_visibility.label',
+  },
+  'privacy.graph.following_list_visibility': {
+    label: 'privacySettings.copy.graph_following_list_visibility.label',
+  },
+  'privacy.graph.followers_list_visibility': {
+    label: 'privacySettings.copy.graph_followers_list_visibility.label',
+  },
   'privacy.graph.follow_approval_required': {
-    label: 'Approve new followers',
-    hint: 'New follows wait for you. Pending followers see nothing until approved.',
+    label: 'privacySettings.copy.graph_follow_approval_required.label',
+    hint: 'privacySettings.copy.graph_follow_approval_required.hint',
   },
-  'privacy.graph.who_can_send_friend_request': { label: 'Who can send you a friend request' },
-
+  'privacy.graph.who_can_send_friend_request': {
+    label: 'privacySettings.copy.graph_who_can_send_friend_request.label',
+  },
   'privacy.content.default_post_audience': {
-    label: 'Default audience for new posts',
-    hint: 'You can still change the audience on each post.',
+    label: 'privacySettings.copy.content_default_post_audience.label',
+    hint: 'privacySettings.copy.content_default_post_audience.hint',
   },
   'privacy.content.post_visibility_ceiling': {
-    label: 'Maximum audience for any post',
-    hint: 'A cap. If a post is set wider than this, this wins.',
+    label: 'privacySettings.copy.content_post_visibility_ceiling.label',
+    hint: 'privacySettings.copy.content_post_visibility_ceiling.hint',
   },
-  'privacy.content.who_can_comment': { label: 'Who can comment on your posts' },
-  'privacy.content.who_can_share': { label: 'Who can share your posts' },
-  'privacy.content.who_can_tag': { label: 'Who can tag you' },
+  'privacy.content.who_can_comment': {
+    label: 'privacySettings.copy.content_who_can_comment.label',
+  },
+  'privacy.content.who_can_share': { label: 'privacySettings.copy.content_who_can_share.label' },
+  'privacy.content.who_can_tag': { label: 'privacySettings.copy.content_who_can_tag.label' },
   'privacy.content.tag_review_required': {
-    label: 'Review tags before they appear',
-    hint: 'Tags of you wait for your approval.',
+    label: 'privacySettings.copy.content_tag_review_required.label',
+    hint: 'privacySettings.copy.content_tag_review_required.hint',
   },
-  'privacy.content.who_can_mention': { label: 'Who can mention you' },
-
-  'privacy.messaging.who_can_message': { label: 'Who can message you' },
-  'privacy.messaging.who_can_add_to_group': { label: 'Who can add you to a group' },
+  'privacy.content.who_can_mention': {
+    label: 'privacySettings.copy.content_who_can_mention.label',
+  },
+  'privacy.messaging.who_can_message': {
+    label: 'privacySettings.copy.messaging_who_can_message.label',
+  },
+  'privacy.messaging.who_can_add_to_group': {
+    label: 'privacySettings.copy.messaging_who_can_add_to_group.label',
+  },
   'privacy.messaging.read_receipts': {
-    label: 'Send read receipts',
-    hint: 'Turning this off also stops you seeing other people’s.',
+    label: 'privacySettings.copy.messaging_read_receipts.label',
+    hint: 'privacySettings.copy.messaging_read_receipts.hint',
   },
-  'privacy.messaging.typing_indicators': { label: 'Show when you are typing' },
-
+  'privacy.messaging.typing_indicators': {
+    label: 'privacySettings.copy.messaging_typing_indicators.label',
+  },
   'privacy.events.who_can_invite': {
-    label: 'Who can invite you to events',
-    hint: 'Separate from messaging, so you can keep invitations open and your inbox closed.',
+    label: 'privacySettings.copy.events_who_can_invite.label',
+    hint: 'privacySettings.copy.events_who_can_invite.hint',
   },
-
-  'privacy.presence.show_online_status': { label: 'Who can see when you are online' },
-  'privacy.presence.show_last_active': { label: 'Who can see when you were last active' },
-
+  'privacy.presence.show_online_status': {
+    label: 'privacySettings.copy.presence_show_online_status.label',
+  },
+  'privacy.presence.show_last_active': {
+    label: 'privacySettings.copy.presence_show_last_active.label',
+  },
   'privacy.search_engine_indexing': {
-    label: 'Let search engines index your profile',
-    hint: 'Only ever applies to content that is already public.',
+    label: 'privacySettings.copy.search_engine_indexing.label',
+    hint: 'privacySettings.copy.search_engine_indexing.hint',
   },
-  'privacy.discovery.by_email': { label: 'Let people find you by email address' },
-  'privacy.discovery.by_phone': { label: 'Let people find you by phone number' },
-  'privacy.discovery.contact_sync': { label: 'Allow contact syncing' },
-
+  'privacy.discovery.by_email': { label: 'privacySettings.copy.discovery_by_email.label' },
+  'privacy.discovery.by_phone': { label: 'privacySettings.copy.discovery_by_phone.label' },
+  'privacy.discovery.contact_sync': { label: 'privacySettings.copy.discovery_contact_sync.label' },
   'privacy.data.personalised_recommendations': {
-    label: 'Personalised recommendations',
-    hint: 'Turning this off makes your feed more chronological.',
+    label: 'privacySettings.copy.data_personalised_recommendations.label',
+    hint: 'privacySettings.copy.data_personalised_recommendations.hint',
   },
-  'privacy.data.analytics_telemetry': { label: 'Share usage analytics' },
+  'privacy.data.analytics_telemetry': {
+    label: 'privacySettings.copy.data_analytics_telemetry.label',
+  },
   'privacy.data.sensitive_content_filter': {
-    label: 'Filter sensitive content',
-    hint: 'Reduces content labelled sensitive in your feed.',
+    label: 'privacySettings.copy.data_sensitive_content_filter.label',
+    hint: 'privacySettings.copy.data_sensitive_content_filter.hint',
   },
 };
 
 /** Section titles, derived from the key namespace. */
-const SECTIONS: { prefix: string; title: string }[] = [
-  { prefix: 'privacy.profile.', title: 'Profile' },
-  { prefix: 'privacy.graph.', title: 'Friends and followers' },
-  { prefix: 'privacy.content.', title: 'Posts and tagging' },
-  { prefix: 'privacy.messaging.', title: 'Messaging' },
-  { prefix: 'privacy.presence.', title: 'Activity status' },
-  { prefix: 'privacy.discovery.', title: 'Finding you' },
-  { prefix: 'privacy.data.', title: 'Data and personalisation' },
+const SECTIONS: { prefix: string; title: MessageKey }[] = [
+  { prefix: 'privacy.profile.', title: 'privacySettings.section.profile' },
+  { prefix: 'privacy.graph.', title: 'privacySettings.section.graph' },
+  { prefix: 'privacy.content.', title: 'privacySettings.section.content' },
+  { prefix: 'privacy.messaging.', title: 'privacySettings.section.messaging' },
+  { prefix: 'privacy.presence.', title: 'privacySettings.section.presence' },
+  { prefix: 'privacy.discovery.', title: 'privacySettings.section.discovery' },
+  { prefix: 'privacy.data.', title: 'privacySettings.section.data' },
 ];
 
 /** Sentence-cases an unrecognised key so a new server setting is still readable. */
@@ -149,6 +172,7 @@ function fallbackLabel(key: string): string {
 }
 
 export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
+  const t = useT();
   // The server's values, as rendered. The diff baseline.
   const baseline = useMemo(() => {
     const map = new Map<string, string>();
@@ -192,7 +216,7 @@ export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
         // The server response is the new truth, but `revalidatePath` re-renders the page anyway, which
         // re-seeds the baseline from fresh props. Nothing to reconcile here.
       } else {
-        setError(result.error ?? 'We could not save those settings.');
+        setError(result.error ?? t('privacySettings.saveFailed'));
       }
     });
   }
@@ -211,7 +235,9 @@ export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
         }
         return (
           <section key={section.prefix} className="nx-card">
-            <h2 className="border-b border-border p-16 text-base font-semibold">{section.title}</h2>
+            <h2 className="border-b border-border p-16 text-base font-semibold">
+              {t(section.title)}
+            </h2>
             <ul className="divide-y divide-border">
               {rows.map((setting) => (
                 <li key={setting.key}>
@@ -229,7 +255,9 @@ export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
 
       {uncategorised.length > 0 ? (
         <section className="nx-card">
-          <h2 className="border-b border-border p-16 text-base font-semibold">Other</h2>
+          <h2 className="border-b border-border p-16 text-base font-semibold">
+            {t('privacySettings.section.misc')}
+          </h2>
           <ul className="divide-y divide-border">
             {uncategorised.map((setting) => (
               <li key={setting.key}>
@@ -252,7 +280,7 @@ export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
 
       {saved ? (
         <p aria-live="polite" className="text-sm text-success">
-          Saved.
+          {t('common.saved')}
         </p>
       ) : null}
 
@@ -264,8 +292,8 @@ export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
       <div className="sticky bottom-0 flex items-center justify-between gap-8 border-t border-border bg-surface/95 p-16 backdrop-blur">
         <p aria-live="polite" className="text-xs text-text-muted">
           {changedCount === 0
-            ? 'No unsaved changes.'
-            : `${changedCount} unsaved ${changedCount === 1 ? 'change' : 'changes'}.`}
+            ? t('privacySettings.noUnsaved')
+            : t('privacySettings.unsaved', { count: changedCount })}
         </p>
         <button
           type="button"
@@ -273,7 +301,9 @@ export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
           disabled={isPending || changedCount === 0}
           className="nx-btn-primary px-20"
         >
-          <span aria-live="polite">{isPending ? 'Saving…' : 'Save changes'}</span>
+          <span aria-live="polite">
+            {isPending ? t('common.saving') : t('privacySettings.saveChanges')}
+          </span>
         </button>
       </div>
     </div>
@@ -289,8 +319,9 @@ function SettingRow({
   value: string;
   onChange: (next: string) => void;
 }) {
+  const t = useT();
   const copy = COPY[setting.key];
-  const label = copy?.label ?? fallbackLabel(setting.key);
+  const label = copy ? t(copy.label) : fallbackLabel(setting.key);
   const id = `setting-${setting.key.replace(/\./g, '-')}`;
   const options = setting.kind === 'AUDIENCE' ? AUDIENCES : LEVELS;
 
@@ -300,13 +331,11 @@ function SettingRow({
         <label htmlFor={id} className="block text-sm font-medium text-text">
           {label}
         </label>
-        {copy?.hint ? <p className="mt-2 text-xs text-text-muted">{copy.hint}</p> : null}
+        {copy?.hint ? <p className="mt-2 text-xs text-text-muted">{t(copy.hint)}</p> : null}
         {!setting.explicit ? (
           // Worth surfacing: an inherited value will move if we change the default, and a chosen one
           // never will. That is the difference between "I picked this" and "I never looked".
-          <p className="mt-2 text-2xs text-text-subtle">
-            Using the default. It will follow any future change we make.
-          </p>
+          <p className="mt-2 text-2xs text-text-subtle">{t('privacySettings.usingDefault')}</p>
         ) : null}
       </div>
 
@@ -335,7 +364,7 @@ function SettingRow({
           ) : null}
           {options.map((option) => (
             <option key={option.value} value={option.value}>
-              {option.label}
+              {t(option.label)}
             </option>
           ))}
         </select>

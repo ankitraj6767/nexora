@@ -92,6 +92,7 @@ public final class RolePermissions {
                 Permission.USERS_FOLLOWINGLIST_READ,
                 Permission.USERS_FOLLOWERSLIST_READ,
                 Permission.USERS_DISCOVERY_CONTACTS,
+                Permission.USERS_INVITE_WRITE_OWN,
                 Permission.USERS_NOTIFICATION_PREFS_WRITE_OWN,
 
                 Permission.POSTS_POST_CREATE,
@@ -253,6 +254,9 @@ public final class RolePermissions {
                 Permission.MODERATION_QUEUE_READ, Permission.MODERATION_CASE_READ,
                 Permission.MODERATION_CASE_ASSIGN_SELF, Permission.MODERATION_CASE_RELEASE,
                 Permission.MODERATION_CASE_ESCALATE, Permission.MODERATION_CASE_COMMENT,
+                // Staff-raised cases. Inherited by SENIOR_MODERATOR and TRUST_SAFETY_ADMIN through the copies
+                // below; deliberately not SUPPORT (escalates, does not open) and not ANALYST.
+                Permission.MODERATION_CASE_CREATE,
                 Permission.MODERATION_DECISION_CREATE,
                 Permission.MODERATION_CONTENT_REMOVE, Permission.MODERATION_CONTENT_LABEL,
                 Permission.MODERATION_CONTENT_RESTRICT_REACH,
@@ -302,7 +306,10 @@ public final class RolePermissions {
                 // Verification is a T&S decision, not a growth one: the badge is an identity claim the platform
                 // is making on somebody's behalf, so the role that can revoke it is the role that investigates
                 // impersonation. RBAC_MATRIX.md §4.8.
-                Permission.PAGES_VERIFICATION_DECIDE_ANY
+                Permission.PAGES_VERIFICATION_DECIDE_ANY,
+                // Transparency reports: suppressed aggregates the T&S function is accountable for publishing.
+                // Not SENIOR_MODERATOR or below — publishing is a statement on the platform's behalf.
+                Permission.ADMIN_TRANSPARENCY_REPORT_WRITE
         ));
         table.put(Role.TRUST_SAFETY_ADMIN, Set.copyOf(tsa));
 
@@ -378,7 +385,10 @@ public final class RolePermissions {
                 Permission.SECURITY_ALERT_READ, Permission.SECURITY_ALERT_TRIAGE,
                 Permission.SECURITY_BLOCKLIST_WRITE, Permission.SECURITY_INCIDENT_DECLARE,
                 Permission.COMMUNITIES_COMMUNITY_READ, Permission.PAGES_PAGE_READ,
-                Permission.EVENTS_EVENT_READ, Permission.PAGES_VERIFICATION_DECIDE_ANY
+                Permission.EVENTS_EVENT_READ, Permission.PAGES_VERIFICATION_DECIDE_ANY,
+                // Aggregate and suppressed, so it confers no enforcement power and no individual read — which is
+                // why it lives in admin: rather than moderation: (adminCanGrantRolesAndCannotModerate).
+                Permission.ADMIN_TRANSPARENCY_REPORT_WRITE
         ));
 
         // ------------------------------------------------------------------ SUPER_ADMIN

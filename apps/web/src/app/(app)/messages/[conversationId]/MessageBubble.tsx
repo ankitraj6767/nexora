@@ -3,7 +3,8 @@ import type { MessageView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { MessageActions } from './MessageActions';
 import { MessageReactions } from './MessageReactions';
-import { PostMedia } from '../../PostMedia';
+import { getT } from '@/i18n/server';
+import { MessageMedia } from './MessageMedia';
 
 /**
  * One message.
@@ -31,7 +32,7 @@ import { PostMedia } from '../../PostMedia';
  * where a padlock would be tempting. A padlock next to a message is a specific promise about who can
  * read it, and making that promise falsely is worse than making no promise.
  */
-export function MessageBubble({
+export async function MessageBubble({
   message,
   viewerId,
   isGroup,
@@ -45,13 +46,14 @@ export function MessageBubble({
   /** True when the viewer is a group admin. Does not grant deleting other people's messages. */
   canModerate: boolean;
 }) {
+  const t = await getT();
   const isOwn = message.senderId === viewerId;
 
   if (message.deletedForEveryone) {
     return (
       <div className={`flex ${isOwn ? 'justify-end' : 'justify-start'}`}>
         <p className="max-w-message rounded-lg border border-dashed border-border px-12 py-8 text-xs italic text-text-subtle">
-          This message was unsent
+          {t('messages.unsent')}
           <span aria-hidden="true"> · </span>
           <time dateTime={message.sentAt} title={absoluteTime(message.sentAt)}>
             {relativeTime(message.sentAt)}
@@ -69,12 +71,13 @@ export function MessageBubble({
   if (message.kind === 'SYSTEM') {
     return (
       <p className="px-12 py-4 text-center text-xs text-text-subtle">
-        {message.body ?? 'This conversation was updated'}
+        {message.body ?? t('messages.systemUpdated')}
       </p>
     );
   }
 
-  const senderName = message.senderDisplayName ?? message.senderHandle ?? 'Someone who left';
+  const senderName =
+    message.senderDisplayName ?? message.senderHandle ?? t('messages.someoneWhoLeft');
 
   return (
     <div className={`group flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
@@ -116,12 +119,12 @@ export function MessageBubble({
             <span className="block font-semibold">
               {message.replyPreview.senderDisplayName ??
                 message.replyPreview.senderHandle ??
-                'Someone'}
+                t('common.someone')}
             </span>
             <span className="line-clamp-2">
               {message.replyPreview.deletedForEveryone
-                ? 'This message was unsent'
-                : (message.replyPreview.body ?? 'Attachment')}
+                ? t('messages.unsent')
+                : (message.replyPreview.body ?? t('messages.attachment'))}
             </span>
           </div>
         ) : null}
@@ -140,15 +143,12 @@ export function MessageBubble({
         ) : null}
 
         {/*
-          Attachments render through the same component as post photos: signed rendition URLs from the
-          conversation read, a processing state while the worker runs, and an explicit "couldn't be shown"
-          rather than a broken frame. The URL expires in minutes, which suits a thread re-read per visit.
+          Photos render through the same component as post photos — including the shared Lightbox — and a
+          voice note through a native audio player: signed rendition URLs from the conversation read, a
+          processing state while the worker runs, and an explicit "couldn't be shown" rather than a broken
+          frame. The URL expires in minutes, which suits a thread re-read per visit.
         */}
-        {message.media.length > 0 ? (
-          <div className="w-[240px] max-w-full sm:w-[320px]">
-            <PostMedia media={message.media} all={true} />
-          </div>
-        ) : null}
+        {message.media.length > 0 ? <MessageMedia media={message.media} own={isOwn} /> : null}
       </div>
 
       <div className="mt-2 flex items-center gap-6 px-12">
@@ -167,7 +167,8 @@ export function MessageBubble({
         */}
         {message.editedFlag ? (
           <span className="text-2xs text-text-subtle">
-            <span aria-hidden="true">· </span>edited
+            <span aria-hidden="true">· </span>
+            {t('post.edited')}
           </span>
         ) : null}
 
@@ -187,7 +188,7 @@ export function MessageBubble({
         {isOwn && message.readBy.length > 0 ? (
           <span className="text-2xs text-text-subtle">
             <span aria-hidden="true">· </span>
-            {isGroup ? `read by ${message.readBy.length}` : 'read'}
+            {isGroup ? t('messages.readBy', { count: message.readBy.length }) : t('messages.read')}
           </span>
         ) : null}
 

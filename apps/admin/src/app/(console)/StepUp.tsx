@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useRef, useState, useTransition } from 'react';
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import type { ActionResult } from '@/lib/action-result';
 import { stepUpWithCode } from './step-up-actions';
 
@@ -27,6 +27,14 @@ export function useStepUp() {
   const [pending, startTransition] = useTransition();
   const retry = useRef<(() => Promise<ActionResult>) | null>(null);
   const settle = useRef<((result: ActionResult) => void) | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+
+  // Focus follows the prompt: the dialogue that asked for it has just closed (see `guard`).
+  useEffect(() => {
+    if (needed) {
+      field.current?.focus();
+    }
+  }, [needed]);
 
   const guard = useCallback(async (action: () => Promise<ActionResult>): Promise<ActionResult> => {
     const result = await action();
@@ -37,6 +45,14 @@ export function useStepUp() {
     setError(null);
     setCode('');
     setNeeded(true);
+    /*
+     * The action is usually running inside a `ConfirmButton`, whose modal `<dialog>` stays open until the
+     * action settles — and a modal dialogue makes everything outside it inert, including this prompt. So
+     * the open dialogue is closed here (its trigger stays disabled and pending until the retry settles),
+     * or the code field could not be focused or typed into. `close()` does not fire `cancel`, so the
+     * dialogue's in-flight guard is not involved.
+     */
+    document.querySelector<HTMLDialogElement>('dialog[open]')?.close();
     return new Promise<ActionResult>((resolve) => {
       settle.current = resolve;
     });
@@ -96,6 +112,7 @@ export function useStepUp() {
             }}
             autoComplete="one-time-code"
             inputMode="text"
+            ref={field}
             maxLength={24}
             className="nx-input"
           />

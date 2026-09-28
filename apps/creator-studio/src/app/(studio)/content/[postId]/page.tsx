@@ -1,10 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { api, ApiError } from '@/lib/api';
-import { compactCount, exactCount, relativeTime, percent } from '@/lib/format';
-import { PageHeader, StatTile } from '@/components/ui';
-import type { PostView, ReactionState } from '@/lib/types';
+import { api, apiOrForbidden, ApiError } from '@/lib/api';
+import { compactCount, exactCount, relativeTime, percent, shortDateTime } from '@/lib/format';
+import { AccessNotice, PageHeader, StatTile } from '@/components/ui';
+import type { PostInsights, PostView, ReactionState } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Post insights' };
 
@@ -20,9 +20,11 @@ function humanise(key: string): string {
 /**
  * Insights for one post.
  *
- * Two reads: the post itself (for its engagement totals and metadata) and the reaction state (for the
- * per-type mix). Both go through the ordinary gated endpoints, so a post the caller may not see returns
- * the same 404 it would anywhere else — this screen has no privileged read path.
+ * Three reads: the post itself (for its body and metadata), `GET /posts/{id}/insights` (the author's
+ * figures), and the reaction state (for the per-type mix, which the insights route deliberately leaves to
+ * `/reactions`). None is a privileged read path: the post and the insights both answer `404` to anybody who
+ * may not see them, so a post that is not the caller's renders the same not-found page it would anywhere
+ * else.
  *
  * The reaction mix is drawn as labelled bars rather than a pie: a bar with a number beside it is
  * readable without colour, which a pie is not (WCAG 1.4.1).
@@ -33,10 +35,11 @@ export default async function PostInsightsPage({
   params: Promise<{ postId: string }>;
 }) {
   const { postId } = await params;
+  const encoded = encodeURIComponent(postId);
 
   let post: PostView;
   try {
-    post = await api<PostView>(`/api/v1/posts/${encodeURIComponent(postId)}`);
+    post = await api<PostView>(`/api/v1/posts/${encoded}`);
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) {
       notFound();
@@ -44,17 +47,34 @@ export default async function PostInsightsPage({
     throw error;
   }
 
-  // Reaction breakdown. Not fatal if it fails — the post's own totals still render.
+  /*
+   * The author's figures. `404 POST_NOT_FOUND` is what a reader who is neither the author nor a role holder
+   * on the publishing page gets — the post may be visible to them, its insights are not — so it is treated
+   * exactly like the post read above. A `403` (the account lacks `posts:insights:read:own`) degrades to a
+   * permission notice for this panel rather than failing the screen.
+   */
+  let insights: PostInsights | null;
+  try {
+    insights = await apiOrForbidden<PostInsights>(`/api/v1/posts/${encoded}/insights`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      notFound();
+    }
+    throw error;
+  }
+
+  // Reaction breakdown. Not fatal if it fails — the totals still render.
   let reactions: ReactionState | null = null;
   try {
-    reactions = await api<ReactionState>(`/api/v1/reactions/POST/${encodeURIComponent(postId)}`);
+    reactions = await api<ReactionState>(`/api/v1/reactions/POST/${encoded}`);
   } catch {
     reactions = null;
   }
 
   const breakdown = reactions?.breakdown ?? {};
   const entries = Object.entries(breakdown).sort((a, b) => b[1] - a[1]);
-  const reactionTotal = reactions?.total ?? post.reactionCount;
+  const reactionTotal = reactions?.total ?? insights?.reactions ?? post.reactionCount;
+  const audienceLabel = post.audience === 'PUBLIC' ? 'Public' : humanise(post.audience);
 
   return (
     <>
@@ -74,20 +94,47 @@ export default async function PostInsightsPage({
         </p>
       </article>
 
-      <div className="mb-24 grid grid-cols-2 gap-12 sm:grid-cols-4">
-        <StatTile value={reactionTotal} label="Reactions" />
-        <StatTile value={post.commentCount} label="Comments" />
-        <StatTile value={post.shareCount} label="Shares" />
-        <StatTile
-          value={post.audience === 'PUBLIC' ? 'Public' : humanise(post.audience)}
-          label="Audience"
-        />
-      </div>
+      {insights ? (
+        <section aria-labelledby="post-totals" className="mb-24">
+          <h2
+            id="post-totals"
+            className="mb-4 text-sm font-semibold uppercase tracking-wide text-text-muted"
+          >
+            Totals since publication
+          </h2>
+          <p className="mb-12 text-xs text-text-subtle">
+            As of <time dateTime={insights.asOf}>{shortDateTime(insights.asOf)}</time>
+          </p>
+          <div className="grid grid-cols-2 gap-12 sm:grid-cols-3">
+            <StatTile value={insights.impressions} label="Impressions" />
+            <StatTile value={insights.uniqueViewers} label="Unique viewers" hint="Estimated" />
+            <StatTile value={insights.reactions} label="Reactions" />
+            <StatTile value={insights.comments} label="Comments" />
+            <StatTile
+              value={insights.shares}
+              label="Shares"
+              hint={
+                // The counter and the live count can drift; say so rather than show two numbers that
+                // silently disagree.
+                insights.reposts + insights.quotes !== insights.shares
+                  ? `${exactCount(insights.reposts + insights.quotes)} counted now`
+                  : undefined
+              }
+            />
+            <StatTile value={insights.reposts} label="Reposts" />
+            <StatTile value={insights.quotes} label="Quotes" />
+            <StatTile value={audienceLabel} label="Audience" />
+          </div>
+        </section>
+      ) : (
+        <div className="mb-24">
+          <AccessNotice what="this post's insights" />
+        </div>
+      )}
 
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
         Reaction mix
       </h2>
-
       {entries.length === 0 ? (
         <p className="text-sm text-text-muted">No reactions on this post yet.</p>
       ) : (
@@ -116,10 +163,14 @@ export default async function PostInsightsPage({
         </ul>
       )}
 
-      <p className="mt-24 text-xs text-text-subtle">
-        Impression and reach analytics are not yet available — this product does not fabricate a
-        view count it cannot measure. These figures are the real engagement the post received.
-      </p>
+      {insights ? (
+        <p className="mt-24 text-xs text-text-subtle">
+          An impression is the post being shown to someone other than its author, counted at most
+          once per person every seven days; it can lag by about a minute. Unique viewers is an
+          estimate, within a few percent at large counts, and never identifies anyone. Posts
+          published before impression counting started under-report both.
+        </p>
+      ) : null}
     </>
   );
 }

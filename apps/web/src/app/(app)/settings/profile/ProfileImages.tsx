@@ -6,6 +6,7 @@ import type { ImageLike } from '@/lib/types';
 import { ACCEPTED_IMAGE_TYPES } from '@/lib/upload-client';
 import { Avatar } from '../../Avatar';
 import { useAttachments } from '../../useAttachments';
+import { useT } from '@/i18n/client';
 import { updateProfileImage } from '../settings-actions';
 
 function coverUrl(cover: ImageLike | null | undefined): string | undefined {
@@ -36,6 +37,7 @@ export function ProfileImageSlot({
   /** Called once the new image is attached to the profile (onboarding advances on it). */
   onAttached?: () => void;
 }) {
+  const t = useT();
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
   const upload = useAttachments(1);
@@ -43,7 +45,9 @@ export function ProfileImageSlot({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const label = slot === 'avatar' ? 'profile photo' : 'cover image';
+  const label = t(
+    slot === 'avatar' ? 'settings.profilePage.avatarLabel' : 'settings.profilePage.coverLabel',
+  );
   const attaching = useRef<string | null>(null);
 
   const item = items[0];
@@ -56,17 +60,15 @@ export function ProfileImageSlot({
     startTransition(async () => {
       const result = await updateProfileImage(slot, assetId);
       if (!result.ok) {
-        setError(result.error ?? `We could not update your ${label}.`);
+        setError(result.error ?? t('settings.profilePage.updateFailed', { label }));
         return;
       }
       clear();
-      setNotice(
-        `Your ${label} was updated. It can take a few seconds to appear while it’s processed.`,
-      );
+      setNotice(t('settings.profilePage.updated', { label }));
       router.refresh();
       onAttached?.();
     });
-  }, [item, slot, label, clear, router, onAttached]);
+  }, [item, slot, label, clear, router, onAttached, t]);
 
   const remove = () => {
     setError(null);
@@ -74,10 +76,10 @@ export function ProfileImageSlot({
     startTransition(async () => {
       const result = await updateProfileImage(slot, null);
       if (!result.ok) {
-        setError(result.error ?? `We could not remove your ${label}.`);
+        setError(result.error ?? t('settings.profilePage.removeFailed', { label }));
         return;
       }
-      setNotice(`Your ${label} was removed.`);
+      setNotice(t('settings.profilePage.removed', { label }));
       router.refresh();
     });
   };
@@ -90,7 +92,11 @@ export function ProfileImageSlot({
   return (
     <div className="space-y-8">
       <p className="text-sm font-medium text-text">
-        {slot === 'avatar' ? 'Profile photo' : 'Cover image'}
+        {t(
+          slot === 'avatar'
+            ? 'settings.profilePage.avatarTitle'
+            : 'settings.profilePage.coverTitle',
+        )}
       </p>
       {slot === 'avatar' ? (
         preview ? (
@@ -111,11 +117,11 @@ export function ProfileImageSlot({
         />
       )}
       {processing ? (
-        <p className="text-xs text-text-muted">Processing… refresh in a moment to see it.</p>
+        <p className="text-xs text-text-muted">{t('settings.profilePage.processing')}</p>
       ) : null}
       {item?.state === 'uploading' ? (
         <p aria-live="polite" className="text-xs text-text-muted">
-          Uploading… {Math.round(item.progress * 100)}%
+          {t('captions.uploading', { percent: Math.round(item.progress * 100) })}
         </p>
       ) : null}
       {item?.state === 'failed' ? (
@@ -126,7 +132,7 @@ export function ProfileImageSlot({
             className="nx-focusable rounded-sm text-accent-text hover:underline"
             onClick={() => upload.retry(item.localId)}
           >
-            Retry
+            {t('settings.profilePage.retry')}
           </button>
         </p>
       ) : null}
@@ -136,7 +142,7 @@ export function ProfileImageSlot({
         type="file"
         accept={ACCEPTED_IMAGE_TYPES.join(',')}
         className="sr-only"
-        aria-label={`Choose a ${label}`}
+        aria-label={t('settings.profilePage.choose', { label })}
         onChange={(event) => {
           setError(null);
           setNotice(null);
@@ -162,11 +168,13 @@ export function ProfileImageSlot({
           disabled={busy}
           onClick={() => input.current?.click()}
         >
-          {hasImage ? `Change ${label}` : `Add ${label}`}
+          {hasImage
+            ? t('settings.profilePage.change', { label })
+            : t('settings.profilePage.add', { label })}
         </button>
         {hasImage ? (
           <button type="button" className="nx-btn-ghost" disabled={busy} onClick={remove}>
-            Remove
+            {t('common.remove')}
           </button>
         ) : null}
       </div>
@@ -192,15 +200,16 @@ export function ProfileImages({
   cover: ImageLike | null | undefined;
   displayName: string;
 }) {
+  const t = useT();
   return (
     <section
-      aria-label="Profile images"
+      aria-label={t('settings.profilePage.imagesLabel')}
       className="nx-card grid gap-24 p-16 sm:grid-cols-[auto_1fr]"
     >
       <ProfileImageSlot slot="avatar" current={avatar} displayName={displayName} />
       <ProfileImageSlot slot="cover" current={cover} displayName={displayName} />
       <p className="text-xs text-text-muted sm:col-span-2">
-        JPEG or PNG, up to 25 MB. Anyone who can see your profile can see these.
+        {t('settings.profilePage.imagesHelp')}
       </p>
     </section>
   );

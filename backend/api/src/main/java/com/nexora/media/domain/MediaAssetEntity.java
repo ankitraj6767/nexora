@@ -37,7 +37,9 @@ import java.util.UUID;
 public class MediaAssetEntity {
 
     public enum Kind {
-        IMAGE, VIDEO, GIF, AUDIO, DOCUMENT
+        IMAGE, VIDEO, GIF, AUDIO, DOCUMENT,
+        /** A WebVTT caption track (V1045). Attachable only to a video, through {@code media_caption}. */
+        CAPTION
     }
 
     public enum Status {
@@ -61,7 +63,9 @@ public class MediaAssetEntity {
 
     /** What the asset is attached to. An asset with no attachment after 24 hours is an orphan. */
     public enum AttachmentType {
-        POST, COMMENT, MESSAGE, STORY, PROFILE_AVATAR, PROFILE_COVER, PAGE_AVATAR, COMMUNITY_BANNER
+        POST, COMMENT, MESSAGE, STORY, PROFILE_AVATAR, PROFILE_COVER, PAGE_AVATAR, COMMUNITY_BANNER,
+        /** A caption asset attached to a video asset; {@code attached_to_id} is the video's asset id. */
+        VIDEO_CAPTION
     }
 
     @Id

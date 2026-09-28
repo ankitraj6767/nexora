@@ -3,10 +3,12 @@ import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
 import { hasSession } from '@/lib/session';
 
-export const metadata: Metadata = {
-  title: 'Not found',
-  robots: { index: false, follow: false },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  return {
+    title: (await getT())('errors.notFoundMeta'),
+    robots: { index: false, follow: false },
+  };
+}
 
 /**
  * One not-found screen for everything: a missing route, a deleted post, a profile the viewer may not see.

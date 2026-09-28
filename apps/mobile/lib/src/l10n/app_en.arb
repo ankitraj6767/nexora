@@ -1497,7 +1497,6 @@
   "editProfileWebsiteInvalid": "Start with http:// or https://",
   "editProfileWorkplace": "Workplace",
   "editProfileEducation": "Education",
-  "editProfileFixedFieldsNote": "Your name, username and photo can’t be changed here yet — the API doesn’t accept them.",
   "editProfilePrivacyNote": "Who can see each of these is controlled in Settings → Privacy.",
   "peopleListEmptyTitle": "Nobody yet",
   "peopleListNoFollowers": "No followers to show.",
@@ -1843,7 +1842,7 @@
   "profileRemoveCloseFriend": "Remove from close friends",
   "profileAddCloseFriend": "Add to close friends",
   "profileRestrict": "Restrict",
-  "profileRestrictBody": "Their comments on your posts become visible only to them.",
+  "profileRestrictBody": "Their comments wait for your approval. They aren’t told.",
   "profileUnmuted": "Unmuted",
   "profileMuted": "Muted",
   "profileRestricted": "Restricted",
@@ -2062,5 +2061,896 @@
   "profileMediaEmptyOther": "No photos or videos you can see.",
   "profileTaggedEmptyTitle": "No tagged posts",
   "profileTaggedEmptyOwn": "Posts you’re tagged in will appear here once you’ve approved them.",
-  "profileTaggedEmptyOther": "No posts they’re tagged in that you can see."
+  "profileTaggedEmptyOther": "No posts they’re tagged in that you can see.",
+  "actionContinue": "Continue",
+  "pollVote": "Vote",
+  "pollVoteFor": "Vote for {label}",
+  "@pollVoteFor": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "pollChooseMany": "Choose one or more",
+  "pollMultipleChoice": "Multiple choice",
+  "pollChangeVote": "Change vote",
+  "pollWithdrawVote": "Withdraw vote",
+  "pollVoteRecorded": "Your vote was recorded",
+  "pollVoteWithdrawn": "Vote withdrawn",
+  "pollClosedNow": "This poll has closed. Here are the final results.",
+  "pollClosesAt": "Closes {date}",
+  "@pollClosesAt": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "pollSemantics": "Poll",
+  "postFeelingLine": "feeling {feeling}",
+  "@postFeelingLine": {
+    "placeholders": {
+      "feeling": {
+        "type": "String"
+      }
+    }
+  },
+  "postAtPlace": "at {place}",
+  "@postAtPlace": {
+    "placeholders": {
+      "place": {
+        "type": "String"
+      }
+    }
+  },
+  "postScheduledPill": "Scheduled",
+  "postScheduledFor": "Scheduled for {date}",
+  "@postScheduledFor": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "composerFeelingAdd": "Add a feeling",
+  "composerFeelingTitle": "How are you feeling?",
+  "composerFeelingRemove": "Remove feeling",
+  "composerFeelingEmpty": "No feelings to choose from",
+  "composerFeelingEmptyBody": "This server offers no feelings right now.",
+  "composerLocationAdd": "Add a place",
+  "composerLocationTitle": "Where are you?",
+  "composerLocationHint": "A place name, like a café or a city",
+  "composerLocationRemove": "Remove place",
+  "composerSchedule": "Schedule",
+  "composerScheduleTitle": "Publish on",
+  "composerScheduleAction": "Schedule",
+  "composerScheduleRemove": "Post now instead",
+  "composerScheduledChip": "Goes out {date}",
+  "@composerScheduledChip": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "composerScheduledFor": "Scheduled for {date}",
+  "@composerScheduledFor": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "composerScheduleMovedUp": "That was too soon, so it’s set for {date}.",
+  "@composerScheduleMovedUp": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "composerScheduleTooFar": "Posts can be scheduled up to 90 days ahead.",
+  "composerScheduleNotAllowed": "Scheduling is available to creator accounts. You can still post it now.",
+  "scheduledPostsTitle": "Scheduled posts",
+  "scheduledPostsRowSubtitle": "Posts waiting to go out",
+  "scheduledPostsOpen": "See scheduled posts",
+  "scheduledPostsEmptyTitle": "Nothing scheduled",
+  "scheduledPostsEmptyBody": "Posts you schedule wait here until they go out.",
+  "scheduledPublishNow": "Publish now",
+  "scheduledPublishNowTitle": "Publish this now?",
+  "scheduledPublishNowBody": "It will go out straight away, as if you had just posted it.",
+  "scheduledPublished": "Published",
+  "scheduledReschedule": "Reschedule",
+  "scheduledDeleteBody": "It won’t go out, and it can’t be recovered.",
+  "commentPin": "Pin to top",
+  "commentPinBody": "Shown first, for everyone. Replaces any pinned comment.",
+  "commentUnpin": "Unpin",
+  "commentPinned": "Comment pinned",
+  "commentUnpinned": "Comment unpinned",
+  "commentPinnedBadge": "Pinned",
+  "commentPinnedByAuthor": "Pinned by the author",
+  "hashtagFollow": "Follow",
+  "hashtagUnfollow": "Following",
+  "hashtagFollowLabel": "Follow #{tag}",
+  "@hashtagFollowLabel": {
+    "placeholders": {
+      "tag": {
+        "type": "String"
+      }
+    }
+  },
+  "hashtagUnfollowLabel": "Unfollow #{tag}",
+  "@hashtagUnfollowLabel": {
+    "placeholders": {
+      "tag": {
+        "type": "String"
+      }
+    }
+  },
+  "hashtagFollowed": "You’re following #{tag}",
+  "@hashtagFollowed": {
+    "placeholders": {
+      "tag": {
+        "type": "String"
+      }
+    }
+  },
+  "hashtagUnfollowed": "You unfollowed #{tag}",
+  "@hashtagUnfollowed": {
+    "placeholders": {
+      "tag": {
+        "type": "String"
+      }
+    }
+  },
+  "hashtagFollowExplainer": "Followed tags shape your For you feed.",
+  "hashtagFollowUnknown": "Couldn’t check whether you follow this tag.",
+  "hashtagEmptyTitle": "No posts with #{tag} yet",
+  "@hashtagEmptyTitle": {
+    "placeholders": {
+      "tag": {
+        "type": "String"
+      }
+    }
+  },
+  "hashtagEmptyBody": "Posts you can see that use this tag will appear here.",
+  "hashtagSomeone": "Someone",
+  "hashtagHitLabel": "Post by {author}",
+  "@hashtagHitLabel": {
+    "placeholders": {
+      "author": {
+        "type": "String"
+      }
+    }
+  },
+  "feedCommunities": "Communities",
+  "feedCommunitiesEmpty": "Posts from communities you’ve joined will appear here.",
+  "feedCommunitiesBrowse": "Find communities",
+  "savedSaveToCollection": "Save to collection",
+  "savedDefaultCollection": "Unsorted",
+  "savedAllCollections": "All",
+  "savedNewCollection": "New collection",
+  "savedCreateCollection": "Create",
+  "savedCollectionCount": "{count, plural, =1{1 post} other{{count} posts}}",
+  "@savedCollectionCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "savedMovedTo": "Saved to {name}",
+  "@savedMovedTo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "savedRenameCollection": "Rename collection",
+  "savedCollectionName": "Collection name",
+  "savedRenamed": "Renamed to {name}",
+  "@savedRenamed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "savedCollectionEmptyTitle": "Nothing in this collection",
+  "savedCollectionEmptyBody": "Posts you file here appear in this list.",
+  "savedCollectionsHint": "To make a collection, open a saved post’s menu and choose Save to collection.",
+  "savedCollectionsRetry": "Reload collections",
+  "forwardAction": "Forward",
+  "forwardTitle": "Forward to…",
+  "forwardChosen": "{count} of {max} chosen",
+  "@forwardChosen": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "forwardSearch": "Search conversations",
+  "forwardSend": "Forward",
+  "forwardSent": "{count, plural, =1{Forwarded to 1 conversation} other{Forwarded to {count} conversations}}",
+  "@forwardSent": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "forwardPartial": "{sent, plural, =0{Not forwarded.} =1{Forwarded to 1.} other{Forwarded to {sent}.}} Not sent to:\n{names}",
+  "@forwardPartial": {
+    "placeholders": {
+      "sent": {
+        "type": "int"
+      },
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "forwardRefusedNotPermitted": "they can’t receive messages from you",
+  "forwardRefusedRateLimited": "too many messages, try later",
+  "forwardRefusedGone": "conversation unavailable",
+  "forwardRefusedOther": "couldn’t be sent",
+  "forwardEmptyTitle": "No conversations",
+  "forwardEmptyBody": "Start a conversation first, then forward messages into it.",
+  "forwardedLabel": "Forwarded",
+  "voiceRecord": "Record a voice note (hold to record, release to send)",
+  "voiceRecording": "Recording…",
+  "voiceReleaseToSend": "Release to send",
+  "voiceRecordingLabel": "Recording voice note, {duration}",
+  "@voiceRecordingLabel": {
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceDiscard": "Discard recording",
+  "voiceSend": "Send voice note",
+  "voiceMicDenied": "Nexora can’t use the microphone. Allow it in your phone’s settings to record voice notes.",
+  "voiceCouldNotRecord": "The recording didn’t work. Try again.",
+  "voiceTooShort": "Hold a little longer to record a voice note.",
+  "voiceTooLarge": "That voice note is too large to send.",
+  "voiceNote": "Voice note",
+  "voicePlay": "Play voice note",
+  "voicePlayLength": "Play voice note, {duration}",
+  "@voicePlayLength": {
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "voicePause": "Pause voice note",
+  "voiceProcessing": "Processing…",
+  "voiceFailed": "This voice note couldn’t be processed",
+  "voiceCouldNotPlay": "Couldn’t play. Reopen the conversation to try again.",
+  "handleTitle": "Username",
+  "handleLabel": "Username",
+  "handleSave": "Change username",
+  "handleChecking": "Checking…",
+  "handleAvailable": "@{handle} is available",
+  "@handleAvailable": {
+    "placeholders": {
+      "handle": {
+        "type": "String"
+      }
+    }
+  },
+  "handleAvailableShort": "Available",
+  "handleTaken": "That username is taken.",
+  "handleCurrent": "That’s your username now.",
+  "handleRules": "3–24 letters, numbers, dots or underscores.",
+  "handleCooldown": "You can change your username again on {date}.",
+  "@handleCooldown": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "handleChanged": "You’re now @{handle}",
+  "@handleChanged": {
+    "placeholders": {
+      "handle": {
+        "type": "String"
+      }
+    }
+  },
+  "handleChangeNote": "Links to your old username stop working. It stays reserved for 30 days, and you can change again after the cooldown. We’ll email you a security alert.",
+  "onboardingHandleTitle": "Your username",
+  "onboardingHandleBody": "This is how people find and mention you. Keep it, or pick another now.",
+  "onboardingInterestsBody": "Pick a few topics. They shape what For you suggests, and only you can see them.",
+  "interestsTitle": "Interests",
+  "interestsRowSubtitle": "Topics that shape your For you feed",
+  "interestsExplainer": "Choose topics you’d like to see more of. Only you can see your choices.",
+  "interestsCount": "{count} of {max} chosen",
+  "@interestsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "interestsSaved": "Interests saved",
+  "interestsClear": "Clear all",
+  "interestsEmptyTitle": "No topics yet",
+  "interestsEmptyBody": "This server hasn’t set up any topics to choose from.",
+  "interestCategoryArts": "Arts",
+  "interestCategorySport": "Sport",
+  "interestCategoryTech": "Technology",
+  "interestCategoryBusiness": "Business",
+  "interestCategoryLifestyle": "Lifestyle",
+  "interestCategoryKnowledge": "Knowledge",
+  "interestCategoryHobbies": "Hobbies",
+  "interestCategoryCulture": "Culture",
+  "interestMusic": "Music",
+  "interestFilmTv": "Film & TV",
+  "interestPhotography": "Photography",
+  "interestArtDesign": "Art & design",
+  "interestWriting": "Writing",
+  "interestCricket": "Cricket",
+  "interestFootball": "Football",
+  "interestFitness": "Fitness",
+  "interestEsports": "Esports",
+  "interestTechnology": "Technology",
+  "interestProgramming": "Programming",
+  "interestAiMl": "AI & machine learning",
+  "interestStartups": "Startups",
+  "interestFinance": "Finance",
+  "interestCareers": "Careers",
+  "interestFoodCooking": "Food & cooking",
+  "interestTravel": "Travel",
+  "interestFashion": "Fashion",
+  "interestHomeGarden": "Home & garden",
+  "interestParenting": "Parenting",
+  "interestPets": "Pets",
+  "interestHealthWellbeing": "Health & wellbeing",
+  "interestScience": "Science",
+  "interestHistory": "History",
+  "interestBooks": "Books",
+  "interestEducation": "Education",
+  "interestEnvironment": "Environment",
+  "interestGaming": "Gaming",
+  "interestDiyCrafts": "DIY & crafts",
+  "interestAutomotive": "Cars & bikes",
+  "interestComedy": "Comedy",
+  "interestNewsCurrent": "News & current affairs",
+  "interestLocalCommunity": "Local community",
+  "interestSpirituality": "Spirituality",
+  "feelingGroupPositive": "Good",
+  "feelingGroupCalm": "Calm",
+  "feelingGroupLow": "Low",
+  "feelingHappy": "happy",
+  "feelingLoved": "loved",
+  "feelingGrateful": "grateful",
+  "feelingExcited": "excited",
+  "feelingCelebrating": "like celebrating",
+  "feelingBlessed": "blessed",
+  "feelingProud": "proud",
+  "feelingMotivated": "motivated",
+  "feelingRelaxed": "relaxed",
+  "feelingThinking": "thoughtful",
+  "feelingCurious": "curious",
+  "feelingNostalgic": "nostalgic",
+  "feelingHopeful": "hopeful",
+  "feelingTired": "tired",
+  "feelingSad": "sad",
+  "feelingStressed": "stressed",
+  "feelingSick": "unwell",
+  "feelingFrustrated": "frustrated",
+  "feelingMissingSomeone": "like missing someone",
+  "editProfileChangePhoto": "Change photo",
+  "editProfileRemovePhoto": "Remove photo",
+  "editProfileChangeCover": "Change cover",
+  "editProfileRemoveCover": "Remove cover",
+  "editProfileRemovePhotoTitle": "Remove your profile photo?",
+  "editProfileRemoveCoverTitle": "Remove your cover image?",
+  "editProfileRemoveImageBody": "You can add a new one at any time.",
+  "editProfilePhotoUpdated": "Profile photo updated",
+  "editProfileCoverUpdated": "Cover updated",
+  "editProfileImageRemoved": "Removed",
+  "editProfileCoverLabel": "Your cover image",
+  "editProfileNoCover": "No cover image",
+  "editProfilePhotoLabel": "Your profile photo",
+  "passkeyAddTitle": "Add a passkey",
+  "passkeyAddBody": "Sign in with this phone’s screen lock instead of a code. You can name it so you recognise it later.",
+  "passkeyLabel": "Name (optional)",
+  "passkeyAdded": "Passkey added",
+  "passkeyAlreadyOnDevice": "This device already has a passkey for your account.",
+  "passkeyNotAssociated": "This app isn’t set up for passkeys on this server yet.",
+  "passkeyWrongServer": "This build’s passkeys are for a different server. Add one from the web app instead.",
+  "passkeyUnsupported": "This device can’t create passkeys.",
+  "passkeyFailed": "The passkey wasn’t added. Try again.",
+  "securityScreenPasskeysEnrolFootnote": "A passkey lives in this phone’s password manager and unlocks with your screen lock. You can also add one from the web app.",
+  "hashtagPostCount": "{count, plural, =1{1 post} other{{count} posts}}",
+  "@hashtagPostCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "editProfileDisplayName": "Name",
+  "editProfileDisplayNameBlank": "Enter a name to show on your profile.",
+  "editProfileDisplayNameTooLong": "Names can be up to {max} characters.",
+  "@editProfileDisplayNameTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "editProfileDisplayNameInvalid": "Names can’t contain hidden or formatting characters.",
+  "linkPreviewHint": "Copies the link",
+  "notificationDataRequestReady": "Your data export is ready to download",
+  "invitesTitle": "Invite friends",
+  "invitesRowSubtitle": "Share a link to join Nexora",
+  "invitesExplainer": "Anyone with one of your links can create an account. Once they verify their email they follow you, or send a request if your account needs approval.",
+  "invitesCreate": "Create invite link",
+  "invitesCreateTitle": "New invite link",
+  "invitesMaxUsesLabel": "Maximum uses (optional)",
+  "invitesMaxUsesHelper": "1 to 1000. Leave empty for unlimited.",
+  "invitesMaxUsesInvalid": "Enter a whole number from 1 to 1000.",
+  "invitesExpiryLabel": "Expires",
+  "invitesExpiryNever": "Never",
+  "invitesExpiryDay": "In 1 day",
+  "invitesExpiryWeek": "In 7 days",
+  "invitesExpiryMonth": "In 30 days",
+  "invitesCreateAction": "Create link",
+  "invitesCreatedTitle": "Your invite link",
+  "invitesCreatedOnce": "This is the only time this link is shown. Copy or share it now; you won't be able to see it again.",
+  "invitesCopied": "Link copied",
+  "invitesRateLimited": "You've created as many invite links as you can today. Try again tomorrow.",
+  "invitesEmptyTitle": "No invite links yet",
+  "invitesEmptyBody": "Links you create are listed here, with how many people joined through each.",
+  "invitesRowTitle": "Link created {date}",
+  "@invitesRowTitle": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "invitesUsesLimited": "{count} of {max} used",
+  "@invitesUsesLimited": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "invitesUsesUnlimited": "{count, plural, =0{No one has joined yet} =1{1 person joined} other{{count} people joined}}",
+  "@invitesUsesUnlimited": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "invitesExpires": "Expires {date}",
+  "@invitesExpires": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "invitesNoExpiry": "No expiry",
+  "invitesStatusActive": "Active",
+  "invitesStatusRevoked": "Revoked",
+  "invitesStatusExpired": "Expired",
+  "invitesStatusExhausted": "Used up",
+  "invitesStatusUnknown": "Unavailable",
+  "invitesRevoke": "Revoke",
+  "invitesRevokeTitle": "Revoke this link?",
+  "invitesRevokeBody": "Nobody will be able to join with it any more. People who already joined stay connected. This can't be undone.",
+  "invitesRevoked": "Link revoked",
+  "joinTitle": "You're invited",
+  "joinInvitedBy": "{name} invited you to join Nexora",
+  "@joinInvitedBy": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "joinFollowNote": "When you verify your email, you'll follow {name}, or send them a request if their account needs approval.",
+  "@joinFollowNote": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "joinHaveAccount": "I already have an account",
+  "joinSignedInTitle": "You're already signed in",
+  "joinSignedInBody": "Invite links are for creating a new account. You can still find {name} on Nexora.",
+  "@joinSignedInBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "joinViewProfile": "View profile",
+  "joinGoToFeed": "Go to your feed",
+  "joinInvalidTitle": "This invite link isn't valid",
+  "joinInvalidBody": "It may have expired, been used up, or been turned off by the person who shared it. You can still create an account.",
+  "joinRateLimited": "Too many invite links have been opened from this network. Try again in a little while.",
+  "registerScreenInvited": "You're joining through an invite. Once you verify your email you'll be connected to the person who invited you.",
+  "notificationInviteAccepted": "{name} joined through your invite",
+  "@notificationInviteAccepted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "authChannelEmail": "With email",
+  "authChannelPhone": "With phone",
+  "registerScreenInvitedPhone": "You're joining through an invite. Once you confirm your number you'll be connected to the person who invited you.",
+  "registerScreenPasswordOptional": "Password (optional)",
+  "registerScreenPasswordOptionalHelper": "Without one you sign in with a texted code. You can add a password later.",
+  "registerScreenCountry": "Country code",
+  "registerScreenCountryHelper": "Two letters, like IN or GB. It decides which privacy rules apply to your account.",
+  "registerScreenCountryInvalid": "Enter your country as two letters, like IN.",
+  "registerScreenPhoneCodeSent": "If {number} can be used for a new account, a six-digit code is on its way.",
+  "@registerScreenPhoneCodeSent": {
+    "placeholders": {
+      "number": {
+        "type": "String"
+      }
+    }
+  },
+  "registerScreenAgeNotePhone": "You must be old enough to use Nexora in your country. We’ll text a code to your number to confirm it’s you.",
+  "forgotPasswordPhoneIntro": "Enter the mobile number on your account and we’ll text a reset code.",
+  "forgotPasswordPhoneSentTitle": "Check your messages",
+  "forgotPasswordPhoneSent": "If that number is on an account, a six-digit reset code is on its way.",
+  "captionsMenuTitle": "Captions",
+  "captionsOff": "Off",
+  "captionsLoadFailed": "Those captions couldn't be loaded. Try again.",
+  "postMenuCaptions": "Captions",
+  "captionsSheetTitle": "Video captions",
+  "captionsSheetIntro": "Add WebVTT (.vtt) subtitles so people can follow your video without sound. One track per language; adding a language again replaces it.",
+  "captionsVideoNumber": "Video {number}",
+  "@captionsVideoNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "captionsEmpty": "No captions yet.",
+  "captionsTrackPending": "{language} · Playable once the video is ready",
+  "@captionsTrackPending": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "captionsRemoveTooltip": "Remove {label}",
+  "@captionsRemoveTooltip": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "captionsRemoveTitle": "Remove these captions?",
+  "captionsRemoveBody": "“{label}” will be removed from the video and its file deleted.",
+  "@captionsRemoveBody": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "captionsRemoved": "Captions removed",
+  "captionsAddHeading": "Add a caption track",
+  "captionsChooseFile": "Choose .vtt file",
+  "captionsChangeFile": "Change file",
+  "captionsFileNone": "No file chosen",
+  "captionsFileRequired": "Choose a caption file first.",
+  "captionsFileNotVtt": "Choose a WebVTT file ending in .vtt.",
+  "captionsFileTooLarge": "That file is larger than the {size} KB limit.",
+  "@captionsFileTooLarge": {
+    "placeholders": {
+      "size": {
+        "type": "int"
+      }
+    }
+  },
+  "captionsFileEmpty": "That file is empty.",
+  "captionsFileUnreadable": "That file couldn't be read.",
+  "captionsLanguageLabel": "Language",
+  "captionsLanguageHelper": "A language tag, such as en, es or pt-BR",
+  "captionsLanguageInvalid": "Use a language tag such as en, es or pt-BR.",
+  "captionsLabelLabel": "Label",
+  "captionsLabelHelper": "Shown in the caption menu, like “English” or “Español (CC)”",
+  "captionsLabelRequired": "Add a label.",
+  "captionsLabelTooLong": "Labels are up to {max} characters.",
+  "@captionsLabelTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "captionsLabelInvalid": "Labels can't contain quotes or control characters.",
+  "captionsAdd": "Add captions",
+  "captionsUploading": "Uploading…",
+  "captionsChecking": "Checking the file…",
+  "captionsAttaching": "Adding…",
+  "captionsAdded": "Captions added",
+  "captionsStillChecking": "The file is still being checked. Try adding it again in a moment.",
+  "captionsFileRejected": "That caption file couldn't be used. Check it's valid WebVTT and try again.",
+  "captionsUploadFailed": "The upload didn't finish. Try again.",
+  "postMenuInsights": "Insights",
+  "postInsightsTitle": "Post insights",
+  "postInsightsUnavailable": "Insights aren’t available for this post. Only its author can see them.",
+  "postInsightsImpressions": "Impressions",
+  "postInsightsImpressionsNote": "Times it was shown to others, at most once per person each week. Your own views aren’t counted.",
+  "postInsightsUniqueViewers": "Unique viewers (estimate)",
+  "postInsightsUniqueViewersNote": "An estimate of how many different accounts saw it. Nobody is named.",
+  "postInsightsReactions": "Reactions",
+  "postInsightsComments": "Comments",
+  "postInsightsReposts": "Reposts",
+  "postInsightsQuotes": "Quotes",
+  "postInsightsAsOf": "Totals since posting, as of {time}",
+  "@postInsightsAsOf": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "reactionsTotalCount": "{count, plural, =1{1 person reacted} other{{count} people reacted}}",
+  "@reactionsTotalCount": {
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "format": "decimalPattern"
+      }
+    }
+  },
+  "reactionsLoadMore": "Load more",
+  "reactionsEnd": "That’s everyone",
+  "accountDataScreenStatusCancelled": "Cancelled",
+  "accountDataScreenPartsIntro": "{count, plural, =1{Your archive is ready.} other{Your archive is split into {count} parts. Download each one.}}",
+  "@accountDataScreenPartsIntro": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "accountDataScreenDownloadPart": "Part {part} of {count}",
+  "@accountDataScreenDownloadPart": {
+    "placeholders": {
+      "part": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "dataSaverTitle": "Data saver",
+  "dataSaverHubSubtitle": "Autoplay, image size and link previews",
+  "dataSaverCellular": "On mobile data",
+  "dataSaverCellularBody": "Save data when you’re on a mobile network. Wi-Fi is not affected.",
+  "dataSaverAlways": "Always",
+  "dataSaverAlwaysBody": "Save data on every connection, including Wi-Fi.",
+  "dataSaverOff": "Off",
+  "dataSaverOffBody": "Play and load everything normally.",
+  "dataSaverStatusOn": "Data saver is on right now.",
+  "dataSaverStatusOff": "Data saver is off right now.",
+  "dataSaverStatusOffUnknown": "Data saver is off right now. This device hasn’t reported what kind of connection it’s on.",
+  "dataSaverEffectsTitle": "When data saver is on",
+  "dataSaverEffectVideo": "Videos don’t play or load by themselves. Tap play to start one at the lowest quality.",
+  "dataSaverEffectImages": "Photos load in a smaller size.",
+  "dataSaverEffectPreviews": "Link previews show text only, without the linked site’s image.",
+  "dataSaverTapToPlay": "Tap to play",
+  "commentMutedCollapsed": "Hidden because of a muted word",
+  "commentMutedShow": "Show",
+  "commentMutedShown": "Shown although it matches a word you muted",
+  "commentMutedRevealFailed": "We couldn’t show that comment. It may have been removed.",
+  "commentHeldTitle": "{count, plural, =1{1 comment waiting for your review} other{{count} comments waiting for your review}}",
+  "@commentHeldTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "commentHeldLead": "Held by your comment controls, because you restricted the commenter, or because of your interaction limits. Nobody else sees these until you approve them, and the commenters aren’t told.",
+  "commentHeldKeepHidden": "Keep hidden",
+  "commentHeldApproved": "Approved. It’s now visible on your post.",
+  "commentHeldKeptHidden": "Kept hidden. The commenter still sees their own comment.",
+  "profileRestrictTitle": "Restrict {name}?",
+  "@profileRestrictTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "profileRestrictConfirm": "Their new comments on your posts will wait for your approval but look posted to them, their messages go to your message requests, and you won’t get notifications about them. They won’t see when you’re online. They won’t be told.",
+  "profileUnrestrict": "Unrestrict",
+  "profileUnrestrictSubtitle": "If you restricted them, their comments publish normally again.",
+  "profileUnrestrictTitle": "Unrestrict {name}?",
+  "@profileUnrestrictTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "profileUnrestrictConfirm": "If you had restricted them, their comments on your posts publish normally again, their messages reach your inbox, and they see your online status as your settings allow. They won’t be told either way.",
+  "profileUnrestricted": "Not restricted",
+  "mutedWordsTitle": "Muted words",
+  "mutedWordsRowSubtitle": "Words and hashtags you don’t want to see",
+  "mutedWordsLead": "Comments that match a muted word are collapsed for you, matching posts are left out of your feeds, and matching notifications aren’t sent. Nobody is told what you mute.",
+  "mutedWordsAddLabel": "Word, phrase or #hashtag",
+  "mutedWordsAddPlaceholder": "e.g. spoilers",
+  "mutedWordsAddHint": "Matches whole words, ignoring capitals and accents. Up to {max} words, {length} characters each.",
+  "@mutedWordsAddHint": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      },
+      "length": {
+        "type": "int"
+      }
+    }
+  },
+  "mutedWordsScopeLabel": "Mute in",
+  "mutedWordsScopeAll": "Everywhere",
+  "mutedWordsScopeFeed": "Feeds only",
+  "mutedWordsScopeNotifications": "Notifications only",
+  "mutedWordsDurationLabel": "For",
+  "mutedWordsForever": "Until I unmute it",
+  "mutedWordsDay": "24 hours",
+  "mutedWordsWeek": "7 days",
+  "mutedWordsMonth": "30 days",
+  "mutedWordsAdd": "Mute",
+  "mutedWordsAdding": "Muting…",
+  "mutedWordsAdded": "Muted “{keyword}”",
+  "@mutedWordsAdded": {
+    "placeholders": {
+      "keyword": {
+        "type": "String"
+      }
+    }
+  },
+  "mutedWordsRemoved": "Unmuted “{keyword}”",
+  "@mutedWordsRemoved": {
+    "placeholders": {
+      "keyword": {
+        "type": "String"
+      }
+    }
+  },
+  "mutedWordsEmptyTitle": "No muted words",
+  "mutedWordsEmptyBody": "Add a word above and it stops showing up for you straight away.",
+  "mutedWordsCount": "{count} of {max} muted",
+  "@mutedWordsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "mutedWordsUntilUnmuted": "until you unmute it",
+  "mutedWordsUntil": "until {time}",
+  "@mutedWordsUntil": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "mutedWordsRemove": "Unmute",
+  "mutedWordsRemoveLabel": "Unmute “{keyword}”",
+  "@mutedWordsRemoveLabel": {
+    "placeholders": {
+      "keyword": {
+        "type": "String"
+      }
+    }
+  },
+  "mutedWordsErrorRequired": "Enter a word, phrase or hashtag to mute.",
+  "mutedWordsErrorTooLong": "Muted words can be up to {max} characters.",
+  "@mutedWordsErrorTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "mutedWordsErrorTooMany": "You can mute up to {max} words. Unmute one to add another.",
+  "@mutedWordsErrorTooMany": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "interactionLimitsTitle": "Limit interactions",
+  "interactionLimitsRowSubtitle": "Quieten people who don’t follow you, for a few days",
+  "interactionLimitsLead": "Use this when a post is getting more attention than you want. While limits are on, comments from the people you choose wait for your approval, and their messages and mentions are quietened. They aren’t told.",
+  "interactionLimitsStatusTitle": "Current status",
+  "interactionLimitsStatusOff": "Off. Nobody’s interactions are limited.",
+  "interactionLimitsStatusOnOpen": "On.",
+  "interactionLimitsStatusOn": "On until {time}.",
+  "@interactionLimitsStatusOn": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "interactionLimitsSince": "Turned on {time}",
+  "@interactionLimitsSince": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "interactionLimitsWhatLabel": "What to limit",
+  "interactionLimitsWhoLabel": "Who to limit",
+  "interactionLimitsDurationLabel": "How long",
+  "interactionLimitsDurationHint": "From 1 to 28 days, counted from when you save. Limits switch off on their own.",
+  "interactionLimitsDays": "{count, plural, =1{1 day} other{{count} days}}",
+  "@interactionLimitsDays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "interactionLimitsComments": "Comments",
+  "interactionLimitsMessages": "Messages",
+  "interactionLimitsMentions": "Mentions",
+  "interactionLimitsCommentsHelp": "Their comments on your posts wait in each post’s approval list until you approve them.",
+  "interactionLimitsMessagesHelp": "Their messages go to your message requests, without a notification.",
+  "interactionLimitsMentionsHelp": "Their @mentions of you don’t link to your profile or notify you.",
+  "interactionLimitsNonFollowers": "Accounts that don’t follow you",
+  "interactionLimitsNonFollowersHelp": "Anyone who isn’t following you right now.",
+  "interactionLimitsRecentFollowers": "Recent followers",
+  "interactionLimitsRecentFollowersHelp": "Accounts that started following you in the last 7 days.",
+  "interactionLimitsSilentNote": "People you limit aren’t told. A comment of theirs that’s waiting for you looks posted to them.",
+  "interactionLimitsTurnOn": "Turn on limits",
+  "interactionLimitsUpdate": "Update limits",
+  "interactionLimitsSaving": "Saving…",
+  "interactionLimitsSaved": "Limits saved",
+  "interactionLimitsRemove": "Turn off limits",
+  "interactionLimitsRemoveTitle": "Turn off limits now?",
+  "interactionLimitsRemoveBody": "Everyone will be able to interact with you as usual.",
+  "interactionLimitsKeepOn": "Keep them on",
+  "interactionLimitsRemoved": "Limits turned off",
+  "interactionLimitsErrorSurface": "Choose at least one thing to limit.",
+  "interactionLimitsErrorAudience": "Choose who to limit: accounts that don’t follow you, recent followers, or both.",
+  "interactionLimitsErrorRange": "Limits can last from 1 to 28 days."
 }

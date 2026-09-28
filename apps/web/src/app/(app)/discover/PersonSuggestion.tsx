@@ -6,6 +6,8 @@ import type { ProfileSummary, RecommendationDomain, RecommendationView } from '@
 import { reasonSentence } from '@/lib/recommendations';
 import { acceptSuggestion, dismissSuggestion, followFromSuggestion } from './discover-actions';
 import { Avatar } from '../Avatar';
+import { useT } from '@/i18n/client';
+import { useAnalytics } from '../../_analytics/AnalyticsProvider';
 
 /**
  * One suggested account, with its reason and its two controls.
@@ -33,7 +35,9 @@ export function PersonSuggestion({
   person: ProfileSummary;
   domain: RecommendationDomain;
 }) {
+  const t = useT();
   const [isPending, startTransition] = useTransition();
+  const { track } = useAnalytics();
   const [error, setError] = useState<string | null>(null);
   const [followed, setFollowed] = useState<'no' | 'yes' | 'requested'>('no');
   const [dismissed, setDismissed] = useState(false);
@@ -45,15 +49,23 @@ export function PersonSuggestion({
     // button that silently did nothing would be worse than saying the suppression is permanent.
     return (
       <div className="p-12 text-xs text-text-muted" aria-live="polite">
-        Hidden. We will not suggest {person.displayName ?? `@${person.handle}`} again.
+        {t('discover.hidden', { name: person.displayName ?? `@${person.handle}` })}
       </div>
     );
   }
 
   return (
     <div className="flex items-start gap-12 p-12">
-      <Link href={`/u/${person.handle}`} className="nx-focusable rounded-full">
-        <Avatar displayName={person.displayName ?? person.handle ?? 'Someone'} size="md" />
+      <Link
+        href={`/u/${person.handle}`}
+        className="nx-focusable rounded-full"
+        tabIndex={-1}
+        aria-hidden="true"
+      >
+        <Avatar
+          displayName={person.displayName ?? person.handle ?? t('common.someone')}
+          size="md"
+        />
       </Link>
 
       <div className="min-w-0 flex-1">
@@ -89,32 +101,39 @@ export function PersonSuggestion({
               startTransition(async () => {
                 const result = await followFromSuggestion(person.userId);
                 if (!result.ok) {
-                  setError(result.error ?? 'We could not follow that account.');
+                  setError(result.error ?? t('discover.followError'));
                   return;
                 }
                 // `pending` is a success, not a failure: the target has follow approval on, so the edge exists
                 // in PENDING and grants no visibility yet. The button has to say "Requested" rather than
                 // claiming a follow that has not happened.
                 setFollowed(result.pending ? 'requested' : 'yes');
+                track('follow_created', {
+                  targetUserId: person.userId,
+                  source: 'suggestion',
+                  requiredApproval: result.pending === true,
+                });
                 // Bookkeeping. Deliberately unchecked — see the note at the top of this file.
                 void acceptSuggestion(domain, recommendation.candidateId);
               });
             }}
             className="nx-btn-primary px-12 text-xs"
           >
-            Follow
+            {t('tags.follow')}
           </button>
         ) : (
           <span className="text-xs font-medium text-text-muted">
-            {followed === 'requested' ? 'Requested' : 'Following'}
+            {followed === 'requested' ? t('onboarding.requested') : t('discover.following')}
           </span>
         )}
 
         <button
           type="button"
           disabled={isPending}
-          aria-label={`Not interested in ${person.displayName ?? person.handle}`}
-          title="Not interested"
+          aria-label={t('discover.notInterestedIn', {
+            name: person.displayName ?? person.handle ?? '',
+          })}
+          title={t('discover.notInterested')}
           onClick={() => {
             setError(null);
             startTransition(async () => {
@@ -122,7 +141,7 @@ export function PersonSuggestion({
               if (result.ok) {
                 setDismissed(true);
               } else {
-                setError(result.error ?? 'We could not hide that suggestion.');
+                setError(result.error ?? t('discover.hideError'));
               }
             });
           }}

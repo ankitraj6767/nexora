@@ -137,6 +137,10 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     private final com.nexora.platform.security.LinkGuard linkGuard;
     private final org.springframework.beans.factory.ObjectProvider<
             com.nexora.platform.security.signal.SecuritySignals> signals;
+    /** Unfurled first links, read after the gate for the posts a page actually shows. */
+    private final com.nexora.posts.infrastructure.LinkPreviewStore linkPreviews;
+    /** Re-queues the first link when an edit changes the body. Creation is queued from {@code PostCreated}. */
+    private final LinkPreviewEnqueuer linkPreviewQueue;
 
     public PostService(PostRepository posts,
                        PostEntityRefRepository entities,
@@ -165,7 +169,11 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                        PostSchedulingProperties scheduling,
                        com.nexora.platform.security.LinkGuard linkGuard,
                        org.springframework.beans.factory.ObjectProvider<
-                               com.nexora.platform.security.signal.SecuritySignals> signals) {
+                               com.nexora.platform.security.signal.SecuritySignals> signals,
+                       com.nexora.posts.infrastructure.LinkPreviewStore linkPreviews,
+                       LinkPreviewEnqueuer linkPreviewQueue) {
+        this.linkPreviews = linkPreviews;
+        this.linkPreviewQueue = linkPreviewQueue;
         this.linkGuard = linkGuard;
         this.signals = signals;
         this.hashtags = hashtags;
@@ -544,6 +552,11 @@ public class PostService implements com.nexora.posts.api.PostComposition,
          * approval raises the event instead, so "awaiting review" genuinely means nothing has happened yet.
          */
         if (!heldForApproval && publishAt == null) {
+            // Flushed first: the spans above were saved through JPA, which defers the INSERT, while
+            // registerUsage is a JDBC INSERT … SELECT over posts_entity in this same transaction. Without the
+            // flush it selects nothing, so posts_hashtag.post_count never moved at publication — found by
+            // smoke-growth.sh, where a tag with two posts reported postCount 0.
+            entities.flush();
             hashtags.registerUsage(postId, now);
             events.publish(new PostCreated(
                     Uuid7.generate(), postId, author.userId(), effective, extraction.notifiable(),
@@ -913,6 +926,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 Uuid7.generate(), postId, author.userId(), effective,
                 isQuote ? extractNotifiable(spans) : List.of(),
                 null, null, share.getCreatedAt(), clock.instant()));
+        events.publish(new com.nexora.posts.api.PostEvents.PostReposted(
+                Uuid7.generate(), postId, originalId, author.userId(), isQuote, clock.instant()));
 
         return viewOf(author, share, spans, null);
     }
@@ -1101,6 +1116,70 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         Set<UUID> blockedWithOwner = authors.isEmpty() ? Set.of() : socialGraph.blockedAmong(userId, authors);
         return pageOf(viewer, fetched, capped, TAGGED_TAB_ENDPOINT, filter,
                 post -> !blockedWithOwner.contains(post.getAuthorId()));
+    }
+
+    // ------------------------------------------------------------------ hashtag timeline
+
+    /**
+     * Posts carrying a hashtag, newest first, as this viewer may see them.
+     *
+     * <h2>The same gate as every other list</h2>
+     * Candidates are fetched by tag and then projected through {@link #project}, so each post passes the one
+     * visibility evaluator with everything it needs batched for the page: audience and custom-audience membership,
+     * blocks in either direction between the viewer and the author, the author's settings, safety labels (the
+     * geo-aware fold is inside {@code labelsFor}) and the community container gate. Nothing about a tag makes a post
+     * more visible than it is on its author's own timeline.
+     *
+     * <h2>Anonymous readers get PUBLIC rows only, in the query</h2>
+     * Mirroring {@code /posts/public}: for an anonymous caller the candidate query itself selects
+     * {@code audience = 'PUBLIC'}, and the gate then runs anyway. A signed-in caller's candidates span every audience
+     * and the gate decides — a friends-only post tagged {@code #x} is on the tag's timeline for the author's friends
+     * and nobody else.
+     *
+     * <p>A tag T&amp;S has blocked answers {@code 404}, the same as following it or searching for it does. Denied
+     * rows are dropped rather than replaced and the cursor is taken from the last row <em>fetched</em>, so a short
+     * page is normal and only a null {@code nextCursor} means the end.
+     *
+     * @throws NexoraException {@code VALIDATION_FAILED} ({@code INVALID_HASHTAG}), {@code NOT_FOUND} for a blocked
+     *         tag, {@code INVALID_CURSOR}, {@code RATE_LIMITED}
+     */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<PostView> hashtagTimeline(NexoraPrincipal viewer, String rawTag,
+                                                                         String cursor, int limit) {
+        String tag = com.nexora.posts.api.HashtagFollows.normalise(rawTag);
+        if (tag == null) {
+            throw NexoraException.validation("tag", "INVALID_HASHTAG",
+                    "That isn't a hashtag. Use letters, numbers and underscores.");
+        }
+        if (hashtags.isBlocked(tag)) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
+        consumeListBudget(viewer);
+
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        UUID viewerId = viewerIdOf(viewer);
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(tag);
+        Optional<com.nexora.platform.pagination.Cursor> after =
+                cursors.decode(cursor, viewerId, HASHTAG_TIMELINE_ENDPOINT, filter);
+
+        java.util.Collection<String> audiences = candidateAudiences(viewer);
+        List<PostEntity> fetched = after.isEmpty()
+                ? posts.findTaggedWithFirstPage(tag, audiences, Limit.of(capped + 1))
+                : posts.findTaggedWithAfter(tag, audiences,
+                        com.nexora.platform.pagination.CursorKeys.instant(after.get().sortKey()),
+                        after.get().lastId(), Limit.of(capped + 1));
+        return pageOf(viewer, fetched, capped, HASHTAG_TIMELINE_ENDPOINT, filter);
+    }
+
+    /**
+     * The audiences a hashtag-timeline candidate may have: {@code PUBLIC} alone for an anonymous reader, every
+     * audience otherwise. Package-private so the anonymous restriction is pinned by a test rather than by review.
+     */
+    static java.util.Collection<String> candidateAudiences(NexoraPrincipal viewer) {
+        if (viewer == null || viewer.isAnonymous()) {
+            return List.of(Audience.PUBLIC.name());
+        }
+        return java.util.Arrays.stream(Audience.values()).map(Audience::name).toList();
     }
 
     // ------------------------------------------------------------------ scheduled posts
@@ -1480,6 +1559,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     private static final String MEDIA_TAB_ENDPOINT = "posts.author.media";
     private static final String TAGGED_TAB_ENDPOINT = "posts.tagged";
     private static final String SCHEDULED_ENDPOINT = "posts.scheduled";
+    private static final String HASHTAG_TIMELINE_ENDPOINT = "posts.hashtag.timeline";
 
     /** Media kinds a post may carry. Audio and documents are message attachments only. */
     private static final Set<String> VISUAL_ASSET_KINDS = Set.of("IMAGE", "VIDEO", "GIF");
@@ -1615,9 +1695,24 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 entities.saveAll(extraction.spans());
             }
             spans = extraction.spans();
+            // The card follows the text: a preview of a link the post no longer contains would be showing readers
+            // something the author removed. Taken from the new spans rather than re-read, since they are not
+            // flushed yet. Only a published post is re-queued; a scheduled or held one is queued by the PostCreated
+            // its publication raises, so its link is not fetched before anybody can read the post.
+            String firstLink = post.getState() != PostEntity.State.PUBLISHED ? null : spans.stream()
+                    .filter(span -> span.getKind() == PostEntityRef.Kind.LINK && span.getUrl() != null)
+                    .min(java.util.Comparator.comparingInt(PostEntityRef::getOffsetStart))
+                    .map(PostEntityRef::getUrl)
+                    .orElse(null);
+            linkPreviewQueue.replace(postId, firstLink);
         } else {
             spans = entities.findByPostId(postId);
         }
+
+        // Same transaction as the edit, through the outbox. Flags only, never the text.
+        events.publish(new com.nexora.posts.api.PostEvents.PostUpdated(
+                Uuid7.generate(), postId, post.getAuthorId(), bodyChange, locationChange, feelingChange,
+                post.getState() == PostEntity.State.PUBLISHED, now, now));
 
         log.info("Post {} edited by {} (body={}, location={}, feeling={})",
                 postId, author.userId(), bodyChange, locationChange, feelingChange);
@@ -1666,12 +1761,20 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         PrivacyLevel ceiling = privacy.settingsOf(author.userId())
                 .level(PrivacySetting.POST_VISIBILITY_CEILING);
         Audience effective = evaluator.effectiveAudience(audience, ceiling);
+        Audience previous = post.getAudience();
 
         post.changeAudience(effective);
         posts.save(post);
 
         if (effective == Audience.CUSTOM) {
             persistCustomAudience(postId, author, customUserIds);
+        }
+
+        // Only a real change, or a CUSTOM list edit (membership changed even though the level did not). The
+        // effective audience, after the ceiling, is what consumers must act on.
+        if (previous != effective || effective == Audience.CUSTOM) {
+            events.publish(new com.nexora.posts.api.PostEvents.PostAudienceChanged(
+                    Uuid7.generate(), postId, post.getAuthorId(), previous, effective, clock.instant()));
         }
 
         log.info("Post {} audience changed to {} by {}", postId, effective, author.userId());
@@ -1895,6 +1998,10 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                                 com.nexora.pages.api.PageAccess.Summary::pageId,
                                 PostService::authorPageOf));
 
+        // Link cards for the whole page in one query, after the gate for the same reason as the media: nothing is
+        // resolved for a post this viewer will not be shown.
+        Map<UUID, PostView.LinkPreview> previews = linkPreviewsFor(allowed);
+
         List<PostView> visible = new ArrayList<>(allowed.size());
         for (PostEntity post : allowed) {
             visible.add(viewOf(viewer, post,
@@ -1908,9 +2015,30 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                     // A miss means the page is deleted or unpublished, and null is then the correct byline: the
                     // post renders with no author rather than falling back to the operator, because a page coming
                     // down must not retroactively out the person who posted for it.
-                    post.getAuthorPageId() == null ? null : bylines.get(post.getAuthorPageId())));
+                    post.getAuthorPageId() == null ? null : bylines.get(post.getAuthorPageId()),
+                    previews.get(post.getId())));
         }
         return List.copyOf(visible);
+    }
+
+    /**
+     * Settled link previews for already-gated posts, keyed by post id; one query.
+     *
+     * <p>A post flagged {@code link_suspicious} gets no card even if one was stored before the domain's reputation
+     * changed: the flag is the demotion signal, and a rich card is promotion.
+     */
+    private Map<UUID, PostView.LinkPreview> linkPreviewsFor(List<PostEntity> gatedPosts) {
+        List<UUID> ids = gatedPosts.stream()
+                .filter(post -> !post.isLinkSuspicious())
+                .map(PostEntity::getId)
+                .toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, PostView.LinkPreview> byPost = new HashMap<>();
+        linkPreviews.previewsFor(ids).forEach((postId, preview) -> byPost.put(postId, new PostView.LinkPreview(
+                preview.url(), preview.title(), preview.description(), preview.imageUrl(), preview.siteName())));
+        return byPost;
     }
 
     /**
@@ -2020,7 +2148,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
      * deleted or not published. A null return therefore means either "not a page post" or "a page post whose page
      * is no longer visible", and the two are <b>not</b> interchangeable — which is why
      * {@link #viewOf(NexoraPrincipal, PostEntity, List, AccountDirectory.Account, String, boolean, List, PollView,
-     * PostView.SharedPost, PostView.AuthorPage)} decides whether to withhold the operator from
+     * PostView.SharedPost, PostView.AuthorPage, PostView.LinkPreview)} decides whether to withhold the operator from
      * {@code post.getAuthorPageId()} rather than from this method's result. See the comment there.
      */
     private PostView.AuthorPage authorPageOf(PostEntity post) {
@@ -2054,7 +2182,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 mediaFor(List.of(post)).getOrDefault(post.getId(), List.of()),
                 poll,
                 sharedPostFor(viewer, post),
-                authorPageOf(post));
+                authorPageOf(post),
+                linkPreviewsFor(List.of(post)).get(post.getId()));
     }
 
     /**
@@ -2106,7 +2235,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                             List<com.nexora.media.api.MediaView> media,
                             PollView poll,
                             PostView.SharedPost originalPost,
-                            PostView.AuthorPage authorPage) {
+                            PostView.AuthorPage authorPage,
+                            PostView.LinkPreview linkPreview) {
         AccountDirectory.Account author = cachedAuthor != null
                 ? cachedAuthor
                 : accounts.findById(post.getAuthorId()).orElse(null);
@@ -2181,7 +2311,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 post.isPendingApproval(),
                 locationOf(post),
                 post.getState().name(),
-                post.getScheduledFor());
+                post.getScheduledFor(),
+                linkPreview);
     }
 
     private static PostView.Location locationOf(PostEntity post) {

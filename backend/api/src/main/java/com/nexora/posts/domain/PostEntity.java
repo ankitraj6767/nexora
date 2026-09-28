@@ -134,8 +134,17 @@ public class PostEntity {
     @Column(name = "share_count", nullable = false)
     private int shareCount;
 
-    @Column(name = "impression_count", nullable = false)
+    /**
+     * Written only by {@code PostImpressionStore} in SQL ({@code impression_count + ?}). Not updatable here, so a
+     * loaded entity that is later edited and flushed cannot write its stale copy back over increments that landed
+     * in between — Hibernate writes every mapped column on update.
+     */
+    @Column(name = "impression_count", nullable = false, updatable = false)
     private long impressionCount;
+
+    /** Estimated distinct viewers ({@code PostImpressionService}). Read-only here for the reason above. */
+    @Column(name = "unique_viewer_count", nullable = false, insertable = false, updatable = false)
+    private long uniqueViewerCount;
 
     /** 64-bit SimHash for near-duplicate detection across accounts. */
     @Column(name = "simhash")
@@ -591,6 +600,10 @@ public class PostEntity {
 
     public long getImpressionCount() {
         return impressionCount;
+    }
+
+    public long getUniqueViewerCount() {
+        return uniqueViewerCount;
     }
 
     public Long getSimhash() {

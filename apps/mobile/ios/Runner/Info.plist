@@ -71,7 +71,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Nexora uses the camera only when you choose to take a photo or video to post.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Nexora records sound only when you record a video to post.</string>
+	<string>Nexora uses the microphone only while you record a voice note or a video.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

@@ -10,7 +10,8 @@
 # What differs from staging, and only these:
 #   * two NAT gateways, so an AZ loss does not remove all egress
 #   * RDS Multi-AZ with a synchronous standby
-#   * thirty days of backups instead of seven
+#   * thirty-five days of automated backups (PITR) instead of seven
+#   * AWS Backup Vault Lock on (governance mode)
 #   * larger instances, more tasks, PriceClass_200 for the CDN
 #   * ECS Exec refused
 #   * thirty release images kept per ECR repository instead of fifteen
@@ -64,6 +65,28 @@ provider "aws" {
 provider "aws" {
   alias  = "dr"
   region = var.dr_region
+
+  default_tags {
+    tags = local.tags
+  }
+}
+
+# The audit archive's account (modules/audit_archive). A SEPARATE AWS account,
+# reached by assuming a role in it: no account id is written in this repository.
+# With audit_archive_role_arn unset the alias resolves to this account, and the
+# module's precondition refuses that unless audit_archive_allow_same_account is
+# set — so enabling the archive without the second account fails at plan time.
+provider "aws" {
+  alias  = "audit_archive"
+  region = coalesce(var.audit_archive_region, var.region)
+
+  dynamic "assume_role" {
+    for_each = var.audit_archive_role_arn == null ? [] : [var.audit_archive_role_arn]
+    content {
+      role_arn     = assume_role.value
+      session_name = "nexora-${var.audit_archive_session_suffix}-audit-archive"
+    }
+  }
 
   default_tags {
     tags = local.tags
@@ -359,7 +382,9 @@ module "data" {
   allocated_storage     = 200
   max_allocated_storage = 1000
   multi_az              = true
-  backup_retention_days = 30
+  # 35, the RDS maximum: DISASTER_RECOVERY.md §6 checks that the PITR window covers
+  # the full 35 days, matching the AWS Backup recovery points.
+  backup_retention_days = 35
 
   cache_node_type     = "cache.m7g.large"
   cache_replica_count = 1
@@ -442,7 +467,12 @@ module "compute" {
   certificate_arn     = module.edge.alb_certificate_arn
   admin_allowed_cidrs = var.admin_allowed_cidrs
 
-  database_secret_arn    = module.data.database_secret_arn
+  database_secret_arn = module.data.database_secret_arn
+  # The non-owner application login, once the role exists in the database
+  # (docs/operations/DATABASE_ACCESS.md §2.3). Until then the master serves both.
+  database_app_secret_arn = var.use_dedicated_database_role ? module.data.database_app_secret_arn : null
+  # One-off Flyway task per deploy; the services then hold no owner credential (DATABASE_ACCESS.md §2.5).
+  migrate_task_enabled   = var.migrate_task_enabled
   cache_secret_arn       = module.data.cache_secret_arn
   application_secret_arn = aws_secretsmanager_secret.application.arn
   secret_arns            = concat(module.data.secret_arns, [aws_secretsmanager_secret.application.arn])
@@ -457,7 +487,17 @@ module "compute" {
   log_kms_key_arn = aws_kms_key.main.arn
   alb_log_bucket  = aws_s3_bucket.logs.id
   otlp_endpoint   = var.otlp_endpoint
-  spring_profile  = "production"
+
+  # The off-account audit archive, when enabled (null leaves it off).
+  audit_archive = var.audit_archive_enabled ? {
+    bucket                 = module.audit_archive[0].bucket
+    bucket_arn             = module.audit_archive[0].bucket_arn
+    region                 = module.audit_archive[0].region
+    kms_key_arn            = module.audit_archive[0].kms_key_arn
+    prefix                 = module.audit_archive[0].prefix
+    verify_against_archive = var.audit_archive_app_can_read
+  } : null
+  spring_profile = "production"
 
   api_cpu                = 1024
   api_memory             = 2048
@@ -497,6 +537,10 @@ module "backup" {
   kms_key_arn    = aws_kms_key.main.arn
   retention_days = 35
 
+  vault_lock           = var.backup_vault_lock
+  rds_instance_arn     = module.data.database_arn
+  rds_pitr_replication = var.rds_pitr_replication
+
   resource_arns = [
     module.data.database_arn,
     module.storage.media_bucket_arn,
@@ -525,8 +569,39 @@ module "alarms" {
   cache_replication_group_id = module.data.cache_replication_group_id
   cache_node_count           = module.data.cache_node_count
 
+  # DISASTER_RECOVERY.md §6: failed backup/copy jobs, and no successful RDS or
+  # S3 backup in 26 hours.
+  backup_monitoring = {
+    vault_name      = module.backup.primary_vault_name
+    copy_vault_name = module.backup.dr_vault_name
+    resource_types  = ["RDS", "S3"]
+  }
+
   ecs_cluster_name  = module.compute.cluster_name
   ecs_service_names = module.compute.service_names
+
+  tags = local.tags
+}
+
+##############################################################################
+# Audit archive (off-account, Object Lock) — modules/audit_archive
+##############################################################################
+
+module "audit_archive" {
+  source = "../../modules/audit_archive"
+  count  = var.audit_archive_enabled ? 1 : 0
+
+  providers = {
+    aws         = aws
+    aws.archive = aws.audit_archive
+  }
+
+  name_prefix        = local.name_prefix
+  bucket_name        = var.audit_archive_bucket_name
+  writer_role_arns   = [module.compute.task_role_arn]
+  reader_role_arns   = concat(var.audit_archive_reader_role_arns, var.audit_archive_app_can_read ? [module.compute.task_role_arn] : [])
+  retention_days     = var.audit_archive_retention_days
+  allow_same_account = var.audit_archive_allow_same_account
 
   tags = local.tags
 }

@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { CommunityView } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import {
-  memberCountLabel,
   roleLabel,
   viewerStanding,
   visibilityExplanation,
@@ -23,13 +23,19 @@ import { Avatar } from '../Avatar';
  * communities are invisible to non-members, restricted ones publish their shell and hide their contents. The
  * badge is short enough to scan and the tooltip carries the sentence that makes it accurate.
  */
-export function CommunityCard({ community }: { community: CommunityView }) {
+export async function CommunityCard({ community }: { community: CommunityView }) {
+  const t = await getT();
   const standing = viewerStanding(community);
   const role = roleLabel(community.viewerRole);
 
   return (
     <div className="flex items-start gap-12 p-12">
-      <Link href={`/c/${community.slug}`} className="nx-focusable rounded-full">
+      <Link
+        href={`/c/${community.slug}`}
+        className="nx-focusable rounded-full"
+        tabIndex={-1}
+        aria-hidden="true"
+      >
         <Avatar displayName={community.name} size="md" />
       </Link>
 
@@ -62,20 +68,22 @@ export function CommunityCard({ community }: { community: CommunityView }) {
           */}
           {community.quarantined ? (
             <span
-              title="Under review by our moderation team. Members can still read it, but nobody new can join."
+              title={t('communities.quarantineTitle')}
               className="shrink-0 rounded-full bg-warning-subtle px-6 text-2xs font-semibold text-warning"
             >
-              Under review
+              {t('communities.underReview')}
             </span>
           ) : null}
 
           {standing === 'pending' ? (
-            <span className="shrink-0 text-2xs text-text-subtle">Request waiting</span>
+            <span className="shrink-0 text-2xs text-text-subtle">
+              {t('communities.requestWaiting')}
+            </span>
           ) : null}
 
           {standing === 'banned' ? (
             <span className="shrink-0 rounded-full bg-danger-subtle px-6 text-2xs font-semibold text-danger">
-              Banned
+              {t('communities.banned')}
             </span>
           ) : null}
         </div>
@@ -83,7 +91,7 @@ export function CommunityCard({ community }: { community: CommunityView }) {
         <p className="mt-2 text-xs text-text-muted">
           @{community.slug}
           <span aria-hidden="true"> · </span>
-          {memberCountLabel(community.memberCount)}
+          {t('common.members', { count: community.memberCount })}
           {community.category ? (
             <>
               <span aria-hidden="true"> · </span>

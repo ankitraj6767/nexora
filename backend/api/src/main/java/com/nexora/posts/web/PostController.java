@@ -46,9 +46,24 @@ import java.util.UUID;
 public class PostController {
 
     private final PostService posts;
+    private final com.nexora.posts.domain.PostInsightsService insights;
 
-    public PostController(PostService posts) {
+    public PostController(PostService posts, com.nexora.posts.domain.PostInsightsService insights) {
         this.posts = posts;
+        this.insights = insights;
+    }
+
+    /**
+     * One post's numbers, for its author — or, for a page post, anybody with a role on the page.
+     *
+     * <p>{@code 404 POST_NOT_FOUND} for everybody else, identical to a post that does not exist. Only figures with a
+     * maintained source are returned; impressions, per-type reactions and saves are absent on purpose — see
+     * {@link com.nexora.posts.domain.PostInsightsService}.
+     */
+    @GetMapping("/{postId}/insights")
+    @RequiresPermission(Permission.POSTS_INSIGHTS_READ_OWN)
+    public com.nexora.posts.domain.PostInsightsService.Insights insights(@PathVariable UUID postId) {
+        return insights.insights(CurrentPrincipal.require(), postId);
     }
 
     @PostMapping

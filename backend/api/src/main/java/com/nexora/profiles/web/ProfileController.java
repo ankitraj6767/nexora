@@ -160,6 +160,7 @@ public class ProfileController {
     public ProfileView updateOwn(@Valid @RequestBody UpdateProfileRequest request) {
         return profiles.update(
                 CurrentPrincipal.require(),
+                Optional.ofNullable(request.displayName()),
                 Optional.ofNullable(request.bio()),
                 Optional.ofNullable(request.pronouns()),
                 Optional.ofNullable(request.locationText()),
@@ -184,6 +185,13 @@ public class ProfileController {
      * plausible URL, a bio that must not be a wall of links — belong in the domain, not here.
      */
     public record UpdateProfileRequest(
+            /*
+             * The name shown beside the handle. Absent leaves it alone; blank is refused (there is no "clear").
+             * The real bound — limits.display-name-max-chars code points, no invisible or bidi-control characters —
+             * is applied by identity; 200 UTF-16 units here is only a backstop against an absurd payload, since an
+             * emoji name is two units per character.
+             */
+            @Size(max = 200) String displayName,
             @Size(max = 300) String bio,
             @Size(max = 40) String pronouns,
             @Size(max = 120) String locationText,

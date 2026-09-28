@@ -61,8 +61,6 @@ class _HomeShellState extends State<HomeShell> {
     services.badges.refresh();
     _badgeTimer = Timer.periodic(const Duration(minutes: 2), (_) => services.badges.refresh());
 
-    services.analytics.record('app_opened');
-
     // Subscribing to one's own user channel is what delivers notification badges and any account-level
     // notice. Done here because the shell is the first signed-in surface and outlives every tab.
     final me = services.session.me;

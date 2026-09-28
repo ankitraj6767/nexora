@@ -15,14 +15,15 @@ import type { MessageKey } from '@/i18n/translate';
  * `aria-current="step"` on the current one. The dots' labels are hidden below `sm` for width; the text is not.
  *
  * <h2>Analytics</h2>
- * None. `POST /analytics/events` exists, but this web app does not emit analytics anywhere yet — adding a first
- * emitter inside onboarding, without the consent plumbing a telemetry client needs
- * (`privacy.data.analytics_telemetry`), would be the wrong place to start.
+ * `onboarding_completed`, from the done step, through the app-wide consent-gated queue
+ * (`app/_analytics/AnalyticsProvider.tsx`). The per-step events are not emitted yet.
  */
 export const ONBOARDING_STEPS: { key: string; href: string; label: MessageKey }[] = [
   { key: 'welcome', href: '/onboarding', label: 'onboarding.welcome' },
   { key: 'profile', href: '/onboarding/profile', label: 'onboarding.profile' },
   { key: 'photo', href: '/onboarding/photo', label: 'onboarding.photo' },
+  // Before people and communities, so what somebody picks can inform the suggestions that follow.
+  { key: 'interests', href: '/onboarding/interests', label: 'onboarding.interests' },
   { key: 'people', href: '/onboarding/people', label: 'onboarding.people' },
   { key: 'communities', href: '/onboarding/communities', label: 'onboarding.communities' },
   { key: 'privacy', href: '/onboarding/privacy', label: 'onboarding.privacy' },

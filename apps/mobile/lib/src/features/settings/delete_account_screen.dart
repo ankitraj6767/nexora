@@ -42,9 +42,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       setState(() {
         _pendingDeletion = requests
             .where((request) =>
-                request.kind == 'DELETION' &&
-                request.status != 'FAILED' &&
-                request.status != 'EXPIRED')
+                request.kind == 'DELETION' && !request.isTerminal)
             .firstOrNull;
         _loading = false;
       });

@@ -64,6 +64,7 @@ public class SocialGraphService implements SocialGraph {
     private final MuteRepository mutes;
     private final FriendRequestRepository requests;
     private final Clock clock;
+    private final com.nexora.socialgraph.infrastructure.GraphCounterStore counters;
 
     public SocialGraphService(BlockRepository blocks,
                               FollowRepository follows,
@@ -72,7 +73,9 @@ public class SocialGraphService implements SocialGraph {
                               RestrictRepository restricts,
                               MuteRepository mutes,
                               FriendRequestRepository requests,
-                              Clock clock) {
+                              Clock clock,
+                              com.nexora.socialgraph.infrastructure.GraphCounterStore counters) {
+        this.counters = counters;
         this.blocks = blocks;
         this.follows = follows;
         this.friendships = friendships;
@@ -183,12 +186,13 @@ public class SocialGraphService implements SocialGraph {
     }
 
     /**
-     * Counts, read live.
+     * Counts, from the denormalised counter row.
      *
-     * <p>{@code socialgraph_counter} exists for the denormalised path and is maintained by event
-     * consumers, which are not built yet. Until they are, counting live is correct-but-slower rather than
-     * fast-but-wrong, and a profile page issuing three counts is a cost we can carry at this stage. The
-     * swap to the counter table is a change inside this method.
+     * <p>One primary-key read instead of the three {@code COUNT(*)} queries this used to issue, which on an account
+     * with a large following was the slowest part of a profile render. Correct because every edge change adjusts
+     * the row in its own transaction ({@code GraphCounterStore}); V1053 backfilled it; and
+     * {@code GraphCounterReconciliationWorker} reports any row that disagrees with the edges. A missing row reads
+     * as zero, which is what an account that has never had an edge has.
      */
     @Override
     @Transactional(readOnly = true)
@@ -196,10 +200,29 @@ public class SocialGraphService implements SocialGraph {
         if (userId == null) {
             return Counts.ZERO;
         }
-        return new Counts(
-                follows.countFollowers(userId),
-                follows.countFollowing(userId),
-                friendships.countByUser(userId));
+        com.nexora.socialgraph.infrastructure.GraphCounterStore.Counters stored = counters.read(userId);
+        return new Counts(stored.followers(), stored.following(), stored.friends());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean restricts(UUID ownerId, UUID targetId) {
+        if (ownerId == null || targetId == null || ownerId.equals(targetId)) {
+            return false;
+        }
+        return restricts.exists(ownerId, targetId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> restrictingAmong(UUID viewerId, Collection<UUID> ownerIds) {
+        if (viewerId == null || ownerIds == null || ownerIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<UUID> ids = new LinkedHashSet<>(ownerIds);
+        ids.remove(null);
+        ids.remove(viewerId);
+        return ids.isEmpty() ? Set.of() : Set.copyOf(restricts.findOwnersRestricting(viewerId, ids));
     }
 
     /**

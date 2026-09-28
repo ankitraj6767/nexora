@@ -1,0 +1,206 @@
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../l10n/generated/app_localizations.dart';
+import '../../models/post.dart';
+import '../../services/services.dart';
+import '../../theme/theme.dart';
+import '../../theme/tokens.dart';
+import '../../util/l10n_format.dart';
+import '../../widgets/paged_list.dart';
+import '../../widgets/states.dart';
+import 'post_extras.dart';
+
+/// The caller's scheduled posts, soonest first: `GET /posts/scheduled`.
+///
+/// Readable by anyone (an account that lost the creator role must still see and delete what is queued
+/// under its name), while rescheduling and publishing now need the scheduling permission — a refusal there
+/// is reported with the server's message rather than hidden in advance, because the list cannot know.
+class ScheduledPostsScreen extends StatefulWidget {
+  const ScheduledPostsScreen({super.key});
+
+  @override
+  State<ScheduledPostsScreen> createState() => _ScheduledPostsScreenState();
+}
+
+class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
+  final _listKey = GlobalKey<PagedListViewState<Post>>();
+  final Set<String> _busy = {};
+
+  Services get _services => NexoraScope.of(context);
+
+  Future<void> _run(Post post, Future<void> Function() action) async {
+    setState(() => _busy.add(post.id));
+    try {
+      await action();
+    } catch (error) {
+      if (mounted) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy.remove(post.id));
+    }
+  }
+
+  Future<void> _publishNow(Post post) async {
+    final l10n = L10n.of(context);
+    final ok = await confirmDestructive(
+      context,
+      title: l10n.scheduledPublishNowTitle,
+      message: l10n.scheduledPublishNowBody,
+      confirmLabel: l10n.scheduledPublishNow,
+    );
+    if (!ok || !mounted) return;
+    await _run(post, () async {
+      await _services.posts.publishNow(post.id);
+      if (!mounted) return;
+      _listKey.currentState?.removeWhere((item) => item.id == post.id);
+      showMessage(context, l10n.scheduledPublished);
+    });
+  }
+
+  Future<void> _reschedule(Post post) async {
+    final l10n = L10n.of(context);
+    final when = await pickScheduleTime(context, initial: post.scheduledFor);
+    if (when == null || !mounted) return;
+    await _run(post, () async {
+      final updated = await _services.posts.reschedule(post.id, when);
+      if (!mounted) return;
+      _listKey.currentState?.replaceWhere((item) => item.id == post.id, updated);
+      // Soonest first: a moved post may now belong elsewhere in the list.
+      await _listKey.currentState?.refresh();
+      if (!mounted) return;
+      showMessage(context, l10n.composerScheduledFor(dateTimeOf(context, updated.scheduledFor ?? when)));
+    });
+  }
+
+  Future<void> _delete(Post post) async {
+    final l10n = L10n.of(context);
+    final ok = await confirmDestructive(
+      context,
+      title: l10n.postDeleteTitle,
+      message: l10n.scheduledDeleteBody,
+      confirmLabel: l10n.actionDelete,
+    );
+    if (!ok || !mounted) return;
+    await _run(post, () async {
+      await _services.posts.delete(post.id);
+      if (!mounted) return;
+      _listKey.currentState?.removeWhere((item) => item.id == post.id);
+      showMessage(context, l10n.postDeleted);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.scheduledPostsTitle)),
+      body: PagedListView<Post>(
+        key: _listKey,
+        loader: (cursor) async {
+          final page = await _services.posts.scheduled(cursor: cursor as String?);
+          return PageResult(page.items, nextCursor: page.nextCursor);
+        },
+        emptyTitle: l10n.scheduledPostsEmptyTitle,
+        emptyMessage: l10n.scheduledPostsEmptyBody,
+        emptyIcon: Icons.schedule,
+        emptyAction: FilledButton(
+          onPressed: () => context.push('/compose'),
+          style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+          child: Text(l10n.actionPost),
+        ),
+        itemBuilder: (context, post, index) => _ScheduledRow(
+          post: post,
+          busy: _busy.contains(post.id),
+          onPublishNow: () => _publishNow(post),
+          onReschedule: () => _reschedule(post),
+          onDelete: () => _delete(post),
+        ),
+      ),
+    );
+  }
+}
+
+class _ScheduledRow extends StatelessWidget {
+  const _ScheduledRow({
+    required this.post,
+    required this.busy,
+    required this.onPublishNow,
+    required this.onReschedule,
+    required this.onDelete,
+  });
+
+  final Post post;
+  final bool busy;
+  final VoidCallback onPublishNow;
+  final VoidCallback onReschedule;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    final when = post.scheduledFor;
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.border)),
+      ),
+      padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x12, Space.x8, Space.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.schedule, size: 16, color: colors.accentText),
+              const SizedBox(width: Space.x6),
+              Expanded(
+                child: Text(
+                  when == null ? l10n.postScheduledPill : l10n.postScheduledFor(dateTimeOf(context, when)),
+                  style: TextStyle(color: colors.accentText, fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+              ),
+              if (busy) const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+            ],
+          ),
+          const SizedBox(height: Space.x8),
+          InkWell(
+            onTap: () => context.push('/p/${post.id}'),
+            child: Text(
+              post.body.isEmpty ? l10n.postPhotoCount(post.media.length) : post.body,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 15, height: 1.4),
+            ),
+          ),
+          if (post.feeling != null || post.placeName != null) ...[
+            const SizedBox(height: Space.x6),
+            PostContextLine(feeling: post.feeling, place: post.placeName),
+          ],
+          Wrap(
+            spacing: Space.x4,
+            children: [
+              TextButton.icon(
+                onPressed: busy ? null : onPublishNow,
+                icon: const Icon(Icons.send_outlined, size: 16),
+                label: Text(l10n.scheduledPublishNow),
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+              ),
+              TextButton.icon(
+                onPressed: busy ? null : onReschedule,
+                icon: const Icon(Icons.edit_calendar_outlined, size: 16),
+                label: Text(l10n.scheduledReschedule),
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+              ),
+              TextButton.icon(
+                onPressed: busy ? null : onDelete,
+                icon: Icon(Icons.delete_outline, size: 16, color: colors.danger),
+                label: Text(l10n.actionDelete, style: TextStyle(color: colors.danger)),
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

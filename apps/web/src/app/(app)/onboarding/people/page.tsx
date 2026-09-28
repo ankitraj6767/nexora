@@ -3,10 +3,13 @@ import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { RecommendationView } from '@/lib/types';
 import { hydratePeople } from '@/lib/people';
+import { getT } from '@/i18n/server';
 import { OnboardingShell } from '../OnboardingShell';
 import { PersonSuggestion } from '../../discover/PersonSuggestion';
 
-export const metadata: Metadata = { title: 'Find people to follow' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('onboarding.peopleMetaTitle') };
+}
 
 /**
  * The people step: suggested accounts to follow, reusing the same recommender and row component as
@@ -17,6 +20,7 @@ export const metadata: Metadata = { title: 'Find people to follow' };
  * either way.
  */
 export default async function OnboardingPeople() {
+  const t = await getT();
   const picks =
     (await api<RecommendationView[]>('/api/v1/recommendations/people?limit=8').catch(() => null)) ??
     [];
@@ -28,8 +32,8 @@ export default async function OnboardingPeople() {
     <OnboardingShell
       step="people"
       skip={false}
-      title="Follow a few people"
-      description="Following accounts is what fills your home feed."
+      title={t('onboarding.peopleTitle')}
+      description={t('onboarding.peopleLead')}
     >
       {renderable.length > 0 ? (
         <ul className="nx-card divide-y divide-border">
@@ -45,23 +49,22 @@ export default async function OnboardingPeople() {
         </ul>
       ) : (
         <div className="nx-card p-24 text-center">
-          <p className="text-sm text-text">No suggestions yet.</p>
+          <p className="text-sm text-text">{t('onboarding.peopleEmpty')}</p>
           <p className="mx-auto mt-4 max-w-prose text-xs text-text-muted">
-            Suggestions are built from who you already know. Use Search to find people, and this
-            fills up as you connect.
+            {t('onboarding.peopleEmptyBody')}
           </p>
           <Link href="/search" className="nx-btn-secondary mt-16">
-            Search for people
+            {t('messages.peopleSearchLabel')}
           </Link>
         </div>
       )}
 
       <div className="mt-16 flex items-center justify-between gap-8">
         <Link href="/onboarding/communities" className="nx-btn-ghost px-12">
-          Skip
+          {t('common.skip')}
         </Link>
         <Link href="/onboarding/communities" className="nx-btn-primary">
-          Continue
+          {t('common.continue')}
         </Link>
       </div>
     </OnboardingShell>

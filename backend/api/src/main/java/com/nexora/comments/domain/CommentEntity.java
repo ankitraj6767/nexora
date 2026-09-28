@@ -36,6 +36,28 @@ public class CommentEntity {
         HIDDEN
     }
 
+    /**
+     * Why a {@code HELD} comment is held (V1054 {@code held_reason}).
+     *
+     * <p>{@link #RESTRICTED} and {@link #LIMITED} are <b>silent</b>: the commenter's own view renders the comment
+     * as published, because a "pending review" label would tell them the post author restricted or limited them —
+     * the one thing those controls must never do. {@link #CONTROLS} is the post author's standing hold-for-review
+     * and keyword policy, which the commenter is told about as before.
+     */
+    public enum HeldReason {
+        CONTROLS(false), RESTRICTED(true), LIMITED(true);
+
+        private final boolean silent;
+
+        HeldReason(boolean silent) {
+            this.silent = silent;
+        }
+
+        public boolean silent() {
+            return silent;
+        }
+    }
+
     public static final int MAX_DEPTH = 3;
 
     @Id
@@ -68,6 +90,10 @@ public class CommentEntity {
 
     @Column(name = "state", nullable = false, length = 16)
     private String state = State.PUBLISHED.name();
+
+    /** Null unless {@code HELD}; a null on a held row predates V1054 and reads as {@code CONTROLS}. */
+    @Column(name = "held_reason", length = 16)
+    private String heldReason;
 
     @Column(name = "hidden_at")
     private Instant hiddenAt;
@@ -103,6 +129,27 @@ public class CommentEntity {
         this.body = body;
         this.state = state.name();
         this.createdAt = createdAt;
+        if (state == State.HELD) {
+            this.heldReason = HeldReason.CONTROLS.name();
+        }
+    }
+
+    /** A top-level comment held for {@code reason}, or published when {@code reason} is null. */
+    public static CommentEntity topLevel(UUID id, UUID postId, UUID authorId, String body,
+                                         HeldReason reason, Instant now) {
+        CommentEntity comment = topLevel(id, postId, authorId, body,
+                reason == null ? State.PUBLISHED : State.HELD, now);
+        comment.heldReason = reason == null ? null : reason.name();
+        return comment;
+    }
+
+    /** A reply held for {@code reason}, or published when {@code reason} is null. */
+    public static CommentEntity reply(UUID id, CommentEntity parent, UUID authorId, String body,
+                                      HeldReason reason, Instant now) {
+        CommentEntity comment = reply(id, parent, authorId, body,
+                reason == null ? State.PUBLISHED : State.HELD, now);
+        comment.heldReason = reason == null ? null : reason.name();
+        return comment;
     }
 
     /** A top-level comment. */
@@ -135,6 +182,7 @@ public class CommentEntity {
     public void approve() {
         if (State.HELD.name().equals(state)) {
             this.state = State.PUBLISHED.name();
+            this.heldReason = null;
         }
     }
 
@@ -150,7 +198,27 @@ public class CommentEntity {
      * <p>Leaves {@code hiddenAt} alone, because nobody hid this.
      */
     public void hold() {
+        hold(HeldReason.CONTROLS);
+    }
+
+    /** As {@link #hold()}, recording why. */
+    public void hold(HeldReason reason) {
         this.state = State.HELD.name();
+        this.heldReason = (reason == null ? HeldReason.CONTROLS : reason).name();
+    }
+
+    /** Why this comment is held, or null when it is not. */
+    public HeldReason getHeldReason() {
+        if (!State.HELD.name().equals(state)) {
+            return null;
+        }
+        return heldReason == null ? HeldReason.CONTROLS : HeldReason.valueOf(heldReason);
+    }
+
+    /** A held comment its author must not be able to tell is held. */
+    public boolean isSilentlyHeld() {
+        HeldReason reason = getHeldReason();
+        return reason != null && reason.silent();
     }
 
     /**
@@ -161,11 +229,13 @@ public class CommentEntity {
      */
     public void hide(Instant now) {
         this.state = State.HIDDEN.name();
+        this.heldReason = null;
         this.hiddenAt = now;
     }
 
     public void unhide() {
         this.state = State.PUBLISHED.name();
+        this.heldReason = null;
         this.hiddenAt = null;
     }
 

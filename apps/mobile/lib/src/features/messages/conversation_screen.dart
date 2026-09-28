@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -8,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../core/realtime_client.dart';
 import '../../l10n/generated/app_localizations.dart';
+import '../../models/app_config.dart';
 import '../../models/conversation.dart';
 import '../../models/message.dart';
 import '../../services/media_service.dart';
@@ -21,7 +23,9 @@ import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
 import '../media/media_viewer_screen.dart';
 import '../moderation/report_sheet.dart';
+import 'forward_sheet.dart';
 import 'outgoing_media.dart';
+import 'voice_note.dart';
 
 /// One conversation, live.
 ///
@@ -72,6 +76,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
   /// bubbles; removed once the server's copy replaces the bubble or the person cancels.
   final Map<String, OutgoingMedia> _outgoing = {};
 
+  /// Voice-note recording. [_holding] is true when the note is being recorded by holding the mic, which
+  /// sends on release; a tap records hands-free with explicit send and discard controls instead — the mode
+  /// a screen-reader or switch user can operate.
+  VoiceNoteRecorder? _recorder;
+  bool _recording = false;
+  bool _holding = false;
+  bool _finishing = false;
+  Duration _recordElapsed = Duration.zero;
+  DateTime? _recordStartedAt;
+  Timer? _recordTicker;
+
   String get _channel => RealtimeClient.conversationChannel(widget.conversationId);
 
   String? get _viewerId => NexoraScope.of(context).session.me?.userId;
@@ -97,6 +112,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
     _typingClear?.cancel();
     _typingThrottle?.cancel();
+    _recordTicker?.cancel();
+    final recorder = _recorder;
+    if (recorder != null) {
+      // Leaving mid-recording discards it: an unsent note is not something to upload behind somebody's back.
+      if (_recording) recorder.cancel().whenComplete(recorder.dispose).ignore();
+      if (!_recording) recorder.dispose().ignore();
+    }
     // Unsubscribing on the way out keeps the connection's subscription budget for the conversations the
     // user is actually looking at.
     _services.realtime.unsubscribe(_channel);
@@ -291,10 +313,20 @@ class _ConversationScreenState extends State<ConversationScreen> {
         body: body,
         clientId: clientId,
       );
+      // The kind and the length, never the message.
+      services.analytics.record('message_sent', properties: {
+        'conversationId': widget.conversationId,
+        'kind': 'TEXT',
+        'bodyLength': body.runes.length,
+        'hasAttachment': false,
+        'viaWebsocket': true,
+        'queuedOffline': false,
+      });
       // The gateway echoes a MSG frame back, which replaces the optimistic bubble in `_onFrame`.
       return;
     }
 
+    final sendClock = Stopwatch()..start();
     try {
       final sent = await services.messages.send(
         widget.conversationId,
@@ -307,7 +339,15 @@ class _ConversationScreenState extends State<ConversationScreen> {
         final index = _messages.indexWhere((m) => m.clientId == clientId);
         if (index >= 0) _messages[index] = sent;
       });
-      services.analytics.record('message_sent', properties: {'conversationId': widget.conversationId});
+      services.analytics.record('message_sent', properties: {
+        'conversationId': widget.conversationId,
+        'kind': sent.kind,
+        'bodyLength': body.runes.length,
+        'hasAttachment': false,
+        'viaWebsocket': false,
+        'queuedOffline': false,
+        'sendMs': sendClock.elapsedMilliseconds,
+      });
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -398,11 +438,18 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   /// Starts one attachment message: an optimistic bubble, then upload, then send.
-  void _sendAttachment({Uint8List? bytes, PickedVideo? video, required String contentType}) {
+  void _sendAttachment({
+    Uint8List? bytes,
+    PickedVideo? video,
+    File? audio,
+    Duration? audioDuration,
+    required String contentType,
+  }) {
     final services = NexoraScope.of(context);
     final viewerId = _viewerId;
     if (viewerId == null) return;
-    final caption = _composer.text.trim();
+    // A voice note travels alone, so the composer's text is not attached to it as a caption.
+    final caption = audio != null ? '' : _composer.text.trim();
     final replyTo = _replyingTo?.id;
     final clientId = 'm${DateTime.now().microsecondsSinceEpoch}-${_random.nextInt(1 << 32)}';
     final optimistic = Message.optimistic(
@@ -411,13 +458,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
       senderId: viewerId,
       body: caption,
       replyToMessageId: replyTo,
-      kind: video != null ? 'VIDEO' : 'IMAGE',
+      kind: audio != null
+          ? 'AUDIO'
+          : video != null
+              ? 'VIDEO'
+              : 'IMAGE',
     );
     final outgoing = OutgoingMedia(
       clientId: clientId,
       contentType: contentType,
       bytes: bytes,
       video: video,
+      audio: audio,
+      audioDuration: audioDuration,
       media: services.media,
       send: (assetId) => services.messages.send(
         widget.conversationId,
@@ -431,11 +484,99 @@ class _ConversationScreenState extends State<ConversationScreen> {
     setState(() {
       _outgoing[clientId] = outgoing;
       _messages.add(optimistic);
-      _composer.clear();
+      if (audio == null) _composer.clear();
       _replyingTo = null;
     });
     _scrollToBottom();
     outgoing.start();
+  }
+
+  // ------------------------------------------------------------- voice notes
+
+  /// The longest note the server accepts, or 15 minutes when it has not said.
+  Duration get _maxVoiceLength {
+    final seconds = NexoraScope.of(context).config.config.maxAudioSeconds;
+    return Duration(seconds: seconds > 0 ? seconds : 900);
+  }
+
+  Future<void> _startRecording({required bool hold}) async {
+    if (_recording || _finishing) return;
+    final l10n = L10n.of(context);
+    final recorder = _recorder ??= VoiceNoteRecorder();
+    try {
+      if (!await recorder.hasPermission()) {
+        if (mounted) showMessage(context, l10n.voiceMicDenied, isError: true);
+        return;
+      }
+      await recorder.start();
+    } catch (_) {
+      if (mounted) showMessage(context, l10n.voiceCouldNotRecord, isError: true);
+      return;
+    }
+    if (!mounted) {
+      await recorder.cancel();
+      return;
+    }
+    final max = _maxVoiceLength;
+    setState(() {
+      _recording = true;
+      _holding = hold;
+      _recordStartedAt = DateTime.now();
+      _recordElapsed = Duration.zero;
+    });
+    _recordTicker?.cancel();
+    _recordTicker = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      final started = _recordStartedAt;
+      if (!mounted || started == null) return;
+      final elapsed = DateTime.now().difference(started);
+      setState(() => _recordElapsed = elapsed);
+      // Stopped at the server's limit rather than recorded past it and refused after the upload.
+      if (elapsed >= max) _finishRecording(send: true);
+    });
+  }
+
+  Future<void> _finishRecording({required bool send}) async {
+    final recorder = _recorder;
+    if (!_recording || recorder == null || _finishing) return;
+    final l10n = L10n.of(context);
+    final config = NexoraScope.of(context).config.config;
+    _recordTicker?.cancel();
+    final elapsed = _recordStartedAt == null ? _recordElapsed : DateTime.now().difference(_recordStartedAt!);
+    setState(() => _finishing = true);
+    File? file;
+    try {
+      if (send && elapsed >= const Duration(seconds: 1)) {
+        file = await recorder.stop();
+      } else {
+        await recorder.cancel();
+      }
+    } catch (_) {
+      file = null;
+    }
+    if (!mounted) return;
+    setState(() {
+      _recording = false;
+      _holding = false;
+      _finishing = false;
+      _recordStartedAt = null;
+    });
+    if (!send) return;
+    if (elapsed < const Duration(seconds: 1)) {
+      showMessage(context, l10n.voiceTooShort);
+      return;
+    }
+    if (file == null) {
+      showMessage(context, l10n.voiceCouldNotRecord, isError: true);
+      return;
+    }
+    final size = await file.length();
+    if (!mounted) return;
+    if (config.maxAudioBytes > 0 && size > config.maxAudioBytes) {
+      showMessage(context, l10n.voiceTooLarge, isError: true);
+      file.delete().ignore();
+      return;
+    }
+    _sendAttachment(audio: file, audioDuration: elapsed, contentType: AppConfig.voiceNoteContentType);
   }
 
   void _onOutgoingChanged(OutgoingMedia outgoing) {
@@ -450,9 +591,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
       });
       // Not synchronously: this runs inside the notifier's own notifyListeners.
       scheduleMicrotask(outgoing.dispose);
-      NexoraScope.of(context)
-          .analytics
-          .record('message_sent', properties: {'conversationId': widget.conversationId, 'media': true});
+      NexoraScope.of(context).analytics.record('message_sent', properties: {
+        'conversationId': widget.conversationId,
+        'kind': sent.kind,
+        'bodyLength': sent.body.runes.length,
+        'hasAttachment': true,
+        'viaWebsocket': false,
+        'queuedOffline': false,
+      });
       return;
     }
     setState(() {
@@ -538,6 +684,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
               title: Text(l10n.actionReply),
               onTap: () => Navigator.of(context).pop('reply'),
             ),
+            if (!message.deletedForEveryone && message.kind != 'SYSTEM')
+              ListTile(
+                leading: const Icon(Icons.forward),
+                title: Text(l10n.forwardAction),
+                onTap: () => Navigator.of(context).pop('forward'),
+              ),
             if (isOwn)
               ListTile(
                 leading: const Icon(Icons.undo),
@@ -567,6 +719,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
       switch (action) {
         case 'reply':
           setState(() => _replyingTo = message);
+        case 'forward':
+          await showForwardSheet(context, conversationId: widget.conversationId, message: message);
         case 'unsend':
           final ok = await confirmDestructive(
             context,
@@ -700,6 +854,52 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
+  /// Replaces the composer while a voice note records: discard, the running time, and send.
+  Widget _recordingBar(BuildContext context, L10n l10n) {
+    final colors = context.colors;
+    return Row(
+      children: [
+        IconButton(
+          key: const Key('voice-discard'),
+          onPressed: _finishing ? null : () => _finishRecording(send: false),
+          icon: Icon(Icons.delete_outline, color: colors.danger),
+          tooltip: l10n.voiceDiscard,
+        ),
+        Expanded(
+          child: Semantics(
+            liveRegion: true,
+            label: l10n.voiceRecordingLabel(formatVoiceDuration(_recordElapsed)),
+            excludeSemantics: true,
+            child: Row(
+              children: [
+                Icon(Icons.fiber_manual_record, size: 14, color: colors.danger),
+                const SizedBox(width: Space.x6),
+                Text(formatVoiceDuration(_recordElapsed),
+                    style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()])),
+                const SizedBox(width: Space.x8),
+                Flexible(
+                  child: Text(
+                    _holding ? l10n.voiceReleaseToSend : l10n.voiceRecording,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: colors.textMuted, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (!_holding)
+          IconButton(
+            key: const Key('voice-send'),
+            onPressed: _finishing ? null : () => _finishRecording(send: true),
+            icon: const Icon(Icons.send),
+            color: colors.accent,
+            tooltip: l10n.voiceSend,
+          ),
+      ],
+    );
+  }
+
   Widget _composerBar(BuildContext context, L10n l10n) {
     final colors = context.colors;
     final config = NexoraScope.of(context).config.config;
@@ -748,38 +948,55 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   ],
                 ),
               ),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                IconButton(
-                  onPressed: _attach,
-                  icon: const Icon(Icons.add_photo_alternate_outlined),
-                  tooltip: l10n.messagesAttach,
-                ),
-                Expanded(
-                  child: TextField(
-                    controller: _composer,
-                    minLines: 1,
-                    maxLines: 5,
-                    maxLength: config.messageBodyMaxChars,
-                    textCapitalization: TextCapitalization.sentences,
-                    onChanged: _onComposerChanged,
-                    decoration: InputDecoration(
-                      hintText: l10n.messagesTypeSomething,
-                      counterText: '',
-                      isDense: true,
+            if (_recording)
+              _recordingBar(context, l10n)
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  IconButton(
+                    onPressed: _attach,
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                    tooltip: l10n.messagesAttach,
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _composer,
+                      minLines: 1,
+                      maxLines: 5,
+                      maxLength: config.messageBodyMaxChars,
+                      textCapitalization: TextCapitalization.sentences,
+                      onChanged: _onComposerChanged,
+                      decoration: InputDecoration(
+                        hintText: l10n.messagesTypeSomething,
+                        counterText: '',
+                        isDense: true,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: Space.x8),
-                IconButton(
-                  onPressed: _send,
-                  icon: const Icon(Icons.send),
-                  color: colors.accent,
-                  tooltip: l10n.actionSend,
-                ),
-              ],
-            ),
+                  const SizedBox(width: Space.x8),
+                  if (config.voiceNotesAvailable)
+                    // Tap to record hands-free; or hold, and release to send.
+                    GestureDetector(
+                      onLongPressStart: (_) => _startRecording(hold: true),
+                      onLongPressEnd: (_) {
+                        if (_holding) _finishRecording(send: true);
+                      },
+                      child: IconButton(
+                        key: const Key('voice-record'),
+                        onPressed: _finishing ? null : () => _startRecording(hold: false),
+                        icon: const Icon(Icons.mic_none),
+                        tooltip: l10n.voiceRecord,
+                      ),
+                    ),
+                  IconButton(
+                    onPressed: _send,
+                    icon: const Icon(Icons.send),
+                    color: colors.accent,
+                    tooltip: l10n.actionSend,
+                  ),
+                ],
+              ),
           ],
         ),
       ),
@@ -889,10 +1106,30 @@ class _MessageBubble extends StatelessWidget {
                           style: TextStyle(fontSize: 11, color: colors.textMuted),
                         ),
                       ),
+                    if (message.forwarded)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(bottom: Space.x4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.forward, size: 12, color: colors.textSubtle),
+                            const SizedBox(width: Space.x4),
+                            Text(
+                              l10n.forwardedLabel,
+                              style: TextStyle(fontSize: 11, color: colors.textSubtle, fontStyle: FontStyle.italic),
+                            ),
+                          ],
+                        ),
+                      ),
                     if (pending != null)
                       Padding(
                         padding: const EdgeInsetsDirectional.only(bottom: Space.x6),
                         child: _OutgoingAttachment(outgoing: pending, onCancel: onCancelUpload),
+                      )
+                    else if (message.isVoiceNote && message.media.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(bottom: Space.x4),
+                        child: VoiceNotePlayer(asset: message.media.first),
                       )
                     else if (message.media.isNotEmpty)
                       Padding(
@@ -1005,7 +1242,24 @@ class _OutgoingAttachment extends StatelessWidget {
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(Radii.md),
-            child: bytes != null
+            child: outgoing.isAudio
+                ? Container(
+                    height: 48,
+                    width: 220,
+                    color: colors.surface,
+                    padding: const EdgeInsetsDirectional.symmetric(horizontal: Space.x12),
+                    child: Row(
+                      children: [
+                        Icon(Icons.mic, color: colors.accent, semanticLabel: l10n.voiceNote),
+                        const SizedBox(width: Space.x8),
+                        Text(
+                          outgoing.audioDuration == null ? l10n.voiceNote : formatVoiceDuration(outgoing.audioDuration!),
+                          style: TextStyle(color: colors.textMuted, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  )
+                : bytes != null
                 ? Image.memory(bytes, height: 160, width: 220, fit: BoxFit.cover, gaplessPlayback: true)
                 : Container(
                     height: 120,

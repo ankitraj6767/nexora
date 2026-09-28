@@ -55,7 +55,7 @@ export function LanguageForm({
         ...(timezone !== saved.timezone ? { timezone } : {}),
       });
       if (!result.ok) {
-        setError(result.error ?? 'We could not save your language and region.');
+        setError(result.error ?? t('settings.languagePage.saveFailed'));
         return;
       }
       if (result.view) {
@@ -63,7 +63,7 @@ export function LanguageForm({
         setLocale(result.view.locale);
         setTimezone(result.view.timezone);
       }
-      setNotice('Saved.');
+      setNotice(t('common.saved'));
     });
   };
 
@@ -71,7 +71,7 @@ export function LanguageForm({
     <form onSubmit={save} className="nx-card space-y-16 p-16" noValidate>
       <div>
         <label htmlFor="locale" className="nx-label">
-          Language
+          {t('common.language')}
         </label>
         <select
           id="locale"
@@ -93,7 +93,7 @@ export function LanguageForm({
 
       <div>
         <label htmlFor="timezone" className="nx-label">
-          Time zone
+          {t('settings.languagePage.timezone')}
         </label>
         <select
           id="timezone"
@@ -109,17 +109,17 @@ export function LanguageForm({
           ))}
         </select>
         <p id="timezone-help" className="mt-4 text-xs text-text-muted">
-          Used for event reminders and quiet hours.
+          {t('settings.languagePage.timezoneHelp')}
           {browserZone && browserZone !== timezone ? (
             <>
               {' '}
-              This device is set to {browserZone.replace(/_/g, ' ')}.{' '}
+              {t('settings.languagePage.deviceZone', { zone: browserZone.replace(/_/g, ' ') })}{' '}
               <button
                 type="button"
                 className="nx-focusable rounded-sm text-accent-text hover:underline"
                 onClick={() => setTimezone(browserZone)}
               >
-                Use that
+                {t('settings.languagePage.useThat')}
               </button>
             </>
           ) : null}
@@ -137,7 +137,7 @@ export function LanguageForm({
       </div>
 
       <button type="submit" className="nx-btn-primary" disabled={pending || !dirty}>
-        <span aria-live="polite">{pending ? 'Saving…' : 'Save'}</span>
+        <span aria-live="polite">{pending ? t('common.saving') : t('common.save')}</span>
       </button>
     </form>
   );

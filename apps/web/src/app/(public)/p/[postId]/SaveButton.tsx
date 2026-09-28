@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { savePost, unsavePost } from '@/app/(app)/bookmark-actions';
+import { useT } from '@/i18n/client';
 
 /**
  * Saves or unsaves a post from its detail page.
@@ -12,6 +13,7 @@ import { savePost, unsavePost } from '@/app/(app)/bookmark-actions';
  * already-saved post is a no-op, and the reverse for unsaving.
  */
 export function SaveButton({ postId }: { postId: string }) {
+  const t = useT();
   const [saved, setSaved] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -24,7 +26,7 @@ export function SaveButton({ postId }: { postId: string }) {
       if (result.ok) {
         setSaved(next);
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('post.actionFailed'));
       }
     });
   }
@@ -43,7 +45,7 @@ export function SaveButton({ postId }: { postId: string }) {
         aria-pressed={saved}
         className={`nx-btn-ghost px-12 text-xs ${saved ? 'text-accent' : ''}`}
       >
-        {saved ? 'Saved' : 'Save'}
+        {saved ? t('post.savedState') : t('common.save')}
       </button>
     </>
   );

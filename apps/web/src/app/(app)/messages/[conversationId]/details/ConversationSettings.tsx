@@ -4,6 +4,18 @@ import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { leaveConversation, setMuted, setNotificationLevel } from '../../messaging-actions';
 import { absoluteTime } from '@/lib/format';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
+
+const LEVELS: readonly {
+  value: 'ALL' | 'MENTIONS' | 'NONE';
+  label: MessageKey;
+  hint: MessageKey;
+}[] = [
+  { value: 'ALL', label: 'messages.levelAll', hint: 'messages.levelAllHint' },
+  { value: 'MENTIONS', label: 'messages.levelMentions', hint: 'messages.levelMentionsHint' },
+  { value: 'NONE', label: 'messages.levelNone', hint: 'messages.levelNoneHint' },
+];
 
 /**
  * Per-member settings: mute, notification level, leave.
@@ -40,6 +52,7 @@ export function ConversationSettings({
   /** Used only to word the "last admin" warning honestly. */
   otherCount: number;
 }) {
+  const t = useT();
   const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -52,7 +65,7 @@ export function ConversationSettings({
       if (result.ok) {
         router.refresh();
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('messages.actionFailed'));
       }
     });
   }
@@ -60,24 +73,24 @@ export function ConversationSettings({
   return (
     <section aria-labelledby="settings-heading" className="space-y-16">
       <h2 id="settings-heading" className="text-base font-semibold text-text">
-        Your settings
+        {t('messages.yourSettings')}
       </h2>
 
       <div className="nx-card divide-y divide-border">
         {/* ----------------------------------------------------------- mute */}
         <div className="flex items-center gap-12 p-16">
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-text">Mute</p>
+            <p className="text-sm font-medium text-text">{t('messages.mute')}</p>
             <p className="mt-2 text-xs text-text-muted">
-              Stops notifications for you only. Nobody else can tell.
+              {t('messages.muteHint')}
               {muted && mutedUntil ? (
                 <>
                   {' '}
-                  Muted until{' '}
+                  {t('messages.mutedUntilPrefix')}{' '}
                   <time dateTime={mutedUntil} title={absoluteTime(mutedUntil)}>
                     {absoluteTime(mutedUntil)}
                   </time>
-                  .
+                  {t('messages.mutedUntilSuffix')}
                 </>
               ) : null}
             </p>
@@ -94,18 +107,16 @@ export function ConversationSettings({
             disabled={isPending}
             className={muted ? 'nx-btn-primary shrink-0' : 'nx-btn-secondary shrink-0'}
           >
-            {isPending ? 'Saving…' : muted ? 'Muted' : 'Mute'}
+            {isPending ? t('common.saving') : muted ? t('messages.muted') : t('messages.mute')}
           </button>
         </div>
 
         {/* ----------------------------------------------------------- notification level */}
         <div className="space-y-8 p-16">
           <div>
-            <p className="text-sm font-medium text-text">Notify me about</p>
+            <p className="text-sm font-medium text-text">{t('messages.notifyAbout')}</p>
             <p className="mt-2 text-xs text-text-muted">
-              {isGroup
-                ? 'Choose how much this group interrupts you.'
-                : 'Choose how much this conversation interrupts you.'}
+              {isGroup ? t('messages.notifyHintGroup') : t('messages.notifyHintDirect')}
             </p>
           </div>
 
@@ -113,14 +124,12 @@ export function ConversationSettings({
             A radiogroup, because these are mutually exclusive options and that is what the role conveys —
             arrow-key navigation between them comes free, and a screen reader announces "2 of 3".
           */}
-          <div role="radiogroup" aria-label="Notification level" className="flex flex-wrap gap-8">
-            {(
-              [
-                { value: 'ALL', label: 'Everything', hint: 'Every message' },
-                { value: 'MENTIONS', label: 'Mentions', hint: 'Only when named' },
-                { value: 'NONE', label: 'Nothing', hint: 'No notifications' },
-              ] as const
-            ).map((option) => {
+          <div
+            role="radiogroup"
+            aria-label={t('messages.notifyLevel')}
+            className="flex flex-wrap gap-8"
+          >
+            {LEVELS.map((option) => {
               const isActive = notificationLevel === option.value;
               return (
                 <button
@@ -140,8 +149,8 @@ export function ConversationSettings({
                       : 'border-border bg-surface hover:bg-surface-hover'
                   }`}
                 >
-                  <span className="text-sm font-medium text-text">{option.label}</span>
-                  <span className="text-2xs text-text-muted">{option.hint}</span>
+                  <span className="text-sm font-medium text-text">{t(option.label)}</span>
+                  <span className="text-2xs text-text-muted">{t(option.hint)}</span>
                 </button>
               );
             })}
@@ -153,9 +162,7 @@ export function ConversationSettings({
             — so rather than describe behaviour this UI cannot verify, it says where the authority is.
           */}
           {notificationLevel === 'MENTIONS' ? (
-            <p className="text-2xs text-text-subtle">
-              Mentions only applies where a message names you directly.
-            </p>
+            <p className="text-2xs text-text-subtle">{t('messages.mentionsNote')}</p>
           ) : null}
         </div>
 
@@ -164,26 +171,18 @@ export function ConversationSettings({
           {confirmingLeave ? (
             <div className="space-y-8 rounded-md border border-danger p-12">
               <p className="text-sm text-text">
-                {isGroup ? 'Leave this group?' : 'Remove this conversation from your inbox?'}
+                {isGroup
+                  ? t('messages.leaveGroupConfirm')
+                  : t('messages.removeConversationConfirm')}
               </p>
               <p className="text-xs text-text-muted">
                 {isGroup ? (
                   <>
-                    You will stop receiving messages and lose access to the history. If you are
-                    added back later, you will not see what was said while you were gone.
-                    {isAdmin && otherCount > 0 ? (
-                      <>
-                        {' '}
-                        You are an admin — if you are the last one, the longest-standing remaining
-                        member becomes admin automatically.
-                      </>
-                    ) : null}
+                    {t('messages.leaveGroupHint')}
+                    {isAdmin && otherCount > 0 ? <> {t('messages.leaveAdminHint')}</> : null}
                   </>
                 ) : (
-                  <>
-                    This removes the conversation from your inbox. It does not block or notify the
-                    other person, and a new message from them can start it again.
-                  </>
+                  <>{t('messages.removeConversationHint')}</>
                 )}
               </p>
               <div className="flex items-center gap-8">
@@ -193,7 +192,11 @@ export function ConversationSettings({
                   disabled={isPending}
                   className="nx-btn-danger px-12 text-xs"
                 >
-                  {isPending ? 'Leaving…' : isGroup ? 'Leave group' : 'Remove'}
+                  {isPending
+                    ? t('messages.leaving')
+                    : isGroup
+                      ? t('messages.leaveGroup')
+                      : t('common.remove')}
                 </button>
                 <button
                   type="button"
@@ -201,7 +204,7 @@ export function ConversationSettings({
                   disabled={isPending}
                   className="nx-btn-ghost px-12 text-xs"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
               </div>
             </div>
@@ -211,7 +214,7 @@ export function ConversationSettings({
               onClick={() => setConfirmingLeave(true)}
               className="nx-focusable rounded-md text-sm font-medium text-danger hover:underline"
             >
-              {isGroup ? 'Leave group' : 'Remove from inbox'}
+              {isGroup ? t('messages.leaveGroup') : t('messages.removeFromInbox')}
             </button>
           )}
         </div>

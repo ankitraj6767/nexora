@@ -130,6 +130,43 @@ public class HashtagFollowService implements HashtagFollows {
         return Page.of(page.stream().map(row -> new FollowedHashtag(row.tag(), row.followedAt())).toList(), next);
     }
 
+    /**
+     * A tag's header — {@code GET /hashtags/{tag}}.
+     *
+     * <h2>{@code postCount} is approximate, and says so</h2>
+     * It is {@code posts_hashtag.post_count}: bumped once per publication by {@code HashtagStore#registerUsage} and
+     * never decremented, so it counts deleted posts, and posts of every audience rather than the ones this viewer
+     * can open. Counting live, visible posts exactly would mean gating every post carrying the tag on every header
+     * read, which on a popular tag is the whole timeline. A client should render it as "about N posts". Zero for a
+     * tag nobody has used yet (a tag can be followed before its first post).
+     *
+     * <p>{@code following} is null for an anonymous caller — there is nobody to follow it — and is absent from the
+     * JSON, never {@code false}, so a client cannot mistake "signed out" for "not following".
+     *
+     * @throws NexoraException {@code VALIDATION_FAILED} ({@code INVALID_HASHTAG}), {@code NOT_FOUND} for a blocked
+     *         tag
+     */
+    @Transactional(readOnly = true)
+    public HashtagSummary summary(NexoraPrincipal viewer, String rawTag) {
+        String tag = requireTag(rawTag);
+        if (store.isBlocked(tag)) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
+        long postCount = store.postCount(tag).orElse(0L);
+        Boolean following = viewer == null || viewer.isAnonymous()
+                ? null
+                : !store.followedAmong(viewer.userId(), List.of(tag)).isEmpty();
+        return new HashtagSummary(tag, following, postCount);
+    }
+
+    /**
+     * @param tag       normalised, without its {@code #}
+     * @param following whether the caller follows it; null (absent) when anonymous
+     * @param postCount approximate — see {@link #summary}
+     */
+    public record HashtagSummary(String tag, Boolean following, long postCount) {
+    }
+
     // ------------------------------------------------------------------ HashtagFollows
 
     @Override

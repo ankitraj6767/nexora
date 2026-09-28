@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react';
 import { confirmEmailChange, requestEmailChange } from './security-actions';
 import { useStepUp, type Factors } from './useStepUp';
+import { useT } from '@/i18n/client';
 
 /**
  * Change the email address. Two steps: request (a code goes to the new address, an alert to the current
@@ -12,6 +13,7 @@ import { useStepUp, type Factors } from './useStepUp';
  * taken — showing anything else would let this form test whether an address has an account.
  */
 export function EmailPanel({ factors }: { factors: Factors }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -26,11 +28,11 @@ export function EmailPanel({ factors }: { factors: Factors }) {
     startTransition(async () => {
       const result = await guard(() => requestEmailChange(email));
       if (!result.ok || !result.changeId) {
-        setError(result.error ?? 'We could not start changing your email.');
+        setError(result.error ?? t('security.email.startError'));
         return;
       }
       setChangeId(result.changeId);
-      setNotice(result.notice ?? 'If that address can be used, a code is on its way to it.');
+      setNotice(result.notice ?? t('security.email.sentDefault'));
     });
   };
 
@@ -42,7 +44,7 @@ export function EmailPanel({ factors }: { factors: Factors }) {
     startTransition(async () => {
       const result = await guard(() => confirmEmailChange(changeId, email, code));
       if (!result.ok) {
-        setError(result.error ?? 'That code did not work.');
+        setError(result.error ?? t('security.codeDidNotWork'));
         return;
       }
       const ended = result.otherSessionsEnded ?? 0;
@@ -51,7 +53,9 @@ export function EmailPanel({ factors }: { factors: Factors }) {
       setCode('');
       setEmail('');
       setNotice(
-        `Email changed.${ended > 0 ? ` ${ended} other ${ended === 1 ? 'device was' : 'devices were'} signed out.` : ''}`,
+        ended > 0
+          ? t('security.email.changedEnded', { count: ended })
+          : t('security.email.changed'),
       );
     });
   };
@@ -59,12 +63,9 @@ export function EmailPanel({ factors }: { factors: Factors }) {
   return (
     <section aria-labelledby="email-heading" className="nx-card p-16">
       <h2 id="email-heading" className="text-base font-semibold">
-        Email address
+        {t('security.email.heading')}
       </h2>
-      <p className="mt-4 text-xs text-text-muted">
-        Used to sign in and to recover your account. We always tell your current address when it is
-        being changed.
-      </p>
+      <p className="mt-4 text-xs text-text-muted">{t('security.email.lead')}</p>
 
       {!open ? (
         <>
@@ -81,14 +82,14 @@ export function EmailPanel({ factors }: { factors: Factors }) {
               setNotice(null);
             }}
           >
-            Change email
+            {t('security.email.change')}
           </button>
         </>
       ) : (
         <div className="mt-12 space-y-12">
           <div>
             <label htmlFor="new-email" className="nx-label">
-              New email address
+              {t('security.email.newLabel')}
             </label>
             <input
               id="new-email"
@@ -110,7 +111,7 @@ export function EmailPanel({ factors }: { factors: Factors }) {
               ) : null}
               <div>
                 <label htmlFor="email-code" className="nx-label">
-                  Code sent to the new address
+                  {t('security.email.codeLabel')}
                 </label>
                 <input
                   id="email-code"
@@ -146,7 +147,7 @@ export function EmailPanel({ factors }: { factors: Factors }) {
                 setNotice(null);
               }}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             {changeId ? (
               <button
@@ -155,7 +156,9 @@ export function EmailPanel({ factors }: { factors: Factors }) {
                 onClick={confirm}
                 disabled={pending || code.trim().length < 4}
               >
-                <span aria-live="polite">{pending ? 'Confirming…' : 'Confirm change'}</span>
+                <span aria-live="polite">
+                  {pending ? t('security.confirming') : t('security.email.confirm')}
+                </span>
               </button>
             ) : (
               <button
@@ -164,7 +167,9 @@ export function EmailPanel({ factors }: { factors: Factors }) {
                 onClick={request}
                 disabled={pending || !email.includes('@')}
               >
-                <span aria-live="polite">{pending ? 'Sending…' : 'Send code'}</span>
+                <span aria-live="polite">
+                  {pending ? t('common.sending') : t('security.sendCode')}
+                </span>
               </button>
             )}
           </div>

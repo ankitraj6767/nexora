@@ -47,8 +47,8 @@ import java.util.UUID;
  * classic version of this mistake.
  */
 @Service
-@org.springframework.boot.context.properties.EnableConfigurationProperties(
-        com.nexora.media.api.AttachmentLimits.class)
+@org.springframework.boot.context.properties.EnableConfigurationProperties({
+        com.nexora.media.api.AttachmentLimits.class, CaptionProperties.class})
 public class MediaService implements MediaAccess {
 
     private static final Logger log = LoggerFactory.getLogger(MediaService.class);
@@ -78,6 +78,10 @@ public class MediaService implements MediaAccess {
     /** Voice-note and document allow-lists and ceilings. See {@link com.nexora.media.api.AttachmentLimits}. */
     private final com.nexora.media.api.AttachmentLimits attachmentLimits;
 
+    /** Caption tracks, for rendering {@link MediaView#captions()} and for cleaning up with their video. */
+    private final com.nexora.media.infrastructure.CaptionRepository captions;
+    private final CaptionProperties captionConfig;
+
     public MediaService(MediaAssetRepository assets,
                         MediaVariantRepository variants,
                         UploadTicketRepository tickets,
@@ -88,8 +92,12 @@ public class MediaService implements MediaAccess {
                           com.nexora.platform.config.EffectiveLimits effectiveLimits,
                         VideoTranscoder videoTranscoder,
                         HlsService hls,
-                        com.nexora.media.api.AttachmentLimits attachmentLimits) {
+                        com.nexora.media.api.AttachmentLimits attachmentLimits,
+                        com.nexora.media.infrastructure.CaptionRepository captions,
+                        CaptionProperties captionConfig) {
         this.attachmentLimits = attachmentLimits;
+        this.captions = captions;
+        this.captionConfig = captionConfig;
         this.videoTranscoder = videoTranscoder;
         this.hls = hls;
         this.assets = assets;
@@ -289,6 +297,7 @@ public class MediaService implements MediaAccess {
 
         asset.softDelete(clock.instant());
         assets.save(asset);
+        List<MediaAssetEntity> captionAssets = deleteCaptionsWith(asset);
 
         // Best-effort, and deliberately after the row is marked. If storage is unavailable the asset is
         // still deleted from the user's point of view and the orphan reaper will retry the objects; the
@@ -302,12 +311,44 @@ public class MediaService implements MediaAccess {
                 // HLS segments have no rows of their own; they live under the asset's prefix.
                 storage.deletePrefix(storageConfig.mediaBucket(), asset.getOwnerId() + "/" + assetId + "/");
             }
+            for (MediaAssetEntity caption : captionAssets) {
+                storage.deletePrefix(storageConfig.mediaBucket(), caption.getOwnerId() + "/" + caption.getId() + "/");
+            }
         } catch (RuntimeException e) {
             log.warn("Asset {} marked deleted but its objects could not be removed now: {}",
                     assetId, e.getMessage());
         }
 
         log.info("Asset {} deleted by {}", assetId, actor.userId());
+    }
+
+    /**
+     * Deleting a video deletes its caption tracks: the rows, and the caption assets (soft, like the video). Deleting a
+     * caption asset directly removes its {@code media_caption} row, so a video never lists a track whose file is gone.
+     *
+     * @return caption assets whose objects the caller should remove
+     */
+    private List<MediaAssetEntity> deleteCaptionsWith(MediaAssetEntity asset) {
+        if (asset.getKind() == MediaAssetEntity.Kind.CAPTION) {
+            captions.findByCaptionAssetId(asset.getId()).ifPresent(captions::delete);
+            return List.of();
+        }
+        if (asset.getKind() != MediaAssetEntity.Kind.VIDEO) {
+            return List.of();
+        }
+        List<MediaCaptionEntity> rows = captions.findByVideoAssetIdOrderByLanguage(asset.getId());
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        List<MediaAssetEntity> captionAssets = assets.findAllLiveByIdIn(
+                rows.stream().map(MediaCaptionEntity::getCaptionAssetId).toList());
+        Instant now = clock.instant();
+        for (MediaAssetEntity caption : captionAssets) {
+            caption.softDelete(now);
+            assets.save(caption);
+        }
+        captions.deleteAll(rows);
+        return captionAssets;
     }
 
     // ------------------------------------------------------------------ MediaAccess
@@ -346,6 +387,11 @@ public class MediaService implements MediaAccess {
                 log.warn("Account {} attempted to attach asset {} owned by {}",
                         ownerId, id, asset.getOwnerId());
                 throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+            }
+            if (asset.getKind() == MediaAssetEntity.Kind.CAPTION) {
+                // A caption track belongs to a video, through /media/{videoId}/captions, and to nothing else.
+                log.debug("Asset {} is a caption track and cannot be attached to {}; omitted", id, target);
+                continue;
             }
             if (!target.equals(AttachmentTarget.MESSAGE)
                     && (asset.getKind() == MediaAssetEntity.Kind.AUDIO
@@ -441,10 +487,13 @@ public class MediaService implements MediaAccess {
                 variants.findByAssetIdIn(found.stream().map(MediaAssetEntity::getId).toList()).stream()
                         .collect(java.util.stream.Collectors.groupingBy(MediaVariantEntity::getAssetId));
 
+        Map<UUID, List<MediaCaptionEntity>> captionsByVideo = captionsFor(found);
+
         Map<UUID, MediaView> views = new LinkedHashMap<>();
         for (MediaAssetEntity asset : found) {
             views.put(asset.getId(),
-                    render(asset, variantsByAsset.getOrDefault(asset.getId(), List.of())));
+                    render(asset, variantsByAsset.getOrDefault(asset.getId(), List.of()),
+                            captionsByVideo.getOrDefault(asset.getId(), List.of())));
         }
         return Map.copyOf(views);
     }
@@ -463,10 +512,44 @@ public class MediaService implements MediaAccess {
     }
 
     private MediaView render(MediaAssetEntity asset) {
-        return render(asset, variants.findByAssetId(asset.getId()));
+        return render(asset, variants.findByAssetId(asset.getId()),
+                captionsFor(List.of(asset)).getOrDefault(asset.getId(), List.of()));
     }
 
-    private MediaView render(MediaAssetEntity asset, List<MediaVariantEntity> assetVariants) {
+    /**
+     * Ready caption tracks for the READY videos among {@code found}: two queries for a whole page (the rows, then the
+     * caption assets' states), and none at all for a page without video.
+     */
+    private Map<UUID, List<MediaCaptionEntity>> captionsFor(List<MediaAssetEntity> found) {
+        List<UUID> videoIds = found.stream()
+                .filter(a -> a.getKind() == MediaAssetEntity.Kind.VIDEO && a.isReady())
+                .map(MediaAssetEntity::getId)
+                .toList();
+        if (videoIds.isEmpty()) {
+            return Map.of();
+        }
+        List<MediaCaptionEntity> rows = captions.findByVideoAssetIdInOrderByLanguage(videoIds);
+        if (rows.isEmpty()) {
+            return Map.of();
+        }
+        java.util.Set<UUID> ready = new java.util.HashSet<>();
+        for (MediaAssetEntity caption : assets.findAllLiveByIdIn(
+                rows.stream().map(MediaCaptionEntity::getCaptionAssetId).toList())) {
+            if (caption.getKind() == MediaAssetEntity.Kind.CAPTION && caption.isReady()) {
+                ready.add(caption.getId());
+            }
+        }
+        Map<UUID, List<MediaCaptionEntity>> byVideo = new LinkedHashMap<>();
+        for (MediaCaptionEntity row : rows) {
+            if (ready.contains(row.getCaptionAssetId())) {
+                byVideo.computeIfAbsent(row.getVideoAssetId(), id -> new ArrayList<>()).add(row);
+            }
+        }
+        return byVideo;
+    }
+
+    private MediaView render(MediaAssetEntity asset, List<MediaVariantEntity> assetVariants,
+                             List<MediaCaptionEntity> assetCaptions) {
         List<MediaView.Rendition> renditions = new ArrayList<>(assetVariants.size());
         if (asset.isReady()) {
             // Ordered smallest first so a client that does not recognise a variant name can still pick by
@@ -530,6 +613,17 @@ public class MediaService implements MediaAccess {
             default -> null;
         };
 
+        // Caption links carry the same HMAC-and-expiry credential as the playlists, minted here — after whatever gate
+        // let the caller render this asset — and only for a READY video.
+        List<MediaView.Caption> captionViews = new ArrayList<>(assetCaptions.size());
+        if (asset.getKind() == MediaAssetEntity.Kind.VIDEO && asset.isReady() && !assetCaptions.isEmpty()) {
+            java.time.Instant expiresAt = clock.instant().plus(storageConfig.signedReadTtlPublic());
+            for (MediaCaptionEntity caption : assetCaptions) {
+                captionViews.add(new MediaView.Caption(caption.getLanguage(), caption.getLabel(),
+                        hls.captionUrl(asset.getId(), caption.getLanguage(), expiresAt), expiresAt));
+            }
+        }
+
         return new MediaView(
                 asset.getId(),
                 asset.getKind().name(),
@@ -541,7 +635,8 @@ public class MediaService implements MediaAccess {
                 asset.getAltText(),
                 asset.getBlurhash(),
                 List.copyOf(renditions),
-                failureCode);
+                failureCode,
+                captionViews);
     }
 
     /**
@@ -569,6 +664,11 @@ public class MediaService implements MediaAccess {
         if (attachmentLimits.allowedDocumentTypes().contains(contentType)) {
             return MediaAssetEntity.Kind.DOCUMENT;
         }
+        // A caption track, attachable only to a video (POST /media/{videoId}/captions). Parsed strictly and
+        // re-serialised as plain text by the processing worker before anything serves it.
+        if (captionConfig.enabled() && CaptionProperties.CONTENT_TYPE.equals(contentType)) {
+            return MediaAssetEntity.Kind.CAPTION;
+        }
         throw new NexoraException(ErrorCode.UNSUPPORTED_MEDIA_TYPE,
                 "We don't support that file type yet.");
     }
@@ -580,8 +680,10 @@ public class MediaService implements MediaAccess {
         }
         long ceiling = ceilingFor(kind);
         if (declaredBytes > ceiling) {
-            throw new NexoraException(ErrorCode.PAYLOAD_TOO_LARGE,
-                    "That file is larger than the %d MB limit.".formatted(ceiling / (1024 * 1024)));
+            // Caption ceilings are in kilobytes; "the 0 MB limit" would be a true statement nobody could act on.
+            throw new NexoraException(ErrorCode.PAYLOAD_TOO_LARGE, ceiling < 1024 * 1024
+                    ? "That file is larger than the %d KB limit.".formatted(ceiling / 1024)
+                    : "That file is larger than the %d MB limit.".formatted(ceiling / (1024 * 1024)));
         }
     }
 
@@ -591,6 +693,7 @@ public class MediaService implements MediaAccess {
             case VIDEO -> limits().maxVideoBytes();
             case AUDIO -> attachmentLimits.maxAudioBytes();
             case DOCUMENT -> attachmentLimits.maxDocumentBytes();
+            case CAPTION -> captionConfig.maxBytes();
             default -> limits().maxImageBytes();
         };
     }
@@ -636,6 +739,7 @@ public class MediaService implements MediaAccess {
             case "audio/webm" -> "weba";
             case "application/pdf" -> "pdf";
             case "text/plain" -> "txt";
+            case "text/vtt" -> "vtt";
             // Unreachable while kindFor() runs first, but a silent "bin" is better than an exception in a
             // key-building helper if a type is ever added to the allow-list and not to this map.
             default -> "bin";

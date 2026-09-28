@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { StoryView } from '@/lib/types';
 import { relativeTime } from '@/lib/format';
@@ -9,16 +9,24 @@ import { VideoPlayer } from '../../VideoPlayer';
 import type { MediaView } from '@/lib/types';
 import { useLocale } from '@/i18n/client';
 import { StoryViewersDialog } from './StoryViewersDialog';
+import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
+import { useDataSaver } from '../../../_data-saver/DataSaverProvider';
 
-/** A photo frame: the largest web-sized rendition, covering the frame. */
+/**
+ * A photo frame: the largest web-sized rendition, covering the frame — or, under data saver, the medium one, which
+ * still fills a phone-sized frame at about a quarter of the bytes.
+ */
 function StoryPhoto({ media }: { media: MediaView }) {
+  const { t } = useLocale();
+  const saving = useDataSaver();
   const renditions = media.renditions ?? [];
   const chosen =
-    renditions.find((rendition) => rendition.variant === 'LARGE') ??
+    (saving ? undefined : renditions.find((rendition) => rendition.variant === 'LARGE')) ??
     renditions.find((rendition) => rendition.variant === 'MEDIUM') ??
+    renditions.find((rendition) => rendition.variant === 'SMALL') ??
     renditions[renditions.length - 1];
   if (media.status !== 'READY' || !chosen) {
-    return <p className="relative text-sm text-text-muted">Processing photo…</p>;
+    return <p className="relative text-sm text-text-muted">{t('stories.processingPhoto')}</p>;
   }
   return (
     // eslint-disable-next-line @next/next/no-img-element
@@ -44,19 +52,41 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
   const [viewersOpen, setViewersOpen] = useState(false);
 
   const frame = frames[index];
+  const { track } = useAnalytics();
+  // When the current frame appeared, and whether it has already counted as completed.
+  const shownAt = useRef(0);
+  const completed = useRef<string | null>(null);
 
   // Mark the visible frame viewed. Keyed on the frame id so each is marked once as it appears.
   useEffect(() => {
     if (frame) {
       void markStoryViewed(frame.id, true);
+      shownAt.current = performance.now();
+      track('story_viewed', { storyId: frame.id, authorId: frame.authorId, position: index });
     }
-  }, [frame]);
+  }, [frame, index, track]);
+
+  /** A frame is complete when its video played to the end, or when the viewer moved on from a still frame. */
+  const complete = (story: StoryView, position: number) => {
+    if (completed.current === story.id) {
+      return;
+    }
+    completed.current = story.id;
+    track('story_completed', {
+      storyId: story.id,
+      watchedMs: Math.round(performance.now() - shownAt.current),
+      segmentIndex: position,
+    });
+  };
 
   if (!frame) {
     return null;
   }
 
   function next() {
+    if (frame && frame.kind !== 'VIDEO') {
+      complete(frame, index);
+    }
     if (index + 1 < frames.length) {
       setIndex(index + 1);
     } else {
@@ -100,7 +130,8 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
         {frame.kind === 'TEXT' || !frame.media ? (
           <div className="relative">
             <p className="whitespace-pre-wrap text-xl font-semibold text-text">
-              {frame.textBody ?? (frame.kind === 'VIDEO' ? 'Video story' : 'Photo story')}
+              {frame.textBody ??
+                (frame.kind === 'VIDEO' ? t('stories.videoStory') : t('stories.photoStory'))}
             </p>
           </div>
         ) : frame.kind === 'VIDEO' ? (
@@ -109,6 +140,12 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
             media={frame.media}
             className="absolute inset-0 z-10 h-full w-full"
             autoPlay
+            analyticsItemId={frame.id}
+            onProgress={(fraction) => {
+              if (fraction >= 0.98) {
+                complete(frame, index);
+              }
+            }}
           />
         ) : (
           <StoryPhoto media={frame.media} />
@@ -126,20 +163,20 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
         <button
           type="button"
           onClick={prev}
-          aria-label="Previous story"
+          aria-label={t('stories.previousStory')}
           className="absolute inset-y-0 start-0 w-1/3 focus-visible:shadow-focus"
         />
         <button
           type="button"
           onClick={next}
-          aria-label="Next story"
+          aria-label={t('stories.nextStory')}
           className="absolute inset-y-0 end-0 w-2/3 focus-visible:shadow-focus"
         />
       </div>
 
       <div className="flex items-center justify-between">
         <button type="button" onClick={prev} disabled={index === 0} className="nx-btn-ghost px-12">
-          Previous
+          {t('common.previous')}
         </button>
         {/*
           `viewCount` is only sent to the story's author, so its presence is what decides whether the viewer list
@@ -156,7 +193,7 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
           </button>
         ) : null}
         <button type="button" onClick={next} className="nx-btn-ghost px-12">
-          {index + 1 < frames.length ? 'Next' : 'Done'}
+          {index + 1 < frames.length ? t('common.next') : t('common.done')}
         </button>
       </div>
       {frame.viewCount != null ? (

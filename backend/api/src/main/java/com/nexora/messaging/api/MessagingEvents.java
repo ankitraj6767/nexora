@@ -174,6 +174,186 @@ public final class MessagingEvents {
     }
 
     /**
+     * A message reached a recipient's device for the first time.
+     *
+     * <p>Published once per (message, recipient): a repeated delivery ack, or one arriving after the message was
+     * already read, writes no receipt row and raises nothing. Not gated by {@code READ_RECEIPTS}, matching the row
+     * it describes; a consumer that ever surfaces delivery to the sender must apply the same reciprocal and
+     * restrict filters the read state does ({@code ConversationProjector.visibleReaders}).
+     */
+    public record MessageDelivered(
+            UUID eventId,
+            UUID messageId,
+            UUID conversationId,
+            UUID recipientId,
+            Instant deliveredAt,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "messaging.MessageDelivered";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        /** The message, so a delivery is ordered after the {@link MessageSent} for the same message. */
+        @Override
+        public UUID aggregateId() {
+            return messageId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "message";
+        }
+
+        @Override
+        public UUID actorId() {
+            return recipientId;
+        }
+    }
+
+    /**
+     * A reader marked a conversation read through a message, and at least one shared receipt was written.
+     *
+     * <p><b>Only raised when the reader shares receipts.</b> {@code ReceiptService.markRead} always advances the
+     * reader's own marker, but with {@code READ_RECEIPTS} off — or in a direct conversation with somebody the reader
+     * restricts — it writes no receipt and this is not published, because the event would be a durable record of
+     * exactly the disclosure the setting withholds. In a group the event <em>is</em> raised when the reader restricts
+     * a member; a consumer that fans it out must withhold it from members the reader restricts, as
+     * {@code ConversationProjector.visibleReaders} and the realtime gateway do.
+     *
+     * @param messageId       the newest message read through; everything older from others is read too
+     * @param markedRead how many messages became read by this call (receipts newly written or upgraded), for
+     *                   unread counters. Not called {@code receiptsWritten}: {@code EventPayloadPiiTest} matches the
+     *                   "ip" inside "receipt"
+     */
+    public record MessageRead(
+            UUID eventId,
+            UUID messageId,
+            UUID conversationId,
+            UUID readerId,
+            int markedRead,
+            boolean group,
+            Instant readAt,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "messaging.MessageRead";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return messageId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "message";
+        }
+
+        @Override
+        public UUID actorId() {
+            return readerId;
+        }
+    }
+
+    /** Who a {@link MessageDeleted} removed the message for. */
+    public enum DeleteScope {
+        /** Hidden for the actor only; everyone else's copy is untouched. */
+        SELF,
+        /** Unsent by its sender: body, media pointer and attachments cleared for everybody. */
+        EVERYONE
+    }
+
+    /**
+     * A message was deleted for one person or unsent for everyone.
+     *
+     * <p>Raised once per effective change: re-hiding an already hidden message or re-unsending an unsent one is a
+     * no-op and publishes nothing. For {@link DeleteScope#SELF} the actor is the only person the change concerns,
+     * so a consumer must not fan it out to other participants.
+     */
+    public record MessageDeleted(
+            UUID eventId,
+            UUID messageId,
+            UUID conversationId,
+            UUID deletedBy,
+            DeleteScope scope,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "messaging.MessageDeleted";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return messageId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "message";
+        }
+
+        @Override
+        public UUID actorId() {
+            return deletedBy;
+        }
+    }
+
+    /**
+     * A participant reported a message and an evidence window was opened on the conversation.
+     *
+     * <p>Raised only when a window is newly opened; a repeat report by the same reporter in the same conversation
+     * returns the existing window and raises nothing. Carries the window's bounds, never its content, reason or
+     * free-text detail — a reviewer reads the evidence through {@link MessageAccess#evidenceFor} on the case.
+     *
+     * @param conversationReportId the evidence record moderation attaches to the case
+     */
+    public record ConversationReported(
+            UUID eventId,
+            UUID conversationReportId,
+            UUID conversationId,
+            UUID reporterId,
+            UUID anchorMessageId,
+            Instant evidenceFrom,
+            Instant evidenceTo,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "messaging.ConversationReported";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return conversationId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "conversation";
+        }
+
+        @Override
+        public UUID actorId() {
+            return reporterId;
+        }
+    }
+
+    /**
      * A participant left or was removed from a group.
      *
      * <p>Consumed by nothing today. Published because the alternative — reconstructing membership history

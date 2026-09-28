@@ -96,7 +96,8 @@ const palette = {
     200: '#E4E7EE',
     300: '#CFD4E0',
     400: '#9AA2B6',
-    500: '#6C7488',
+    450: '#8A92A6',
+    500: '#666E82',
     600: '#4E5568',
     700: '#3A4054',
     800: '#242938',
@@ -171,8 +172,8 @@ export const light: SemanticColors = {
   borderStrong: palette.slate[300],
 
   text: palette.slate[900],
-  textMuted: palette.slate[500],
-  textSubtle: palette.slate[400],
+  textMuted: palette.slate[600],
+  textSubtle: palette.slate[500],
   textOnAccent: palette.slate[0],
 
   accent: palette.iris[500],
@@ -216,7 +217,7 @@ export const dark: SemanticColors = {
 
   text: palette.slate[100],
   textMuted: palette.slate[400],
-  textSubtle: palette.slate[500],
+  textSubtle: palette.slate[450],
   textOnAccent: palette.slate[950],
 
   accent: palette.iris[400],

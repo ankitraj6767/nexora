@@ -5,9 +5,20 @@ import { api, ApiError } from '@/lib/api';
 import { hydratePeople, personName } from '@/lib/people';
 import { conversationTitle, isIncomingRequest } from '@/lib/conversations';
 import { absoluteUrl } from '@/lib/seo';
-import type { Audience, ConversationView, PostView, ProfileView, ReactionState } from '@/lib/types';
+import type {
+  Audience,
+  ConversationView,
+  EditPostRequest,
+  Page,
+  PollView,
+  PostView,
+  ProfileView,
+  ReactionActor,
+  ReactionState,
+} from '@/lib/types';
 import type { ActionResult } from '../(app)/actions';
 import { sendMessage } from '../(app)/messages/messaging-actions';
+import { getT } from '@/i18n/server';
 
 /**
  * Post interactions shared by the feed card and the post page: reactions, who reacted, reposts, quotes and
@@ -38,7 +49,7 @@ export async function setReaction(
   reactionType: string | null,
 ): Promise<ActionResult & { state?: ReactionState }> {
   if (!UUID.test(postId) || (reactionType !== null && !REACTION_KEY.test(reactionType))) {
-    return { ok: false, error: 'That did not register. Try again.' };
+    return { ok: false, error: (await getT())('post.errors.reactionFailed') };
   }
   try {
     const state =
@@ -51,7 +62,7 @@ export async function setReaction(
     revalidatePath('/feed');
     return { ok: true, state };
   } catch (error) {
-    return failure(error, 'That did not register. Try again.');
+    return failure(error, (await getT())('post.errors.reactionFailed'));
   }
 }
 
@@ -61,29 +72,52 @@ export interface ReactorRow {
   name: string;
 }
 
+const ACTORS_PAGE_SIZE = 30;
+const CURSOR = /^[A-Za-z0-9_\-.=]{1,1024}$/;
+
 /**
- * Who reacted, for one type or for all of them, plus the per-type breakdown for the dialog's tabs.
+ * One page of who reacted, for one type or for all of them — `GET /reactions/POST/{id}/actors/page`.
  *
- * The actors endpoint returns ids only; they are hydrated through `/users/summaries`, which drops anybody the
- * viewer may not see. So `hidden` — the count of ids that did not come back — is reported rather than the
+ * The page carries ids only; they are hydrated through `/users/summaries`, which drops anybody the viewer may
+ * not see. So `hidden` — the count of ids on this page that did not come back — is reported rather than the
  * gap being papered over: a list of four under a tab saying six is otherwise a bug report.
+ *
+ * The first page (no cursor) also carries the per-type breakdown for the dialog's tabs and the server's
+ * `totalCount` for this tab; later pages carry neither, because neither changes by paging.
  */
 export async function reactionActors(
   postId: string,
   type: string | null,
+  cursor?: string | null,
 ): Promise<
-  ActionResult & { people?: ReactorRow[]; hidden?: number; breakdown?: Record<string, number> }
+  ActionResult & {
+    people?: ReactorRow[];
+    hidden?: number;
+    nextCursor?: string | null;
+    totalCount?: number | null;
+    breakdown?: Record<string, number>;
+  }
 > {
-  if (!UUID.test(postId) || (type !== null && !REACTION_KEY.test(type))) {
-    return { ok: false, error: 'We could not load who reacted.' };
+  if (
+    !UUID.test(postId) ||
+    (type !== null && !REACTION_KEY.test(type)) ||
+    (cursor != null && !CURSOR.test(cursor))
+  ) {
+    return { ok: false, error: (await getT())('post.reactionsLoadError') };
+  }
+  const query = new URLSearchParams({ limit: String(ACTORS_PAGE_SIZE) });
+  if (type) {
+    query.set('type', type);
+  }
+  if (cursor) {
+    query.set('cursor', cursor);
   }
   try {
-    const [ids, state] = await Promise.all([
-      api<string[]>(
-        `/api/v1/reactions/POST/${postId}/actors${type ? `?type=${encodeURIComponent(type)}` : ''}`,
-      ),
-      api<ReactionState>(`/api/v1/reactions/POST/${postId}`),
+    const [page, state] = await Promise.all([
+      api<Page<ReactionActor>>(`/api/v1/reactions/POST/${postId}/actors/page?${query.toString()}`),
+      cursor ? Promise.resolve(null) : api<ReactionState>(`/api/v1/reactions/POST/${postId}`),
     ]);
+    const ids = page.items.map((item) => item.userId);
     const people = await hydratePeople(ids);
     const rows = ids
       .map((id) => people.get(id))
@@ -97,10 +131,12 @@ export async function reactionActors(
       ok: true,
       people: rows,
       hidden: ids.length - rows.length,
-      breakdown: state.breakdown ?? {},
+      nextCursor: page.nextCursor ?? null,
+      totalCount: page.totalCount ?? null,
+      ...(state ? { breakdown: state.breakdown ?? {} } : {}),
     };
   } catch (error) {
-    return failure(error, 'We could not load who reacted.');
+    return failure(error, (await getT())('post.reactionsLoadError'));
   }
 }
 
@@ -117,11 +153,11 @@ export async function sharePost(
   options: { body?: string; audience?: string },
 ): Promise<ActionResult & { post?: PostView }> {
   if (!UUID.test(postId)) {
-    return { ok: false, error: 'We could not share that.' };
+    return { ok: false, error: (await getT())('post.errors.shareFailed') };
   }
   const body = options.body?.trim();
   if (body !== undefined && Array.from(body).length > 5000) {
-    return { ok: false, error: 'That is longer than a post can be.' };
+    return { ok: false, error: (await getT())('post.errors.tooLong') };
   }
   const audience = AUDIENCES.find((candidate) => candidate === options.audience) ?? 'FOLLOWERS';
   try {
@@ -132,7 +168,7 @@ export async function sharePost(
     revalidatePath('/feed');
     return { ok: true, post };
   } catch (error) {
-    return failure(error, 'We could not share that.');
+    return failure(error, (await getT())('post.errors.shareFailed'));
   }
 }
 
@@ -162,7 +198,7 @@ export async function shareTargets(): Promise<ActionResult & { targets?: ShareTa
         })),
     };
   } catch (error) {
-    return failure(error, 'We could not load your conversations.');
+    return failure(error, (await getT())('post.conversationsLoadError'));
   }
 }
 
@@ -179,7 +215,7 @@ export async function sendPostToConversation(
   note?: string,
 ): Promise<ActionResult> {
   if (!UUID.test(postId) || !UUID.test(conversationId)) {
-    return { ok: false, error: 'We could not send that.' };
+    return { ok: false, error: (await getT())('post.errors.sendFailed') };
   }
   const link = absoluteUrl(`/p/${postId}`);
   const text = note?.trim() ? `${note.trim()}\n${link}` : link;
@@ -187,4 +223,170 @@ export async function sendPostToConversation(
     clientId: crypto.randomUUID(),
   });
   return result.ok ? { ok: true } : { ok: false, error: result.error, code: result.code };
+}
+
+// ------------------------------------------------------------------ polls
+
+/**
+ * Casts or replaces the viewer's ballot — `PUT /posts/{postId}/polls/{pollId}/vote`.
+ *
+ * `optionIds` is the *whole* ballot (one id for a single-choice poll), and the server replaces any previous one,
+ * so a retry after a lost response is safe. The returned `PollView` is the poll as this viewer now sees it —
+ * results included, since voting is what reveals them — and replaces the client's copy rather than being merged.
+ *
+ * `POLL_CLOSED` (410) is passed through by code so the card can say "closed" rather than "try again".
+ */
+export async function votePoll(
+  postId: string,
+  pollId: string,
+  optionIds: string[],
+): Promise<ActionResult & { poll?: PollView }> {
+  const ids = [...new Set(optionIds)].filter((id) => UUID.test(id)).slice(0, 12);
+  if (!UUID.test(postId) || !UUID.test(pollId)) {
+    return { ok: false, error: (await getT())('post.errors.voteFailed') };
+  }
+  if (ids.length === 0) {
+    return { ok: false, error: (await getT())('post.errors.pickOption'), code: 'REQUIRED' };
+  }
+  try {
+    const poll = await api<PollView>(`/api/v1/posts/${postId}/polls/${pollId}/vote`, {
+      method: 'PUT',
+      body: { optionIds: ids },
+    });
+    revalidatePath(`/p/${postId}`);
+    return { ok: true, poll };
+  } catch (error) {
+    return failure(error, (await getT())('post.errors.voteFailed'));
+  }
+}
+
+/** Withdraws the viewer's ballot. Idempotent, and refused with `POLL_CLOSED` once the poll has closed. */
+export async function withdrawPollVote(
+  postId: string,
+  pollId: string,
+): Promise<ActionResult & { poll?: PollView }> {
+  if (!UUID.test(postId) || !UUID.test(pollId)) {
+    return { ok: false, error: (await getT())('post.errors.withdrawFailed') };
+  }
+  try {
+    const poll = await api<PollView>(`/api/v1/posts/${postId}/polls/${pollId}/vote`, {
+      method: 'DELETE',
+    });
+    revalidatePath(`/p/${postId}`);
+    return { ok: true, poll };
+  } catch (error) {
+    return failure(error, (await getT())('post.errors.withdrawFailed'));
+  }
+}
+
+// ------------------------------------------------------------------ editing
+
+const FEELING_KEY = /^[A-Z_]{1,40}$/;
+
+/**
+ * Edits the viewer's own post — `PATCH /posts/{postId}`.
+ *
+ * Only the fields the author changed are sent: a missing field is left alone by the server, and it requires at
+ * least one change. The edit window (24 hours by default) is the server's; when it has passed the server's own
+ * message is returned verbatim so the dialog can say so, rather than this guessing from the clock.
+ */
+export async function editPost(
+  postId: string,
+  change: EditPostRequest,
+): Promise<ActionResult & { post?: PostView }> {
+  if (!UUID.test(postId)) {
+    return { ok: false, error: (await getT())('post.errors.editFailed') };
+  }
+  const body: EditPostRequest = {};
+  if (change.body !== undefined) {
+    const trimmed = change.body.trim();
+    if (trimmed === '') {
+      return { ok: false, error: (await getT())('post.errors.editEmpty') };
+    }
+    if (Array.from(trimmed).length > 5000) {
+      return { ok: false, error: (await getT())('post.errors.tooLong') };
+    }
+    body.body = trimmed;
+  }
+  if (change.clearLocation) {
+    body.clearLocation = true;
+  } else if (change.location?.name !== undefined) {
+    const name = change.location.name.trim();
+    if (name !== '') {
+      body.location = { name: Array.from(name).slice(0, 160).join('') };
+    }
+  }
+  if (change.clearFeeling) {
+    body.clearFeeling = true;
+  } else if (change.feeling !== undefined && FEELING_KEY.test(change.feeling)) {
+    body.feeling = change.feeling;
+  }
+  if (Object.keys(body).length === 0) {
+    return { ok: false, error: (await getT())('post.errors.noChange'), code: 'NO_CHANGE' };
+  }
+  try {
+    const post = await api<PostView>(`/api/v1/posts/${postId}`, { method: 'PATCH', body });
+    revalidatePath(`/p/${postId}`);
+    revalidatePath('/feed');
+    return { ok: true, post };
+  } catch (error) {
+    return failure(error, (await getT())('post.errors.editFailed'));
+  }
+}
+
+// ------------------------------------------------------------------ scheduled posts
+
+/**
+ * Moves a scheduled post — `PATCH /posts/{id}/schedule`. The same bounds as scheduling (at least five minutes
+ * ahead, at most 90 days) are the server's, and its message is returned when refused.
+ */
+export async function reschedulePost(
+  postId: string,
+  scheduledFor: string,
+): Promise<ActionResult & { post?: PostView }> {
+  const when = new Date(scheduledFor);
+  if (!UUID.test(postId) || Number.isNaN(when.getTime())) {
+    return { ok: false, error: (await getT())('post.errors.chooseWhen') };
+  }
+  try {
+    const post = await api<PostView>(`/api/v1/posts/${postId}/schedule`, {
+      method: 'PATCH',
+      body: { scheduledFor: when.toISOString() },
+    });
+    revalidatePath('/scheduled');
+    return { ok: true, post };
+  } catch (error) {
+    return failure(error, (await getT())('post.errors.rescheduleFailed'));
+  }
+}
+
+/** Publishes a scheduled post now — `POST /posts/{id}/publish-now`. Its `createdAt` becomes now. */
+export async function publishScheduledNow(
+  postId: string,
+): Promise<ActionResult & { post?: PostView }> {
+  if (!UUID.test(postId)) {
+    return { ok: false, error: (await getT())('post.errors.publishFailed') };
+  }
+  try {
+    const post = await api<PostView>(`/api/v1/posts/${postId}/publish-now`, { method: 'POST' });
+    revalidatePath('/scheduled');
+    revalidatePath('/feed');
+    return { ok: true, post };
+  } catch (error) {
+    return failure(error, (await getT())('post.errors.publishFailed'));
+  }
+}
+
+/** Deletes a scheduled post before it publishes. Nothing was fanned out, so nothing else needs undoing. */
+export async function deleteScheduledPost(postId: string): Promise<ActionResult> {
+  if (!UUID.test(postId)) {
+    return { ok: false, error: (await getT())('post.errors.deleteFailed') };
+  }
+  try {
+    await api<void>(`/api/v1/posts/${postId}`, { method: 'DELETE' });
+    revalidatePath('/scheduled');
+    return { ok: true };
+  } catch (error) {
+    return failure(error, (await getT())('post.errors.deleteFailed'));
+  }
 }

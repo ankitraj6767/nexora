@@ -28,6 +28,9 @@ class _LoginScreenState extends State<LoginScreen> {
   final _code = TextEditingController();
 
   String? _mfaTicket;
+
+  /// How the first factor was given, for `login_completed`: `password`, `google` or `apple`.
+  String _method = 'password';
   String? _error;
   bool _busy = false;
 
@@ -60,6 +63,7 @@ class _LoginScreenState extends State<LoginScreen> {
       final nonce = await services.auth.oauthNonce(provider);
       final credential = await services.providers.credential(provider, nonce);
       if (credential == null) return; // Dismissed: not an error.
+      _method = provider;
       final result = await services.auth.oauthSignIn(
         provider: provider,
         idToken: credential.idToken,
@@ -67,6 +71,7 @@ class _LoginScreenState extends State<LoginScreen> {
         name: credential.name,
       );
       if (result.needsSignup) {
+        services.analytics.record('registration_started', properties: {'method': provider});
         if (!mounted) return;
         context.push('/oauth/signup', extra: result.signup);
         return;
@@ -108,6 +113,7 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
+      _method = 'password';
       final result = await services.auth.login(identifier: identifier, password: password);
       await _handleResult(result, services);
     } on ApiException catch (e) {
@@ -157,6 +163,12 @@ class _LoginScreenState extends State<LoginScreen> {
       setState(() => _error = L10n.of(context).loginScreenNoSession);
       return;
     }
+    // Recorded before the session is adopted, so it is queued as the strictly-necessary event it is; the queue
+    // then holds it until the account's consent is known, and drops it if analytics is off.
+    services.analytics.record('login_completed', properties: {
+      'method': _method,
+      'mfaUsed': _mfaTicket != null,
+    });
     // adoptSession drives the SessionController, which flips the root to the signed-in shell.
     await services.session.adoptSession(tokens);
   }

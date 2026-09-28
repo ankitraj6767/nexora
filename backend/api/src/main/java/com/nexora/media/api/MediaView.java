@@ -20,6 +20,9 @@ import java.util.UUID;
  * @param failureCode stable code when {@code status} is {@code FAILED} or {@code REJECTED}; null otherwise.
  *                    Distinguishing the two matters to the user: one is retryable and ours, the other is a
  *                    policy decision and theirs
+ * @param captions    caption tracks of a {@code READY} video, by language; empty for every other asset. Each URL is a
+ *                    signed link like the HLS playlists, minted under the same gate as the renditions. The HLS master
+ *                    playlist carries the same tracks as its {@code SUBTITLES} group
  */
 public record MediaView(
         UUID id,
@@ -32,8 +35,32 @@ public record MediaView(
         String altText,
         String blurhash,
         List<Rendition> renditions,
-        String failureCode
+        String failureCode,
+        List<Caption> captions
 ) {
+
+    public MediaView {
+        captions = captions == null ? List.of() : List.copyOf(captions);
+    }
+
+    /** The shape before captions: none. */
+    public MediaView(UUID id, String kind, String status, String contentType, Integer width, Integer height,
+                     Integer durationMs, String altText, String blurhash, List<Rendition> renditions,
+                     String failureCode) {
+        this(id, kind, status, contentType, width, height, durationMs, altText, blurhash, renditions, failureCode,
+                List.of());
+    }
+
+    /**
+     * One caption track.
+     *
+     * @param language  canonical BCP-47 tag ({@code en}, {@code pt-BR})
+     * @param label     the author's name for the track, shown in a player's caption menu
+     * @param url       signed {@code text/vtt} URL; plain text cues only
+     * @param expiresAt when {@code url} stops working
+     */
+    public record Caption(String language, String label, String url, java.time.Instant expiresAt) {
+    }
 
     /**
      * One downloadable size.

@@ -16,12 +16,21 @@ import { reactionGlyph, reactionLabel, useReactionTypes } from './reactions';
  * Tab, Left/Right (mirrored in right-to-left) move between tabs and select as they go, Home/End jump. One panel
  * is rendered for the selected tab, labelled by it.
  *
- * <h2>Loaded per tab, on demand</h2>
- * `GET /reactions/POST/{id}/actors?type=` per tab, fetched the first time a tab is selected and kept, so moving
- * back and forth does not refetch. The breakdown that decides which tabs exist comes back with the first load;
- * a type nobody used gets no tab, because an empty tab is a click that tells the reader nothing.
+ * <h2>Loaded per tab, on demand, a page at a time</h2>
+ * `GET /reactions/POST/{id}/actors/page?type=` per tab, fetched the first time a tab is selected and kept, so
+ * moving back and forth does not refetch. "Load more" follows the page's `nextCursor` and appends. The breakdown
+ * that decides which tabs exist comes back with the first load; a type nobody used gets no tab, because an empty
+ * tab is a click that tells the reader nothing.
  */
-type Loaded = { people: ReactorRow[]; hidden: number } | { error: string };
+type Loaded =
+  | {
+      people: ReactorRow[];
+      hidden: number;
+      nextCursor: string | null;
+      loadingMore: boolean;
+      moreError: string | null;
+    }
+  | { error: string };
 
 export function ReactionsDialog({
   postId,
@@ -51,7 +60,13 @@ export function ReactionsDialog({
       if (result.ok && result.people) {
         setLoaded((current) => ({
           ...current,
-          [selected]: { people: result.people ?? [], hidden: result.hidden ?? 0 },
+          [selected]: {
+            people: result.people ?? [],
+            hidden: result.hidden ?? 0,
+            nextCursor: result.nextCursor ?? null,
+            loadingMore: false,
+            moreError: null,
+          },
         }));
         if (result.breakdown) {
           setBreakdown(result.breakdown);
@@ -99,6 +114,49 @@ export function ReactionsDialog({
   };
 
   const current = loaded[selected];
+
+  const loadMore = () => {
+    const tab = selected;
+    const state = loaded[tab];
+    if (!state || 'error' in state || !state.nextCursor || state.loadingMore) {
+      return;
+    }
+    const cursor = state.nextCursor;
+    setLoaded((all) => ({ ...all, [tab]: { ...state, loadingMore: true, moreError: null } }));
+    void reactionActors(postId, tab === 'ALL' ? null : tab, cursor).then((result) => {
+      setLoaded((all) => {
+        const before = all[tab];
+        if (!before || 'error' in before) {
+          return all;
+        }
+        if (!result.ok || !result.people) {
+          return {
+            ...all,
+            [tab]: {
+              ...before,
+              loadingMore: false,
+              moreError: result.error ?? t('post.reactionsLoadError'),
+            },
+          };
+        }
+        // A reaction changed between pages can repeat somebody; the list keeps the first sighting.
+        const seen = new Set(before.people.map((person) => person.userId));
+        return {
+          ...all,
+          [tab]: {
+            people: [
+              ...before.people,
+              ...result.people.filter((person) => !seen.has(person.userId)),
+            ],
+            hidden: before.hidden + (result.hidden ?? 0),
+            nextCursor: result.nextCursor ?? null,
+            loadingMore: false,
+            moreError: null,
+          },
+        };
+      });
+    });
+  };
 
   return (
     <Dialog open={open} onClose={onClose} title={t('post.reactionsDialog')}>
@@ -199,6 +257,25 @@ export function ReactionsDialog({
             </ul>
             {current.hidden > 0 ? (
               <p className="mt-8 text-xs text-text-subtle">{t('post.reactionsHidden')}</p>
+            ) : null}
+            {current.moreError ? (
+              <p role="alert" className="mt-8 text-xs text-danger">
+                {current.moreError}
+              </p>
+            ) : null}
+            {current.nextCursor ? (
+              <div className="mt-8 text-center">
+                <button
+                  type="button"
+                  className="nx-btn-secondary"
+                  onClick={loadMore}
+                  disabled={current.loadingMore}
+                >
+                  <span aria-live="polite">
+                    {current.loadingMore ? t('common.loading') : t('post.reactionsLoadMore')}
+                  </span>
+                </button>
+              </div>
             ) : null}
           </>
         )}

@@ -350,7 +350,10 @@ class AccountStatus {
       );
 }
 
-/// A data export or deletion request — the API's `DataRequestView`.
+/// A data export or deletion request — the API's `RequestResponse` on `GET /users/me/data-requests`.
+///
+/// The contract's names are `type`, `downloadExpiresAt` and `effectiveAt`; the older `kind`, `expiresAt` and
+/// `scheduledFor` are still accepted so a fixture written against them parses.
 class DataRequest {
   const DataRequest({
     required this.requestId,
@@ -361,15 +364,18 @@ class DataRequest {
     this.expiresAt,
     this.digest,
     this.scheduledFor,
+    this.downloadable,
+    this.exportPartCount,
   });
 
   final String requestId;
 
-  /// `EXPORT` | `DELETION`.
+  /// `EXPORT` | `DELETION` (and the rarer `CORRECTION` | `RESTRICTION` | `OBJECTION`).
   final String kind;
 
-  /// `PENDING` | `RUNNING` | `READY` | `FAILED` | `EXPIRED`.
+  /// `RECEIVED` | `VERIFIED` | `IN_PROGRESS` | `COMPLETED` | `PARTIALLY_FULFILLED` | `REJECTED` | `CANCELLED`.
   final String status;
+
   final DateTime? requestedAt;
   final DateTime? completedAt;
 
@@ -383,17 +389,43 @@ class DataRequest {
   /// For a deletion request: when the grace period ends and deletion proceeds.
   final DateTime? scheduledFor;
 
-  bool get isReady => status == 'READY';
+  /// The server's own answer to "is there an archive to fetch right now". Null from a server that predates it.
+  final bool? downloadable;
+
+  /// How many parts the downloadable archive has. Null when nothing is downloadable, or from a server that
+  /// predates parts — both of which mean one download, exactly as before.
+  final int? exportPartCount;
+
+  bool get isReady => downloadable ?? status == 'READY';
+
+  /// Whether the request has reached an end state and nothing more will happen to it.
+  bool get isTerminal => const {
+        'COMPLETED',
+        'PARTIALLY_FULFILLED',
+        'REJECTED',
+        'CANCELLED',
+        'FAILED',
+        'EXPIRED',
+      }.contains(status);
+
+  /// The part numbers to offer, 1-based as `POST /users/me/export/{id}/download?part=` expects.
+  List<int> get downloadParts {
+    final count = exportPartCount;
+    if (count == null || count < 1) return const [1];
+    return [for (var part = 1; part <= count; part++) part];
+  }
 
   factory DataRequest.fromJson(Map<String, dynamic> json) => DataRequest(
         requestId: (json['requestId'] ?? json['id'] ?? '') as String,
-        kind: json['kind'] as String? ?? 'EXPORT',
-        status: json['status'] as String? ?? 'PENDING',
+        kind: json['type'] as String? ?? json['kind'] as String? ?? 'EXPORT',
+        status: json['status'] as String? ?? 'RECEIVED',
         requestedAt: _date(json['requestedAt'] ?? json['createdAt']),
         completedAt: _date(json['completedAt']),
-        expiresAt: _date(json['expiresAt']),
+        expiresAt: _date(json['downloadExpiresAt'] ?? json['expiresAt']),
         digest: json['digest'] as String?,
-        scheduledFor: _date(json['scheduledFor']),
+        scheduledFor: _date(json['effectiveAt'] ?? json['scheduledFor']),
+        downloadable: json['downloadable'] as bool?,
+        exportPartCount: (json['exportPartCount'] as num?)?.toInt(),
       );
 }
 

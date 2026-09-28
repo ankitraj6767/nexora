@@ -41,7 +41,7 @@ public interface PollOptionRepository extends JpaRepository<PollOptionEntity, UU
     boolean belongsToPoll(@Param("optionId") UUID optionId, @Param("pollId") UUID pollId);
 
     /** Atomic per-option counter. See {@link PollOptionEntity#getVoteCount()} for why it is not a setter. */
-    @Modifying
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query(value = """
             UPDATE posts_poll_option
                SET vote_count = GREATEST(0, vote_count + :delta)

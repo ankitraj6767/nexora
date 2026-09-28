@@ -3,9 +3,12 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { StoryView } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { StoryViewer } from './StoryViewer';
-
-export const metadata: Metadata = { title: 'Story' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('stories.story') };
+}
 
 /**
  * One author's live stories, in the order they are watched (oldest first).
@@ -30,13 +33,14 @@ export default async function StoryAuthorPage({ params }: { params: Promise<{ us
   if (frames.length === 0) {
     notFound();
   }
+  const t = await getT();
 
   return (
     <div className="space-y-16">
       <StoryViewer frames={frames} />
       <div className="text-center">
         <Link href="/stories" className="nx-btn-ghost px-12 text-sm">
-          Back to stories
+          {t('stories.backToStories')}
         </Link>
       </div>
     </div>

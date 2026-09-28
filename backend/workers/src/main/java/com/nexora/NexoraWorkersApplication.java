@@ -37,8 +37,16 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
 @EnableScheduling
 public class NexoraWorkersApplication {
 
+    /**
+     * Starts the workers — or, with {@code --nexora.migrate-only} (or {@code NEXORA_MIGRATE_ONLY=true}), runs the
+     * one-off Flyway migrate task and exits with its status instead ({@code DATABASE_ACCESS.md} §2.5). The same image
+     * serves both so the migrations a deploy applies are the ones built into the release it deploys.
+     */
     public static void main(String[] args) {
         System.setProperty("user.timezone", "UTC");
+        if (com.nexora.platform.persistence.migrate.MigrateOnlyTask.requested(args, System.getenv())) {
+            System.exit(com.nexora.platform.persistence.migrate.MigrateOnlyTask.run(args));
+        }
         SpringApplication.run(NexoraWorkersApplication.class, args);
     }
 }

@@ -5,12 +5,14 @@ import type { CommunityView, RecommendationView, Trending } from '@/lib/types';
 import { hydratePeople } from '@/lib/people';
 import { worthShowing } from '@/lib/recommendations';
 import { compactCount } from '@/lib/format';
+import { getT } from '@/i18n/server';
 import { PersonSuggestion } from './PersonSuggestion';
 import { CommunitySuggestion } from './CommunitySuggestion';
 
-export const metadata: Metadata = {
-  title: 'Discover',
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('nav.discover') };
+}
 
 /**
  * Discover: trending hashtags, people, creators and communities.
@@ -35,12 +37,6 @@ export const metadata: Metadata = {
  *
  * Nulls are omitted from every response in this API, so "absent" and "null" are the same thing on the wire.
  *
- * <h2>Short videos are deliberately not here</h2>
- * `/api/v1/recommendations/short-videos` works and returns candidates. There is no reels surface to send anybody
- * to, and `POST /media/tickets` refuses every video content type with a `501` because there is no transcoder — so
- * a "Reels" section would link to a route that does not exist, showing content nobody can currently create.
- * Omitted rather than stubbed, per brief §69, and recorded in TODO.md.
- *
  * <h2>Hydration costs one call per community</h2>
  * People come back from `/users/summaries` in one batched call. Communities have no batch endpoint, so each
  * candidate is one `GET /communities/{id}` — bounded by the six suggestions requested, each allowed to fail alone.
@@ -52,6 +48,7 @@ export const metadata: Metadata = {
 const PER_SECTION = 6;
 
 export default async function DiscoverPage() {
+  const t = await getT();
   const [trending, people, creators, communityPicks] = await Promise.all([
     api<Trending>('/api/v1/search/trending?limit=10').catch(() => null),
     api<RecommendationView[]>(`/api/v1/recommendations/people?limit=${PER_SECTION}`).catch(
@@ -112,14 +109,14 @@ export default async function DiscoverPage() {
   return (
     <section aria-labelledby="discover-heading" className="space-y-24">
       <h1 id="discover-heading" className="text-xl font-bold text-text">
-        Discover
+        {t('nav.discover')}
       </h1>
 
       {/* ------------------------------------------------------------- trending */}
 
       <section aria-labelledby="trending-heading" className="space-y-8">
         <h2 id="trending-heading" className="text-base font-semibold text-text">
-          Trending
+          {t('rail.trending')}
         </h2>
 
         {trendingTerms.length > 0 ? (
@@ -139,7 +136,7 @@ export default async function DiscoverPage() {
                     "posts" because calling it posts would misreport it by orders of magnitude.
                   */}
                   <span className="shrink-0 text-xs text-text-muted">
-                    {compactCount(term.volume)} people
+                    {t('discover.peopleCount', { count: compactCount(term.volume) })}
                   </span>
                 </Link>
               </li>
@@ -147,11 +144,8 @@ export default async function DiscoverPage() {
           </ul>
         ) : trending?.computedAt ? (
           <div className="nx-card p-24 text-center">
-            <p className="text-sm text-text">Nothing is trending right now.</p>
-            <p className="mt-4 text-xs text-text-muted">
-              A hashtag has to be rising, not just popular — so a term everybody always uses never
-              appears here.
-            </p>
+            <p className="text-sm text-text">{t('rail.nothingTrending')}</p>
+            <p className="mt-4 text-xs text-text-muted">{t('discover.trendingRising')}</p>
           </div>
         ) : (
           /*
@@ -160,10 +154,8 @@ export default async function DiscoverPage() {
             the two cases specifically so a client can tell them apart.
           */
           <div className="nx-card p-24 text-center">
-            <p className="text-sm text-text">Trending is not ready yet.</p>
-            <p className="mt-4 text-xs text-text-muted">
-              It is worked out every fifteen minutes from hashtags in public posts.
-            </p>
+            <p className="text-sm text-text">{t('discover.trendingNotReady')}</p>
+            <p className="mt-4 text-xs text-text-muted">{t('discover.trendingSchedule')}</p>
           </div>
         )}
       </section>
@@ -173,7 +165,7 @@ export default async function DiscoverPage() {
       {showPeople ? (
         <section aria-labelledby="people-heading" className="space-y-8">
           <h2 id="people-heading" className="text-base font-semibold text-text">
-            People you may know
+            {t('rail.people')}
           </h2>
           <ul className="nx-card divide-y divide-border">
             {peoplePicks.map((pick) => {
@@ -203,7 +195,7 @@ export default async function DiscoverPage() {
       {showCreators ? (
         <section aria-labelledby="creators-heading" className="space-y-8">
           <h2 id="creators-heading" className="text-base font-semibold text-text">
-            Creators to follow
+            {t('discover.creatorsToFollow')}
           </h2>
           <ul className="nx-card divide-y divide-border">
             {creatorPicks.map((pick) => {
@@ -226,7 +218,7 @@ export default async function DiscoverPage() {
       {showCommunities ? (
         <section aria-labelledby="communities-heading" className="space-y-8">
           <h2 id="communities-heading" className="text-base font-semibold text-text">
-            Communities to join
+            {t('discover.communitiesToJoin')}
           </h2>
           <ul className="nx-card divide-y divide-border">
             {resolvedCommunities.map(({ pick, community }) => (
@@ -242,23 +234,21 @@ export default async function DiscoverPage() {
 
       {!anything ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg text-text">Nothing to suggest yet</h2>
+          <h2 className="text-lg text-text">{t('discover.emptyTitle')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
             {/*
               The reason, not just the fact. Suggestions come from the viewer's own graph — mutual friends,
               reciprocal follows, shared communities — so an account with no connections has nothing to compute
               from. That is worth saying, because the alternative reading is that the product is broken.
             */}
-            Suggestions are built from who you already know: mutual friends, people who follow you,
-            and communities you share. Follow a few accounts or join a community and this page fills
-            up.
+            {t('discover.emptyBody')}
           </p>
           <div className="mt-16 flex flex-wrap justify-center gap-8">
             <Link href="/search" className="nx-btn-primary">
-              Find people
+              {t('discover.findPeople')}
             </Link>
             <Link href="/communities" className="nx-btn-secondary">
-              Browse communities
+              {t('discover.browseCommunities')}
             </Link>
           </div>
         </div>

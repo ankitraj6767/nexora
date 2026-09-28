@@ -33,6 +33,9 @@ class AppConfig {
     required this.pageSizeMax,
     required this.supportedLocales,
     required this.capabilities,
+    this.allowedAudioTypes = const [],
+    this.maxAudioBytes = 0,
+    this.maxAudioSeconds = 0,
   });
 
   final String productName;
@@ -64,14 +67,31 @@ class AppConfig {
   final int pageSizeMax;
   final List<String> supportedLocales;
 
-  /// Named capability flags the server derives from its own configuration, e.g. `webauthn`, `email`.
+  /// Named capability flags the server derives from its own configuration, e.g. `videoUpload`.
   final Map<String, bool> capabilities;
+
+  /// Voice-note types a message may carry (`attachments.allowedAudioTypes`). Empty on a server that predates
+  /// them, which hides the record control rather than offering one that would be refused.
+  final List<String> allowedAudioTypes;
+  final int maxAudioBytes;
+  final int maxAudioSeconds;
+
+  /// The recorder writes AAC in an MP4 container, which the pipeline accepts as `audio/mp4`.
+  static const voiceNoteContentType = 'audio/mp4';
+
+  bool get voiceNotesAvailable => allowedAudioTypes.contains(voiceNoteContentType);
 
   /// Whether this deployment can accept a video upload at all.
   ///
   /// Both halves: the server's `videoUpload` capability (a transcoder is running) and a non-empty type
   /// list. Accepting the bytes without a transcoder would leave the video processing for ever.
   bool get videoUploadAvailable => capability('videoUpload') && allowedVideoTypes.isNotEmpty;
+
+  /// Whether passkey / security-key ceremonies can run on this server (`capabilities.webauthn`): true exactly
+  /// when it has a relying-party id and an origin. The same derivation `GET /auth/mfa` reports as
+  /// `webauthnAvailable`. False on a server that predates the flag, which hides enrolment rather than
+  /// offering a ceremony that would be refused.
+  bool get webauthnAvailable => capability('webauthn');
 
   bool capability(String key) => capabilities[key] ?? false;
 
@@ -109,6 +129,10 @@ class AppConfig {
         .toList(growable: false);
     int number(String key, int fallbackValue) =>
         (json[key] as num?)?.toInt() ?? fallbackValue;
+
+    final attachments = json['attachments'] is Map<String, dynamic>
+        ? json['attachments'] as Map<String, dynamic>
+        : const <String, dynamic>{};
 
     final capabilities = <String, bool>{};
     final rawCapabilities = json['capabilities'];
@@ -148,6 +172,12 @@ class AppConfig {
           ? fallback.supportedLocales
           : strings('supportedLocales'),
       capabilities: capabilities,
+      allowedAudioTypes: (attachments['allowedAudioTypes'] as List<dynamic>? ?? const [])
+          .whereType<String>()
+          .map((type) => type.toLowerCase())
+          .toList(growable: false),
+      maxAudioBytes: (attachments['maxAudioBytes'] as num?)?.toInt() ?? 0,
+      maxAudioSeconds: (attachments['maxAudioSeconds'] as num?)?.toInt() ?? 0,
     );
   }
 }

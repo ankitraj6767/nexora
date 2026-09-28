@@ -1,8 +1,17 @@
 import type { Metadata, Viewport } from 'next';
 import { brand } from '@nexora/design-tokens';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { THEME_COOKIE, dataTheme } from '@/lib/theme';
 import { accessibilityAttributes, readAccessibility } from '@/lib/accessibility';
+import {
+  DATA_SAVER_COOKIE,
+  dataSaverActive,
+  readDataSaver,
+  saveDataRequested,
+} from '@/lib/data-saver';
+import { readAnalyticsConsent } from '@/lib/analytics/consent';
+import { AnalyticsProvider } from './_analytics/AnalyticsProvider';
+import { DataSaverProvider } from './_data-saver/DataSaverProvider';
 import { siteUrl } from '@/lib/seo';
 import { getFormatLocale, getLocaleInfo, getMessages, getT } from '@/i18n/server';
 import { I18nProvider } from '@/i18n/client';
@@ -47,17 +56,26 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   // Server-side, so the chosen theme is in the first byte of HTML and there is no flash of the wrong one.
   // Absent means "follow the system", which the tokens' prefers-color-scheme rule handles on its own.
   // The accessibility attributes work the same way — see `lib/accessibility.ts`.
-  const jar = await cookies();
+  const [jar, incoming] = await Promise.all([cookies(), headers()]);
   const theme = dataTheme(jar.get(THEME_COOKIE)?.value);
   const a11y = accessibilityAttributes(readAccessibility((name) => jar.get(name)?.value));
+  // Data saver follows the same per-device pattern; under "system" the browser's `Save-Data` header decides at
+  // render time, so the first HTML already asks for the small images. See `lib/data-saver.ts`.
+  const dataSaver = readDataSaver(jar.get(DATA_SAVER_COOKIE)?.value);
+  const dataSaverOnServer = dataSaverActive(
+    dataSaver,
+    saveDataRequested(incoming.get('save-data')),
+  );
 
   // `lang` is the catalogue actually rendered and `dir` follows the language the reader asked for; the
-  // reasoning for splitting them is in `i18n/config.ts`.
-  const [locale, messages, t, formatLocale] = await Promise.all([
+  // reasoning for splitting them is in `i18n/config.ts`. The analytics consent reading is the viewer's own
+  // privacy setting, handed to the browser queue (`lib/analytics/consent.ts`).
+  const [locale, messages, t, formatLocale, analytics] = await Promise.all([
     getLocaleInfo(),
     getMessages(),
     getT(),
     getFormatLocale(),
+    readAnalyticsConsent(),
   ]);
 
   return (
@@ -76,7 +94,17 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           dir={locale.dir}
           messages={messages}
         >
-          {children}
+          <AnalyticsProvider
+            consent={analytics.consent}
+            minor={analytics.minor}
+            signedIn={analytics.signedIn}
+            appVersion={process.env.NEXT_PUBLIC_APP_VERSION ?? '0.1.0'}
+            locale={formatLocale}
+          >
+            <DataSaverProvider choice={dataSaver} serverActive={dataSaverOnServer}>
+              {children}
+            </DataSaverProvider>
+          </AnalyticsProvider>
         </I18nProvider>
       </body>
     </html>

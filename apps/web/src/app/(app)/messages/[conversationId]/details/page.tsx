@@ -9,11 +9,12 @@ import { Avatar } from '../../../Avatar';
 import { GroupRename } from './GroupRename';
 import { MemberActions } from './MemberActions';
 import { AddMembers } from './AddMembers';
+import { getT } from '@/i18n/server';
 import { ConversationSettings } from './ConversationSettings';
 
-export const metadata: Metadata = {
-  title: 'Conversation details',
-};
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('messages.detailsTitle') };
+}
 
 /**
  * Conversation settings, members and group administration.
@@ -48,6 +49,7 @@ export default async function ConversationDetailsPage({
   const { conversationId } = await params;
   const { q } = await searchParams;
   const query = (q ?? '').trim();
+  const t = await getT();
 
   let conversation: ConversationView;
   let me: ProfileView;
@@ -83,7 +85,7 @@ export default async function ConversationDetailsPage({
       <div className="flex items-center gap-12">
         <Link
           href={`/messages/${conversation.id}`}
-          aria-label="Back to the conversation"
+          aria-label={t('messages.backToConversation')}
           className="nx-btn-ghost px-8"
         >
           <span aria-hidden="true">←</span>
@@ -93,9 +95,9 @@ export default async function ConversationDetailsPage({
             {title}
           </h1>
           <p className="text-xs text-text-muted">
-            {isGroup ? 'Group' : 'Direct conversation'}
+            {isGroup ? t('messages.groupTag') : t('messages.directConversation')}
             <span aria-hidden="true"> · </span>
-            created{' '}
+            {t('messages.createdLabel')}{' '}
             <time dateTime={conversation.createdAt} title={absoluteTime(conversation.createdAt)}>
               {relativeTime(conversation.createdAt)}
             </time>
@@ -111,7 +113,7 @@ export default async function ConversationDetailsPage({
 
       <section aria-labelledby="members-heading" className="space-y-8">
         <h2 id="members-heading" className="text-base font-semibold text-text">
-          {isGroup ? 'Members' : 'People'}
+          {isGroup ? t('messages.members') : t('messages.people')}
         </h2>
 
         <ul className="nx-card divide-y divide-border">
@@ -122,7 +124,12 @@ export default async function ConversationDetailsPage({
             return (
               <li key={participant.userId} className="flex items-center gap-12 p-12">
                 {participant.handle ? (
-                  <Link href={`/u/${participant.handle}`} className="nx-focusable rounded-full">
+                  <Link
+                    href={`/u/${participant.handle}`}
+                    className="nx-focusable rounded-full"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                  >
                     <Avatar displayName={name} size="md" />
                   </Link>
                 ) : (
@@ -142,7 +149,9 @@ export default async function ConversationDetailsPage({
                       <span className="truncate">{name}</span>
                     )}
                     {isSelf ? (
-                      <span className="shrink-0 text-2xs text-text-subtle">(you)</span>
+                      <span className="shrink-0 text-2xs text-text-subtle">
+                        {t('messages.youTag')}
+                      </span>
                     ) : null}
                     {/*
                       Admin is only meaningful in a group. A direct conversation has no admin, because
@@ -151,17 +160,21 @@ export default async function ConversationDetailsPage({
                     */}
                     {isGroup && participant.admin ? (
                       <span className="shrink-0 rounded-full bg-accent-subtle px-6 text-2xs font-semibold text-accent-text">
-                        Admin
+                        {t('messages.adminTag')}
                       </span>
                     ) : null}
                     {participant.left ? (
-                      <span className="shrink-0 text-2xs text-text-subtle">left</span>
+                      <span className="shrink-0 text-2xs text-text-subtle">
+                        {t('messages.leftTag')}
+                      </span>
                     ) : null}
                   </p>
                   <p className="truncate text-xs text-text-muted">
-                    {participant.handle ? `@${participant.handle}` : 'Account unavailable'}
+                    {participant.handle
+                      ? `@${participant.handle}`
+                      : t('messages.accountUnavailable')}
                     <span aria-hidden="true"> · </span>
-                    joined{' '}
+                    {t('messages.joinedLabel')}{' '}
                     <time
                       dateTime={participant.joinedAt}
                       title={absoluteTime(participant.joinedAt)}
@@ -190,15 +203,12 @@ export default async function ConversationDetailsPage({
 
         {conversation.participants.length >= PARTICIPANTS_RENDERED ? (
           <p className="text-xs text-warning">
-            Showing the first {PARTICIPANTS_RENDERED} members. The API does not return a total, so
-            this group may have more.
+            {t('messages.participantsCapped', { count: PARTICIPANTS_RENDERED })}
           </p>
         ) : null}
 
         {isGroup && !isAdmin ? (
-          <p className="text-xs text-text-subtle">
-            Only group admins can add, remove or promote members.
-          </p>
+          <p className="text-xs text-text-subtle">{t('messages.adminsOnly')}</p>
         ) : null}
       </section>
 
@@ -207,7 +217,7 @@ export default async function ConversationDetailsPage({
       {isGroup && isAdmin ? (
         <section aria-labelledby="add-heading" className="space-y-8">
           <h2 id="add-heading" className="text-base font-semibold text-text">
-            Add people
+            {t('messages.addPeople')}
           </h2>
 
           <form
@@ -217,19 +227,19 @@ export default async function ConversationDetailsPage({
             className="flex gap-8"
           >
             <label htmlFor="add-query" className="sr-only">
-              Search for people to add
+              {t('messages.addSearchLabel')}
             </label>
             <input
               id="add-query"
               name="q"
               type="search"
               defaultValue={query}
-              placeholder="Search by name or @handle"
+              placeholder={t('messages.peopleSearchPlaceholder')}
               autoComplete="off"
               className="nx-input"
             />
             <button type="submit" className="nx-btn-secondary shrink-0">
-              Search
+              {t('common.search')}
             </button>
           </form>
 
@@ -254,7 +264,7 @@ export default async function ConversationDetailsPage({
 
           {query !== '' && !candidates ? (
             <p role="alert" className="text-xs text-danger">
-              We could not search for people just now.
+              {t('messages.addSearchFailed')}
             </p>
           ) : null}
         </section>

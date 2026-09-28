@@ -1,3 +1,5 @@
+import { getT } from '@/i18n/server';
+
 /**
  * Discover skeleton.
  *
@@ -8,10 +10,11 @@
  * having something to show, and on a new account all three are legitimately absent; a skeleton for three would
  * promise a full page and then collapse to an empty state, which is a worse flicker than under-promising.
  */
-export default function DiscoverLoading() {
+export default async function DiscoverLoading() {
+  const t = await getT();
   return (
     <div className="space-y-24" aria-busy="true">
-      <span className="sr-only">Loading suggestions…</span>
+      <span className="sr-only">{t('discover.loadingSuggestions')}</span>
 
       <div className="nx-skeleton h-24 w-96" />
 

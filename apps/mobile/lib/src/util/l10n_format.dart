@@ -20,6 +20,14 @@ String relativeTimeOf(BuildContext context, DateTime? when) {
   return DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag()).format(when.toLocal());
 }
 
+/// A date and time in the reader's locale and the device's zone, e.g. "31 Aug 2026, 8:00 PM".
+String dateTimeOf(BuildContext context, DateTime when) =>
+    DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag()).add_jm().format(when.toLocal());
+
+/// A whole number with the reader's locale's grouping and digits, e.g. "12,345", "12,345" or "١٢٬٣٤٥".
+String countOf(BuildContext context, int value) =>
+    NumberFormat.decimalPattern(Localizations.localeOf(context).toLanguageTag()).format(value);
+
 /// A post audience value as the reader's language names it.
 String audienceLabelOf(L10n l10n, String audience) => switch (audience) {
       'PUBLIC' => l10n.audiencePublic,

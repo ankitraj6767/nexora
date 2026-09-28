@@ -39,7 +39,14 @@ name: CI
 #     - first-load JS and CSS budgets for the three Next.js apps, measured from the
 #       production build's manifests
 #     - the Flutter app analyses, tests, and builds for Android (debug APK) and iOS
-#       (simulator, unsigned)
+#       (simulator, unsigned); the feed scroll-performance integration test runs on
+#       the host (flutter-tester); and the release APK is held to a size budget
+#       (apps/mobile/tool/apk_budget.json) wherever an Android SDK is present
+#     - a negative authorization suite over every handler, through the real
+#       AuthorizationInterceptor (`negative-authorization`)
+#     - the web app's Vitest unit suite over src/lib (`frontend`). The browser
+#       suite's accessibility spec is keyboard/label/focus checks; axe is installed
+#       but not yet called by any spec
 #
 #   ELSEWHERE
 #     - deployment: .github/workflows/deploy.yml, on push to main. It builds and
@@ -190,6 +197,76 @@ jobs:
         # Two independent checks of one rule, on purpose: this one runs without a
         # database, so it fails the PR early.
         run: bash scripts/verify-routes.sh
+
+  # --------------------------------------------------------------------------
+  # Negative authorization. NegativeAuthorizationTest enumerates every
+  # @RestController handler under com.nexora reflectively and drives each one
+  # through the real AuthorizationInterceptor: every handler declares
+  # @RequiresPermission or @PermitAnonymous; a USER/CREATOR/BUSINESS principal
+  # lacking a route's permission gets FORBIDDEN; an anonymous caller gets
+  # UNAUTHENTICATED everywhere but @PermitAnonymous; and no product role holds an
+  # admin:, moderation:, audit:, flags-write or config-write permission.
+  #
+  # `static` runs this class too, inside the whole suite. It is its own job so the
+  # refusal matrix is a separately named check a branch protection rule can
+  # require, and so its result is not buried in several hundred other tests. No
+  # database and no Spring context, so it needs nothing `static` does not.
+  # --------------------------------------------------------------------------
+  negative-authorization:
+    name: Negative authorization
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - name: Every handler refuses the callers the matrix refuses
+        run: |
+          set -o pipefail
+          cd backend
+          mvn -B --no-transfer-progress -pl api -am test \
+            -Dtest='NegativeAuthorizationTest' -Dsurefire.failIfNoSpecifiedTests=false \
+            | tee /tmp/negative-authorization.log
+
+      - name: The suite ran and covered the surface
+        # failIfNoSpecifiedTests=false is needed because -am also runs surefire in
+        # platform, where the class does not exist — which also means a renamed class
+        # would pass green-and-empty. Assert the report exists and is not vacuous.
+        #
+        # The XML rather than the .txt report: the tests live in @Nested classes, and
+        # the .txt summary for the outer class reports 0 of them.
+        run: |
+          report=backend/api/target/surefire-reports/TEST-com.nexora.security.NegativeAuthorizationTest.xml
+          if [ ! -f "$report" ]; then
+            echo "::error::NegativeAuthorizationTest did not run"
+            exit 1
+          fi
+          tests="$(sed -n 's/.*<testsuite [^>]*tests="\([0-9]*\)".*/\1/p' "$report" | head -1)"
+          echo "NegativeAuthorizationTest ran ${tests:-0} test(s)"
+          if [ "${tests:-0}" -lt 10 ]; then
+            echo "::error::expected at least 10 tests in NegativeAuthorizationTest, found ${tests:-0}"
+            exit 1
+          fi
+          grep -h "NegativeAuthorizationTest inventory" /tmp/negative-authorization.log || {
+            echo "::error::the route inventory summary is missing; the scan did not run"
+            exit 1
+          }
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: negative-authorization-report
+          path: backend/api/target/surefire-reports/*NegativeAuthorizationTest*
+          retention-days: 7
+          if-no-files-found: ignore
 
   # --------------------------------------------------------------------------
   # The real gate. Boots the application against real PostgreSQL and Redis and
@@ -1165,6 +1242,14 @@ jobs:
         if: steps.probe.outputs.found == 'true'
         run: pnpm build:packages
 
+      - name: Web unit tests (Vitest)
+        # apps/web/vitest.config.ts: the pure helpers in src/lib (src/**/*.test.ts), node
+        # environment, no DOM and no server. Anything that renders or calls the API is the
+        # Playwright suite's job, in `e2e`. After `build:packages` so a helper importing a
+        # workspace package resolves its dist/.
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm --filter @nexora/web test
+
   # --------------------------------------------------------------------------
   # Mobile. The Flutter client, analysed, unit-tested and built as a debug APK.
   #
@@ -1186,8 +1271,10 @@ jobs:
     name: Mobile (Flutter)
     runs-on: ubuntu-latest
     # 35 rather than 20 since the debug APK build joined: the first Gradle run on a
-    # fresh runner downloads the Android Gradle plugin and its dependencies.
-    timeout-minutes: 35
+    # fresh runner downloads the Android Gradle plugin and its dependencies. 50 since
+    # the host scroll-performance test (~2 min) and the release APK build for the
+    # size budget (AOT for three ABIs plus R8) joined.
+    timeout-minutes: 50
 
     steps:
       - uses: actions/checkout@v4
@@ -1267,6 +1354,17 @@ jobs:
         working-directory: apps/mobile
         run: flutter test --reporter expanded
 
+      - name: Feed scroll performance (host)
+        # integration_test/ is outside `flutter test`'s default test/ directory, so it
+        # needs naming. On flutter-tester (no GPU, debug JIT) the test asserts only what
+        # a host can measure honestly: all 400 posts scroll and paginate, at most a few
+        # 250 ms+ stalls, and under a quarter of frames over budget. The strict
+        # device-profile budget is `NX_PERF_STRICT=true` on a phone; see README.md,
+        # "Performance". The frame summary is printed as `feed_scroll:` in this log.
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: flutter test integration_test/feed_scroll_perf_test.dart -d flutter-tester
+
       - name: Set up JDK 17 for Gradle
         # 17, not the backend's 21: android/app/build.gradle.kts targets Java 17, and
         # the Android Gradle plugin is validated against it.
@@ -1297,6 +1395,34 @@ jobs:
           path: apps/mobile/build/app/outputs/flutter-apk/app-debug.apk
           retention-days: 7
           if-no-files-found: error
+
+      - name: Is there an Android SDK?
+        # A probe step rather than `if: env.ANDROID_HOME != ''`: the `env` expression
+        # context only holds variables set in this workflow, not ones the runner image
+        # exports, so that condition would be false on every runner and the size check
+        # would silently never run. ubuntu-latest ships an SDK; a self-hosted or
+        # container runner may not, and there the step is skipped rather than red.
+        id: android
+        if: steps.probe.outputs.found == 'true'
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$sdk" ] && [ -d "$sdk" ]; then
+            echo "sdk=true" >> "$GITHUB_OUTPUT"
+            echo "Android SDK at $sdk"
+          else
+            echo "sdk=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::no Android SDK on this runner; skipping the APK size budget"
+          fi
+
+      - name: Release APK size budget
+        # Builds the universal release APK (signed with the debug key, so CI holds no
+        # signing material) and fails when it is over maxBytes in
+        # apps/mobile/tool/apk_budget.json. Release, not the debug APK above: debug
+        # carries the JIT and is several times the size a user downloads. The measured
+        # size is written to the job summary. See README.md, "APK size budget".
+        if: steps.probe.outputs.found == 'true' && steps.android.outputs.sdk == 'true'
+        working-directory: apps/mobile
+        run: bash tool/check_apk_size.sh
 
   # --------------------------------------------------------------------------
   # Mobile, iOS. A simulator build, unsigned, on macOS — the only runner with
@@ -1507,6 +1633,12 @@ jobs:
         # playwright.config.ts owns starting the web app: it runs `pnpm build &&
         # pnpm start`, a production build rather than `next dev`, so the bundle under
         # test is the one that would ship.
+        #
+        # Accessibility: e2e/accessibility.spec.ts runs here (skip link, labels, focus
+        # ring, headings). It does NOT run axe: @axe-core/playwright is a devDependency
+        # of apps/web, but no spec imports it and there is no e2e/a11y.spec.ts. An axe
+        # scan becomes part of this step when a spec calls AxeBuilder, and needs no
+        # extra step here when it does.
         run: pnpm --filter @nexora/web test:e2e
 
       - name: Upload the Playwright report

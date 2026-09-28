@@ -69,7 +69,14 @@ public class DailyMetricsWorker {
     /** How many days of cohorts are revisited. 31 so a D30 point is filled in when it matures. */
     private static final int COHORT_LOOKBACK_DAYS = 31;
 
+    /**
+     * The newest cohort whose activation window has closed is {@code today - ACTIVATION_LAG_DAYS}: a registration
+     * at 23:59 on day D has until D+8 00:00, and today's partial day must not count as closed.
+     */
+    static final int ACTIVATION_LAG_DAYS = AnalyticsMetricStore.ACTIVATION_WINDOW_DAYS + 1;
+
     private static final BigDecimal THOUSAND = BigDecimal.valueOf(1000);
+    private static final BigDecimal MS_PER_MINUTE = BigDecimal.valueOf(60_000);
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
     /** Scale for the stored numeric. The column is {@code numeric(18,4)}. */
@@ -146,7 +153,8 @@ public class DailyMetricsWorker {
                     written++;
                 }
             }
-            log.info("Analytics cohort rollup wrote {} point(s)", written);
+            int activation = rollUpActivation(today);
+            log.info("Analytics cohort rollup wrote {} point(s) and {} activation cohort(s)", written, activation);
             count("nexora.analytics.rollup.cohort-points", written);
         } catch (RuntimeException e) {
             log.error("Analytics cohort rollup failed", e);
@@ -214,8 +222,127 @@ public class DailyMetricsWorker {
         metrics.writeMetric(day, MetricKey.NOTIFICATION_DISABLE_RATE_PER_1K, "all",
                 ratio(BigDecimal.valueOf(disables), BigDecimal.valueOf(received), THOUSAND), dau);
 
+        // ------------------------------------------------------------------ feed and time
+        // Feed CTR: post_opened from the feed per post_impression. sample_size is the distinct actors who saw an
+        // impression, so a day where a handful of people scrolled is refused rather than charted.
+        AnalyticsMetricStore.FeedClickThrough feed = metrics.feedClickThrough(from, to);
+        metrics.writeMetric(day, MetricKey.FEED_CTR, "all",
+                ratio(BigDecimal.valueOf(feed.feedOpens()), BigDecimal.valueOf(feed.impressions()),
+                        BigDecimal.ONE), feed.actors());
+
+        // Time spent, per actor who ended a session. Context only (PRD §8.3). No client sends session_ended
+        // yet (EVENT_SCHEMA.md §6), so this writes zeros over an empty input until one does.
+        AnalyticsMetricStore.SessionTime sessions = metrics.sessionTime(from, to);
+        metrics.writeMetric(day, MetricKey.TIME_SPENT_MINUTES_PER_ACTOR, "all",
+                ratio(BigDecimal.valueOf(sessions.totalMs()),
+                        MS_PER_MINUTE.multiply(BigDecimal.valueOf(sessions.actors())), BigDecimal.ONE),
+                sessions.actors());
+
         // ------------------------------------------------------------------ dimensioned
         writeNotificationCtr(day, from, to);
+        writeFeedComposition(day, from, to);
+        writeVideoWatch(day, from, to);
+    }
+
+    /** The composition dimensions, in the order they are written. {@code other} collects anything unrecognised. */
+    static final List<String> COMPOSITION_SOURCES =
+            List.of("follow", "friend", "community", "page", "recommendation", "other");
+
+    /**
+     * Feed composition share: each source's share of the day's served feed items, and the followed share
+     * ({@code FOLLOW + FRIEND}) under {@code all} — the §8.1 floor.
+     *
+     * <p>Every dimension carries the same {@code sample_size}, the distinct actors who reported any impression, so the
+     * read surface's minimum-bucket rule refuses a quiet day's composition whole rather than a source at a time — the
+     * same rule the notification CTR follows per category. A day with no impressions writes nothing: a share of
+     * nothing is not zero, and writing zeros would chart as a feed with no followed content.
+     */
+    void writeFeedComposition(LocalDate day, Instant from, Instant to) {
+        List<AnalyticsMetricStore.SourceCount> rows = metrics.feedComposition(from, to);
+        long total = 0;
+        int actors = 0;
+        java.util.Map<String, Long> bySource = new java.util.LinkedHashMap<>();
+        COMPOSITION_SOURCES.forEach(source -> bySource.put(source, 0L));
+        for (AnalyticsMetricStore.SourceCount row : rows) {
+            if (row.source() == null) {
+                total = row.items();
+                actors = row.actors();
+                continue;
+            }
+            bySource.merge(compositionSource(row.source()), row.items(), Long::sum);
+        }
+        if (total == 0) {
+            return;
+        }
+        BigDecimal denominator = BigDecimal.valueOf(total);
+        long followed = bySource.get("follow") + bySource.get("friend");
+        metrics.writeMetric(day, MetricKey.FEED_COMPOSITION_SHARE, "all",
+                ratio(BigDecimal.valueOf(followed), denominator, BigDecimal.ONE), actors);
+        for (java.util.Map.Entry<String, Long> source : bySource.entrySet()) {
+            metrics.writeMetric(day, MetricKey.FEED_COMPOSITION_SHARE, source.getKey(),
+                    ratio(BigDecimal.valueOf(source.getValue()), denominator, BigDecimal.ONE), actors);
+        }
+    }
+
+    /** The composition dimension a reported source counts under. */
+    static String compositionSource(String reported) {
+        return switch (reported == null ? "" : reported.strip().toUpperCase(java.util.Locale.ROOT)) {
+            case "FOLLOW" -> "follow";
+            case "FRIEND" -> "friend";
+            case "COMMUNITY" -> "community";
+            case "PAGE" -> "page";
+            case "RECOMMENDED", "RECOMMENDATION" -> "recommendation";
+            default -> "other";
+        };
+    }
+
+    /**
+     * Weighted video watch time (see {@link MetricKey#WEIGHTED_VIDEO_WATCH_MINUTES_PER_VIEWER} for the weighting).
+     * {@code sample_size} is the distinct viewers; a day with no views writes zeros over a zero sample, which the read
+     * surface refuses like any small bucket.
+     */
+    void writeVideoWatch(LocalDate day, Instant from, Instant to) {
+        AnalyticsMetricStore.VideoWatch watch = metrics.videoWatch(from, to)
+                .orElse(new AnalyticsMetricStore.VideoWatch(BigDecimal.ZERO, 0, 0));
+        BigDecimal minutes = watch.weightedMs() == null ? BigDecimal.ZERO
+                : watch.weightedMs().divide(MS_PER_MINUTE, SCALE, RoundingMode.HALF_UP);
+        metrics.writeMetric(day, MetricKey.WEIGHTED_VIDEO_WATCH_MINUTES_PER_VIEWER, "all",
+                ratio(minutes, BigDecimal.valueOf(watch.viewers()), BigDecimal.ONE), watch.viewers());
+        metrics.writeMetric(day, MetricKey.WEIGHTED_VIDEO_WATCH_MINUTES_PER_VIEWER, "total_minutes",
+                minutes.setScale(SCALE, RoundingMode.HALF_UP), watch.viewers());
+    }
+
+    /**
+     * Activation per registration cohort, for every cohort whose 7-day window has closed within the cohort
+     * lookback.
+     *
+     * <p>Keyed on the cohort date, like {@code analytics_cohort}, so a point is the fate of the accounts that
+     * registered that day. Revisited daily across {@link #COHORT_LOOKBACK_DAYS}, which is what absorbs late
+     * events: an event for the last day of a window accepted 48 hours late lands before the next pass.
+     *
+     * <p>{@code sample_size} is the cohort size for every dimension, so the read surface's minimum-bucket rule
+     * refuses a small cohort's funnel whole rather than a step at a time.
+     *
+     * @return cohorts written
+     */
+    int rollUpActivation(LocalDate today) {
+        int written = 0;
+        for (int back = ACTIVATION_LAG_DAYS; back <= COHORT_LOOKBACK_DAYS; back++) {
+            LocalDate cohortDate = today.minusDays(back);
+            AnalyticsMetricStore.ActivationFunnel funnel = metrics.activationFunnel(cohortDate);
+            if (funnel.registered() == 0) {
+                continue;
+            }
+            BigDecimal cohort = BigDecimal.valueOf(funnel.registered());
+            metrics.writeMetric(cohortDate, MetricKey.ACTIVATION_RATE, "all",
+                    ratio(BigDecimal.valueOf(funnel.activated()), cohort, BigDecimal.ONE), funnel.registered());
+            metrics.writeMetric(cohortDate, MetricKey.ACTIVATION_RATE, "step_onboarded",
+                    ratio(BigDecimal.valueOf(funnel.onboarded()), cohort, BigDecimal.ONE), funnel.registered());
+            metrics.writeMetric(cohortDate, MetricKey.ACTIVATION_RATE, "step_connected",
+                    ratio(BigDecimal.valueOf(funnel.connected()), cohort, BigDecimal.ONE), funnel.registered());
+            written++;
+        }
+        return written;
     }
 
     /**

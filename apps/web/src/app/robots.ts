@@ -23,7 +23,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: '*',
-        allow: ['/', '/u/', '/p/', '/pages/', '/c/', '/e/'],
+        allow: ['/', '/u/', '/p/', '/pages/', '/c/', '/e/', '/transparency'],
         disallow: [
           '/api/',
           '/oauth/',
@@ -56,6 +56,8 @@ export default function robots(): MetadataRoute.Robots {
           '/reset-password',
           '/verify',
           '/recover',
+          // Invite links carry a bearer token in the path; the page is also `noindex`.
+          '/join/',
         ],
       },
     ],

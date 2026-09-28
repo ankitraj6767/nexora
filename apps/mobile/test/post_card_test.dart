@@ -139,12 +139,20 @@ void main() {
             'total': 3,
             'breakdown': {'LIKE': 2, 'LOVE': 1, 'SAD': 0},
           })
-      ..on('GET', '/api/v1/reactions/POST/p1/actors', (request) {
+      ..on('GET', '/api/v1/reactions/POST/p1/actors/page', (request) {
         final type = request.url.queryParameters['type'];
-        return switch (type) {
-          'LOVE' => ['u-b'],
-          'LIKE' => ['u-a', 'u-hidden'],
-          _ => ['u-a', 'u-b', 'u-hidden'],
+        final actors = switch (type) {
+          'LOVE' => [('u-b', 'LOVE')],
+          'LIKE' => [('u-a', 'LIKE'), ('u-hidden', 'LIKE')],
+          _ => [('u-a', 'LIKE'), ('u-b', 'LOVE'), ('u-hidden', 'LIKE')],
+        };
+        return {
+          'items': [
+            for (final (id, reaction) in actors)
+              {'userId': id, 'reactionType': reaction, 'reactedAt': '2026-01-01T00:00:00Z'},
+          ],
+          'nextCursor': null,
+          'totalCount': actors.length,
         };
       })
       ..on('GET', '/api/v1/users/summaries', (_) => [
@@ -168,7 +176,9 @@ void main() {
     await tester.tap(find.text(l10n.reactionsTab(l10n.reactionsLove, 1)));
     await tester.pumpAndSettle();
     expect(
-      harness.backend.calls('GET', '/api/v1/reactions/POST/p1/actors').map((r) => r.url.queryParameters['type']),
+      harness.backend
+          .calls('GET', '/api/v1/reactions/POST/p1/actors/page')
+          .map((r) => r.url.queryParameters['type']),
       contains('LOVE'),
     );
   });

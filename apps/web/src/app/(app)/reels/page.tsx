@@ -4,8 +4,12 @@ import { api, ApiError } from '@/lib/api';
 import type { Page, ShortVideoView } from '@/lib/types';
 import { ReelCard } from './ReelCard';
 import { videoUploadAvailable } from '@/lib/capabilities';
-
-export const metadata: Metadata = { title: 'Reels' };
+import { brand } from '@nexora/design-tokens';
+import { getT } from '@/i18n/server';
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('nav.reels') };
+}
 
 /**
  * The short-video surface: public videos, newest first.
@@ -21,6 +25,7 @@ export default async function ReelsPage({
 }) {
   const { cursor } = await searchParams;
   const canUpload = await videoUploadAvailable();
+  const t = await getT();
 
   let page: Page<ShortVideoView> | null = null;
   let error: string | null = null;
@@ -30,21 +35,19 @@ export default async function ReelsPage({
     if (cursor) query.set('cursor', cursor);
     page = await api<Page<ShortVideoView>>(`/api/v1/shortvideos/feed?${query.toString()}`);
   } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : 'We could not load reels.';
+    error = caught instanceof ApiError ? caught.message : t('reels.loadError');
   }
 
   return (
     <div className="space-y-16">
       <header className="flex flex-wrap items-end justify-between gap-12">
         <div>
-          <h1 className="text-xl">Reels</h1>
-          <p className="mt-4 text-sm text-text-muted">
-            Short videos from across Nexora, newest first.
-          </p>
+          <h1 className="text-xl">{t('nav.reels')}</h1>
+          <p className="mt-4 text-sm text-text-muted">{t('reels.lead', { brand: brand.name })}</p>
         </div>
         {canUpload ? (
           <Link href="/reels/new" className="nx-btn-primary">
-            New reel
+            {t('reels.newReel')}
           </Link>
         ) : null}
       </header>
@@ -53,16 +56,16 @@ export default async function ReelsPage({
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
           <Link href="/reels" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       ) : null}
 
       {page && page.items.length === 0 ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg">No reels yet</h2>
+          <h2 className="text-lg">{t('reels.noneYet')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-            Short videos published to Nexora will appear here.
+            {t('reels.noneYetBody', { brand: brand.name })}
           </p>
         </div>
       ) : null}
@@ -83,7 +86,7 @@ export default async function ReelsPage({
                 href={`/reels?cursor=${encodeURIComponent(page.nextCursor)}`}
                 className="nx-btn-secondary"
               >
-                Show more
+                {t('reels.showMore')}
               </Link>
             </div>
           ) : null}

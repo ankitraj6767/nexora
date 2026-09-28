@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { promoteMember, removeMember } from '../../messaging-actions';
 
 /**
@@ -30,6 +31,7 @@ export function MemberActions({
   memberId: string;
   memberName: string;
 }) {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -43,7 +45,7 @@ export function MemberActions({
         setConfirming(false);
         router.refresh();
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('messages.actionFailed'));
       }
     });
   }
@@ -52,8 +54,7 @@ export function MemberActions({
     return (
       <div className="shrink-0 space-y-4 rounded-md border border-danger p-8">
         <p className="text-2xs text-text">
-          Remove {memberName}? They lose access to this conversation, and adding them back later
-          will not give them the messages they have missed.
+          {t('messages.removeMemberConfirm', { name: memberName })}
         </p>
         <div className="flex items-center gap-4">
           <button
@@ -62,7 +63,7 @@ export function MemberActions({
             disabled={isPending}
             className="nx-btn-danger px-8 text-2xs"
           >
-            {isPending ? 'Removing…' : 'Remove'}
+            {isPending ? t('messages.removing') : t('common.remove')}
           </button>
           <button
             type="button"
@@ -70,7 +71,7 @@ export function MemberActions({
             disabled={isPending}
             className="nx-btn-ghost px-8 text-2xs"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </div>
         {error ? (
@@ -90,7 +91,7 @@ export function MemberActions({
         disabled={isPending}
         className="nx-btn-ghost px-8 text-2xs"
       >
-        {isPending ? 'Working…' : 'Make admin'}
+        {isPending ? t('messages.working') : t('messages.makeAdmin')}
       </button>
       <button
         type="button"
@@ -98,10 +99,10 @@ export function MemberActions({
         disabled={isPending}
         // The accessible name names the person. "Remove" repeated down a roster of sixteen rows tells a
         // screen-reader user nothing about which row they are on.
-        aria-label={`Remove ${memberName} from the group`}
+        aria-label={t('messages.removeMemberLabel', { name: memberName })}
         className="nx-focusable rounded-sm px-8 text-2xs text-danger hover:underline"
       >
-        Remove
+        {t('common.remove')}
       </button>
       {error ? (
         <p role="alert" className="text-2xs text-danger">

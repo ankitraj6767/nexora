@@ -1,3 +1,5 @@
+import { getT } from '@/i18n/server';
+
 /**
  * Conversation skeleton.
  *
@@ -6,7 +8,8 @@
  * heights, because they are the two elements that would otherwise shift the whole message column when
  * they appear.
  */
-export default function ConversationLoading() {
+export default async function ConversationLoading() {
+  const t = await getT();
   // Left/right and a width class per bubble. Fixed rather than random: a skeleton that differs between
   // renders draws attention to itself, and under React's double render in development a random layout
   // visibly changes before any content arrives.
@@ -21,7 +24,7 @@ export default function ConversationLoading() {
 
   return (
     <div className="space-y-16" aria-busy="true">
-      <span className="sr-only">Loading conversation…</span>
+      <span className="sr-only">{t('messages.loadingConversation')}</span>
 
       <div className="nx-card flex items-center gap-12 p-12">
         <div className="nx-skeleton size-40 shrink-0 rounded-full" />

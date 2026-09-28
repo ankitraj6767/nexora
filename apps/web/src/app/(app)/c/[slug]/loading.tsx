@@ -1,3 +1,5 @@
+import { getT } from '@/i18n/server';
+
 /**
  * Community page skeleton.
  *
@@ -5,10 +7,11 @@
  * right, because those are the elements that would otherwise shift the whole page when they arrive. Then two
  * announcement cards and a rules block.
  */
-export default function CommunityLoading() {
+export default async function CommunityLoading() {
+  const t = await getT();
   return (
     <div className="space-y-24" aria-busy="true">
-      <span className="sr-only">Loading community…</span>
+      <span className="sr-only">{t('communities.loadingCommunity')}</span>
 
       <div className="nx-card p-16 sm:p-24">
         <div className="flex flex-wrap items-start gap-16">

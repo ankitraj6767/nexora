@@ -3,7 +3,13 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
-import type { ConversationView, GroupCreated, MessageSent, MessageView } from '@/lib/types';
+import type {
+  ConversationView,
+  ForwardResult,
+  GroupCreated,
+  MessageSent,
+  MessageView,
+} from '@/lib/types';
 import type { ActionResult } from '../actions';
 
 /**
@@ -84,6 +90,50 @@ export async function sendMessage(
     return { ok: true, message: sent.message };
   } catch (error) {
     return failure(error, 'We could not send that message.');
+  }
+}
+
+/**
+ * Forwards a message into up to five conversations — `POST /conversations/{id}/messages/{messageId}/forward`.
+ *
+ * Each target is an ordinary send server-side (membership, blocks, message requests, rate limits), so the result
+ * is per target. Only `sent` and `errorCode` are passed back: `delivered: false` means a target's copy went into
+ * a message request, and the forwarder must not learn that — the same rule `sendMessage` applies.
+ */
+export async function forwardMessage(
+  conversationId: string,
+  messageId: string,
+  targetConversationIds: string[],
+): Promise<
+  ActionResult & { outcomes?: { conversationId: string; sent: boolean; errorCode?: string }[] }
+> {
+  const targets = [...new Set(targetConversationIds)]
+    .filter((id) => id !== conversationId)
+    .slice(0, 5);
+  if (targets.length === 0) {
+    return { ok: false, error: 'Choose a conversation to forward to.' };
+  }
+  try {
+    const result = await api<ForwardResult>(
+      `/api/v1/conversations/${conversationId}/messages/${messageId}/forward`,
+      { method: 'POST', body: { conversationIds: targets } },
+    );
+    revalidatePath('/messages');
+    for (const item of result.items) {
+      if (item.sent) {
+        revalidatePath(`/messages/${item.conversationId}`);
+      }
+    }
+    return {
+      ok: true,
+      outcomes: result.items.map((item) => ({
+        conversationId: item.conversationId,
+        sent: item.sent,
+        ...(item.errorCode ? { errorCode: item.errorCode } : {}),
+      })),
+    };
+  } catch (error) {
+    return failure(error, 'We could not forward that message.');
   }
 }
 

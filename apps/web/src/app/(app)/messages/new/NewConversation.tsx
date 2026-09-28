@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
 import { createGroup, openDirect } from '../messaging-actions';
 import { Avatar } from '../../Avatar';
 
@@ -33,6 +34,7 @@ interface Candidate {
 }
 
 export function NewConversation({ candidates }: { candidates: Candidate[] }) {
+  const t = useT();
   const [selected, setSelected] = useState<Candidate[]>([]);
   const [title, setTitle] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -71,20 +73,22 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
           )
         : await openDirect(only.userId);
 
-      setError(result.error ?? 'We could not start that conversation.');
+      setError(result.error ?? t('messages.startFailed'));
     });
   }
 
   /** The primary button's label, which names the person for the one-to-one case. */
   const primaryLabel = (() => {
     if (isPending) {
-      return 'Starting…';
+      return t('messages.starting');
     }
     if (isGroup) {
-      return 'Create group';
+      return t('messages.createGroup');
     }
     const [only] = selected;
-    return only ? `Message ${only.displayName ?? `@${only.handle}`}` : 'Message';
+    return only
+      ? t('messages.messageTo', { name: only.displayName ?? `@${only.handle}` })
+      : t('messages.messageAction');
   })();
 
   return (
@@ -93,12 +97,12 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
         <div className="nx-card space-y-12 p-12">
           <div>
             <h2 className="text-sm font-semibold text-text">
-              {isGroup ? `New group · ${selected.length} people` : 'Direct conversation'}
+              {isGroup
+                ? t('messages.newGroupCount', { count: selected.length })
+                : t('messages.directConversation')}
             </h2>
             <p className="mt-2 text-xs text-text-muted">
-              {isGroup
-                ? 'Everyone here will see the group name and each other.'
-                : 'If you have messaged before, this opens the existing conversation.'}
+              {isGroup ? t('messages.newGroupHint') : t('messages.directHint')}
             </p>
           </div>
 
@@ -118,7 +122,9 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
                   <span>{entry.displayName ?? `@${entry.handle}`}</span>
                   <span aria-hidden="true">×</span>
                   <span className="sr-only">
-                    Remove {entry.displayName ?? `@${entry.handle}`} from the selection
+                    {t('messages.removeFromSelection', {
+                      name: entry.displayName ?? `@${entry.handle}`,
+                    })}
                   </span>
                 </button>
               </li>
@@ -128,19 +134,19 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
           {isGroup ? (
             <div>
               <label htmlFor="group-title" className="nx-label">
-                Group name
+                {t('messages.groupName')}
               </label>
               <input
                 id="group-title"
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 maxLength={120}
-                placeholder="Weekend plans"
+                placeholder={t('messages.groupNamePlaceholder')}
                 aria-describedby="group-title-hint"
                 className="nx-input"
               />
               <p id="group-title-hint" className="mt-4 text-2xs text-text-subtle">
-                Required, and everybody in the group can see it. Up to 120 characters.
+                {t('messages.groupNameHintNew')}
               </p>
             </div>
           ) : null}
@@ -164,7 +170,7 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
               disabled={isPending}
               className="nx-btn-ghost"
             >
-              Clear
+              {t('messages.clear')}
             </button>
           </div>
 
@@ -175,10 +181,7 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
             explanation can live.
           */}
           {isGroup ? (
-            <p className="text-2xs text-text-subtle">
-              Some people may not be added. Accounts control who can add them to a group, and we
-              can’t tell you which ones declined.
-            </p>
+            <p className="text-2xs text-text-subtle">{t('messages.groupOmissionNote')}</p>
           ) : null}
 
           {error ? (
@@ -214,11 +217,11 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
                     <span className="truncate text-sm font-semibold text-text">{name}</span>
                     {candidate.verified ? (
                       <span
-                        title="Verified account"
+                        title={t('common.verified')}
                         className="shrink-0 rounded-full bg-accent px-6 text-2xs font-semibold text-text-on-accent"
                       >
                         <span aria-hidden="true">✓</span>
-                        <span className="sr-only">Verified account</span>
+                        <span className="sr-only">{t('common.verified')}</span>
                       </span>
                     ) : null}
                   </span>

@@ -93,9 +93,9 @@ public class AdminAuditController {
     /**
      * The operations dashboard.
      *
-     * <p>Account figures only. Content, moderation and messaging volumes are absent because no rollup worker
-     * writes {@code analytics_daily_metric}, and the response says so in {@code caveats} rather than
-     * returning zeroes that read as a platform with no activity.
+     * <p>Account figures only, computed live and flagged per figure in {@code metricSources}. The analytics rollup
+     * ({@code analytics_daily_metric}) is written, but it holds event-derived metrics rather than account state, and
+     * those are served by the analytics routes; {@code caveats} says which is where.
      */
     @GetMapping("/dashboard")
     @RequiresPermission(Permission.ANALYTICS_DASHBOARD_READ)

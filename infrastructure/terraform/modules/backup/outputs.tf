@@ -27,3 +27,20 @@ output "backup_role_arn" {
   description = "The role AWS Backup runs as — and the role a restore job must be started with."
   value       = aws_iam_role.backup.arn
 }
+
+output "vault_lock_mode" {
+  description = "none, governance or compliance."
+  value = !var.vault_lock.enabled ? "none" : (
+    var.vault_lock.changeable_for_days == null ? "governance" : "compliance"
+  )
+}
+
+output "rds_pitr_replication_arn" {
+  description = "The DR-region replicated automated backups, when enabled."
+  value       = try(aws_db_instance_automated_backups_replication.dr[0].id, null)
+}
+
+output "dr_vault_name" {
+  description = "The cross-region copy vault's name (the vault dimension of copy-job metrics)."
+  value       = aws_backup_vault.dr.name
+}

@@ -4,6 +4,7 @@ import com.nexora.auth.api.SecurityEvents;
 import com.nexora.auth.infrastructure.CredentialRepository;
 import com.nexora.auth.infrastructure.PasswordResetRepository;
 import com.nexora.identity.api.AccountDirectory;
+import com.nexora.identity.api.PhoneNumber;
 import com.nexora.platform.crypto.Hashing;
 import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.error.ErrorCode;
@@ -64,7 +65,11 @@ public class PasswordService {
      * is durable the instant the new hash is, because both are rows in the same transaction.
      */
     private final DomainEventPublisher events;
+    private final BreachedPasswordCheck breachCheck;
     private final Clock clock;
+    private final OtpService otp;
+    private final SmsGate smsGate;
+    private final AuthTexts texts;
 
     public PasswordService(CredentialRepository credentials,
                            PasswordResetRepository resets,
@@ -75,7 +80,15 @@ public class PasswordService {
                            RateLimiter rateLimiter,
                            AuthMailer mailer,
                            DomainEventPublisher events,
-                           Clock clock) {
+                           BreachedPasswordCheck breachCheck,
+                           Clock clock,
+                           OtpService otp,
+                           SmsGate smsGate,
+                           AuthTexts texts) {
+        this.otp = otp;
+        this.smsGate = smsGate;
+        this.texts = texts;
+        this.breachCheck = breachCheck;
         this.credentials = credentials;
         this.resets = resets;
         this.passwordHasher = passwordHasher;
@@ -116,9 +129,11 @@ public class PasswordService {
         AccountDirectory.Account account = accounts.findById(actor.userId()).orElseThrow();
         passwordPolicy.validate(newPassword, account.handle(),
                 accounts.primaryEmailAddress(actor.userId()).orElse(null));
+        BreachedPasswordCheck.Result breach = breachCheck.check(newPassword);
 
         credential.replaceHash(
                 passwordHasher.hash(newPassword), passwordHasher.currentParams(), now);
+        recordBreachCheck(credential, breach, now);
         credentials.save(credential);
 
         resets.invalidateOutstanding(actor.userId(), now);
@@ -209,31 +224,120 @@ public class PasswordService {
         AccountDirectory.Account account = accounts.findById(reset.getUserId())
                 .orElseThrow(() -> new NexoraException(ErrorCode.TOKEN_INVALID));
 
-        passwordPolicy.validate(newPassword, account.handle(),
-                accounts.primaryEmailAddress(reset.getUserId()).orElse(null));
+        // Consumed before the password is applied; a refused password rolls the whole transaction back, so the link
+        // still works for the corrected retry.
+        reset.consume(now);
+        resets.save(reset);
 
-        CredentialEntity credential = credentials.findById(reset.getUserId())
+        applyReset(account, newPassword, now);
+    }
+
+    // ------------------------------------------------------------------ reset by phone
+
+    /**
+     * Texts a password-reset code to a verified number: recovery for an account whose recovery channel is its phone,
+     * which is every phone-first account.
+     *
+     * <p>The phone counterpart of {@link #requestReset}, with the same shape: metered per number and per IP (the
+     * reset meter and the SMS meters, all fail-closed), refused outside the SMS prefix allow-list, and identical for a
+     * known and an unknown number. A challenge is issued in both branches so both do the same writes; only a number on
+     * an account that can sign in is texted. Uses the {@code ACCOUNT_RECOVERY} purpose, so a recovery code can never be
+     * redeemed as a sign-in code or the reverse.
+     *
+     * <p>Also how a passwordless phone-first account sets its first password: {@link #confirmPhoneReset} creates the
+     * credential when there is none, exactly as the email reset does.
+     */
+    @Transactional
+    public void requestPhoneReset(String rawPhone, String locale, ClientContext client) {
+        smsGate.requireAvailable();
+        PhoneNumber phone = smsGate.sendable(PhoneNumber.parse(rawPhone, "phone"));
+        rateLimiter.consumeAllOrThrow(List.of(
+                RateLimiter.Bucket.of(RateLimitPolicy.PASSWORD_RESET,
+                        RateLimiter.accountKey(SmsGate.numberKey(phone))),
+                RateLimiter.Bucket.of(RateLimitPolicy.PASSWORD_RESET,
+                        RateLimiter.ipKey(client.ipAddress()))));
+        smsGate.meterSend(phone, client, null);
+
+        Optional<AccountDirectory.Account> account = accounts.findByVerifiedPhone(phone)
+                .filter(found -> found.state().canAuthenticate());
+
+        OtpService.IssuedCode code = otp.issue(account.map(AccountDirectory.Account::userId).orElse(null),
+                OtpChallengeEntity.Purpose.ACCOUNT_RECOVERY, OtpChallengeEntity.Channel.SMS, phone.e164(),
+                OtpService.DEFAULT_TTL);
+        if (account.isEmpty()) {
+            log.debug("Phone password reset requested for a number with no usable account; nothing sent");
+            return;
+        }
+        texts.sendPasswordResetCode(phone.e164(), code.code(), code.validFor(),
+                locale == null || locale.isBlank() ? account.get().locale() : locale);
+        log.info("Phone password reset code sent for {}", account.get().userId());
+    }
+
+    /**
+     * Redeems a texted reset code and sets the new password. Same consequences as {@link #confirmReset}: every session
+     * ends, outstanding email reset links die, and a {@code PASSWORD_RESET} security event is published.
+     *
+     * @throws NexoraException {@code OTP_INVALID} for a wrong or expired code, or when the number has moved to another
+     *         account since the code was sent
+     */
+    @Transactional
+    public void confirmPhoneReset(String rawPhone, String code, String newPassword, ClientContext client) {
+        smsGate.requireAvailable();
+        PhoneNumber phone = PhoneNumber.parse(rawPhone, "phone");
+        smsGate.meterVerify(phone, client);
+
+        OtpChallengeEntity challenge = otp.verify(OtpChallengeEntity.Purpose.ACCOUNT_RECOVERY, phone.e164(), code);
+        UUID userId = challenge.getUserId();
+        AccountDirectory.Account account = userId == null ? null : accounts.findByVerifiedPhone(phone)
+                // The number may have moved to another account between the text and the reset.
+                .filter(found -> found.userId().equals(userId))
+                .orElse(null);
+        if (account == null) {
+            throw new NexoraException(ErrorCode.OTP_INVALID);
+        }
+        applyReset(account, newPassword, clock.instant());
+    }
+
+    /**
+     * The part of a reset that does not depend on how ownership was proven: policy, breach check, the credential write
+     * (created when the account had none), killing outstanding links, ending every session, and the security event.
+     */
+    private void applyReset(AccountDirectory.Account account, String newPassword, Instant now) {
+        UUID userId = account.userId();
+        passwordPolicy.validate(newPassword, account.handle(),
+                accounts.primaryEmailAddress(userId).orElse(null));
+        BreachedPasswordCheck.Result breach = breachCheck.check(newPassword);
+
+        CredentialEntity credential = credentials.findById(userId)
                 .orElseGet(() -> new CredentialEntity(
-                        reset.getUserId(),
+                        userId,
                         passwordHasher.hash(newPassword),
                         passwordHasher.currentParams(),
                         now));
         credential.replaceHash(
                 passwordHasher.hash(newPassword), passwordHasher.currentParams(), now);
+        recordBreachCheck(credential, breach, now);
         credentials.save(credential);
 
-        reset.consume(now);
-        resets.save(reset);
-        resets.invalidateOutstanding(reset.getUserId(), now);
+        resets.invalidateOutstanding(userId, now);
 
-        int ended = tokenIssuer.revokeAllSessions(reset.getUserId(), null, "PASSWORD_RESET");
+        int ended = tokenIssuer.revokeAllSessions(userId, null, "PASSWORD_RESET");
 
         // A distinct kind from PASSWORD_CHANGED, because this path did not require the old password. It is the
-        // step somebody who has taken the mailbox uses, so it is the more alarming of the two and must not be
-        // rendered with the same sentence.
+        // step somebody who has taken the mailbox (or the number) uses, so it is the more alarming of the two and
+        // must not be rendered with the same sentence.
         events.publish(SecurityEvents.AccountSecurityChanged.of(
-                reset.getUserId(), SecurityEvents.Kind.PASSWORD_RESET, ended, now));
+                userId, SecurityEvents.Kind.PASSWORD_RESET, ended, now));
 
-        log.info("Password reset completed for {}; {} session(s) ended", reset.getUserId(), ended);
+        log.info("Password reset completed for {}; {} session(s) ended", userId, ended);
+    }
+
+    /**
+     * {@code breach_checked_at} describes the <em>current</em> hash, so a new password that could not be checked
+     * clears it rather than inheriting the previous password's check.
+     */
+    private static void recordBreachCheck(CredentialEntity credential, BreachedPasswordCheck.Result breach,
+                                          Instant now) {
+        credential.markBreachChecked(breach == BreachedPasswordCheck.Result.CHECKED ? now : null);
     }
 }

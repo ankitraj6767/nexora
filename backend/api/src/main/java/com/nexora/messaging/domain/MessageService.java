@@ -98,6 +98,8 @@ public class MessageService {
     private final MediaAccess media;
     private final PrivacyDecisionService privacy;
     private final SocialGraph socialGraph;
+    /** The recipient's temporary interaction limits: a limited sender's direct messages go to requests. */
+    private final com.nexora.socialgraph.api.InteractionLimits interactionLimits;
     private final RateLimiter rateLimiter;
     private final DomainEventPublisher events;
     private final Clock clock;
@@ -137,7 +139,9 @@ public class MessageService {
                           org.springframework.transaction.PlatformTransactionManager transactions,
                           com.nexora.platform.security.LinkGuard linkGuard,
                           org.springframework.beans.factory.ObjectProvider<
-                                  com.nexora.platform.security.signal.SecuritySignals> signals) {
+                                  com.nexora.platform.security.signal.SecuritySignals> signals,
+                          com.nexora.socialgraph.api.InteractionLimits interactionLimits) {
+        this.interactionLimits = interactionLimits;
         this.linkGuard = linkGuard;
         this.signals = signals;
         this.attachments = attachments;
@@ -602,7 +606,7 @@ public class MessageService {
      * somebody is in a group, messages to that group are not individually filtered, because a group where half the
      * members silently do not receive half the messages is not a conversation.
      */
-    private Deliverability resolveDeliverability(NexoraPrincipal actor, ConversationEntity conversation,
+    Deliverability resolveDeliverability(NexoraPrincipal actor, ConversationEntity conversation,
                                                  List<UUID> recipientIds, Instant now) {
         if (!conversation.isDirect()) {
             // A group is gated at add time by WHO_CAN_ADD_TO_GROUP. Messages to a group are not individually
@@ -630,8 +634,25 @@ public class MessageService {
                 throw new NexoraException(ErrorCode.MESSAGE_NOT_PERMITTED);
             }
         }
+        // Restrict and interaction limits, before the ordinary request rows: both route the sender's messages to the
+        // recipient's requests even in a conversation that was already flowing. See shieldedDeliverability.
+        UUID other = recipientIds.size() == 1 ? recipientIds.get(0) : null;
+        if (other != null) {
+            Deliverability shielded = shieldedDeliverability(senderId, other, conversation, onConversation, now);
+            if (shielded != null) {
+                return shielded;
+            }
+        }
+        // The mirror image: when the SENDER restricts or limits the other party, a pending row addressed to the
+        // sender exists only because of that shield. It must not gate the sender's own replies — otherwise
+        // restricting somebody would silently stop your messages reaching them, which they could notice.
+        boolean senderShields = other != null && (socialGraph.restricts(senderId, other)
+                || interactionLimits.limits(senderId, other,
+                        com.nexora.socialgraph.api.InteractionLimits.Surface.MESSAGES));
+
         for (MessageRequestEntity request : onConversation) {
-            if (request.getState() == MessageRequestState.PENDING) {
+            if (request.getState() == MessageRequestState.PENDING
+                    && !(senderShields && request.getRecipientId().equals(senderId))) {
                 return new Deliverability(false, request.getId());
             }
         }
@@ -663,6 +684,62 @@ public class MessageService {
                 Uuid7.generate(), conversation.getId(), senderId, recipientId, now);
         requests.save(request);
         log.info("Message request {} opened: {} → {}", request.getId(), senderId, recipientId);
+        return new Deliverability(false, request.getId());
+    }
+
+    /**
+     * Routing for a sender the recipient restricts, or whose messages the recipient's interaction limits cover.
+     *
+     * <ul>
+     *   <li><b>Restricted:</b> always to requests. An accepted request addressed to the recipient is reopened; with
+     *       no such row one is opened, even in a conversation that had been flowing without one. So restricting
+     *       somebody moves their messages out of the inbox, as the control promises, and they are not told —
+     *       their send succeeds exactly as before.</li>
+     *   <li><b>Limited:</b> to requests unless the recipient has already accepted this conversation. A limit is a
+     *       temporary shield against strangers and new followers piling in, not a way to cut off a conversation the
+     *       owner chose to have.</li>
+     * </ul>
+     *
+     * <p>A pending row stays pending after the restriction or limit ends; the owner accepts it from requests like
+     * any other. The sender learns nothing either way.
+     *
+     * @return the routing, or null when neither control applies
+     */
+    private Deliverability shieldedDeliverability(UUID senderId, UUID recipientId, ConversationEntity conversation,
+                                                  List<MessageRequestEntity> onConversation, Instant now) {
+        boolean restricted = socialGraph.restricts(recipientId, senderId);
+        boolean limited = !restricted && interactionLimits.limits(recipientId, senderId,
+                com.nexora.socialgraph.api.InteractionLimits.Surface.MESSAGES);
+        if (!restricted && !limited) {
+            return null;
+        }
+        MessageRequestEntity addressedToRecipient = onConversation.stream()
+                .filter(request -> request.getRecipientId().equals(recipientId))
+                .findFirst()
+                .orElse(null);
+        if (addressedToRecipient != null) {
+            if (addressedToRecipient.getState() == MessageRequestState.PENDING) {
+                return new Deliverability(false, addressedToRecipient.getId());
+            }
+            if (addressedToRecipient.getState() == MessageRequestState.ACCEPTED) {
+                if (limited) {
+                    return new Deliverability(true, addressedToRecipient.getId());
+                }
+                addressedToRecipient.reopen();
+                requests.save(addressedToRecipient);
+                log.info("Message request {} reopened: the recipient restricts the sender",
+                        addressedToRecipient.getId());
+                return new Deliverability(false, addressedToRecipient.getId());
+            }
+        }
+        if (limited && onConversation.stream().anyMatch(r -> r.getState() == MessageRequestState.ACCEPTED)) {
+            return new Deliverability(true, null);
+        }
+        MessageRequestEntity request = MessageRequestEntity.pending(
+                Uuid7.generate(), conversation.getId(), senderId, recipientId, now);
+        requests.save(request);
+        log.info("Message request {} opened by {}: {} → {}", request.getId(),
+                restricted ? "restriction" : "interaction limits", senderId, recipientId);
         return new Deliverability(false, request.getId());
     }
 
@@ -819,6 +896,10 @@ public class MessageService {
             conversations.save(conversation);
         });
 
+        // After the early return for an already-unsent message, so a retry does not announce twice.
+        events.publish(new MessagingEvents.MessageDeleted(null, messageId, conversationId, actor.userId(),
+                MessagingEvents.DeleteScope.EVERYONE, now));
+
         log.info("Message {} unsent by {}", messageId, actor.userId());
     }
 
@@ -835,7 +916,12 @@ public class MessageService {
                 .filter(candidate -> candidate.isVisibleToMemberJoinedAt(self.getJoinedAt()))
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.MESSAGE_NOT_FOUND));
 
-        hidden.hide(conversationId, message.getId(), actor.userId(), clock.instant());
+        Instant now = clock.instant();
+        if (hidden.hide(conversationId, message.getId(), actor.userId(), now) > 0) {
+            // Only on the first hide; the insert is DO NOTHING on conflict. SELF concerns the actor alone.
+            events.publish(new MessagingEvents.MessageDeleted(null, message.getId(), conversationId,
+                    actor.userId(), MessagingEvents.DeleteScope.SELF, now));
+        }
         log.debug("Message {} hidden for {}", messageId, actor.userId());
     }
 
@@ -902,7 +988,7 @@ public class MessageService {
      *                    which — see {@link MessageService} — so the controller must not surface this to the
      *                    sender of a first contact
      */
-    private record Deliverability(boolean deliverable, UUID requestId) {
+    record Deliverability(boolean deliverable, UUID requestId) {
     }
 
     /**

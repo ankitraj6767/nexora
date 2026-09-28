@@ -1,15 +1,17 @@
 'use client';
 
 import { useActionState, useState } from 'react';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
 import { createTextStory, type CreateStoryState } from '../../stories-actions';
 
 const BACKGROUNDS = ['#6360E8', '#16A886', '#F85639', '#D97706', '#3D39B4', '#171B27'];
 
-const AUDIENCES = [
-  { value: 'PUBLIC', label: 'Public' },
-  { value: 'FOLLOWERS', label: 'Followers' },
-  { value: 'FRIENDS', label: 'Friends' },
-  { value: 'CLOSE_FRIENDS', label: 'Close friends' },
+const AUDIENCES: { value: string; label: MessageKey }[] = [
+  { value: 'PUBLIC', label: 'composer.audiences.PUBLIC' },
+  { value: 'FOLLOWERS', label: 'composer.audiences.FOLLOWERS' },
+  { value: 'FRIENDS', label: 'composer.audiences.FRIENDS' },
+  { value: 'CLOSE_FRIENDS', label: 'composer.audiences.CLOSE_FRIENDS' },
 ];
 
 /**
@@ -20,6 +22,7 @@ const AUDIENCES = [
  * the design token accents and previewed live.
  */
 export function CreateStoryForm() {
+  const t = useT();
   const [state, action, pending] = useActionState<CreateStoryState, FormData>(createTextStory, {});
   const [text, setText] = useState('');
   const [background, setBackground] = useState<string>('#6360E8');
@@ -38,7 +41,7 @@ export function CreateStoryForm() {
         style={{ backgroundColor: background }}
       >
         <p className="whitespace-pre-wrap text-xl font-semibold text-text-on-accent">
-          {text || 'Your story'}
+          {text || t('stories.yourStory')}
         </p>
       </div>
 
@@ -46,7 +49,7 @@ export function CreateStoryForm() {
 
       <div>
         <label htmlFor="textBody" className="nx-label">
-          Text
+          {t('stories.text')}
         </label>
         <textarea
           id="textBody"
@@ -60,14 +63,14 @@ export function CreateStoryForm() {
       </div>
 
       <fieldset>
-        <legend className="nx-label">Background</legend>
+        <legend className="nx-label">{t('stories.background')}</legend>
         <div className="flex flex-wrap gap-8">
           {BACKGROUNDS.map((colour) => (
             <button
               key={colour}
               type="button"
               onClick={() => setBackground(colour)}
-              aria-label={`Background ${colour}`}
+              aria-label={t('stories.backgroundColour', { colour })}
               aria-pressed={background === colour}
               className={`size-32 rounded-full focus-visible:shadow-focus ${
                 background === colour ? 'ring-2 ring-offset-2 ring-accent' : ''
@@ -80,12 +83,12 @@ export function CreateStoryForm() {
 
       <div>
         <label htmlFor="audience" className="nx-label">
-          Who can see it
+          {t('stories.whoCanSee')}
         </label>
         <select id="audience" name="audience" className="nx-input" defaultValue="FOLLOWERS">
           {AUDIENCES.map((option) => (
             <option key={option.value} value={option.value}>
-              {option.label}
+              {t(option.label)}
             </option>
           ))}
         </select>
@@ -97,7 +100,7 @@ export function CreateStoryForm() {
           className="nx-btn-primary"
           disabled={pending || text.trim().length === 0}
         >
-          {pending ? 'Posting…' : 'Share to story'}
+          {pending ? t('composer.posting') : t('stories.share')}
         </button>
       </div>
     </form>

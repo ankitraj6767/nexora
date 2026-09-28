@@ -103,6 +103,10 @@ COPY --from=build /layers/dependencies/ ./
 COPY --from=build /layers/spring-boot-loader/ ./
 COPY --from=build /layers/snapshot-dependencies/ ./
 COPY --from=build /layers/application/ ./
+# The migrations, for the one-off migrate task (`--nexora.migrate-only`, DATABASE_ACCESS.md §2.5), which runs
+# with NEXORA_FLYWAY_LOCATIONS=filesystem:/nexora/migrations. Baked into the release image so a deploy applies
+# exactly the SQL that was built and scanned with it. Root-owned and read-only to the runtime user.
+COPY --chown=0:0 database/migrations/ /nexora/migrations/
 
 USER 65532:65532
 

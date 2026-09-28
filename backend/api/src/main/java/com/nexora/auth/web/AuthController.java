@@ -79,6 +79,7 @@ public class AuthController {
     private final NexoraProperties properties;
     private final PhoneService phones;
     private final com.nexora.auth.domain.DeviceVerificationService devices;
+    private final com.nexora.auth.domain.PhoneRegistrationService phoneRegistration;
 
     public AuthController(PhoneService phones,
                           RegistrationService registration,
@@ -92,7 +93,9 @@ public class AuthController {
                           RateLimiter rateLimiter,
                           WebauthnService webauthn,
                           NexoraProperties properties,
-                          com.nexora.auth.domain.DeviceVerificationService devices) {
+                          com.nexora.auth.domain.DeviceVerificationService devices,
+                          com.nexora.auth.domain.PhoneRegistrationService phoneRegistration) {
+        this.phoneRegistration = phoneRegistration;
         this.devices = devices;
         this.registration = registration;
         this.verification = verification;
@@ -133,7 +136,8 @@ public class AuthController {
                         request.countryCode(),
                         defaultIfBlank(request.locale(), resolveLocale(httpRequest)),
                         defaultIfBlank(request.timezone(), "Asia/Kolkata"),
-                        request.clientFingerprint()),
+                        request.clientFingerprint(),
+                        request.inviteToken()),
                 client);
 
         // 202, not 201: at this point an account may or may not have been created, and the caller is
@@ -151,6 +155,57 @@ public class AuthController {
 
         IssuedSession session = verification.verifyEmail(
                 request.email(), request.code(), ClientContexts.from(httpRequest));
+        return AuthResponses.TokenResponse.of(session);
+    }
+
+    /**
+     * Phone-first registration, step one: texts a code to the number.
+     *
+     * <p>202 with the same {@code {destinationHint, channel: "SMS", validForSeconds}} whether or not the number is
+     * already on an account. A taken number is texted nothing — see {@code PhoneRegistrationService} for why that,
+     * and not a "someone tried to sign up" notice, is the safer choice.
+     */
+    @PostMapping("/register/phone/start")
+    @PermitAnonymous(reason = "Starts phone-first registration by texting a code. Refuses numbers outside the allowed "
+            + "prefixes, is metered per number and per IP (fail-closed, because every text is billed), creates no "
+            + "account, and answers identically whether or not the number is already registered.")
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.ACCEPTED)
+    public AuthResponses.VerificationPendingResponse startPhoneRegistration(
+            @Valid @RequestBody AuthRequests.PhoneRegistrationStartRequest request,
+            HttpServletRequest httpRequest) {
+        return AuthResponses.VerificationPendingResponse.of(phoneRegistration.start(
+                request.phoneE164(),
+                defaultIfBlank(request.locale(), resolveLocale(httpRequest)),
+                ClientContexts.from(httpRequest)));
+    }
+
+    /**
+     * Phone-first registration, step two: redeems the code, creates the account with the number as its verified
+     * primary contact and no email, and signs in. Returns the same token response as {@code /verify-email}.
+     */
+    @PostMapping("/register/phone/verify")
+    @PermitAnonymous(reason = "The texted code is the credential. Attempt-capped per challenge, rate limited per "
+            + "number and per IP, then the fail-closed signup meters; the age, region, handle and password rules are "
+            + "the email registration's own.")
+    public AuthResponses.TokenResponse verifyPhoneRegistration(
+            @Valid @RequestBody AuthRequests.PhoneRegistrationVerifyRequest request,
+            HttpServletRequest httpRequest) {
+        IssuedSession session = phoneRegistration.verify(
+                new com.nexora.auth.domain.PhoneRegistrationService.VerifyCommand(
+                        request.phone(),
+                        request.code(),
+                        request.handle(),
+                        request.displayName(),
+                        request.password(),
+                        request.birthDate(),
+                        // The country decides the region (CountryRegions); ROW is only the fallback it overrides.
+                        "ROW",
+                        request.country(),
+                        defaultIfBlank(request.locale(), resolveLocale(httpRequest)),
+                        defaultIfBlank(request.timezone(), "Asia/Kolkata"),
+                        request.clientFingerprint(),
+                        request.inviteToken()),
+                ClientContexts.from(httpRequest));
         return AuthResponses.TokenResponse.of(session);
     }
 
@@ -349,6 +404,31 @@ public class AuthController {
         passwords.requestReset(
                 request.email(),
                 defaultIfBlank(request.locale(), resolveLocale(httpRequest)),
+                ClientContexts.from(httpRequest));
+    }
+
+    /**
+     * Starts a password reset by text: the recovery path for an account whose recovery channel is its phone. 202
+     * whether or not the number is on an account; only a number on an account that can sign in is texted.
+     */
+    @PostMapping("/password/forgot/phone")
+    @PermitAnonymous(reason = "A user who cannot sign in has to be able to start a reset, and a phone-first account "
+            + "has no email to reset through. Refuses numbers outside the allowed prefixes; fail-closed reset and SMS "
+            + "meters per number and per IP; identical response for a known and an unknown number.")
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.ACCEPTED)
+    public void forgotPasswordByPhone(
+            @Valid @RequestBody AuthRequests.PhonePasswordForgotRequest request,
+            HttpServletRequest httpRequest) {
+        passwords.requestPhoneReset(request.phone(), request.locale(), ClientContexts.from(httpRequest));
+    }
+
+    @PostMapping("/password/reset/phone")
+    @PermitAnonymous(reason = "The texted single-use code is the credential. Attempt-capped per challenge, rate "
+            + "limited per number and per IP, and every session ends on success.")
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.NO_CONTENT)
+    public void resetPasswordByPhone(@Valid @RequestBody AuthRequests.PhonePasswordResetRequest request,
+                                     HttpServletRequest httpRequest) {
+        passwords.confirmPhoneReset(request.phone(), request.code(), request.newPassword(),
                 ClientContexts.from(httpRequest));
     }
 

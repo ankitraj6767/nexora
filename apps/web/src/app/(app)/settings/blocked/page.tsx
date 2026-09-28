@@ -1,12 +1,15 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
+import { getT } from '@/i18n/server';
 import { api, ApiError } from '@/lib/api';
 import { hydratePeople } from '@/lib/people';
 import type { BlockedView, ProfileSummary } from '@/lib/types';
 import { PersonRow } from '../../PersonRow';
 import { UnblockButton } from './UnblockButton';
 
-export const metadata: Metadata = { title: 'Blocked accounts' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('settings.blocked') };
+}
 
 /**
  * The accounts you have blocked.
@@ -28,14 +31,14 @@ export const metadata: Metadata = { title: 'Blocked accounts' };
  * screen functional.
  */
 export default async function BlockedPage() {
+  const t = await getT();
   let blocks: BlockedView[] | null = null;
   let error: string | null = null;
 
   try {
     blocks = await api<BlockedView[]>('/api/v1/graph/blocks?limit=100');
   } catch (caught) {
-    error =
-      caught instanceof ApiError ? caught.message : 'We could not load your blocked accounts.';
+    error = caught instanceof ApiError ? caught.message : t('settings.blockedPage.loadError');
   }
 
   // Attempted anyway. Some blocked accounts may still resolve depending on how the gate orders its
@@ -54,30 +57,27 @@ export default async function BlockedPage() {
           href="/settings"
           className="nx-focusable rounded-sm text-sm text-text-muted hover:underline"
         >
-          <span aria-hidden="true">← </span>Settings
+          <span aria-hidden="true">← </span>
+          {t('settings.back')}
         </Link>
-        <h1 className="mt-4 text-xl">Blocked accounts</h1>
-        <p className="mt-4 text-sm text-text-muted">
-          Blocked accounts cannot see your profile or posts, message you, or interact with you — and
-          you will not see them either.
-        </p>
+        <h1 className="mt-4 text-xl">{t('settings.blocked')}</h1>
+        <p className="mt-4 text-sm text-text-muted">{t('settings.blockedPage.lead')}</p>
       </div>
 
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
           <Link href="/settings/blocked" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       ) : null}
 
       {blocks && blocks.length === 0 ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg">You have not blocked anyone</h2>
+          <h2 className="text-lg">{t('settings.blockedPage.empty')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-            You can block someone from their profile at any time. It takes effect immediately and
-            does not notify them.
+            {t('settings.blockedPage.emptyBody')}
           </p>
         </div>
       ) : null}
@@ -90,7 +90,7 @@ export default async function BlockedPage() {
                 <PersonRow
                   summary={people.get(block.userId)}
                   since={block.since}
-                  sinceLabel="blocked"
+                  sinceLabel={t('settings.blockedPage.since')}
                   // Keyed by the id from the block list, not by anything hydration returned — so unblock
                   // works even when the name could not be shown, which is the common case here.
                   action={
@@ -104,10 +104,7 @@ export default async function BlockedPage() {
             ))}
           </ul>
 
-          <p className="text-xs text-text-subtle">
-            Unblocking does not restore anything that was removed when you blocked them — follows in
-            either direction stay gone, and you would each need to follow again.
-          </p>
+          <p className="text-xs text-text-subtle">{t('settings.blockedPage.footer')}</p>
         </>
       ) : null}
     </div>

@@ -102,7 +102,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             .toList();
       });
     }
-    services.analytics.record('notification_opened', properties: {'category': notification.category});
+    services.analytics.record('notification_opened', properties: {
+      'notificationId': notification.id,
+      'category': notification.category,
+      'channel': 'in_app',
+    });
 
     final route = _routeFor(notification);
     if (route != null && mounted) context.push(route);
@@ -114,6 +118,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   /// an arbitrary screen would be worse than the row simply marking itself read.
   String? _routeFor(AppNotification notification) {
     final targetId = notification.targetId;
+    // Somebody joined through the viewer's invite link: the new account's profile. The server sends it as
+    // both actor and `USER` target; decided by category first so it does not depend on the target type.
+    if (notification.category == 'INVITE_ACCEPTED') {
+      final userId = targetId ?? notification.actorId;
+      return userId == null ? null : '/u/${Uri.encodeComponent(userId)}';
+    }
     switch (notification.targetType) {
       case 'POST':
         return targetId == null ? null : '/p/$targetId';
@@ -139,6 +149,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             return notification.actorId == null ? null : '/u/${notification.actorId}';
           case 'SECURITY_ALERT':
             return '/settings/security';
+          case 'DATA_REQUEST_READY':
+            // The data screen, never the archive itself: the download link is minted there after a
+            // password check, as the server's own notification path (`/settings/account`) intends.
+            return '/settings/data';
           default:
             return null;
         }
@@ -330,6 +344,10 @@ class _NotificationRow extends StatelessWidget {
         return (Icons.security, l10n.notificationSecurity);
       case 'MODERATION':
         return (Icons.gavel_outlined, l10n.notificationModeration);
+      case 'DATA_REQUEST_READY':
+        return (Icons.download_outlined, l10n.notificationDataRequestReady);
+      case 'INVITE_ACCEPTED':
+        return (Icons.celebration_outlined, l10n.notificationInviteAccepted(name));
       default:
         // Unrecognised categories are shown rather than dropped: the server may add one before the app
         // knows about it, and a silently hidden notification is worse than a generic line.

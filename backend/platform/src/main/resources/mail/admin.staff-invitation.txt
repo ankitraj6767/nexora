@@ -1,0 +1,15 @@
+subject: You've been invited to join the {{productName}} staff console
+---
+You've been invited to join the {{productName}} team as {{role}}.
+
+Nobody has created a password for you. To accept:
+
+1. Sign in to your {{productName}} account with this email address, or create one with it if you don't have one yet.
+2. Set up {{factor}} on your account and sign in with it. The role can't be accepted without it.
+3. Open this link and accept the invitation:
+
+{{acceptUrl}}
+
+The link works until {{expiresAt}} and only for the account whose verified email is this address. Some roles also need a second administrator to approve before they take effect; you'll see that when you accept.
+
+If you weren't expecting this, you can ignore it — nothing changes on your account unless you accept. Questions? {{supportEmail}}

@@ -879,6 +879,43 @@ stated reason. Reading outside this window is not possible and attempts are repo
 Clarity about being watched is a feature, not a threat — it protects reviewers from pressure to
 over-reach as much as it protects users.
 
+### 11.5 Staff browse, lookup and staff-raised cases (IMPLEMENTED)
+
+`moderation.web.ModerationConsoleController`, backed by `ModerationBrowseService`, `StaffCaseService` and
+`StaffTargetResolver`. Routes and shapes are in `API_SPEC.md` §2.13.
+
+| Surface                                              | Permission                                                                                                                     | What it withholds                                                                                                                                                                                              |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Report browser `GET /moderation/reports`             | `reports:report:read:any`                                                                                                      | Reporter id and reporter text — neither column is selected. Same rule as the case view (§11.1: reporter identities need `reports:reporter:identity:read:case`, case-bound, `SENIOR_MODERATOR`+)                |
+| Decision list `GET /moderation/decisions`            | `moderation:case:read`                                                                                                         | Rationale. The deciding reviewer on others' decisions, and filtering by a colleague, unless the caller holds `audit:log:search` — the list must not become the audit search `MODERATOR` is deliberately denied |
+| Cases by target `GET /moderation/cases`              | `moderation:case:read`                                                                                                         | —                                                                                                                                                                                                              |
+| Content lookup `GET /moderation/content/{type}/{id}` | `posts:post:read:case` + justification header (+ `pages:page:read` / `communities:community:read` / `admin:user:read` by type) | Messages — always `403`. An account target shows handle, display name, state and staff flag only; no age band, region or contact point                                                                         |
+| Staff-raised case `POST /moderation/cases`           | `moderation:case:create` (`MODERATOR`, `SENIOR_MODERATOR`, `TRUST_SAFETY_ADMIN`)                                               | Messages — always `403`: a staff-raised case has no participant and so no evidence window                                                                                                                      |
+
+Rules common to all five:
+
+- **Exclusions in the predicate.** Specialist queues the caller's roles do not admit and their wellbeing opt-outs
+  (§6.5) are excluded in SQL, including for counts and for the open-case list on a content snapshot. An opted-out
+  reviewer never sees a report, decision or case in that category on these surfaces either.
+- **Audited by the handler, in the transaction.** Each writes its own `security_audit_event` row through
+  `AuditRecorder` (`Propagation.MANDATORY`): the filters for a list; the target, owner, fields shown and the
+  justification for a content read (`fields_accessed` populated); the note and routing for a staff-raised case. A
+  failed audit write fails the request.
+- **Keyset pagination only.** `(created_at DESC, id DESC)` with a signed, viewer-bound cursor carrying the full
+  timestamp. Indexes in `V1040`.
+
+**Staff-raised cases enter the ordinary pipeline.** `source_type = STAFF_RAISED`, the reason's policy routes and
+scores it (reporter credibility held neutral at 0.5 — "raised by staff" does not outrank user reports of the same
+content), immediate-escalation reasons get `PENDING_REVIEW` containment exactly as §3.1 intake does, and the case is
+claimed and decided through the normal claim → `POST /moderation/cases/{id}/decision` path with every guard in §6.3
+and the two-person control in §7. One open case per target: a request for a target that already has one returns it
+(`200`, `created: false`) and attaches the staff note, under the same row lock report intake uses. Severity can be
+raised above the reason's policy value, re-routing the case, and never lowered.
+
+**The content lookup is case-agnostic, and that is why it is narrow.** It exists so a reviewer can look at what a
+ticket, an appeal or a colleague names without opening a case first. It is the one staff read of content outside a
+case, so it requires a stated reason, records exactly which fields were shown, and cannot reach messages at all.
+
 ---
 
 <a id="audit-log"></a>
@@ -1035,6 +1072,36 @@ Published half-yearly at `/transparency`, generated from `moderation_decision`,
   suppressed below a bucket size of 25 and the suppression is marked, not silently dropped.
 - The report states the exact query definitions and the date range so numbers are reproducible
   period over period.
+
+### 13.3 What is implemented today
+
+The first cut of §13.1, generated on demand rather than by a worker. Routes are in `API_SPEC.md` §2.13.
+
+- **Flow.** `TRUST_SAFETY_ADMIN` or `ADMIN` generates a draft for a completed period (any length up to 366 days;
+  both dates inclusive, UTC) — `POST /api/v1/admin/transparency-reports`, audited. The snapshot is stored in
+  `moderation_transparency_report` (V1043) and never recomputed; publishing is a second, audited call, after which
+  `/api/v1/transparency/reports` serves it anonymously. Regenerating makes a new draft. The permission is
+  `admin:transparency-report:write`, not the `moderation:transparency:publish` planned above: the report is
+  aggregate-only, and `ADMIN` must be able to publish without holding any `moderation:` permission.
+- **Metrics, and their exact definitions.** All windows are `[periodStart, periodEnd + 1 day)`.
+  - Reports received: `moderation_report` by `created_at`, by `reason`.
+  - Cases opened: `moderation_case` by `created_at`, by `source_type` (so proactive vs reactive is visible).
+  - Decisions: `moderation_decision` by `created_at`, by `action` and, separately, by the case's `reason`; plus how
+    many have since been reversed. The cross-tab is not published — it multiplies the small cells.
+  - Appeals: filed (`created_at`), decided and by outcome (`decided_at`), overturned.
+  - Median time to decision: `decided_at - created_at` over cases decided in the window; withheld when fewer than
+    10 were decided.
+  - Geo-restrictions: `GEO_RESTRICTION` decisions, and those on a `LEGAL_NOTICE` case or a
+    `LEGAL_REMOVAL_REQUEST`. Counted from decisions rather than `GEO_BLOCKED` labels, because a label is changed in
+    place by a later decision and a label count undercounts.
+- **Suppression.** k = 10 (the product brief's number; §13.2's 25 is the target once volumes allow it). Every cell
+  below k — zero included — is the string `"<10"`, and a suppressed cell never holds its value in memory, so it
+  cannot be serialised by accident. Every known category is listed, empty ones included. When a breakdown has
+  exactly one suppressed cell under a published total, the smallest published cell is suppressed too, so
+  subtraction yields a sum of two cells rather than the hidden one. `TransparencyReportCompilerTest` pins all of
+  this.
+- **Not yet.** Surface, region, severity band, p95, SLA attainment, referrals, government data requests, automated
+  actions, headcount and the known-gaps section from §13.1.
 - Corrections to a published report are issued as an amendment with a changelog, never as a silent
   edit.
 - Statutory reporting obligations (EU DSA, UK OSA, India) are on the privacy legal-review list
@@ -1135,3 +1202,4 @@ so taking care never looks like underperformance.
 | Date       | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2026-08-27 | Initial baseline: 32-reason taxonomy with severity/SLA/auto-action/escalation, immediate-escalation path for child safety and terrorism, 10-signal deterministic triage formula with worked examples, 12 queues with SQL-level exclusive locking, 15-rung enforcement ladder, weighted strike model with decay, appeals with `NotOriginalDecider`, honest IMPLEMENTED-NOW vs PLANNED detection split (no classifiers in production), case-type data manifests, nine-condition DM access path, hash-chained append-only audit log, transparency metric list, quality metrics including Cohen's κ and reversal rate |
+| 2026-09-18 | §11.5: staff report browser, decision list, cases-by-target, case-agnostic content lookup (messages refused) and staff-raised cases (`moderation:case:create`, `STAFF_RAISED`, idempotent per target), all audited in-transaction and keyset-paged with queue and opt-out exclusions in SQL.                                                                                                                                                                                                                                                                                                                      |

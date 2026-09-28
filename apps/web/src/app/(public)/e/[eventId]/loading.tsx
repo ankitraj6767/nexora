@@ -8,10 +8,12 @@
  * promise them to every visitor and then take them away, which is a worse flicker than either appearing on its
  * own.
  */
-export default function EventLoading() {
+import { getT } from '@/i18n/server';
+export default async function EventLoading() {
+  const t = await getT();
   return (
     <div className="space-y-16" aria-busy="true">
-      <span className="sr-only">Loading event…</span>
+      <span className="sr-only">{t('events.loadingEvent')}</span>
 
       <div className="nx-skeleton h-tap w-40 rounded-md" />
 

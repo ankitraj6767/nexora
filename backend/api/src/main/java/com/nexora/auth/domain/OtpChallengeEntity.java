@@ -34,6 +34,12 @@ public class OtpChallengeEntity {
     public enum Purpose {
         /** Signing in with a code texted to a verified number (V1026). Independent of {@link #PHONE_VERIFICATION}. */
         PHONE_SIGN_IN,
+        /**
+         * Proving a number during phone-first registration (V1047). Its own purpose for the reason V1026 gave
+         * {@link #PHONE_SIGN_IN} one: challenges are keyed on (destination, purpose), so a registration code can never
+         * be redeemed as a sign-in or an add-this-number code, and requesting one never supersedes the others.
+         */
+        PHONE_REGISTRATION,
         EMAIL_VERIFICATION,
         PHONE_VERIFICATION,
         LOGIN_MFA,

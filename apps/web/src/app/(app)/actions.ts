@@ -147,6 +147,56 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
     return { ok: false, error: 'Write something or add a photo first.' };
   }
 
+  /*
+   * Where and how: `CreatePostRequest.location` (a name, a coordinate pair, or both — the server rounds
+   * coordinates to about 110 m) and `feeling`, a key from `GET /meta/feelings` that the server validates.
+   * Coordinates travel only as a pair and only when both are finite and in range.
+   */
+  const rawPlace = data.get('locationName');
+  const locationName = typeof rawPlace === 'string' ? rawPlace.trim() : '';
+  const rawLat = data.get('locationLat');
+  const rawLon = data.get('locationLon');
+  const lat = Number(rawLat);
+  const lon = Number(rawLon);
+  const hasCoordinates =
+    typeof rawLat === 'string' &&
+    rawLat !== '' &&
+    typeof rawLon === 'string' &&
+    rawLon !== '' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lon) <= 180;
+  const location =
+    locationName !== '' || hasCoordinates
+      ? {
+          ...(locationName !== '' ? { name: Array.from(locationName).slice(0, 160).join('') } : {}),
+          ...(hasCoordinates ? { lat, lon } : {}),
+        }
+      : undefined;
+  const rawFeeling = data.get('feeling');
+  const feeling =
+    typeof rawFeeling === 'string' && /^[A-Z_]{1,40}$/.test(rawFeeling) ? rawFeeling : undefined;
+
+  /*
+   * Publish later. The browser converts the author's local date and time to an instant (it knows their zone; this
+   * server does not), so only a valid ISO instant is forwarded. Whether this account may schedule at all, and the
+   * five-minute-to-90-day window, are the server's to decide — its refusal is returned verbatim.
+   */
+  const rawSchedule = data.get('scheduledFor');
+  const scheduledAt =
+    typeof rawSchedule === 'string' && rawSchedule !== '' ? new Date(rawSchedule) : null;
+  if (scheduledAt && Number.isNaN(scheduledAt.getTime())) {
+    return { ok: false, error: 'Choose when to publish.', code: 'SCHEDULE_INVALID' };
+  }
+  if (scheduledAt && poll) {
+    return {
+      ok: false,
+      error: 'A poll can’t be scheduled — it would open part-way through its voting time.',
+      code: 'NOT_SCHEDULABLE',
+    };
+  }
+
   // Descriptions are set on the assets before the post exists, so the first reader already has them. A
   // failure here does not block the post — the photo is still worth publishing — but it is reported.
   let altFailed = false;
@@ -174,13 +224,31 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
         ...(mediaAssetIds.length > 0 ? { mediaAssetIds } : {}),
         ...(poll ? { poll } : {}),
         ...(audience === 'CUSTOM' ? { customAudienceUserIds } : {}),
+        ...(location ? { location } : {}),
+        ...(feeling ? { feeling } : {}),
+        ...(scheduledAt ? { scheduledFor: scheduledAt.toISOString() } : {}),
       },
     });
   } catch (error) {
     if (error instanceof ApiError) {
+      if (scheduledAt && error.status === 403) {
+        // Scheduling is a creator-account permission, and there is no way to know that before asking. The
+        // server's own sentence is kept; the code lets the composer offer "post now" instead.
+        return {
+          ok: false,
+          error: `${error.message} Turn off scheduling to post now.`,
+          code: 'SCHEDULE_FORBIDDEN',
+        };
+      }
       return { ok: false, error: error.message, code: error.code };
     }
     return { ok: false, error: 'We could not publish that. Try again.' };
+  }
+
+  if (created.state === 'SCHEDULED') {
+    // Nothing is fanned out until it publishes, so there is nothing to wait for in the feed.
+    revalidatePath('/scheduled');
+    return { ok: true, code: 'SCHEDULED' };
   }
 
   await waitForFanout(created.id);

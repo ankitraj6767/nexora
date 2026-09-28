@@ -2,11 +2,12 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { EventView, Page } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { EventCard } from './EventCard';
-
-export const metadata: Metadata = {
-  title: 'Events',
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('nav.events') };
+}
 
 /**
  * Event discovery, the caller's own events, and their invitations.
@@ -39,6 +40,7 @@ export default async function EventsPage({
   searchParams: Promise<{ cursor?: string }>;
 }) {
   const { cursor } = await searchParams;
+  const t = await getT();
 
   const discoverQuery = new URLSearchParams({ limit: String(PAGE_SIZE) });
   if (cursor) {
@@ -64,10 +66,10 @@ export default async function EventsPage({
     <section aria-labelledby="events-heading" className="space-y-24">
       <div className="flex items-center gap-12">
         <h1 id="events-heading" className="text-xl font-bold text-text">
-          Events
+          {t('nav.events')}
         </h1>
         <Link href="/events/new" className="nx-btn-primary ms-auto">
-          Create
+          {t('events.create')}
         </Link>
       </div>
 
@@ -76,7 +78,7 @@ export default async function EventsPage({
       {unanswered.length > 0 ? (
         <section aria-labelledby="invited-heading" className="space-y-8">
           <h2 id="invited-heading" className="text-base font-semibold text-text">
-            {unanswered.length === 1 ? 'You are invited' : `${unanswered.length} invitations`}
+            {t('events.invitedHeading', { count: unanswered.length })}
           </h2>
           <ul className="nx-card divide-y divide-border">
             {unanswered.map((event) => (
@@ -93,7 +95,7 @@ export default async function EventsPage({
       {mine && mine.items.length > 0 ? (
         <section aria-labelledby="mine-heading" className="space-y-8">
           <h2 id="mine-heading" className="text-base font-semibold text-text">
-            Your events
+            {t('events.yourEvents')}
           </h2>
           <ul className="nx-card divide-y divide-border">
             {mine.items.map((event) => (
@@ -109,7 +111,7 @@ export default async function EventsPage({
           */}
           {mine.items.length >= PAGE_SIZE ? (
             <p className="text-xs text-text-subtle">
-              Showing {PAGE_SIZE}. Paging through your own events is not built yet.
+              {t('events.mineTruncated', { count: PAGE_SIZE })}
             </p>
           ) : null}
         </section>
@@ -119,38 +121,38 @@ export default async function EventsPage({
 
       <section aria-labelledby="discover-heading" className="space-y-8">
         <h2 id="discover-heading" className="text-base font-semibold text-text">
-          Happening soon
+          {t('events.happeningSoon')}
         </h2>
 
         {!discover.ok ? (
           <div role="alert" className="nx-card p-24 text-center">
-            <p className="text-sm text-text">We could not load events just now.</p>
+            <p className="text-sm text-text">{t('events.loadError')}</p>
             <Link href="/events" className="nx-btn-secondary mt-16">
-              Try again
+              {t('common.retry')}
             </Link>
           </div>
         ) : discover.page.items.length === 0 ? (
           <div className="nx-card p-24 text-center">
             <p className="text-sm font-medium text-text">
-              {cursor ? 'No more events.' : 'Nothing coming up.'}
+              {cursor ? t('events.noMore') : t('events.nothingUpcoming')}
             </p>
             <p className="mt-4 text-xs text-text-muted">
               {cursor
-                ? 'You have reached the end of the list.'
+                ? t('events.endReached')
                 : /*
                      Both reasons are worth naming. Discovery carries only public events, so an empty list does
                      not mean nobody is hosting anything — it may mean everything upcoming is followers-only or
                      invite-only, which is not something a reader could otherwise guess.
                    */
-                  'Only public events appear here. Create one, or ask a friend for an invitation.'}
+                  t('events.onlyPublic')}
             </p>
             {cursor ? (
               <Link href="/events" className="nx-btn-secondary mt-16">
-                Back to the top
+                {t('events.backToTop')}
               </Link>
             ) : (
               <Link href="/events/new" className="nx-btn-primary mt-16">
-                Create an event
+                {t('events.createAnEvent')}
               </Link>
             )}
           </div>
@@ -170,12 +172,12 @@ export default async function EventsPage({
               and bound to this viewer, so it is passed through untouched.
             */}
             {discover.page.nextCursor ? (
-              <nav aria-label="Pagination" className="flex justify-center">
+              <nav aria-label={t('events.pagination')} className="flex justify-center">
                 <Link
                   href={`/events?cursor=${encodeURIComponent(discover.page.nextCursor)}`}
                   className="nx-btn-secondary"
                 >
-                  More events
+                  {t('events.moreEvents')}
                 </Link>
               </nav>
             ) : null}

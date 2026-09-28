@@ -122,6 +122,10 @@ class _PhoneSignInScreenState extends State<PhoneSignInScreen> {
       setState(() => _error = L10n.of(context).loginScreenNoSession);
       return;
     }
+    services.analytics.record('login_completed', properties: {
+      'method': 'phone',
+      'mfaUsed': _mfaTicket != null,
+    });
     // The router leaves the auth routes as soon as the session flips to signed in.
     await services.session.adoptSession(tokens);
   }

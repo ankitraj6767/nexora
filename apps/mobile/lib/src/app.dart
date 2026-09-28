@@ -29,6 +29,11 @@ class NexoraApp extends StatefulWidget {
 class _NexoraAppState extends State<NexoraApp> {
   late final GoRouter _router = buildRouter(widget.services);
   bool _updateRequired = false;
+  final Stopwatch _startup = Stopwatch()..start();
+
+  /// Backgrounding flushes analytics (§5 of the event schema) and a return after a long absence starts a new
+  /// analytics session. The only lifecycle hook in the app, so it lives with the root.
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
@@ -43,10 +48,22 @@ class _NexoraAppState extends State<NexoraApp> {
     // A tapped notification opens what it is about. Pushed rather than replacing the stack, so back
     // returns to wherever the person was.
     widget.services.push.onOpen = (route) {
+      // The push payload carries only the route, so the category is not known here.
+      widget.services.analytics.record('notification_opened', properties: {'channel': 'push'});
       if (mounted) _router.push(route);
     };
 
+    _lifecycle = AppLifecycleListener(
+      onHide: () => widget.services.analytics.onBackgrounded(),
+      onResume: () => widget.services.analytics.onResumed(),
+    );
     _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   /// Startup order matters and is worth stating.
@@ -61,6 +78,13 @@ class _NexoraAppState extends State<NexoraApp> {
     // Loaded before the session so that anything queued offline is already known when the session
     // controller announces a signed-in state and triggers the drain.
     await widget.services.outbox.load();
+    // Before the session, like the outbox: the persisted queue and the last consent reading must be in place
+    // when the session announces itself. `app_opened` is strictly necessary and needs no session.
+    await widget.services.analytics.load();
+    widget.services.analytics.record('app_opened', properties: {
+      'coldStart': true,
+      'startupMs': _startup.elapsedMilliseconds,
+    });
     await widget.services.session.bootstrap();
     // Configuration is fetched after the session because most of it describes limits for a signed-in
     // actor, and it must never block reaching the sign-in screen.

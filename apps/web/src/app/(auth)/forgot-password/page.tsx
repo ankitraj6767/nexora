@@ -3,6 +3,8 @@ import type { Metadata } from 'next';
 import { AuthForm } from '../AuthForm';
 import { requestPasswordReset } from '../actions';
 import { getT } from '@/i18n/server';
+import { phoneSignInAvailable } from '@/lib/capabilities';
+import { PhoneReset } from './PhoneReset';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('auth.forgotTitle') };
@@ -14,7 +16,7 @@ export async function generateMetadata(): Promise<Metadata> {
  * The confirmation is the same whether or not the address has an account — see `requestPasswordReset`.
  */
 export default async function ForgotPasswordPage() {
-  const t = await getT();
+  const [t, phone] = await Promise.all([getT(), phoneSignInAvailable()]);
   return (
     <>
       <h1 className="mb-4 text-xl">{t('auth.forgotTitle')}</h1>
@@ -40,6 +42,14 @@ export default async function ForgotPasswordPage() {
           />
         </div>
       </AuthForm>
+
+      {/* The alternative for an account whose recovery channel is its phone; only where texts can be sent. */}
+      {phone ? (
+        <div className="mt-24 border-t border-border pt-24">
+          <p className="mb-12 text-sm text-text-muted">{t('auth.phoneReset.lead')}</p>
+          <PhoneReset />
+        </div>
+      ) : null}
 
       <p className="mt-24 text-center text-sm text-text-muted">
         {t('auth.remembered')}{' '}

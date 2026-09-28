@@ -191,6 +191,17 @@ public record RateLimitPolicy(
             open("event.invite", 200, Duration.ofDays(1));
     public static final RateLimitPolicy STORY_CREATE =
             open("story.create", 50, Duration.ofDays(1));
+    /** Invite links minted, per account per day. Revoking is never limited. */
+    public static final RateLimitPolicy INVITE_CREATE =
+            open("invite.create", 20, Duration.ofDays(1));
+    /**
+     * Anonymous invite-link previews, per IP.
+     *
+     * <p>A token is 128 random bits, so this is not what stops guessing — it bounds how fast one address can turn
+     * leaked links into inviter names.
+     */
+    public static final RateLimitPolicy INVITE_LOOKUP_PER_IP =
+            open("invite.lookup.ip", 60, Duration.ofHours(1));
     public static final RateLimitPolicy DATA_EXPORT =
             closed("data.export", 1, Duration.ofDays(30));
 

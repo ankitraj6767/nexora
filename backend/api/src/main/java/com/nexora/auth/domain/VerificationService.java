@@ -7,6 +7,7 @@ import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.security.api.LoginEventRecorder;
 import com.nexora.security.domain.LoginEventEntity;
+import com.nexora.socialgraph.api.Invites;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -37,17 +38,20 @@ public class VerificationService {
     private final TokenIssuer tokenIssuer;
     private final RateLimiter rateLimiter;
     private final LoginEventRecorder loginEvents;
+    private final Invites invites;
 
     public VerificationService(OtpService otp,
                               AccountDirectory accounts,
                               TokenIssuer tokenIssuer,
                               RateLimiter rateLimiter,
-                              LoginEventRecorder loginEvents) {
+                              LoginEventRecorder loginEvents,
+                              Invites invites) {
         this.otp = otp;
         this.accounts = accounts;
         this.tokenIssuer = tokenIssuer;
         this.rateLimiter = rateLimiter;
         this.loginEvents = loginEvents;
+        this.invites = invites;
     }
 
     /**
@@ -76,6 +80,10 @@ public class VerificationService {
         }
 
         accounts.completeEmailVerification(userId, email);
+
+        // An account that registered through an invite link follows its inviter now, not at registration: an
+        // unverified sign-up must not be able to attach itself to somebody's followers. No-op otherwise.
+        invites.completeRegistration(userId);
 
         IssuedSession session = tokenIssuer.openSession(userId, Set.of("otp"), client);
 

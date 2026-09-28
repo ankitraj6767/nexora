@@ -4,11 +4,15 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { CommunityMemberView, CommunityView, Page } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
-import { canAdminister, canModerate, memberCountLabel, roleLabel } from '@/lib/communities';
+import { canAdminister, canModerate, roleLabel } from '@/lib/communities';
+import { getT } from '@/i18n/server';
 import { Avatar } from '../../../Avatar';
 import { MemberActions } from './MemberActions';
 
-export const metadata: Metadata = { title: 'Members' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('communityModeration.members.title') };
+}
 
 const PAGE_SIZE = 30;
 
@@ -36,6 +40,7 @@ export default async function MembersPage({
 }) {
   const { slug } = await params;
   const { cursor } = await searchParams;
+  const t = await getT();
 
   let community: CommunityView;
   try {
@@ -77,14 +82,14 @@ export default async function MembersPage({
       <div className="flex items-center gap-12">
         <Link
           href={`/c/${community.slug}`}
-          aria-label="Back to the community"
+          aria-label={t('communities.backToCommunity')}
           className="nx-btn-ghost px-8"
         >
           <span aria-hidden="true">←</span>
         </Link>
         <div className="min-w-0">
           <h1 id="roster-heading" className="truncate text-xl font-bold text-text">
-            Members
+            {t('communityModeration.members.title')}
           </h1>
           <p className="truncate text-xs text-text-muted">
             {community.name}
@@ -94,37 +99,49 @@ export default async function MembersPage({
               `items.length`, which is one page. Falls back to the view's own count rather than to zero — the two
               come from the same column, so they agree.
             */}
-            {memberCountLabel(roster?.totalCount ?? community.memberCount)}
+            {t('common.members', { count: roster?.totalCount ?? community.memberCount })}
           </p>
         </div>
       </div>
 
       {refused ? (
         <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">Members are visible to members</p>
+          <p className="text-sm font-medium text-text">
+            {t('communityModeration.members.refusedTitle')}
+          </p>
           <p className="mx-auto mt-8 max-w-prose text-xs text-text-muted">
-            This community keeps its member list for people who have joined.
+            {t('communityModeration.members.refusedBody')}
           </p>
           <Link href={`/c/${community.slug}`} className="nx-btn-secondary mt-16">
-            Back to the community
+            {t('communities.backToCommunity')}
           </Link>
         </div>
       ) : null}
 
       {roster && roster.items.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted">
-          {cursor ? 'No more members on this page.' : 'No members to show.'}
+          {cursor
+            ? t('communityModeration.members.noMoreOnPage')
+            : t('communityModeration.members.none')}
         </p>
       ) : null}
 
       {roster && roster.items.length > 0 ? (
         <ul className="nx-card divide-y divide-border">
           {roster.items.map((member) => {
-            const name = member.displayName ?? member.handle ?? 'Account unavailable';
+            const name =
+              member.displayName ??
+              member.handle ??
+              t('communityModeration.members.accountUnavailable');
             return (
               <li key={member.userId} className="flex items-center gap-12 p-12">
                 {member.handle ? (
-                  <Link href={`/u/${member.handle}`} className="nx-focusable rounded-full">
+                  <Link
+                    href={`/u/${member.handle}`}
+                    className="nx-focusable rounded-full"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                  >
                     <Avatar displayName={name} size="md" />
                   </Link>
                 ) : (
@@ -150,9 +167,11 @@ export default async function MembersPage({
                     ) : null}
                   </p>
                   <p className="truncate text-xs text-text-muted">
-                    {member.handle ? `@${member.handle}` : 'This account is no longer available'}
+                    {member.handle
+                      ? `@${member.handle}`
+                      : t('communityModeration.members.accountGone')}
                     <span aria-hidden="true"> · </span>
-                    joined{' '}
+                    {t('communityModeration.members.joined')}{' '}
                     <time dateTime={member.joinedAt} title={absoluteTime(member.joinedAt)}>
                       {relativeTime(member.joinedAt)}
                     </time>
@@ -184,12 +203,15 @@ export default async function MembersPage({
       ) : null}
 
       {roster?.nextCursor ? (
-        <nav aria-label="Pagination" className="flex justify-center">
+        <nav
+          aria-label={t('communityModeration.members.pagination')}
+          className="flex justify-center"
+        >
           <Link
             href={`/c/${community.slug}/members?cursor=${encodeURIComponent(roster.nextCursor)}`}
             className="nx-btn-secondary"
           >
-            More members
+            {t('communityModeration.members.more')}
           </Link>
         </nav>
       ) : null}

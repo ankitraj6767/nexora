@@ -56,6 +56,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
 
     try {
       final tokens = await services.auth.verifyEmail(email: email, code: code);
+      services.analytics.record('registration_completed', properties: {'method': 'email'});
       await services.session.adoptSession(tokens);
       // The root widget swaps to the signed-in shell; nothing more to do here.
     } on ApiException catch (e) {

@@ -13,6 +13,7 @@ import com.nexora.privacy.api.PrivacyDecision;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacySetting;
 import com.nexora.socialgraph.api.GraphEvents;
+import com.nexora.socialgraph.api.MutedKeywordMatcher;
 import com.nexora.socialgraph.infrastructure.BlockRepository;
 import com.nexora.socialgraph.infrastructure.CloseFriendRepository;
 import com.nexora.socialgraph.infrastructure.FollowRepository;
@@ -82,6 +83,12 @@ public class RelationshipWriteService {
     private final org.springframework.beans.factory.ObjectProvider<
             com.nexora.platform.security.signal.SecuritySignals> signals;
 
+    /** The per-day follower movement counter (V1048), written when an ACTIVE edge goes. */
+    private final com.nexora.socialgraph.infrastructure.FollowerDailyStore followerDaily;
+
+    /** Follower / following / friend counters, adjusted in the edge's own transaction. */
+    private final com.nexora.socialgraph.infrastructure.GraphCounterStore counters;
+
     public RelationshipWriteService(FollowRepository follows,
                                     FriendshipRepository friendships,
                                     BlockRepository blocks,
@@ -95,7 +102,11 @@ public class RelationshipWriteService {
                                     NexoraProperties properties,
                                     Clock clock,
                                     org.springframework.beans.factory.ObjectProvider<
-                                            com.nexora.platform.security.signal.SecuritySignals> signals) {
+                                            com.nexora.platform.security.signal.SecuritySignals> signals,
+                                    com.nexora.socialgraph.infrastructure.FollowerDailyStore followerDaily,
+                                    com.nexora.socialgraph.infrastructure.GraphCounterStore counters) {
+        this.counters = counters;
+        this.followerDaily = followerDaily;
         this.signals = signals;
         this.follows = follows;
         this.friendships = friendships;
@@ -165,6 +176,10 @@ public class RelationshipWriteService {
             // Lost the race against a concurrent identical request. The unique index is the authority.
             throw NexoraException.conflict(ErrorCode.ALREADY_FOLLOWING);
         }
+        if (!approvalRequired) {
+            // After the flush, so a lost race above never counted. A pending edge counts on approval instead.
+            counters.followActivated(actor.userId(), targetId);
+        }
 
         events.publish(new GraphEvents.FollowCreated(
                 Uuid7.generate(), actor.userId(), targetId, approvalRequired, now));
@@ -186,13 +201,19 @@ public class RelationshipWriteService {
         requireDistinct(actor, targetId);
         Instant now = clock.instant();
 
-        follows.findByFollowerIdAndFolloweeId(actor.userId(), targetId)
+        // Locked, so a concurrent block of the same pair cannot also count this edge's removal.
+        follows.findEdgeForUpdate(actor.userId(), targetId)
                 .ifPresent(edge -> {
                     // getState() returns the stored String, not the enum — comparing against the enum
                     // constant directly compiles for `!=` on Object and is always true.
                     boolean wasPending =
                             !FollowEntity.State.ACTIVE.name().equals(edge.getState());
                     follows.delete(edge);
+                    if (!wasPending) {
+                        // A pending edge was never a follower, so only an active one is a loss.
+                        followerDaily.recordRemoval(targetId, edge.getCreatedAt(), now);
+                        counters.followDeactivated(actor.userId(), targetId);
+                    }
                     follows.recordChurnCycle(actor.userId(), targetId, now,
                             now.minus(CHURN_WINDOW));
                     if (isChurning(actor.userId(), targetId, now)) {
@@ -239,11 +260,32 @@ public class RelationshipWriteService {
 
         blocks.save(new BlockEntity(Uuid7.generate(), actor.userId(), targetId, now));
 
+        // Read before the bulk delete below, which bypasses the persistence context: the creation day of each active
+        // edge is what the follower-movement counter attributes the loss against. Only the captured values are used
+        // afterwards — the loaded entities are stale the moment the delete runs.
+        // Row-locked, so a concurrent unfollow of either edge cannot also count its removal (GraphCounterStore).
+        List<FollowEntity> activeEdges = new java.util.ArrayList<>(2);
+        follows.findEdgeForUpdate(actor.userId(), targetId).ifPresent(activeEdges::add);
+        follows.findEdgeForUpdate(targetId, actor.userId()).ifPresent(activeEdges::add);
+        activeEdges.removeIf(edge -> !FollowEntity.State.ACTIVE.name().equals(edge.getState()));
+        List<java.time.Instant> blockerLostSince = activeEdges.stream()
+                .filter(edge -> edge.getFolloweeId().equals(actor.userId())).map(FollowEntity::getCreatedAt).toList();
+        List<java.time.Instant> targetLostSince = activeEdges.stream()
+                .filter(edge -> edge.getFolloweeId().equals(targetId)).map(FollowEntity::getCreatedAt).toList();
+
         // The cascade. Each of these is load-bearing; see the class comment.
         int removedFollows = follows.deleteBothDirections(actor.userId(), targetId);
+        blockerLostSince.forEach(since -> followerDaily.recordRemoval(actor.userId(), since, now));
+        targetLostSince.forEach(since -> followerDaily.recordRemoval(targetId, since, now));
+        // Counters for exactly the active edges the locked read found, which are the ones the delete removed.
+        blockerLostSince.forEach(since -> counters.followDeactivated(targetId, actor.userId()));
+        targetLostSince.forEach(since -> counters.followDeactivated(actor.userId(), targetId));
         int removedFriendship = friendships.deleteCanonical(
                 FriendshipEntity.canonicalLow(actor.userId(), targetId),
                 FriendshipEntity.canonicalHigh(actor.userId(), targetId));
+        if (removedFriendship > 0) {
+            counters.friendshipEnded(actor.userId(), targetId);
+        }
         int removedCloseFriends = closeFriends.deleteBothDirections(actor.userId(), targetId);
 
         // The fan-out. This method used to end at the log line, which meant the edges above were destroyed
@@ -344,7 +386,16 @@ public class RelationshipWriteService {
             reachable.enforce();
         }
 
-        edge.approve();
+        // A conditional update, not edge.approve(): of two concurrent approvals exactly one matches the pending
+        // row, so the new follower is counted once. The managed `edge` is stale after this and only its
+        // immutable ids are read below.
+        if (follows.activatePending(followId, actor.userId()) == 0) {
+            log.debug("Follow request {} was no longer pending when approved", followId);
+            return;
+        }
+        counters.followActivated(edge.getFollowerId(), actor.userId());
+        events.publish(new GraphEvents.FollowRequestApproved(
+                Uuid7.generate(), followId, edge.getFollowerId(), actor.userId(), clock.instant()));
         log.info("Follow request {} approved: {} now follows {}", followId, edge.getFollowerId(),
                 actor.userId());
     }
@@ -415,32 +466,112 @@ public class RelationshipWriteService {
         Instant expiresAt = duration == null ? null : now.plus(duration);
 
         if (mutes.findMutedAmong(actor.userId(), List.of(targetId), now).isEmpty()) {
+            // An expired row for the pair would collide with the unique index; it no longer applies, so it goes.
+            mutes.deleteUserMute(actor.userId(), targetId);
             mutes.save(MuteEntity.ofUser(
                     Uuid7.generate(), actor.userId(), targetId, scope, expiresAt, now));
+            events.publish(new GraphEvents.UserMuted(Uuid7.generate(), actor.userId(), targetId, now));
             log.info("{} muted {} (scope={}, until={})", actor.userId(), targetId, scope, expiresAt);
         }
     }
 
     @Transactional
     public void unmuteUser(NexoraPrincipal actor, UUID targetId) {
-        mutes.deleteUserMute(actor.userId(), targetId);
+        if (mutes.deleteUserMute(actor.userId(), targetId) > 0) {
+            events.publish(new GraphEvents.UserUnmuted(
+                    Uuid7.generate(), actor.userId(), targetId, clock.instant()));
+        }
+    }
+
+    // ------------------------------------------------------------------ keyword mutes
+
+    /**
+     * Mutes a word, phrase or hashtag.
+     *
+     * <p>Stored in {@link MutedKeywordMatcher#normalise normalised} form, so "Café", "cafe" and "#cafe" are one
+     * mute rather than three rows that all match the same text, and so the unique index means what it says.
+     * Capped at {@link MutedKeywordMatcher#MAX_KEYWORDS} per account: the cap is what bounds the cost of every
+     * filter that reads them.
+     *
+     * <p>Publishes nothing. A keyword is user-authored text, and no event may carry it
+     * ({@code EventPayloadPiiTest}); the consumers read the current list through {@code MutedKeywords}.
+     *
+     * @return the stored form
+     * @throws NexoraException {@code VALIDATION_FAILED} for an empty, over-long or over-cap keyword
+     */
+    @Transactional
+    public String muteKeyword(NexoraPrincipal actor, String keyword, MuteEntity.Scope scope, Duration duration) {
+        String stored = MutedKeywordMatcher.normalise(keyword);
+        if (stored == null) {
+            throw NexoraException.validation("keyword", "REQUIRED",
+                    "Enter a word, phrase or hashtag to mute.");
+        }
+        if (stored.length() > MutedKeywordMatcher.MAX_KEYWORD_LENGTH) {
+            throw NexoraException.validation("keyword", "TOO_LONG",
+                    "Muted words can be up to %d characters.".formatted(MutedKeywordMatcher.MAX_KEYWORD_LENGTH));
+        }
+        Instant now = clock.instant();
+        Instant expiresAt = duration == null ? null : now.plus(duration);
+
+        // Replace, so muting an existing word again changes its scope or expiry rather than conflicting.
+        mutes.deleteKeywordMute(actor.userId(), stored);
+        if (mutes.countActiveKeywords(actor.userId(), now) >= MutedKeywordMatcher.MAX_KEYWORDS) {
+            throw NexoraException.validation("keyword", "TOO_MANY",
+                    "You can mute up to %d words.".formatted(MutedKeywordMatcher.MAX_KEYWORDS));
+        }
+        mutes.save(MuteEntity.ofKeyword(Uuid7.generate(), actor.userId(), stored,
+                scope == null ? MuteEntity.Scope.ALL : scope, expiresAt, now));
+        log.debug("{} muted a keyword (scope={}, until={})", actor.userId(), scope, expiresAt);
+        return stored;
+    }
+
+    @Transactional
+    public void unmuteKeyword(NexoraPrincipal actor, String keyword) {
+        String stored = MutedKeywordMatcher.normalise(keyword);
+        if (stored != null) {
+            mutes.deleteKeywordMute(actor.userId(), stored);
+        }
+    }
+
+    /** The caller's own active keyword mutes, newest first. */
+    @Transactional(readOnly = true)
+    public List<MutedKeyword> mutedKeywords(NexoraPrincipal actor) {
+        return mutes.findActiveByMuter(actor.userId(), clock.instant()).stream()
+                .filter(m -> m.getKeyword() != null)
+                .map(m -> new MutedKeyword(m.getKeyword(), MuteEntity.Scope.valueOf(m.getScope()),
+                        m.getExpiresAt(), m.getCreatedAt()))
+                .toList();
+    }
+
+    /** One keyword mute, as its owner sees it. */
+    public record MutedKeyword(String keyword, MuteEntity.Scope scope, Instant expiresAt, Instant createdAt) {
     }
 
     /**
      * Restricts an account. The target is never told, which is the whole feature.
+     *
+     * <p>What it does is enforced where the interaction happens: their comments on the owner's posts are held
+     * silently ({@code CommentService}), their direct messages go to the owner's message requests, and they stop
+     * seeing the owner's read receipts and online status ({@code messaging}). {@code UserRestricted} carries only
+     * the pair and has no consumer that could surface it.
      */
     @Transactional
     public void restrict(NexoraPrincipal actor, UUID targetId) {
         requireDistinct(actor, targetId);
         if (!restricts.exists(actor.userId(), targetId)) {
-            restricts.save(new RestrictEntity(actor.userId(), targetId, clock.instant()));
+            Instant now = clock.instant();
+            restricts.save(new RestrictEntity(actor.userId(), targetId, now));
+            events.publish(new GraphEvents.UserRestricted(Uuid7.generate(), actor.userId(), targetId, now));
             log.info("{} restricted {}", actor.userId(), targetId);
         }
     }
 
     @Transactional
     public void unrestrict(NexoraPrincipal actor, UUID targetId) {
-        restricts.delete(actor.userId(), targetId);
+        if (restricts.delete(actor.userId(), targetId) > 0) {
+            events.publish(new GraphEvents.UserUnrestricted(
+                    Uuid7.generate(), actor.userId(), targetId, clock.instant()));
+        }
     }
 
     // ------------------------------------------------------------------ close friends
@@ -463,13 +594,20 @@ public class RelationshipWriteService {
                     "You can only add friends to your close friends list.");
         }
         if (!closeFriends.exists(actor.userId(), targetId)) {
-            closeFriends.save(new CloseFriendEntity(actor.userId(), targetId, clock.instant()));
+            Instant now = clock.instant();
+            closeFriends.save(new CloseFriendEntity(actor.userId(), targetId, now));
+            events.publish(new GraphEvents.CloseFriendAdded(Uuid7.generate(), actor.userId(), targetId, now));
         }
     }
 
     @Transactional
     public void removeCloseFriend(NexoraPrincipal actor, UUID targetId) {
-        closeFriends.deleteById(new CloseFriendEntity.Key(actor.userId(), targetId));
+        CloseFriendEntity.Key key = new CloseFriendEntity.Key(actor.userId(), targetId);
+        if (closeFriends.existsById(key)) {
+            closeFriends.deleteById(key);
+            events.publish(new GraphEvents.CloseFriendRemoved(
+                    Uuid7.generate(), actor.userId(), targetId, clock.instant()));
+        }
     }
 
     // ------------------------------------------------------------------ helpers

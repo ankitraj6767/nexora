@@ -1,5 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { DEVICE_COOKIE, edgeHeadersFrom } from '@/lib/edge-core';
+import {
+  INVITATION_COOKIE,
+  INVITATION_COOKIE_MAX_AGE_SECONDS,
+  INVITATION_PATH,
+} from '@/lib/invitation';
+import { INVITATION_TOKEN_MAX } from '@/lib/limits';
 
 /**
  * Token refresh, done here because this is the only place in a page navigation that can write cookies.
@@ -13,6 +19,9 @@ import { DEVICE_COOKIE, edgeHeadersFrom } from '@/lib/edge-core';
  * This deliberately does **not** gate access. A cookie proves nothing; only the API can say whether a
  * token is valid, revoked, or attached to an account whose roles were withdrawn a minute ago. The gate
  * lives in `(console)/layout.tsx`, backed by a real call.
+ *
+ * One other job, for the same reason (only here can a navigation write a cookie): a staff invitation link's
+ * token is moved out of the URL. See `stashInvitationToken`.
  */
 
 const ACCESS_COOKIE = 'nxs_at';
@@ -133,7 +142,42 @@ async function refresh(
   return attempt;
 }
 
+/**
+ * Moves a staff invitation token from the URL into a path-scoped httpOnly cookie, then redirects to the
+ * bare path. See `lib/invitation.ts`.
+ *
+ * `sameSite: 'lax'`, unlike the session cookies, and deliberately: this cookie is set on — and must be sent
+ * with — the top-level navigation that arrives from a mail client, which is cross-site and so withholds a
+ * `strict` cookie. It is scoped to `/staff/accept`, grants nothing by itself (acceptance also needs this
+ * console's session, the account's verified matching email and the role's factor), and the accept write is
+ * a Server Action, which Next.js refuses from another origin.
+ */
+function stashInvitationToken(request: NextRequest): NextResponse {
+  const token = request.nextUrl.searchParams.get('token')?.trim() ?? '';
+  const target = request.nextUrl.clone();
+  target.search = '';
+  const response = NextResponse.redirect(target, 303);
+  response.headers.set('Cache-Control', 'no-store');
+  if (token !== '' && token.length <= INVITATION_TOKEN_MAX) {
+    response.cookies.set(INVITATION_COOKIE, token, {
+      httpOnly: true,
+      secure: cookieSecure(),
+      sameSite: 'lax',
+      path: INVITATION_PATH,
+      maxAge: INVITATION_COOKIE_MAX_AGE_SECONDS,
+    });
+  } else {
+    // A malformed link must not leave an older token in place to be accepted in its stead.
+    response.cookies.set(INVITATION_COOKIE, '', { path: INVITATION_PATH, maxAge: 0 });
+  }
+  return response;
+}
+
 export async function middleware(request: NextRequest) {
+  if (request.nextUrl.pathname === INVITATION_PATH && request.nextUrl.searchParams.has('token')) {
+    return stashInvitationToken(request);
+  }
+
   const accessToken = request.cookies.get(ACCESS_COOKIE)?.value;
   const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
 

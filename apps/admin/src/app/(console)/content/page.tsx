@@ -1,0 +1,263 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { deadlineLabel, humanise, severityPill, shortId, timestamp } from '@/lib/format';
+import { callerPermissions } from '@/lib/permissions';
+import { param, queryOf, read } from '@/lib/read';
+import { isUuid } from '@/lib/validate';
+import {
+  LOOKUP_TARGET_TYPES,
+  type CaseSummary,
+  type LookupTargetType,
+  type Page,
+  type ReasonOption,
+} from '@/lib/types';
+import { CursorPager, Empty, ErrorState, NoAccess, Panel, ReadFailure } from '../Panel';
+import { ContentLookup } from './ContentLookup';
+import { OpenCaseForm } from './OpenCaseForm';
+
+export const metadata: Metadata = { title: 'Content lookup' };
+
+const CASES_PAGE_SIZE = 25;
+
+/** `PROFILE` is what cases and labels store for an account; the server also accepts `USER`. */
+function typeLabel(type: LookupTargetType): string {
+  return type === 'PROFILE' ? 'Account (profile)' : humanise(type);
+}
+
+function isLookupType(value: string | undefined): value is LookupTargetType {
+  return value !== undefined && (LOOKUP_TARGET_TYPES as readonly string[]).includes(value);
+}
+
+/**
+ * Content lookup: one piece of content or one account, outside any case.
+ *
+ * <h2>Three independently-permissioned parts</h2>
+ *   - The snapshot (`GET /moderation/content/{type}/{id}`, `posts:post:read:case` plus a justification
+ *     header) is read on request by `ContentLookup`, never on page load — see that component.
+ *   - Cases about the target (`GET /moderation/cases?targetType=&targetId=`, `moderation:case:read`) are
+ *     server-rendered here and cursor-paged, because they need no justification and the id in the URL is
+ *     not sensitive: it is what the reviewer pasted.
+ *   - Opening a staff-raised case (`moderation:case:create`) is offered only to a caller whose roles confer
+ *     it, derived by `callerPermissions`. The server still refuses anybody else.
+ */
+export default async function ContentPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const raw = await searchParams;
+  const rawType = param(raw.targetType);
+  const targetType = rawType === 'USER' ? 'PROFILE' : rawType;
+  const targetId = param(raw.targetId);
+  const cursor = param(raw.cursor);
+
+  const typeInvalid = targetType !== undefined && !isLookupType(targetType);
+  const idInvalid = targetId !== undefined && !isUuid(targetId);
+  const target =
+    isLookupType(targetType) && targetId !== undefined && isUuid(targetId)
+      ? { type: targetType, id: targetId }
+      : null;
+
+  const [cases, permissions, reasons] = target
+    ? await Promise.all([
+        read<Page<CaseSummary>>(
+          `/api/v1/moderation/cases${queryOf({
+            targetType: target.type,
+            targetId: target.id,
+            cursor,
+            limit: String(CASES_PAGE_SIZE),
+          })}`,
+        ),
+        callerPermissions(),
+        read<ReasonOption[]>('/api/v1/reports/reasons'),
+      ])
+    : [null, null, null];
+
+  return (
+    <>
+      <h1 className="mb-16 text-xl">Content lookup</h1>
+      <Panel
+        title="Find content"
+        description="A post, comment, story, page, community or account by id. Messages are never readable here."
+      >
+        <form method="GET" className="flex flex-wrap items-end gap-8 p-16">
+          <div>
+            <label htmlFor="targetType" className="nx-label">
+              Target type
+            </label>
+            <select
+              id="targetType"
+              name="targetType"
+              className="nx-input"
+              defaultValue={isLookupType(targetType) ? targetType : ''}
+              required
+              aria-invalid={typeInvalid}
+              aria-describedby={typeInvalid ? 'targetType-error' : undefined}
+            >
+              <option value="" disabled>
+                Choose a type
+              </option>
+              {LOOKUP_TARGET_TYPES.map((value) => (
+                <option key={value} value={value}>
+                  {typeLabel(value)}
+                </option>
+              ))}
+            </select>
+            {typeInvalid ? (
+              <p id="targetType-error" className="mt-4 text-xs text-danger">
+                That type cannot be looked up here.
+              </p>
+            ) : null}
+          </div>
+          <div className="min-w-0 flex-1">
+            <label htmlFor="targetId" className="nx-label">
+              Target id
+            </label>
+            <input
+              id="targetId"
+              name="targetId"
+              className="nx-input font-mono"
+              defaultValue={targetId ?? ''}
+              required
+              aria-invalid={idInvalid}
+              aria-describedby={idInvalid ? 'targetId-error' : undefined}
+            />
+            {idInvalid ? (
+              <p id="targetId-error" className="mt-4 text-xs text-danger">
+                That is not a valid id. Target ids are UUIDs.
+              </p>
+            ) : null}
+          </div>
+          <button type="submit" className="nx-btn-secondary">
+            Look up
+          </button>
+        </form>
+      </Panel>
+
+      {target ? (
+        <>
+          <Panel
+            title="Content"
+            description={`${typeLabel(target.type)} ${target.id}. Read on request, with a reason; each read is audited.`}
+          >
+            {/* Keyed on the target, so a new lookup drops the previous snapshot from state. */}
+            <ContentLookup
+              key={`${target.type}/${target.id}`}
+              targetType={target.type}
+              targetId={target.id}
+            />
+          </Panel>
+
+          <Panel
+            title="Cases about this target"
+            description="Every status, newest first. Reading this list is recorded in the audit trail."
+          >
+            {cases === null ? null : cases.status !== 'ok' ? (
+              <ReadFailure result={cases} permission="moderation:case:read" />
+            ) : cases.data.items.length === 0 ? (
+              <Empty hint="Cases in specialist queues your roles do not admit, or in categories you have opted out of, are excluded by the server.">
+                No cases about this target.
+              </Empty>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="nx-table">
+                    <caption className="sr-only">Cases about this target</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Case</th>
+                        <th scope="col">Reason</th>
+                        <th scope="col">Severity</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Queue</th>
+                        <th scope="col">SLA</th>
+                        <th scope="col">Opened</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cases.data.items.map((summary) => {
+                        const deadline = deadlineLabel(summary.slaDeadline);
+                        return (
+                          <tr key={summary.caseId}>
+                            <td>
+                              <Link
+                                href={`/cases/${summary.caseId}`}
+                                className="nx-focusable rounded-sm text-accent-text underline"
+                                title={summary.caseId}
+                              >
+                                {shortId(summary.caseId)}
+                              </Link>
+                            </td>
+                            <td>{humanise(summary.reason)}</td>
+                            <td>
+                              <span className={severityPill(summary.severity)}>
+                                {summary.severity}
+                              </span>
+                            </td>
+                            <td>
+                              {humanise(summary.status)}
+                              {summary.escalated ? (
+                                <span className="ml-4 text-xs text-text-subtle">escalated</span>
+                              ) : null}
+                            </td>
+                            <td className="text-xs">{summary.queueName}</td>
+                            <td className={`text-xs ${deadline.overdue ? 'text-danger' : ''}`}>
+                              {summary.status === 'OPEN' || summary.status === 'IN_REVIEW'
+                                ? deadline.label
+                                : '—'}
+                            </td>
+                            <td className="text-xs">{timestamp(summary.createdAt)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <CursorPager
+                  path="/content"
+                  params={{ targetType: target.type, targetId: target.id, cursor }}
+                  nextCursor={cases.data.nextCursor}
+                />
+              </>
+            )}
+          </Panel>
+
+          <Panel
+            title="Open a case"
+            description="Raise this target for review without a user report. Idempotent: an open case on the target is returned instead."
+          >
+            {permissions === null ? (
+              <Empty hint="Checking needs admin:user:read (your own role grants) and admin:permission:read (what each role confers).">
+                Could not determine whether your roles include moderation:case:create, so the form
+                is not offered.
+              </Empty>
+            ) : !permissions.has('moderation:case:create') ? (
+              <NoAccess permission="moderation:case:create" />
+            ) : reasons === null ? null : reasons.status !== 'ok' ? (
+              <ErrorState
+                message={
+                  reasons.status === 'error'
+                    ? reasons.message
+                    : 'The reason list could not be loaded, so a case cannot be opened.'
+                }
+                requestId={reasons.status === 'error' ? reasons.requestId : undefined}
+              />
+            ) : (
+              <OpenCaseForm
+                targetType={target.type}
+                targetId={target.id}
+                reasons={[...reasons.data].sort(
+                  (a, b) => Number(a.isCatchAll) - Number(b.isCatchAll),
+                )}
+              />
+            )}
+          </Panel>
+        </>
+      ) : (
+        <Empty hint="Report and case rows link here with the target filled in.">
+          Choose a type and paste an id to look something up.
+        </Empty>
+      )}
+    </>
+  );
+}

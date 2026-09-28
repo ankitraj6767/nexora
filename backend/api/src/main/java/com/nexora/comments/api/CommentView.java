@@ -12,9 +12,16 @@ import java.util.UUID;
  *                   be non-published for one's own
  * @param pendingReview true when this is the viewer's own held comment. Clients must label it — an honest
  *                   "awaiting the author's approval" is the difference between this and shadow banning
+ *                   <p>Not set for a <em>silently</em> held comment (the post author restricts the viewer, or has
+ *                   interaction limits that cover them): that comment reads as {@code PUBLISHED} with
+ *                   {@code pendingReview = false} to its own author, because labelling it would disclose the
+ *                   restriction. Only the post author, in the approval queue, sees it as held.
  * @param canReply   whether this viewer may reply to <em>this</em> comment, which is false at max depth even
  *                   when they could otherwise comment
  * @param replies    populated for a thread read; empty on a flat list
+ * @param collapsed  true when the body matches one of the viewer's muted keywords. {@code body} is then null unless
+ *                   the thread was read with {@code showMuted=true}, so a client that predates this field shows an
+ *                   empty comment rather than the words the viewer muted. Never true for the viewer's own comment
  */
 public record CommentView(
         UUID id,
@@ -36,6 +43,7 @@ public record CommentView(
         boolean canModerate,
         Instant editedAt,
         Instant createdAt,
-        List<CommentView> replies
+        List<CommentView> replies,
+        boolean collapsed
 ) {
 }

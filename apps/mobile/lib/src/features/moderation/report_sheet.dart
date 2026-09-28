@@ -122,9 +122,11 @@ class _ReportSheetState extends State<_ReportSheet> {
         sourceSurface: widget.sourceSurface,
         alsoBlock: _alsoBlock,
       );
-      services.analytics.record('report_created', properties: {
+      // `report_submitted` is the registry's name (strictly necessary: the report rate is a counter-metric).
+      services.analytics.record('report_submitted', properties: {
         'targetType': widget.targetType,
         'reason': reason,
+        'alsoBlocked': _alsoBlock,
       });
       if (!mounted) return;
       Navigator.of(context).pop(true);

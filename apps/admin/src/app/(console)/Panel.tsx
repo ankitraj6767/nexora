@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 
 /**
@@ -119,4 +120,88 @@ export function Stat({ label, value, hint }: { label: string; value: string; hin
       {hint ? <p className="mt-4 text-xs text-text-subtle">{hint}</p> : null}
     </div>
   );
+}
+
+/**
+ * Cursor pagination for a server-rendered list.
+ *
+ * Forward-only, because the API's cursors are: a signed, opaque keyset position with no "previous". So
+ * the pager offers "Next page" and "Back to the first page", which is everything the server can answer,
+ * rather than numbered pages it cannot. The current filters are carried through in the query string so a
+ * filtered list stays filtered as it pages.
+ */
+export function CursorPager({
+  path,
+  params,
+  nextCursor,
+  cursorParam = 'cursor',
+}: {
+  path: string;
+  /** The filters to keep, without the cursor. Empty values are dropped. */
+  params: Record<string, string | undefined>;
+  nextCursor: string | null | undefined;
+  cursorParam?: string;
+}) {
+  const onLaterPage = params[cursorParam] !== undefined && params[cursorParam] !== '';
+  if (!nextCursor && !onLaterPage) {
+    return null;
+  }
+  const query = (cursor: string | null) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (key !== cursorParam && value) {
+        search.set(key, value);
+      }
+    }
+    if (cursor) {
+      search.set(cursorParam, cursor);
+    }
+    const text = search.toString();
+    return text ? `${path}?${text}` : path;
+  };
+  return (
+    <nav
+      aria-label="Pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {onLaterPage ? (
+        <Link href={query(null)} className="nx-btn-ghost">
+          Back to the first page
+        </Link>
+      ) : null}
+      {nextCursor ? (
+        <Link href={query(nextCursor)} className="nx-btn-secondary ml-auto">
+          Next page
+        </Link>
+      ) : (
+        <span className="ml-auto text-xs text-text-subtle">End of the list.</span>
+      )}
+    </nav>
+  );
+}
+
+/**
+ * What a panel renders for a read that did not produce data: the named permission, a not-found, or the
+ * error with its request id. Pairs with `read()` in `lib/read.ts`.
+ */
+export function ReadFailure({
+  result,
+  permission,
+  notFound = 'Nothing exists with that id.',
+}: {
+  result:
+    | { status: 'forbidden' }
+    | { status: 'not-found' }
+    | { status: 'error'; message: string; requestId?: string };
+  permission: string;
+  notFound?: string;
+}) {
+  switch (result.status) {
+    case 'forbidden':
+      return <NoAccess permission={permission} />;
+    case 'not-found':
+      return <Empty>{notFound}</Empty>;
+    case 'error':
+      return <ErrorState message={result.message} requestId={result.requestId} />;
+  }
 }

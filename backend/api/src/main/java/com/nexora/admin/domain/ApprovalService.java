@@ -148,6 +148,46 @@ public class ApprovalService {
                 reason, now);
     }
 
+    /**
+     * A {@code ROLE_GRANT} approval opened when a staff invitation for a two-person role is accepted.
+     *
+     * <p>The <b>inviter</b> is the requester — the grant was their decision, checked against their ceiling when they
+     * invited — and the invitee is the target, so the ordinary {@link #approve} rules apply unchanged: the approver
+     * must be neither of them, must hold {@code admin:role:grant} and must be above the role. The audit row is written
+     * by the invitee's request, which is what opened it, and names the inviter.
+     */
+    @Transactional
+    public View requestRoleGrantForInvitation(UUID inviterId, NexoraPrincipal invitee, Role role,
+                                              Instant grantExpiresAt, UUID invitationId, String justification) {
+        Instant now = clock.instant();
+        if (role == null || !APPROVAL_ROLES.contains(role) || role == Role.SUPER_ADMIN) {
+            throw NexoraException.validation("role", "NO_APPROVAL_NEEDED",
+                    "Only TRUST_SAFETY_ADMIN and ADMIN invitations go through approval.");
+        }
+        if (inviterId.equals(invitee.userId())) {
+            throw new NexoraException(ErrorCode.FORBIDDEN, "You can't accept your own invitation.");
+        }
+        String scope = "ROLE_GRANT:" + role.name();
+        if (store.pendingExists(invitee.userId(), scope, now)) {
+            throw new NexoraException(ErrorCode.CONFLICT, "There is already a pending request for this.");
+        }
+        Map<String, String> payload = new LinkedHashMap<>();
+        payload.put("role", role.name());
+        payload.put("grantExpiresAt", grantExpiresAt == null ? "" : grantExpiresAt.toString());
+        payload.put("invitationId", invitationId.toString());
+        UUID id = Uuid7.generate();
+        store.insert(id, invitee.userId(), scope, Action.ROLE_GRANT.name(), invitee.userId(), toJson(payload),
+                inviterId, justification, now, now.plus(REQUEST_TTL));
+        Map<String, Object> after = new LinkedHashMap<>(payload);
+        after.put("status", "PENDING");
+        after.put("requestedBy", inviterId.toString());
+        audit.record(AuditRecorder.Entry.write(invitee, "admin.approval.requested", "APPROVAL", id,
+                invitee.userId(), justification, Map.of(), after));
+        log.warn("Approval {} opened by staff invitation {}: {} for {} (requested by {})", id, invitationId, scope,
+                invitee.userId(), inviterId);
+        return view(store.find(id).orElseThrow(), now);
+    }
+
     private View create(NexoraPrincipal requester, Action action, String scope, UUID targetUserId,
                         Map<String, String> payload, String justification, Instant now) {
         if (store.pendingExists(targetUserId, scope, now)) {

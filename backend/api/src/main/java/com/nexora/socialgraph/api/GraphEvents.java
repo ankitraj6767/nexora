@@ -311,4 +311,305 @@ public final class GraphEvents {
             return removedBy;
         }
     }
+
+    // ------------------------------------------------------------------ added with the V1053-V1054 release
+    //
+    // Schema version 1 (DomainEvent's default), ids and timestamps only. None of these has a consumer yet; each is
+    // published so the catalogued fact exists in the outbox for the consumer that needs it, rather than being
+    // re-derived from socialgraph's tables by a module that must not read them.
+
+    /**
+     * A pending follow request was approved and the edge became {@code ACTIVE}.
+     *
+     * <p>The catalogue's {@code FollowRequested} is {@link FollowCreated} with {@code pending = true}; this is the
+     * other half, which had no event at all — so an approval made somebody a follower without any consumer (a
+     * feed backfill, a recommendation) hearing of it.
+     */
+    public record FollowRequestApproved(
+            UUID eventId,
+            UUID followId,
+            UUID followerId,
+            UUID followeeId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.FollowRequestApproved";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return followeeId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "follow";
+        }
+
+        /** The followee approved it. */
+        @Override
+        public UUID actorId() {
+            return followeeId;
+        }
+    }
+
+    /** A friend request was declined. The requester is never told; no consumer may tell them. */
+    public record FriendRequestDeclined(
+            UUID eventId,
+            UUID requestId,
+            UUID requesterId,
+            UUID addresseeId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.FriendRequestDeclined";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return requestId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "friend-request";
+        }
+
+        @Override
+        public UUID actorId() {
+            return addresseeId;
+        }
+    }
+
+    /** A friend request was withdrawn by the requester. */
+    public record FriendRequestCancelled(
+            UUID eventId,
+            UUID requestId,
+            UUID requesterId,
+            UUID addresseeId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.FriendRequestCancelled";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return requestId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "friend-request";
+        }
+
+        @Override
+        public UUID actorId() {
+            return requesterId;
+        }
+    }
+
+    /** Somebody was added to an owner's close-friends list. */
+    public record CloseFriendAdded(
+            UUID eventId,
+            UUID ownerId,
+            UUID targetId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.CloseFriendAdded";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return ownerId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "close-friend";
+        }
+
+        @Override
+        public UUID actorId() {
+            return ownerId;
+        }
+    }
+
+    /** Somebody was removed from an owner's close-friends list (by the owner; unfriend and block cascade do not raise this). */
+    public record CloseFriendRemoved(
+            UUID eventId,
+            UUID ownerId,
+            UUID targetId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.CloseFriendRemoved";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return ownerId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "close-friend";
+        }
+
+        @Override
+        public UUID actorId() {
+            return ownerId;
+        }
+    }
+
+    /**
+     * An account was muted. Account mutes only: a keyword mute carries user-authored text and publishes nothing.
+     * The muted account is never told.
+     */
+    public record UserMuted(
+            UUID eventId,
+            UUID muterId,
+            UUID mutedId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.UserMuted";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return muterId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "mute";
+        }
+
+        @Override
+        public UUID actorId() {
+            return muterId;
+        }
+    }
+
+    public record UserUnmuted(
+            UUID eventId,
+            UUID muterId,
+            UUID mutedId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.UserUnmuted";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return muterId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "mute";
+        }
+
+        @Override
+        public UUID actorId() {
+            return muterId;
+        }
+    }
+
+    /**
+     * An account restricted another.
+     *
+     * <p>Invisible by design, like a block. A consumer may change what the <b>owner</b> is shown or told; nothing may
+     * change anything the restricted account can observe in a way that would let them infer it.
+     */
+    public record UserRestricted(
+            UUID eventId,
+            UUID ownerId,
+            UUID targetId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.UserRestricted";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return ownerId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "restrict";
+        }
+
+        @Override
+        public UUID actorId() {
+            return ownerId;
+        }
+    }
+
+    public record UserUnrestricted(
+            UUID eventId,
+            UUID ownerId,
+            UUID targetId,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "socialgraph.UserUnrestricted";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return ownerId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "restrict";
+        }
+
+        @Override
+        public UUID actorId() {
+            return ownerId;
+        }
+    }
 }

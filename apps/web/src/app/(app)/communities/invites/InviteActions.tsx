@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { acceptInvite, declineInvite } from '../community-actions';
 
 /**
@@ -26,6 +27,7 @@ export function InviteActions({
   inviteId: string;
   communitySlug: string;
 }) {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -34,10 +36,7 @@ export function InviteActions({
   if (confirming) {
     return (
       <div className="space-y-8 rounded-md border border-danger p-12">
-        <p className="text-2xs text-text">
-          Decline permanently? Nobody from this community will be able to invite you again, and the
-          person who invited you will not be told.
-        </p>
+        <p className="text-2xs text-text">{t('communities.invites.declineConfirm')}</p>
         <div className="flex flex-wrap items-center gap-8">
           <button
             type="button"
@@ -48,14 +47,14 @@ export function InviteActions({
                 if (result.ok) {
                   router.refresh();
                 } else {
-                  setError(result.error ?? 'That did not work.');
+                  setError(result.error ?? t('communities.actionFailed'));
                 }
               });
             }}
             disabled={isPending}
             className="nx-btn-danger px-12 text-xs"
           >
-            {isPending ? 'Declining…' : 'Yes, decline'}
+            {isPending ? t('communities.invites.declining') : t('communities.invites.yesDecline')}
           </button>
           <button
             type="button"
@@ -63,7 +62,7 @@ export function InviteActions({
             disabled={isPending}
             className="nx-btn-ghost px-12 text-xs"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </div>
         {error ? (
@@ -88,14 +87,14 @@ export function InviteActions({
             } else {
               // Includes a ban applied since the invitation was sent, and the community having closed. Both are
               // re-checked at accept time rather than only when the invitation was created.
-              setError(result.error ?? 'We could not accept that invitation.');
+              setError(result.error ?? t('communities.invites.acceptError'));
             }
           });
         }}
         disabled={isPending}
         className="nx-btn-primary px-12 text-xs"
       >
-        {isPending ? 'Joining…' : 'Accept and join'}
+        {isPending ? t('communities.invites.joining') : t('communities.invites.accept')}
       </button>
       <button
         type="button"
@@ -103,7 +102,7 @@ export function InviteActions({
         disabled={isPending}
         className="nx-btn-secondary px-12 text-xs"
       >
-        Decline
+        {t('communities.invites.decline')}
       </button>
       {error ? (
         <p role="alert" className="text-xs text-danger">

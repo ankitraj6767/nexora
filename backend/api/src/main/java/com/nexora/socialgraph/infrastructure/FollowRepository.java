@@ -20,6 +20,35 @@ public interface FollowRepository extends JpaRepository<FollowEntity, UUID> {
     Optional<FollowEntity> findByFollowerIdAndFolloweeId(UUID followerId, UUID followeeId);
 
     /**
+     * One edge, row-locked for the rest of the transaction.
+     *
+     * <p>For the paths that destroy an edge and decrement its counters. Without the lock, an unfollow and a block
+     * of the same pair could both read the edge, one delete it, and both decrement — the counter would drift by
+     * one per race. With it the second reader waits, then re-reads under READ COMMITTED and finds nothing to
+     * count.
+     */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT f FROM FollowEntity f WHERE f.followerId = :followerId AND f.followeeId = :followeeId")
+    Optional<FollowEntity> findEdgeForUpdate(@Param("followerId") UUID followerId,
+                                             @Param("followeeId") UUID followeeId);
+
+    /**
+     * Moves a pending edge to {@code ACTIVE}, only if it is still pending.
+     *
+     * <p>A conditional update rather than a dirty entity, so two concurrent approvals of the same request cannot
+     * both count as a new follower: exactly one of them matches the row. Native, so the managed entity the caller
+     * loaded is stale afterwards and must not be read for its state.
+     *
+     * @return 1 when this call activated the edge, 0 when it was no longer pending
+     */
+    @Modifying
+    @Query(value = """
+            UPDATE socialgraph_follow SET state = 'ACTIVE'
+             WHERE id = :id AND followee_id = :followeeId AND state = 'PENDING'
+            """, nativeQuery = true)
+    int activatePending(@Param("id") UUID id, @Param("followeeId") UUID followeeId);
+
+    /**
      * Which of {@code followeeIds} the viewer actively follows.
      *
      * <p>Returns ids rather than entities: this runs on every list render and the rows are never used
@@ -46,19 +75,85 @@ public interface FollowRepository extends JpaRepository<FollowEntity, UUID> {
     List<UUID> findActiveFollowerIdsIn(@Param("followeeId") UUID followeeId,
                                        @Param("followerIds") Collection<UUID> followerIds);
 
-    @Query("""
-            SELECT f FROM FollowEntity f
-             WHERE f.followeeId = :followeeId AND f.state = 'ACTIVE'
-             ORDER BY f.createdAt DESC
-            """)
-    List<FollowEntity> findFollowers(@Param("followeeId") UUID followeeId, Limit limit);
+    /**
+     * An account's followers, newest edge first, first page.
+     *
+     * <h2>Keyset on {@code (created_at, follower_id)}</h2>
+     * The other side's id is the tiebreak, not the edge id, because it is unique per followee (the pair index) and
+     * it is already in the response — so the client's cursor is {@code (since, userId)} of the last row and no edge
+     * id has to be exposed. Served by {@code socialgraph_follow_followers_keyset_idx} (V1038), whose column order
+     * and directions match the {@code ORDER BY} exactly, so a page is an index range scan with no sort.
+     *
+     * <p>Native because the row-value comparison in the next-page form is what lets the whole keyset be one index
+     * condition; the JPQL {@code (a < x OR (a = x AND b < y))} spelling is correct and leaves the planner filtering
+     * instead of seeking.
+     */
+    @Query(value = """
+            SELECT * FROM socialgraph_follow f
+             WHERE f.followee_id = :followeeId AND f.state = 'ACTIVE'
+             ORDER BY f.created_at DESC, f.follower_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FollowEntity> findFollowersFirstPage(@Param("followeeId") UUID followeeId, @Param("max") int max);
 
-    @Query("""
-            SELECT f FROM FollowEntity f
-             WHERE f.followerId = :followerId AND f.state = 'ACTIVE'
-             ORDER BY f.createdAt DESC
-            """)
-    List<FollowEntity> findFollowing(@Param("followerId") UUID followerId, Limit limit);
+    /**
+     * The next page of followers, strictly after {@code (before, beforeId)} in the order above.
+     *
+     * <p>Split from the first page for the untyped-null reason on {@link #findPendingFollowersFirstPage}.
+     */
+    @Query(value = """
+            SELECT * FROM socialgraph_follow f
+             WHERE f.followee_id = :followeeId AND f.state = 'ACTIVE'
+               AND (f.created_at, f.follower_id) < (:before, :beforeId)
+             ORDER BY f.created_at DESC, f.follower_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FollowEntity> findFollowersBefore(@Param("followeeId") UUID followeeId,
+                                           @Param("before") Instant before,
+                                           @Param("beforeId") UUID beforeId,
+                                           @Param("max") int max);
+
+    /** The accounts an account follows, newest edge first, first page. Mirror of the followers pair. */
+    @Query(value = """
+            SELECT * FROM socialgraph_follow f
+             WHERE f.follower_id = :followerId AND f.state = 'ACTIVE'
+             ORDER BY f.created_at DESC, f.followee_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FollowEntity> findFollowingFirstPage(@Param("followerId") UUID followerId, @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM socialgraph_follow f
+             WHERE f.follower_id = :followerId AND f.state = 'ACTIVE'
+               AND (f.created_at, f.followee_id) < (:before, :beforeId)
+             ORDER BY f.created_at DESC, f.followee_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FollowEntity> findFollowingBefore(@Param("followerId") UUID followerId,
+                                           @Param("before") Instant before,
+                                           @Param("beforeId") UUID beforeId,
+                                           @Param("max") int max);
+
+    /**
+     * Followers, dispatching on the cursor.
+     *
+     * @param before   the last row's {@code since}, or null for the first page
+     * @param beforeId the last row's {@code userId}; null means "every edge at {@code before} was already served",
+     *                 which is what a client that only sends a timestamp is asking for — see
+     *                 {@link GraphKeyset#LOWEST_ID}
+     */
+    default List<FollowEntity> findFollowers(UUID followeeId, Instant before, UUID beforeId, int max) {
+        return before == null
+                ? findFollowersFirstPage(followeeId, max)
+                : findFollowersBefore(followeeId, before, GraphKeyset.idOrLowest(beforeId), max);
+    }
+
+    /** Following, dispatching on the cursor. Same contract as {@link #findFollowers}. */
+    default List<FollowEntity> findFollowing(UUID followerId, Instant before, UUID beforeId, int max) {
+        return before == null
+                ? findFollowingFirstPage(followerId, max)
+                : findFollowingBefore(followerId, before, GraphKeyset.idOrLowest(beforeId), max);
+    }
 
     /**
      * Follow requests awaiting this account's approval, newest first.

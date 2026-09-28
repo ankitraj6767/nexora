@@ -50,6 +50,42 @@ class UserSummary {
   }
 }
 
+/// One row of a follower, following or friends list — `GraphMemberView` (`{userId, handle, displayName, since}`)
+/// or `FriendView` (`{userId, since}`, which the screen hydrates through `/users/summaries`).
+///
+/// [since] is half of the keyset cursor: the next page is `before=<last since>&beforeId=<last userId>`.
+class GraphMember {
+  const GraphMember({required this.person, this.since});
+
+  final UserSummary person;
+  final DateTime? since;
+
+  /// The cursor that continues after this row, or null when the server sent no timestamp to key on.
+  GraphCursor? get cursor {
+    final at = since;
+    return at == null ? null : GraphCursor(before: at, beforeId: person.userId);
+  }
+
+  factory GraphMember.fromJson(Map<String, dynamic> json) => GraphMember(
+        person: UserSummary.fromJson(json),
+        since: json['since'] is String ? DateTime.tryParse(json['since'] as String) : null,
+      );
+}
+
+/// The `before` + `beforeId` keyset the graph lists page on. `before` alone would skip a row sharing the
+/// boundary timestamp; `beforeId` closes that.
+class GraphCursor {
+  const GraphCursor({required this.before, required this.beforeId});
+
+  final DateTime before;
+  final String beforeId;
+
+  Map<String, Object?> toQuery() => {
+        'before': before.toUtc().toIso8601String(),
+        'beforeId': beforeId,
+      };
+}
+
 /// The viewer's relationship with another account — the API's answer to
 /// `GET /graph/relationship/{targetId}`.
 ///

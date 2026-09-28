@@ -1,5 +1,6 @@
 import '../core/api_client.dart';
 import '../models/comment.dart';
+import '../models/cursor_page.dart';
 
 /// Comments and replies.
 ///
@@ -17,10 +18,18 @@ class CommentService {
     String? after,
     int limit = 20,
     CommentSort sort = CommentSort.relevant,
+    bool showMuted = false,
   }) async {
     final json = await _api.get(
       '/api/v1/posts/${Uri.encodeComponent(postId)}/comments',
-      query: {'limit': limit, 'after': after, 'sort': sort.wire},
+      query: {
+        'limit': limit,
+        'after': after,
+        'sort': sort.wire,
+        // Only sent when asked for: the server withholds the body of a comment collapsed by the viewer's
+        // muted words unless it is, so a plain read never carries the words somebody chose not to see.
+        if (showMuted) 'showMuted': true,
+      },
     );
     return _decode(json);
   }
@@ -65,6 +74,16 @@ class CommentService {
   /// Publishes a comment that was held for review.
   Future<void> approve(String commentId) =>
       _api.post('/api/v1/comments/${Uri.encodeComponent(commentId)}/approve');
+
+  /// Pins or unpins a comment: `PUT /comments/{id}/pin {pinned}`. Post author only — anyone else gets a 404.
+  ///
+  /// At most one comment is pinned per post, so pinning this one unpins any other; the thread is reloaded
+  /// afterwards rather than patched locally. Pinning a held or hidden comment is `409 CONFLICT`.
+  Future<Comment> pin(String commentId, {required bool pinned}) async {
+    final json = await _api.put('/api/v1/comments/${Uri.encodeComponent(commentId)}/pin',
+        body: {'pinned': pinned});
+    return Comment.fromJson(json as Map<String, dynamic>);
+  }
 
   /// The caller's own comment controls, e.g. which words are filtered.
   Future<Map<String, dynamic>> controls() async {
@@ -139,21 +158,27 @@ class ReactionService {
     return ReactionSummary.fromJson(json as Map<String, dynamic>);
   }
 
-  /// Who reacted, as user ids, optionally narrowed to one reaction [type].
+  /// Who reacted, one keyset page at a time, newest first, optionally narrowed to one reaction [type].
   ///
-  /// The server answers **ids only** (`List<UUID>`) and the filter parameter is `type`. Both matter: the
-  /// ids are hydrated through `GET /users/summaries`, which withholds anybody the viewer may not see, so the
-  /// reactions sheet can never become a directory of accounts the privacy gate would otherwise hide.
-  Future<List<String>> actorIds({
+  /// `{items: [{userId, reactionType, reactedAt}], nextCursor, totalCount}`. `totalCount` is filled on the
+  /// first page only (it is a count query) and null after, so [CursorPage.merge] keeps the first one. The
+  /// cursor is signed and bound to the viewer and the filter, so it is only ever replayed with the same [type].
+  Future<CursorPage<ReactionActor>> actorsPage({
     required String targetType,
     required String targetId,
     String? type,
+    String? cursor,
+    int? limit,
   }) async {
     final json = await _api.get(
-      '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}/actors',
-      query: {'type': type},
+      '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}/actors/page',
+      query: {'type': type, 'cursor': cursor, 'limit': limit},
     );
-    final items = json is List ? json : const <dynamic>[];
-    return items.whereType<String>().where((id) => id.isNotEmpty).toList(growable: false);
+    final page = CursorPage.fromJson(json as Map<String, dynamic>, ReactionActor.fromJson);
+    return CursorPage(
+      items: page.items.where((actor) => actor.userId.isNotEmpty).toList(growable: false),
+      nextCursor: page.nextCursor,
+      totalCount: page.totalCount,
+    );
   }
 }

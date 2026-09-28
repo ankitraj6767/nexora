@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { withdrawJoinRequest } from '../community-actions';
 
 /**
@@ -16,6 +17,7 @@ import { withdrawJoinRequest } from '../community-actions';
  * show "waiting" and cannot offer this, while this list has the id for every row.
  */
 export function WithdrawRequestButton({ requestId }: { requestId: string }) {
+  const t = useT();
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
@@ -31,14 +33,14 @@ export function WithdrawRequestButton({ requestId }: { requestId: string }) {
             if (result.ok) {
               router.refresh();
             } else {
-              setError(result.error ?? 'That did not work.');
+              setError(result.error ?? t('communities.actionFailed'));
             }
           });
         }}
         disabled={isPending}
         className="nx-btn-ghost px-12 text-xs"
       >
-        {isPending ? 'Withdrawing…' : 'Withdraw'}
+        {isPending ? t('communities.invites.withdrawing') : t('communities.invites.withdraw')}
       </button>
       {error ? (
         <p role="alert" className="text-2xs text-danger">

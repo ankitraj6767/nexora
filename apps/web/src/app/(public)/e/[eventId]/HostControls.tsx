@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState, useTransition } from 'react';
 import type { EventView } from '@/lib/types';
+import { useT } from '@/i18n/client';
 import { cancelEvent } from '@/app/(app)/events/event-actions';
 
 /**
@@ -23,6 +24,7 @@ import { cancelEvent } from '@/app/(app)/events/event-actions';
  * the guest list — each where the information it needs is already on screen.
  */
 export function HostControls({ event }: { event: EventView }) {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -38,19 +40,16 @@ export function HostControls({ event }: { event: EventView }) {
     <section aria-labelledby="host-heading" className="nx-card space-y-12 p-16">
       <div className="flex flex-wrap items-center justify-between gap-8">
         <h2 id="host-heading" className="text-base font-semibold text-text">
-          You host this event
+          {t('events.host.heading')}
         </h2>
         <Link href={`/e/${event.id}/edit`} className="nx-btn-secondary">
-          Edit details
+          {t('events.host.editDetails')}
         </Link>
       </div>
 
       {!confirming ? (
         <>
-          <p className="text-xs text-text-muted">
-            Cancelling keeps the event visible with your reason, so everyone who answered finds out.
-            Reminders that have not been sent are dropped.
-          </p>
+          <p className="text-xs text-text-muted">{t('events.host.cancelExplain')}</p>
           <button
             type="button"
             onClick={() => {
@@ -59,13 +58,13 @@ export function HostControls({ event }: { event: EventView }) {
             }}
             className="nx-btn-danger"
           >
-            Cancel this event
+            {t('events.host.cancelThis')}
           </button>
         </>
       ) : (
         <div className="space-y-8">
           <label htmlFor="cancel-reason" className="nx-label">
-            Why is it cancelled?
+            {t('events.host.whyCancelled')}
           </label>
           <textarea
             id="cancel-reason"
@@ -74,12 +73,12 @@ export function HostControls({ event }: { event: EventView }) {
             rows={3}
             maxLength={500}
             required
-            placeholder="The venue fell through."
+            placeholder={t('events.host.reasonPlaceholder')}
             aria-describedby="cancel-reason-hint"
             className="nx-input resize-none"
           />
           <p id="cancel-reason-hint" className="text-2xs text-text-subtle">
-            Everyone who answered sees this. It cannot be changed afterwards.
+            {t('events.host.reasonHint')}
           </p>
 
           <div className="flex flex-wrap items-center gap-8">
@@ -96,13 +95,13 @@ export function HostControls({ event }: { event: EventView }) {
                     // component cannot do from here and should not try to.
                     setConfirming(false);
                   } else {
-                    setError(result.error ?? 'We could not cancel that event.');
+                    setError(result.error ?? t('events.host.cancelError'));
                   }
                 });
               }}
               className="nx-btn-danger"
             >
-              {isPending ? 'Cancelling…' : 'Cancel the event'}
+              {isPending ? t('events.host.cancelling') : t('events.host.confirmCancel')}
             </button>
             <button
               type="button"
@@ -114,7 +113,7 @@ export function HostControls({ event }: { event: EventView }) {
               }}
               className="nx-btn-secondary"
             >
-              Keep it
+              {t('events.host.keepIt')}
             </button>
           </div>
 

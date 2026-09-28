@@ -27,6 +27,13 @@ export interface ActionResult {
   needsPasskey?: boolean;
   /** The API's error code, when there was one. */
   code?: string;
+  /**
+   * Per-field messages from a `400 VALIDATION_FAILED`, keyed by the server's field name (`value`,
+   * `endsAt`, `target.countries`). A form renders each next to its input with `aria-describedby`.
+   */
+  fieldErrors?: Record<string, string>;
+  /** The field-error codes, keyed the same way (`OUT_OF_BOUNDS`, `BEFORE_START`). */
+  fieldCodes?: Record<string, string>;
 }
 
 export function describeFailure(
@@ -64,6 +71,25 @@ export function describeFailure(
       error: permission
         ? `Refused: ${error.message} This action needs ${permission}; if your roles include it, the server refused on a rule such as the grant ceiling or separation of duties.${reference}`
         : `Refused: ${error.message}${reference}`,
+    };
+  }
+  if (error.fieldErrors.length > 0) {
+    /*
+     * The top-level sentence on a validation failure is generic; the specific ones are per field. Both are
+     * returned: the map for the form to place next to its inputs, and the joined text so a caller that
+     * renders only `error` still says what was wrong rather than "isn't valid".
+     */
+    const fieldErrors: Record<string, string> = {};
+    const fieldCodes: Record<string, string> = {};
+    for (const detail of error.fieldErrors) {
+      fieldErrors[detail.field] = detail.message;
+      fieldCodes[detail.field] = detail.code;
+    }
+    return {
+      code: error.code,
+      fieldErrors,
+      fieldCodes,
+      error: `${error.message} ${error.fieldErrors.map((detail) => detail.message).join(' ')}${reference}`,
     };
   }
   return { code: error.code, error: `${error.message}${reference}` };

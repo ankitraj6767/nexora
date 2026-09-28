@@ -1,7 +1,23 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import type { MediaView } from '@/lib/types';
+import type { MediaRendition, MediaView } from '@/lib/types';
+import { isMeteredConnection } from '@/lib/network';
+import { useAnalytics } from '../_analytics/AnalyticsProvider';
+import { useDataSaver } from '../_data-saver/DataSaverProvider';
+
+/** The smallest HLS rung (`HLS_360` when it exists), for data saver on a browser that plays HLS natively. */
+function lowestRung(renditions: MediaRendition[]): string | undefined {
+  return renditions
+    .filter((rendition) => /^HLS_\d+$/.test(rendition.variant))
+    .sort((a, b) => a.height - b.height)[0]?.url;
+}
+
+const QUARTILES = [
+  [0.25, 'video_25_percent'],
+  [0.5, 'video_50_percent'],
+  [0.75, 'video_75_percent'],
+] as const;
 
 /**
  * Plays a video's adaptive HLS stream.
@@ -12,6 +28,23 @@ import type { MediaView } from '@/lib/types';
  * The player attaches on the first play, not on render: a feed of ten videos must not fetch ten playlists nobody
  * pressed play on. The playlist links the server hands out last an hour, and every segment is re-signed as it is
  * fetched, so a video started late or watched to the end keeps working.
+ *
+ * <h2>Captions come from exactly one source</h2>
+ * The author's tracks arrive twice: as `media.captions` (signed `.vtt` links) and as the master playlist's
+ * `SUBTITLES` group. Both would otherwise end up in the caption menu, so:
+ * - hls.js active → no `<track>` elements at all; hls.js turns the `SUBTITLES` group into text tracks itself.
+ * - native HLS (Safari, iOS) → `<track kind="subtitles">` per caption. If the browser also surfaces the
+ *   playlist's group once metadata loads, the `<track>` elements are dropped so the menu lists each language once.
+ *
+ * <h2>Data saver</h2>
+ * With data saver on (`useDataSaver`), nothing plays by itself: `autoPlay` is ignored, the poster is all that
+ * loads, and a tap starts the stream at the lowest rung — hls.js starts at level 0 and is capped there, and a
+ * native-HLS browser is given the `HLS_360` rung's own playlist instead of the adaptive master.
+ *
+ * <h2>Analytics</h2>
+ * `video_started` (with whether it autoplayed and how long the first frame took), the 25/50/75 % marks,
+ * `video_completed` and `video_replayed`, keyed by `analyticsItemId` — the reel's or story's id where there is one,
+ * the media id for a post video. Through the consent-gated queue, like everything else.
  */
 export function VideoPlayer({
   media,
@@ -21,6 +54,7 @@ export function VideoPlayer({
   muted = false,
   onPlay,
   onProgress,
+  analyticsItemId,
 }: {
   media: MediaView;
   className?: string;
@@ -31,18 +65,63 @@ export function VideoPlayer({
   onPlay?: () => void;
   /** Fraction watched, reported as it changes. */
   onProgress?: (fraction: number) => void;
+  /** The id the video events are keyed by. Defaults to the media id. */
+  analyticsItemId?: string;
 }) {
+  const saving = useDataSaver();
+  const { track } = useAnalytics();
+  const itemId = analyticsItemId ?? media.id;
+  // Playback bookkeeping for the video events. Refs, because none of it is rendered.
+  const watch = useRef({
+    requestedAt: 0,
+    autoplayed: false,
+    started: false,
+    marks: new Set<number>(),
+    completedThisLoop: false,
+    completions: 0,
+    replays: 0,
+    lastTime: 0,
+    watchedMs: 0,
+  });
   const videoRef = useRef<HTMLVideoElement>(null);
   const attached = useRef(false);
   const destroy = useRef<(() => void) | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Null until mounted (the server cannot know); true where the browser plays HLS itself.
+  const [nativeHls, setNativeHls] = useState<boolean | null>(null);
+  // Set when native HLS already exposes the playlist's SUBTITLES group, so our <track>s would duplicate it.
+  const [manifestSubtitles, setManifestSubtitles] = useState(false);
 
   const renditions = media.renditions ?? [];
   const master = renditions.find((rendition) => rendition.variant === 'HLS')?.url;
+  const autoplayAllowed = autoPlay && !saving;
   const poster = renditions.find((rendition) => rendition.variant === 'POSTER')?.url;
   const ratio = media.width && media.height ? media.width / media.height : 16 / 9;
+  const captions = media.captions ?? [];
+  const nativeTracks = nativeHls === true && !manifestSubtitles && captions.length > 0;
 
   useEffect(() => () => destroy.current?.(), []);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    setNativeHls(video ? video.canPlayType('application/vnd.apple.mpegurl') !== '' : false);
+  }, []);
+
+  /** Native HLS only: does the browser list subtitle tracks that none of our <track> elements created? */
+  const detectManifestSubtitles = (video: HTMLVideoElement) => {
+    if (nativeHls !== true || manifestSubtitles) {
+      return;
+    }
+    const ours = new Set(
+      Array.from(video.querySelectorAll('track')).map((element) => element.track),
+    );
+    const fromPlaylist = Array.from(video.textTracks).some(
+      (track) => (track.kind === 'subtitles' || track.kind === 'captions') && !ours.has(track),
+    );
+    if (fromPlaylist) {
+      setManifestSubtitles(true);
+    }
+  };
 
   const attach = async (): Promise<boolean> => {
     const video = videoRef.current;
@@ -54,7 +133,7 @@ export function VideoPlayer({
     }
     attached.current = true;
     if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = master;
+      video.src = saving ? (lowestRung(renditions) ?? master) : master;
       return true;
     }
     const { default: Hls } = await import('hls.js');
@@ -62,7 +141,23 @@ export function VideoPlayer({
       setError('This browser can’t play this video.');
       return false;
     }
-    const hls = new Hls({ enableWorker: true, lowLatencyMode: false, capLevelToPlayerSize: true });
+    // hls.js reads the playlist's SUBTITLES group and adds native text tracks for it, so it is the only source of
+    // caption tracks on this path (see the class comment). Stated explicitly rather than left to defaults.
+    const hls = new Hls({
+      enableWorker: true,
+      lowLatencyMode: false,
+      capLevelToPlayerSize: !saving,
+      enableWebVTT: true,
+      renderTextTracksNatively: true,
+      // Data saver: start on the lowest rung and buffer less ahead of the playhead.
+      ...(saving ? { startLevel: 0, maxBufferLength: 10, maxMaxBufferLength: 20 } : {}),
+    });
+    if (saving) {
+      // Held at the lowest rung for the whole session, not just the start: ABR would otherwise climb.
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        hls.autoLevelCapping = 0;
+      });
+    }
     hls.on(Hls.Events.ERROR, (_event, data) => {
       if (data.fatal) {
         setError(
@@ -80,7 +175,7 @@ export function VideoPlayer({
   };
 
   useEffect(() => {
-    if (!autoPlay) {
+    if (!autoplayAllowed) {
       return;
     }
     const video = videoRef.current;
@@ -92,6 +187,8 @@ export function VideoPlayer({
       (entries) => {
         for (const entry of entries) {
           if (entry.isIntersecting) {
+            watch.current.requestedAt = performance.now();
+            watch.current.autoplayed = true;
             void attach().then((ok) => (ok ? video.play().catch(() => undefined) : undefined));
           } else {
             video.pause();
@@ -104,7 +201,53 @@ export function VideoPlayer({
     return () => observer.disconnect();
     // attach is stable for the life of this element.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoPlay, master]);
+  }, [autoplayAllowed, master]);
+
+  /** Progress, the quartile marks, completion and replays, from the element's own clock. */
+  const onTime = (video: HTMLVideoElement) => {
+    const state = watch.current;
+    const time = video.currentTime;
+    const delta = time - state.lastTime;
+    if (delta > 0 && delta < 2) {
+      state.watchedMs += delta * 1000;
+    }
+    if (state.completedThisLoop && time < state.lastTime && time < 1) {
+      // Wrapped around (a looping reel) or restarted after the end: a replay, with fresh marks.
+      state.completedThisLoop = false;
+      state.marks.clear();
+      state.replays += 1;
+      track('video_replayed', { itemId, replayIndex: state.replays });
+    }
+    state.lastTime = time;
+    if (!(video.duration > 0)) {
+      return;
+    }
+    const fraction = time / video.duration;
+    const watchedMs = Math.round(state.watchedMs);
+    for (const [mark, name] of QUARTILES) {
+      if (fraction >= mark && !state.marks.has(mark)) {
+        state.marks.add(mark);
+        track(name, { itemId, watchedMs });
+      }
+    }
+    if (fraction >= 0.98) {
+      finish();
+    }
+  };
+
+  const finish = () => {
+    const state = watch.current;
+    if (state.completedThisLoop || !state.started) {
+      return;
+    }
+    state.completedThisLoop = true;
+    track('video_completed', {
+      itemId,
+      watchedMs: Math.round(state.watchedMs),
+      loopCount: state.completions,
+    });
+    state.completions += 1;
+  };
 
   if (media.status !== 'READY' || !master) {
     const failed = media.status === 'FAILED' || media.status === 'REJECTED';
@@ -124,7 +267,10 @@ export function VideoPlayer({
 
   return (
     <div className={`relative overflow-hidden rounded-md bg-black ${className}`}>
-      {/* User uploads carry no caption track yet (tracked in TODO.md); the alt text labels the player. */}
+      {/*
+        Captions are the author's to add, so many videos have none; when they do, they are rendered as
+        `subtitles` tracks (or by hls.js from the playlist), which this lint rule does not recognise.
+      */}
       {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
       <video
         ref={videoRef}
@@ -135,11 +281,32 @@ export function VideoPlayer({
         playsInline
         preload="none"
         loop={loop}
+        onPlaying={() => {
+          const state = watch.current;
+          if (state.started) {
+            return;
+          }
+          state.started = true;
+          track('video_started', {
+            itemId,
+            autoplay: state.autoplayed,
+            isMetered: isMeteredConnection(),
+            ...(state.requestedAt > 0
+              ? { startupMs: Math.round(performance.now() - state.requestedAt) }
+              : {}),
+          });
+        }}
+        onEnded={finish}
         muted={muted}
+        // The .vtt links are on the API's origin; a <track> across origins loads only in CORS mode.
+        // Fixed once mounted rather than following `nativeTracks`, so it never changes under a loaded stream.
+        crossOrigin={nativeHls === true && captions.length > 0 ? 'anonymous' : undefined}
         aria-label={media.altText ?? 'Video'}
+        onLoadedMetadata={(event) => detectManifestSubtitles(event.currentTarget)}
         onPlay={(event) => {
           if (!attached.current) {
             // The first press: attach the stream, then play it.
+            watch.current.requestedAt = performance.now();
             const video = event.currentTarget;
             video.pause();
             void attach().then((ok) => (ok ? video.play().catch(() => undefined) : undefined));
@@ -149,11 +316,24 @@ export function VideoPlayer({
         }}
         onTimeUpdate={(event) => {
           const video = event.currentTarget;
+          onTime(video);
           if (onProgress && video.duration > 0) {
             onProgress(video.currentTime / video.duration);
           }
         }}
-      />
+      >
+        {nativeTracks
+          ? captions.map((caption) => (
+              <track
+                key={caption.language}
+                kind="subtitles"
+                src={caption.url}
+                srcLang={caption.language}
+                label={caption.label}
+              />
+            ))
+          : null}
+      </video>
       {error ? (
         <p
           role="alert"

@@ -18,6 +18,12 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 const SECTIONS: { href: string; label: MessageKey; description: MessageKey }[] = [
   { href: '/settings/profile', label: 'settings.profile', description: 'settings.profileDesc' },
+  {
+    href: '/settings/interests',
+    label: 'settings.interests',
+    description: 'settings.interestsDesc',
+  },
+  { href: '/scheduled', label: 'settings.scheduled', description: 'settings.scheduledDesc' },
   { href: '/settings/privacy', label: 'settings.privacy', description: 'settings.privacyDesc' },
   { href: '/settings/security', label: 'settings.security', description: 'settings.securityDesc' },
   {
@@ -36,7 +42,23 @@ const SECTIONS: { href: string; label: MessageKey; description: MessageKey }[] =
     label: 'settings.accessibility',
     description: 'settings.accessibilityDesc',
   },
+  {
+    href: '/settings/data-saver',
+    label: 'settings.dataSaver',
+    description: 'settings.dataSaverDesc',
+  },
   { href: '/settings/standing', label: 'settings.standing', description: 'settings.standingDesc' },
+  { href: '/settings/invites', label: 'settings.invites', description: 'settings.invitesDesc' },
+  {
+    href: '/settings/muted-words',
+    label: 'settings.mutedWords',
+    description: 'settings.mutedWordsDesc',
+  },
+  {
+    href: '/settings/interaction-limits',
+    label: 'settings.interactionLimits',
+    description: 'settings.interactionLimitsDesc',
+  },
   { href: '/settings/blocked', label: 'settings.blocked', description: 'settings.blockedDesc' },
   { href: '/settings/account', label: 'settings.account', description: 'settings.accountDesc' },
 ];

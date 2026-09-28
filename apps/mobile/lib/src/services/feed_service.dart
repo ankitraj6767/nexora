@@ -12,6 +12,10 @@ class FeedService {
       _read('/following', before, limit);
   Future<FeedPage> friends({DateTime? before, int limit = 20}) => _read('/friends', before, limit);
 
+  /// Posts from communities the viewer is an active member of, newest first and unranked.
+  Future<FeedPage> communities({DateTime? before, int limit = 20}) =>
+      _read('/communities', before, limit);
+
   Future<FeedPage> _read(String suffix, DateTime? before, int limit) async {
     final query = <String>['limit=$limit'];
     if (before != null) query.add('before=${Uri.encodeQueryComponent(before.toUtc().toIso8601String())}');

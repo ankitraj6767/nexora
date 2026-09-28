@@ -2,12 +2,22 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { apiOrForbidden } from '@/lib/api';
 import { exactCount, timestamp, humanise, accountStatePill } from '@/lib/format';
-import { readCohorts, readMetric, trailingWindow, type Aggregate } from '@/lib/metrics';
+import {
+  readCohorts,
+  readDashboardSeries,
+  readMetric,
+  trailingWindow,
+  type Aggregate,
+} from '@/lib/metrics';
 import type {
   AccountState,
   CohortView,
   DashboardOverview,
+  DashboardSeries,
+  DashboardSeriesMetric,
+  MetricPoint,
   MetricResponse,
+  MetricSource,
   QueueSummary,
 } from '@/lib/types';
 import { Panel, NoAccess, Empty, ErrorState, Stat } from './Panel';
@@ -56,9 +66,127 @@ const AUDIENCE = [
 
 const ENGAGEMENT = [
   { key: 'meaningful_interactions', label: 'Meaningful interactions' },
+  { key: 'meaningful_interactions_per_dau', label: 'Meaningful interactions per DAU' },
   { key: 'post_impressions', label: 'Post impressions' },
 ] as const;
 
+/**
+ * Funnel health. Each is a ratio from 0 to 1 (`DailyMetricsWorker` multiplies by one), and zero when the
+ * denominator was zero — so a zero here can mean "nobody opened the composer", which the label says.
+ */
+const HEALTH = [
+  {
+    key: 'post_success_rate',
+    label: 'Post success rate',
+    unit: 'posts created ÷ composers opened',
+  },
+  {
+    key: 'upload_success_rate',
+    label: 'Upload success rate',
+    unit: 'uploads completed ÷ started',
+  },
+] as const;
+
+/** Dimensioned by notification category, with no `"all"` total — a blended CTR would be meaningless. */
+const NOTIFICATION_CTR = 'notification_ctr';
+
+/** How `metricSources` reads beside a figure. Subtle on purpose: it qualifies the number, not the page. */
+const SOURCE_LABELS: Record<MetricSource, string> = {
+  LIVE: 'computed live',
+  ROLLUP: 'from the daily rollup',
+};
+
+/**
+ * A figure's hint with its source appended, when the server reported one (`metricSources`, keyed by the
+ * `DashboardOverview` field name). An older API omits the map, and then nothing is claimed.
+ */
+function sourced(overview: DashboardOverview, field: string, hint?: string): string | undefined {
+  const source = overview.metricSources?.[field];
+  const label = source ? SOURCE_LABELS[source] : undefined;
+  return [hint, label].filter(Boolean).join(' · ') || undefined;
+}
+
+/**
+ * Daily trends from `GET /admin/dashboard/series`, which needs only `analytics:dashboard:read` — so these
+ * render for the roles that cannot read `/admin/metrics`. Metric names are the server's
+ * `AdminDashboardSeriesService.SeriesMetric` keys; anything else is a `400 UNKNOWN_METRIC`.
+ */
+const TRENDS: readonly { key: DashboardSeriesMetric; label: string; unit?: string }[] = [
+  { key: 'dau', label: 'Daily active (DAU)' },
+  { key: 'wau', label: 'Weekly active (WAU)' },
+  { key: 'mau', label: 'Monthly active (MAU)' },
+  { key: 'new_registrations', label: 'New registrations', unit: 'accounts' },
+  { key: 'report_rate_per_1k', label: 'Report rate', unit: 'per 1k impressions' },
+];
+type TrendMetric = { key: DashboardSeriesMetric; label: string; unit?: string };
+
+/**
+ * The rest of `SeriesMetric`, grouped by what they are read for. All need only `analytics:dashboard:read`.
+ * Each group renders its own caveats, because the server's are metric-specific (activation is by
+ * registration cohort; composition is by `feed_impression.sources[]`; time and watch minutes are context,
+ * never goals).
+ */
+const TREND_GROUPS: readonly {
+  title: string;
+  description: string;
+  metrics: readonly TrendMetric[];
+}[] = [
+  {
+    title: 'Activation and feed engagement',
+    description:
+      'Activation is plotted by registration date and lags by a week; feed CTR is opens per impression.',
+    metrics: [
+      { key: 'activation_rate', label: 'Activation rate', unit: 'share of the cohort (0–1)' },
+      { key: 'feed_ctr', label: 'Feed click-through', unit: 'opens per impression (0–1)' },
+    ],
+  },
+  {
+    title: 'Feed composition',
+    description:
+      'Share of served feed items by source, 0 to 1. The followed share (follow + friend) is the one with a 70% floor.',
+    metrics: [
+      {
+        key: 'feed_composition_followed_share',
+        label: 'Followed (follow + friend)',
+        unit: 'share of items',
+      },
+      { key: 'feed_composition_follow_share', label: 'Follow', unit: 'share of items' },
+      { key: 'feed_composition_friend_share', label: 'Friend', unit: 'share of items' },
+      { key: 'feed_composition_community_share', label: 'Community', unit: 'share of items' },
+      { key: 'feed_composition_page_share', label: 'Page', unit: 'share of items' },
+      {
+        key: 'feed_composition_recommendation_share',
+        label: 'Recommendation',
+        unit: 'share of items',
+      },
+    ],
+  },
+  {
+    title: 'Time and watch minutes',
+    description:
+      'Context, never a goal: read these beside the hide, report and block rates, never alone.',
+    metrics: [
+      {
+        key: 'time_spent_minutes_per_actor',
+        label: 'Time spent',
+        unit: 'minutes per active account',
+      },
+      {
+        key: 'weighted_video_watch_minutes_per_viewer',
+        label: 'Weighted video watch time',
+        unit: 'minutes per viewer',
+      },
+    ],
+  },
+];
+
+/** Retention series additionally need this; the server answers `403` per metric without it. */
+const RETENTION_PERMISSION = 'analytics:cohort:read:aggregate';
+const RETENTION: readonly { key: DashboardSeriesMetric; label: string; unit?: string }[] = [
+  { key: 'retention_d1', label: 'Day-1 retention', unit: 'share retained (0–1)' },
+  { key: 'retention_d7', label: 'Day-7 retention', unit: 'share retained (0–1)' },
+  { key: 'retention_d30', label: 'Day-30 retention', unit: 'share retained (0–1)' },
+];
 const COUNTER_LABELS: Record<string, { label: string; unit: string }> = {
   hide_rate_per_1k: { label: 'Hide rate', unit: 'per 1k impressions' },
   report_rate_per_1k: { label: 'Report rate', unit: 'per 1k impressions' },
@@ -68,15 +196,49 @@ const COUNTER_LABELS: Record<string, { label: string; unit: string }> = {
 
 export default async function OverviewPage() {
   const range = trailingWindow(METRIC_WINDOW_DAYS);
-  const labelled = (metric: { key: string; label: string }) =>
+  const labelled = <M extends { key: string; label: string }>(metric: M) =>
     readMetric(metric.key, range).then((result) => ({ ...metric, result }));
-  const [overview, queues, cohorts, audience, engagement] = await Promise.all([
-    apiOrForbidden<DashboardOverview>('/api/v1/admin/dashboard'),
-    apiOrForbidden<QueueSummary[]>('/api/v1/moderation/queues'),
-    readCohorts(range),
-    Promise.all(AUDIENCE.map(labelled)),
-    Promise.all(ENGAGEMENT.map(labelled)),
-  ]);
+  const trend = <M extends { key: DashboardSeriesMetric }>(metric: M) =>
+    readDashboardSeries(metric.key, METRIC_WINDOW_DAYS).then((result) => ({ ...metric, result }));
+  // `/admin/cohorts` needs the same permission as the retention series. When it has already been refused,
+  // the viewer clearly lacks it, so the three retention reads are skipped rather than sent to be refused.
+  const cohortsRead = readCohorts(range);
+  const retentionRead = cohortsRead.then((result) =>
+    result.status === 'forbidden' ? null : Promise.all(RETENTION.map(trend)),
+  );
+  const [overview, queues, cohorts, audience, engagement, health, ctr, trends, retention, groups] =
+    await Promise.all([
+      apiOrForbidden<DashboardOverview>('/api/v1/admin/dashboard'),
+      apiOrForbidden<QueueSummary[]>('/api/v1/moderation/queues'),
+      cohortsRead,
+      Promise.all(AUDIENCE.map(labelled)),
+      Promise.all(ENGAGEMENT.map(labelled)),
+      Promise.all(HEALTH.map(labelled)),
+      readMetric(NOTIFICATION_CTR, range),
+      Promise.all(TRENDS.map(trend)),
+      retentionRead,
+      Promise.all(
+        TREND_GROUPS.map((group) =>
+          Promise.all(group.metrics.map(trend)).then((metrics) => ({ ...group, metrics })),
+        ),
+      ),
+    ]);
+  // The same caveat arrives on every series from one source, so they are collected and shown once.
+  const trendCaveats = [
+    ...new Set(
+      [...trends, ...(retention ?? [])].flatMap((metric) =>
+        metric.result.status === 'ok' ? metric.result.data.caveats : [],
+      ),
+    ),
+  ];
+  // Each group shows only what the shared list above does not already say.
+  const groupCaveats = (metrics: { result: Aggregate<DashboardSeries> }[]) => [
+    ...new Set(
+      metrics
+        .flatMap((metric) => (metric.result.status === 'ok' ? metric.result.data.caveats : []))
+        .filter((caveat) => !trendCaveats.includes(caveat)),
+    ),
+  ];
   // Counter-metrics are attached to every primary response and are identical across them for one
   // window, so the first engagement response that answered supplies them.
   const counters = engagement.find((metric) => metric.result.status === 'ok')?.result;
@@ -98,21 +260,55 @@ export default async function OverviewPage() {
         ) : (
           <div className="p-16">
             <div className="grid gap-12 sm:grid-cols-2 lg:grid-cols-4">
-              <Stat label="Total accounts" value={exactCount(overview.totalAccounts)} />
+              <Stat
+                label="Total accounts"
+                value={exactCount(overview.totalAccounts)}
+                hint={sourced(overview, 'totalAccounts')}
+              />
               <Stat
                 label="New, 24h"
                 value={exactCount(overview.registeredLast24h)}
-                hint={`${exactCount(overview.registeredLast7d)} in 7 days`}
+                hint={sourced(
+                  overview,
+                  'registeredLast24h',
+                  `${exactCount(overview.registeredLast7d)} in 7 days`,
+                )}
               />
               <Stat
                 label="Active, 24h"
                 value={exactCount(overview.activeLast24h)}
-                hint="made a request, not engagement"
+                hint={sourced(overview, 'activeLast24h', 'made a request, not engagement')}
               />
-              <Stat label="Staff accounts" value={exactCount(overview.staffAccounts)} />
+              <Stat
+                label="Staff accounts"
+                value={exactCount(overview.staffAccounts)}
+                hint={sourced(overview, 'staffAccounts')}
+              />
+              <Stat
+                label="Active, 7 days"
+                value={exactCount(overview.activeLast7d)}
+                hint={sourced(overview, 'activeLast7d', 'made a request, not engagement')}
+              />
+              <Stat
+                label="Active, 30 days"
+                value={exactCount(overview.activeLast30d)}
+                hint={sourced(overview, 'activeLast30d', 'made a request, not engagement')}
+              />
+              <Stat
+                label="New, 7 days"
+                value={exactCount(overview.registeredLast7d)}
+                hint={sourced(overview, 'registeredLast7d')}
+              />
             </div>
 
-            <h3 className="mb-8 mt-24 text-sm font-semibold text-text">By state</h3>
+            <h3 className="mb-8 mt-24 text-sm font-semibold text-text">
+              By state
+              {overview.metricSources?.accountsByState ? (
+                <span className="ml-8 text-xs font-normal text-text-subtle">
+                  {SOURCE_LABELS[overview.metricSources.accountsByState]}
+                </span>
+              ) : null}
+            </h3>
             <ul className="flex flex-wrap gap-8">
               {(Object.keys(overview.accountsByState) as AccountState[])
                 // Sorted by count, descending. ACTIVE dominates, so alphabetical order buries the
@@ -145,6 +341,81 @@ export default async function OverviewPage() {
       </Panel>
 
       <Panel
+        title="Daily trends"
+        description={`Daily rollups, last ${METRIC_WINDOW_DAYS} days (UTC). Today's point is partial.`}
+      >
+        <div className="grid gap-24 p-16 lg:grid-cols-2">
+          {trends.map((metric) => (
+            <SeriesBlock
+              key={metric.key}
+              label={metric.label}
+              unit={metric.unit}
+              result={metric.result}
+              permission="analytics:dashboard:read"
+            />
+          ))}
+        </div>
+        {groups.map((group) => {
+          const caveats = groupCaveats(group.metrics);
+          return (
+            <div key={group.title} className="border-t border-border p-16">
+              <h3 className="text-sm font-semibold text-text">{group.title}</h3>
+              <p className="mb-12 mt-2 text-xs text-text-muted">{group.description}</p>
+              <div className="grid gap-24 lg:grid-cols-2">
+                {group.metrics.map((metric) => (
+                  <SeriesBlock
+                    key={metric.key}
+                    label={metric.label}
+                    unit={metric.unit}
+                    result={metric.result}
+                    permission="analytics:dashboard:read"
+                  />
+                ))}
+              </div>
+              {caveats.length > 0 ? (
+                <ul className="mt-12 space-y-4 rounded-md border border-border bg-surface-sunken p-12 text-xs text-text-muted">
+                  {caveats.map((caveat) => (
+                    <li key={caveat}>— {caveat}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          );
+        })}
+        <div className="border-t border-border p-16">
+          <h3 className="mb-8 text-sm font-semibold text-text">Retention by signup date</h3>
+          {retention === null ? (
+            <PermissionNote label="Retention series" permission={RETENTION_PERMISSION} />
+          ) : (
+            <div className="grid gap-24 lg:grid-cols-3">
+              {retention.map((metric) => (
+                <SeriesBlock
+                  key={metric.key}
+                  label={metric.label}
+                  unit={metric.unit}
+                  result={metric.result}
+                  permission={RETENTION_PERMISSION}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+        {trendCaveats.length > 0 ? (
+          <div className="border-t border-border p-16">
+            <div className="rounded-md border border-border bg-surface-sunken p-12">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                What these series mean
+              </h3>
+              <ul className="mt-8 space-y-4 text-xs text-text-muted">
+                {trendCaveats.map((caveat) => (
+                  <li key={caveat}>— {caveat}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ) : null}
+      </Panel>
+      <Panel
         title="Audience"
         description={`Daily rollup, last ${METRIC_WINDOW_DAYS} days (UTC). Distinct actors with any strictly-necessary event.`}
       >
@@ -176,6 +447,32 @@ export default async function OverviewPage() {
             ))}
           </div>
         ) : null}
+      </Panel>
+
+      <Panel
+        title="Product health"
+        description="Ratios from 0 to 1, daily (UTC). Zero also means the denominator was zero that day."
+      >
+        <div className="grid gap-24 p-16 lg:grid-cols-2">
+          {health.map((metric) => (
+            <MetricBlock
+              key={metric.key}
+              label={metric.label}
+              unit={metric.unit}
+              result={metric.result}
+            />
+          ))}
+        </div>
+        <div className="border-t border-border p-16">
+          <h3 className="mb-8 text-sm font-semibold text-text">
+            Notification click-through, by category
+          </h3>
+          <DimensionTable
+            label="Notification click-through"
+            result={ctr}
+            permission="analytics:metric:read:aggregate"
+          />
+        </div>
       </Panel>
 
       <Panel
@@ -248,10 +545,18 @@ export default async function OverviewPage() {
 }
 
 /** One metric's panel cell, in whichever of the four states the server answered. */
-function MetricBlock({ label, result }: { label: string; result: Aggregate<MetricResponse> }) {
+function MetricBlock({
+  label,
+  unit,
+  result,
+}: {
+  label: string;
+  unit?: string;
+  result: Aggregate<MetricResponse>;
+}) {
   switch (result.status) {
     case 'ok':
-      return <SeriesChart label={label} points={result.data.series} />;
+      return <SeriesChart label={label} unit={unit} points={result.data.series} />;
     case 'forbidden':
       return (
         <div>
@@ -278,6 +583,161 @@ function MetricBlock({ label, result }: { label: string; result: Aggregate<Metri
         </div>
       );
   }
+}
+
+/**
+ * One `GET /admin/dashboard/series` chart, in whichever of the four states the server answered.
+ *
+ * The points carry no dimension (the server keeps only the `"all"` total), so they are tagged `"all"` for
+ * `SeriesChart`. `withheldDays` is shown under the chart when non-zero: a cohort date dropped under the
+ * minimum-bucket rule is a gap, not a zero.
+ */
+function SeriesBlock({
+  label,
+  unit,
+  result,
+  permission,
+}: {
+  label: string;
+  unit?: string;
+  result: Aggregate<DashboardSeries>;
+  permission: string;
+}) {
+  switch (result.status) {
+    case 'ok': {
+      const points: MetricPoint[] = result.data.points.map((point) => ({
+        date: point.date,
+        dimension: 'all',
+        value: point.value,
+        sampleSize: point.sampleSize ?? undefined,
+      }));
+      return (
+        <div className="space-y-4">
+          <SeriesChart label={label} unit={unit} points={points} />
+          {result.data.withheldDays > 0 ? (
+            <p className="text-xs text-text-subtle">
+              {exactCount(result.data.withheldDays)} day(s) withheld: cohorts under 25 accounts are
+              not shown. Those days are missing, not zero.
+            </p>
+          ) : null}
+        </div>
+      );
+    }
+    case 'forbidden':
+      return <PermissionNote label={label} permission={permission} />;
+    case 'insufficient':
+      return (
+        <div className="rounded-md border border-border bg-surface-sunken p-12 text-sm">
+          <p className="font-medium text-text">{label}</p>
+          <p className="mt-4 text-text-muted">
+            Not enough data to show safely. A figure computed from fewer than 25 people could
+            identify one of them, so the server refuses it rather than reporting a number — this is
+            not zero.
+          </p>
+        </div>
+      );
+    case 'error':
+      return (
+        <div>
+          <p className="text-sm font-medium text-text">{label}</p>
+          <ErrorState message={result.message} requestId={result.requestId} />
+        </div>
+      );
+  }
+}
+
+/** A quiet in-panel note for a chart the viewer's roles cannot read. The rest of the page is unaffected. */
+function PermissionNote({ label, permission }: { label: string; permission: string }) {
+  return (
+    <p className="rounded-md border border-border bg-surface-sunken p-12 text-sm text-text-muted">
+      {label} needs <code className="rounded-sm bg-surface px-4 py-2">{permission}</code>, which
+      your roles don&rsquo;t include.
+    </p>
+  );
+}
+
+/**
+ * A dimensioned metric as its latest value per dimension.
+ *
+ * For `notification_ctr`, which has no `"all"` row: a single blended click-through across a security alert
+ * and a like notification moves with the mix rather than the product, so the server never writes one and
+ * this does not sum one. Each row is the most recent day that dimension has a value for, with the mean over
+ * the window beside it.
+ */
+function DimensionTable({
+  label,
+  result,
+  permission,
+}: {
+  label: string;
+  result: Aggregate<MetricResponse>;
+  permission: string;
+}) {
+  if (result.status === 'forbidden') {
+    return <NoAccess permission={permission} />;
+  }
+  if (result.status === 'error') {
+    return <ErrorState message={result.message} requestId={result.requestId} />;
+  }
+  if (result.status === 'insufficient') {
+    return (
+      <p className="text-sm text-text-muted">
+        Not enough data to show safely. A figure computed from fewer than 25 people could identify
+        one of them, so the server refuses it — this is not zero.
+      </p>
+    );
+  }
+  const byDimension = new Map<string, { date: string; value: number }[]>();
+  for (const point of result.data.series) {
+    const rows = byDimension.get(point.dimension) ?? [];
+    rows.push({ date: point.date, value: Number(point.value) });
+    byDimension.set(point.dimension, rows);
+  }
+  if (byDimension.size === 0) {
+    return (
+      <p className="text-sm text-text-muted">
+        No {label.toLowerCase()} rows in this window. The daily rollup has not written any yet —
+        which is not the same as zero.
+      </p>
+    );
+  }
+  const percent = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 1 });
+  return (
+    <div className="overflow-x-auto">
+      <table className="nx-table">
+        <caption className="sr-only">
+          {label} by category, last {METRIC_WINDOW_DAYS} days
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Category</th>
+            <th scope="col">Latest</th>
+            <th scope="col">Day</th>
+            <th scope="col">Mean over window</th>
+          </tr>
+        </thead>
+        <tbody>
+          {[...byDimension.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([dimension, rows]) => {
+              const sorted = rows.slice().sort((a, b) => a.date.localeCompare(b.date));
+              const latest = sorted.at(-1);
+              const mean = sorted.reduce((sum, row) => sum + row.value, 0) / sorted.length;
+              return (
+                <tr key={dimension}>
+                  <th scope="row" className="font-medium">
+                    {humanise(dimension)}
+                  </th>
+                  <td className="nx-num">{latest ? percent.format(latest.value) : '—'}</td>
+                  <td className="text-xs">{latest?.date ?? '—'}</td>
+                  <td className="nx-num">{percent.format(mean)}</td>
+                </tr>
+              );
+            })}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 /**

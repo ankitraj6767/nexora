@@ -53,9 +53,12 @@ public class ReceiptStore {
      * <p>The state ordering is {@code DELIVERED < READ}. An incoming {@code DELIVERED} for a message already
      * marked {@code READ} is discarded by the {@code WHERE}, which is the monotonic guard described in the class
      * comment. An incoming {@code READ} always wins and moves the timestamp.
+     *
+     * @return 1 when a receipt was inserted or upgraded, 0 when the guard discarded it (a repeated delivery ack, or
+     *         a delivery for a message already read) — so a caller can announce only real changes
      */
-    public void record(UUID conversationId, UUID messageId, UUID userId, String state, Instant at) {
-        jdbc.update("""
+    public int record(UUID conversationId, UUID messageId, UUID userId, String state, Instant at) {
+        return jdbc.update("""
                 INSERT INTO messaging_receipt (message_id, conversation_id, user_id, state, at)
                 VALUES (?::uuid, ?::uuid, ?::uuid, ?, ?::timestamptz)
                 ON CONFLICT (message_id, user_id) DO UPDATE

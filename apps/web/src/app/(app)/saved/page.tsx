@@ -2,10 +2,14 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { BookmarkCollection, Page, PostView } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { PostCard } from '../PostCard';
 import { UnsaveButton } from './UnsaveButton';
 
-export const metadata: Metadata = { title: 'Saved' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('saved.title') };
+}
 
 /**
  * The caller's saved posts.
@@ -24,6 +28,7 @@ export default async function SavedPage({
   searchParams: Promise<{ collection?: string; cursor?: string }>;
 }) {
   const { collection, cursor } = await searchParams;
+  const t = await getT();
 
   let page: Page<PostView> | null = null;
   let collections: BookmarkCollection[] = [];
@@ -38,7 +43,7 @@ export default async function SavedPage({
       api<BookmarkCollection[]>('/api/v1/bookmarks/collections'),
     ]);
   } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : 'We could not load your saved posts.';
+    error = caught instanceof ApiError ? caught.message : t('saved.loadError');
   }
 
   // Only offer collection chips when there is a labelled one beyond the default; otherwise the row
@@ -50,14 +55,12 @@ export default async function SavedPage({
   return (
     <div className="space-y-16">
       <header>
-        <h1 className="text-xl">Saved</h1>
-        <p className="mt-4 text-sm text-text-muted">
-          Posts you saved for later. Only you can see these.
-        </p>
+        <h1 className="text-xl">{t('saved.title')}</h1>
+        <p className="mt-4 text-sm text-text-muted">{t('saved.lead')}</p>
       </header>
 
       {namedCollections.length > 0 ? (
-        <nav aria-label="Collections" className="flex flex-wrap gap-8">
+        <nav aria-label={t('saved.collections')} className="flex flex-wrap gap-8">
           <Link
             href="/saved"
             aria-current={!collection ? 'page' : undefined}
@@ -67,7 +70,7 @@ export default async function SavedPage({
                 : 'border-border text-text-muted hover:text-text'
             }`}
           >
-            All
+            {t('saved.all')}
           </Link>
           {namedCollections.map((c) => (
             <Link
@@ -90,19 +93,17 @@ export default async function SavedPage({
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
           <Link href="/saved" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       ) : null}
 
       {page && page.items.length === 0 ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg">Nothing saved yet</h2>
-          <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-            Save a post from its menu and it will appear here. Saved posts are private to you.
-          </p>
+          <h2 className="text-lg">{t('saved.emptyTitle')}</h2>
+          <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">{t('saved.emptyBody')}</p>
           <Link href="/feed" className="nx-btn-secondary mt-16">
-            Back to your feed
+            {t('saved.backToFeed')}
           </Link>
         </div>
       ) : null}
@@ -129,13 +130,11 @@ export default async function SavedPage({
                 }).toString()}`}
                 className="nx-btn-secondary"
               >
-                Show older
+                {t('saved.showOlder')}
               </Link>
             </div>
           ) : (
-            <p className="pb-32 text-center text-sm text-text-muted">
-              That is everything you saved.
-            </p>
+            <p className="pb-32 text-center text-sm text-text-muted">{t('saved.end')}</p>
           )}
         </>
       ) : null}

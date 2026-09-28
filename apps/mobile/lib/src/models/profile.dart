@@ -1,3 +1,5 @@
+import 'media.dart';
+
 /// A profile as one viewer may see it — the API's `ProfileView`.
 ///
 /// Every field the server may withhold is nullable, because a null there means "not visible to you"
@@ -24,6 +26,9 @@ class Profile {
     this.relationshipLabel,
     required this.canMessage,
     required this.isSelf,
+    this.avatar,
+    this.cover,
+    this.canSchedulePosts,
   });
 
   final String userId;
@@ -45,6 +50,16 @@ class Profile {
   final String? relationshipLabel;
   final bool canMessage;
   final bool isSelf;
+
+  /// The avatar and cover as rendered assets, with signed rendition URLs. Not cached by [toJson]: the URLs
+  /// expire, and a cached profile with dead image links is worse than one with initials.
+  final MediaAsset? avatar;
+  final MediaAsset? cover;
+
+  /// Whether the viewer may schedule posts (`posts:schedule:write:own`, the CREATOR and BUSINESS roles).
+  /// Sent on the viewer's own profile only — null everywhere else, and on a server that predates it. The
+  /// composer hides its scheduler when this is false; the server still refuses without the permission.
+  final bool? canSchedulePosts;
 
   /// The best human label for this account, falling back through display name, handle, then a stub.
   String get title => displayName ?? (handle != null ? '@$handle' : 'Someone');
@@ -70,6 +85,13 @@ class Profile {
       relationshipLabel: json['relationshipLabel'] as String?,
       canMessage: json['canMessage'] as bool? ?? false,
       isSelf: json['isSelf'] as bool? ?? false,
+      avatar: json['avatar'] is Map<String, dynamic>
+          ? MediaAsset.fromJson(json['avatar'] as Map<String, dynamic>)
+          : null,
+      cover: json['cover'] is Map<String, dynamic>
+          ? MediaAsset.fromJson(json['cover'] as Map<String, dynamic>)
+          : null,
+      canSchedulePosts: json['canSchedulePosts'] as bool?,
     );
   }
 
@@ -99,6 +121,7 @@ class Profile {
         'relationshipLabel': relationshipLabel,
         'canMessage': canMessage,
         'isSelf': isSelf,
+        if (canSchedulePosts != null) 'canSchedulePosts': canSchedulePosts,
       };
 }
 

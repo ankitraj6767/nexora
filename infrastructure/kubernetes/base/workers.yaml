@@ -73,6 +73,10 @@ spec:
               value: workers
             # The only deployable where these are true. This is the whole reason the
             # three services exist separately.
+            # Migrations run in the migrate Job (migrate.yaml), not here, so this pod
+            # never needs the schema owner's credential (DATABASE_ACCESS.md §2.5).
+            - name: NEXORA_FLYWAY_ENABLED
+              value: 'false'
             - name: NEXORA_OUTBOX_DRAIN_ENABLED
               value: 'true'
             - name: NEXORA_MEDIA_PROCESSING_ENABLED
@@ -95,6 +99,16 @@ spec:
                 name: nexora-config
             - secretRef:
                 name: nexora-secrets
+            # Optional, and listed after nexora-secrets so its keys win (envFrom: last
+            # source wins). Holds the database login split of V1050:
+            #   SPRING_DATASOURCE_USERNAME / _PASSWORD    non-owner login (nexora_api)
+            # The owner login (NEXORA_DB_MIGRATION_*) is NOT here any more: it lives in
+            # nexora-db-migration, mounted only by the migrate Job.
+            # Absent, nexora-secrets' master credentials serve both, as before.
+            # docs/operations/DATABASE_ACCESS.md §2.
+            - secretRef:
+                name: nexora-db-roles
+                optional: true
           volumeMounts:
             - name: tmp
               mountPath: /tmp

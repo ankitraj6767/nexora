@@ -72,7 +72,8 @@ public class MediaAccountErasure implements AccountErasure {
     public Set<String> tablesCovered() {
         // media_variant and media_upload_ticket cascade from media_asset. Declared so the coverage audit does
         // not report them as uncovered — it cannot see a foreign key.
-        return Set.of("media_asset", "media_variant", "media_upload_ticket");
+        // media_caption too: both of its asset references cascade, and it has no user column of its own.
+        return Set.of("media_asset", "media_variant", "media_upload_ticket", "media_caption");
     }
 
     @Override

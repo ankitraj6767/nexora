@@ -37,7 +37,7 @@ export default async function OnboardingPrivacy() {
         />
       ) : (
         <div role="alert" className="nx-card p-24 text-center">
-          <p className="text-sm text-text">We could not load your privacy settings.</p>
+          <p className="text-sm text-text">{t('privacySettings.loadError')}</p>
           <Link href="/onboarding/privacy" className="nx-btn-secondary mt-16">
             {t('common.retry')}
           </Link>

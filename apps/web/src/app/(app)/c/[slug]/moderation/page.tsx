@@ -16,8 +16,12 @@ import { Avatar } from '../../../Avatar';
 import { JoinRequestActions } from './JoinRequestActions';
 import { UnbanButton } from './UnbanButton';
 import { PostApprovalActions } from './PostApprovalActions';
+import { getT } from '@/i18n/server';
 
-export const metadata: Metadata = { title: 'Moderation' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('communityModeration.title') };
+}
 
 /**
  * A community's moderation surface: the join queue, the ban list, and the log.
@@ -50,6 +54,7 @@ export default async function ModerationPage({
 }) {
   const { slug } = await params;
   const { cursor } = await searchParams;
+  const t = await getT();
 
   let community: CommunityView;
   try {
@@ -107,13 +112,12 @@ export default async function ModerationPage({
       <section className="space-y-16">
         <Header slug={community.slug} name={community.name} />
         <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">Moderation tools are for moderators</p>
+          <p className="text-sm font-medium text-text">{t('communityModeration.refusedTitle')}</p>
           <p className="mx-auto mt-8 max-w-prose text-xs text-text-muted">
-            Only this community&rsquo;s moderators and owner can review join requests, manage bans,
-            or read the moderation log.
+            {t('communityModeration.refusedBody')}
           </p>
           <Link href={`/c/${community.slug}`} className="nx-btn-secondary mt-16">
-            Back to the community
+            {t('communities.backToCommunity')}
           </Link>
         </div>
       </section>
@@ -129,7 +133,7 @@ export default async function ModerationPage({
       <section aria-labelledby="queue-heading" className="space-y-8">
         <div className="flex items-center gap-12">
           <h2 id="queue-heading" className="text-base font-semibold text-text">
-            Join requests
+            {t('communityModeration.queue.title')}
           </h2>
           {/*
             `totalCount` is the count of *pending* requests and is populated on this endpoint, so it is the honest
@@ -137,28 +141,28 @@ export default async function ModerationPage({
           */}
           {queue?.totalCount ? (
             <span className="rounded-full bg-accent-subtle px-8 py-2 text-2xs font-semibold text-accent-text">
-              {queue.totalCount} waiting
+              {t('communityModeration.waiting', { count: queue.totalCount })}
             </span>
           ) : null}
         </div>
 
         {!community.approvalRequired ? (
-          <p className="text-xs text-text-subtle">
-            This community accepts anyone, so requests only appear here if that setting is turned
-            on.
-          </p>
+          <p className="text-xs text-text-subtle">{t('communityModeration.queue.openCommunity')}</p>
         ) : null}
 
         {queue && queue.items.length === 0 ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
-            {cursor ? 'No more requests.' : 'Nothing waiting.'}
+            {cursor ? t('communityModeration.queue.noMore') : t('communityModeration.queue.empty')}
           </p>
         ) : null}
 
         {queue && queue.items.length > 0 ? (
           <ul className="nx-card divide-y divide-border">
             {queue.items.map((request) => {
-              const name = request.displayName ?? request.handle ?? 'Account unavailable';
+              const name =
+                request.displayName ??
+                request.handle ??
+                t('communityModeration.members.accountUnavailable');
               return (
                 <li key={request.id} className="space-y-8 p-12">
                   <div className="flex items-start gap-12">
@@ -181,9 +185,9 @@ export default async function ModerationPage({
                       <p className="truncate text-xs text-text-muted">
                         {request.handle
                           ? `@${request.handle}`
-                          : 'This account is no longer available'}
+                          : t('communityModeration.members.accountGone')}
                         <span aria-hidden="true"> · </span>
-                        asked{' '}
+                        {t('communityModeration.queue.asked')}{' '}
                         <time dateTime={request.createdAt} title={absoluteTime(request.createdAt)}>
                           {relativeTime(request.createdAt)}
                         </time>
@@ -209,12 +213,15 @@ export default async function ModerationPage({
         ) : null}
 
         {queue?.nextCursor ? (
-          <nav aria-label="Pagination" className="flex justify-center">
+          <nav
+            aria-label={t('communityModeration.members.pagination')}
+            className="flex justify-center"
+          >
             <Link
               href={`/c/${community.slug}/moderation?cursor=${encodeURIComponent(queue.nextCursor)}`}
               className="nx-btn-secondary"
             >
-              Older requests
+              {t('communityModeration.queue.older')}
             </Link>
           </nav>
         ) : null}
@@ -225,28 +232,29 @@ export default async function ModerationPage({
       <section aria-labelledby="post-queue-heading" className="space-y-8">
         <div className="flex items-center gap-12">
           <h2 id="post-queue-heading" className="text-base font-semibold text-text">
-            Posts awaiting review
+            {t('communityModeration.posts.title')}
           </h2>
           {pendingPosts && pendingPosts.length > 0 ? (
             <span className="rounded-full bg-accent-subtle px-8 py-2 text-2xs font-semibold text-accent-text">
-              {pendingPosts.length} waiting
+              {t('communityModeration.waiting', { count: pendingPosts.length })}
             </span>
           ) : null}
         </div>
 
         {!community.postApprovalRequired ? (
           <p className="text-xs text-text-subtle">
-            This community publishes posts immediately. Turn on post review in settings to hold them
-            here first.
+            {t('communityModeration.posts.publishesImmediately')}
           </p>
         ) : null}
 
         {pendingPosts === null ? (
           <p role="alert" className="nx-card p-16 text-xs text-danger">
-            We could not load the post queue just now.
+            {t('communityModeration.posts.loadError')}
           </p>
         ) : pendingPosts.length === 0 ? (
-          <p className="nx-card p-24 text-center text-sm text-text-muted">No posts waiting.</p>
+          <p className="nx-card p-24 text-center text-sm text-text-muted">
+            {t('communityModeration.posts.empty')}
+          </p>
         ) : (
           <ul className="space-y-8">
             {pendingPosts.map((post) => (
@@ -261,7 +269,7 @@ export default async function ModerationPage({
                         {post.authorDisplayName ?? `@${post.authorHandle}`}
                       </Link>
                     ) : (
-                      'Unknown author'
+                      t('communityModeration.posts.unknownAuthor')
                     )}
                   </p>
                   <time
@@ -280,7 +288,11 @@ export default async function ModerationPage({
                   is about, and `whitespace-pre-wrap` keeps what the author actually typed.
                 */}
                 <p className="whitespace-pre-wrap break-words text-sm text-text">
-                  {post.body || <span className="italic text-text-muted">No text</span>}
+                  {post.body || (
+                    <span className="italic text-text-muted">
+                      {t('communityModeration.posts.noText')}
+                    </span>
+                  )}
                 </p>
 
                 {/*
@@ -307,18 +319,20 @@ export default async function ModerationPage({
 
       <section aria-labelledby="bans-heading" className="space-y-8">
         <h2 id="bans-heading" className="text-base font-semibold text-text">
-          Bans
+          {t('communityModeration.bans.title')}
         </h2>
         <p className="text-xs text-text-subtle">
           {/*
             The inclusion of expired bans is deliberate on the server's part — a repeat pattern is usually the most
             relevant thing about somebody — so it is explained rather than filtered out here.
           */}
-          Includes bans that have expired, so you can see if somebody has been banned before.
+          {t('communityModeration.bans.includesExpired')}
         </p>
 
         {bans && bans.length === 0 ? (
-          <p className="nx-card p-24 text-center text-sm text-text-muted">Nobody is banned.</p>
+          <p className="nx-card p-24 text-center text-sm text-text-muted">
+            {t('communityModeration.bans.empty')}
+          </p>
         ) : null}
 
         {bans && bans.length > 0 ? (
@@ -348,30 +362,32 @@ export default async function ModerationPage({
                       */}
                       {ban.active ? (
                         <span className="shrink-0 rounded-full bg-danger-subtle px-6 text-2xs font-semibold text-danger">
-                          Active
+                          {t('communityModeration.bans.active')}
                         </span>
                       ) : (
                         <span className="shrink-0 rounded-full border border-border px-6 text-2xs text-text-muted">
-                          Expired
+                          {t('communityModeration.bans.expired')}
                         </span>
                       )}
                     </p>
                     <p className="text-xs text-text-muted">
-                      banned{' '}
+                      {t('communityModeration.bans.banned')}{' '}
                       <time dateTime={ban.createdAt} title={absoluteTime(ban.createdAt)}>
                         {relativeTime(ban.createdAt)}
                       </time>
-                      {moderator ? <> by {personName(moderator)}</> : null}
+                      {moderator ? (
+                        <> {t('communityModeration.bans.by', { name: personName(moderator) })}</>
+                      ) : null}
                       <span aria-hidden="true"> · </span>
                       {ban.expiresAt ? (
                         <>
-                          until{' '}
+                          {t('communityModeration.bans.until')}{' '}
                           <time dateTime={ban.expiresAt} title={absoluteTime(ban.expiresAt)}>
                             {absoluteTime(ban.expiresAt)}
                           </time>
                         </>
                       ) : (
-                        'no end date'
+                        t('communityModeration.bans.noEnd')
                       )}
                     </p>
                     {ban.reason ? <p className="mt-4 text-xs text-text">{ban.reason}</p> : null}
@@ -396,11 +412,13 @@ export default async function ModerationPage({
 
       <section aria-labelledby="log-heading" className="space-y-8">
         <h2 id="log-heading" className="text-base font-semibold text-text">
-          Moderation log
+          {t('communityModeration.log.title')}
         </h2>
 
         {log && log.length === 0 ? (
-          <p className="nx-card p-24 text-center text-sm text-text-muted">Nothing logged yet.</p>
+          <p className="nx-card p-24 text-center text-sm text-text-muted">
+            {t('communityModeration.log.empty')}
+          </p>
         ) : null}
 
         {log && log.length > 0 ? (
@@ -440,23 +458,25 @@ export default async function ModerationPage({
           </ul>
         ) : null}
 
-        <p className="text-xs text-text-subtle">
-          Showing the most recent 25. This log is the community&rsquo;s own record and is separate
-          from Nexora platform enforcement.
-        </p>
+        <p className="text-xs text-text-subtle">{t('communityModeration.log.footer')}</p>
       </section>
     </section>
   );
 }
 
-function Header({ slug, name }: { slug: string; name: string }) {
+async function Header({ slug, name }: { slug: string; name: string }) {
+  const t = await getT();
   return (
     <div className="flex items-center gap-12">
-      <Link href={`/c/${slug}`} aria-label="Back to the community" className="nx-btn-ghost px-8">
+      <Link
+        href={`/c/${slug}`}
+        aria-label={t('communities.backToCommunity')}
+        className="nx-btn-ghost px-8"
+      >
         <span aria-hidden="true">←</span>
       </Link>
       <div className="min-w-0">
-        <h1 className="truncate text-xl font-bold text-text">Moderation</h1>
+        <h1 className="truncate text-xl font-bold text-text">{t('communityModeration.title')}</h1>
         <p className="truncate text-xs text-text-muted">{name}</p>
       </div>
     </div>

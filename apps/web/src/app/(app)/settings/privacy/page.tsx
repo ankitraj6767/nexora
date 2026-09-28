@@ -1,9 +1,12 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
+import { getT } from '@/i18n/server';
 import { api, ApiError } from '@/lib/api';
 import { PrivacyForm } from './PrivacyForm';
 
-export const metadata: Metadata = { title: 'Privacy' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('settings.privacy') };
+}
 
 /** `GET /api/v1/privacy/settings` — `PrivacyController.SettingsResponse`. */
 interface SettingValue {
@@ -37,14 +40,14 @@ interface SettingsResponse {
  * That keeps grouping automatic for settings this file has never heard of.
  */
 export default async function PrivacySettingsPage() {
+  const t = await getT();
   let settings: SettingsResponse | null = null;
   let error: string | null = null;
 
   try {
     settings = await api<SettingsResponse>('/api/v1/privacy/settings');
   } catch (caught) {
-    error =
-      caught instanceof ApiError ? caught.message : 'We could not load your privacy settings.';
+    error = caught instanceof ApiError ? caught.message : t('privacySettings.loadError');
   }
 
   return (
@@ -54,19 +57,18 @@ export default async function PrivacySettingsPage() {
           href="/settings"
           className="nx-focusable rounded-sm text-sm text-text-muted hover:underline"
         >
-          <span aria-hidden="true">← </span>Settings
+          <span aria-hidden="true">← </span>
+          {t('settings.back')}
         </Link>
-        <h1 className="mt-4 text-xl">Privacy</h1>
-        <p className="mt-4 text-sm text-text-muted">
-          Every one of these is enforced on the server, not just hidden in the app.
-        </p>
+        <h1 className="mt-4 text-xl">{t('settings.privacy')}</h1>
+        <p className="mt-4 text-sm text-text-muted">{t('privacySettings.lead')}</p>
       </div>
 
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
           <Link href="/settings/privacy" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       ) : null}
@@ -74,10 +76,7 @@ export default async function PrivacySettingsPage() {
       {settings ? (
         <>
           {settings.minor ? (
-            <p className="nx-card p-16 text-sm text-text-muted">
-              Some of your settings start tighter because your account is registered to someone
-              under 18. You can loosen most of them individually.
-            </p>
+            <p className="nx-card p-16 text-sm text-text-muted">{t('privacySettings.minor')}</p>
           ) : null}
 
           <PrivacyForm settings={settings.settings} />

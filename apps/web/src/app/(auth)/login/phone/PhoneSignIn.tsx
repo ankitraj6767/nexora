@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
 import { AuthForm } from '../../AuthForm';
 import { requestPhoneSignIn, verifyPhoneSignIn } from '../../actions';
 
@@ -9,6 +10,7 @@ import { requestPhoneSignIn, verifyPhoneSignIn } from '../../actions';
  * is posted again with the code, so nothing about the attempt is stored in a cookie before it succeeds.
  */
 export function PhoneSignIn({ hint }: { hint: string }) {
+  const t = useT();
   const [phone, setPhone] = useState('');
   const [sent, setSent] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -21,7 +23,7 @@ export function PhoneSignIn({ hint }: { hint: string }) {
     startTransition(async () => {
       const result = await requestPhoneSignIn(phone);
       if (!result.ok) {
-        setError(result.error ?? 'We could not send a code.');
+        setError(result.error ?? t('auth.phoneLogin.sendError'));
         return;
       }
       setSent(true);
@@ -42,7 +44,7 @@ export function PhoneSignIn({ hint }: { hint: string }) {
         ) : null}
         <div>
           <label className="nx-label" htmlFor="phone">
-            Phone number
+            {t('auth.phoneRegister.number')}
           </label>
           <input
             id="phone"
@@ -59,7 +61,7 @@ export function PhoneSignIn({ hint }: { hint: string }) {
             required
           />
           <p id="phone-help" className="mt-4 text-xs text-text-muted">
-            {hint} Only numbers already added to an account can sign in.
+            {t('auth.phoneLogin.numberHelp', { hint })}
           </p>
         </div>
         <button
@@ -67,7 +69,9 @@ export function PhoneSignIn({ hint }: { hint: string }) {
           className="nx-btn-primary w-full"
           disabled={pending || phone.trim().length < 8}
         >
-          <span aria-live="polite">{pending ? 'Sending…' : 'Text me a code'}</span>
+          <span aria-live="polite">
+            {pending ? t('common.sending') : t('auth.phoneRegister.sendCode')}
+          </span>
         </button>
       </form>
     );
@@ -83,11 +87,15 @@ export function PhoneSignIn({ hint }: { hint: string }) {
           {notice}
         </div>
       ) : null}
-      <AuthForm action={verifyPhoneSignIn} submitLabel="Sign in" pendingLabel="Checking…">
+      <AuthForm
+        action={verifyPhoneSignIn}
+        submitLabel={t('auth.signInSubmit')}
+        pendingLabel={t('auth.checking')}
+      >
         <input type="hidden" name="phone" value={phone} />
         <div>
           <label className="nx-label" htmlFor="code">
-            Six-digit code
+            {t('auth.phoneRegister.code')}
           </label>
           <input
             id="code"
@@ -111,10 +119,12 @@ export function PhoneSignIn({ hint }: { hint: string }) {
             setNotice(null);
           }}
         >
-          Use a different number
+          {t('auth.phoneRegister.differentNumber')}
         </button>
         <button type="button" className="nx-btn-ghost" onClick={() => send()} disabled={pending}>
-          <span aria-live="polite">{pending ? 'Sending…' : 'Send a new code'}</span>
+          <span aria-live="polite">
+            {pending ? t('common.sending') : t('auth.phoneRegister.resend')}
+          </span>
         </button>
       </div>
     </div>

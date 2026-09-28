@@ -127,3 +127,34 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "backup_monitoring" {
+  description = <<-EOT
+    AWS Backup monitoring (backup.tf). Null disables it.
+
+      vault_name                - the primary vault the daily plan writes to
+      copy_vault_name           - the cross-region copy vault (destination), or null
+      resource_types            - AWS Backup resource types to require a daily success for, e.g. ["RDS", "S3"]
+      max_hours_without_success - alarm after this many consecutive hours with no completed job (26: a daily plan
+                                  plus its start window and slack)
+
+    The vault-change rule reads CloudTrail management events through EventBridge, so it needs a trail recording
+    management events in the region.
+  EOT
+  type = object({
+    vault_name                = string
+    copy_vault_name           = optional(string)
+    resource_types            = optional(list(string), ["RDS", "S3"])
+    max_hours_without_success = optional(number, 26)
+  })
+  default = null
+
+  validation {
+    condition = var.backup_monitoring == null || (
+      try(var.backup_monitoring.max_hours_without_success, 26) >= 25
+      && try(var.backup_monitoring.max_hours_without_success, 26) <= 150
+    )
+    # At most 150 so the copy alarm's window (+6 h) stays inside CloudWatch's 7-day evaluation range.
+    error_message = "max_hours_without_success must be 25-150 for a daily plan."
+  }
+}

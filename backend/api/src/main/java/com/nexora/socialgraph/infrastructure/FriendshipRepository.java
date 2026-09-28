@@ -73,12 +73,72 @@ public interface FriendshipRepository extends JpaRepository<FriendshipEntity, UU
             """, nativeQuery = true)
     long countMutualFriends(@Param("viewerId") UUID viewerId, @Param("targetId") UUID targetId);
 
-    @Query("""
-            SELECT f FROM FriendshipEntity f
-             WHERE f.userAId = :userId OR f.userBId = :userId
-             ORDER BY f.createdAt DESC
-            """)
-    List<FriendshipEntity> findByUser(@Param("userId") UUID userId, Limit limit);
+    /**
+     * An account's friendships, newest first, first page.
+     *
+     * <h2>Two branches, not one {@code OR}</h2>
+     * A friendship is stored once under canonical order, so the account is {@code user_a_id} on some rows and
+     * {@code user_b_id} on the rest. {@code WHERE a = :u OR b = :u ORDER BY created_at} makes PostgreSQL bitmap-OR
+     * both indexes and sort every friendship the account has before it can return twenty — the cost grows with the
+     * friend count, on every page. Each {@code UNION ALL} branch instead walks its own side's keyset index
+     * ({@code socialgraph_friendship_{a,b}_keyset_idx}, V1038) and stops at {@code :max}, and the outer query merges
+     * at most {@code 2 × :max} rows.
+     *
+     * <p>Keyset on {@code (created_at, other side's id)}: the other side is unique per account, and it is the
+     * {@code userId} the response already carries, so the client's cursor is the last row's {@code (since, userId)}.
+     */
+    @Query(value = """
+            SELECT * FROM (
+                (SELECT f.* FROM socialgraph_friendship f
+                  WHERE f.user_a_id = :userId
+                  ORDER BY f.created_at DESC, f.user_b_id DESC
+                  LIMIT :max)
+                UNION ALL
+                (SELECT f.* FROM socialgraph_friendship f
+                  WHERE f.user_b_id = :userId
+                  ORDER BY f.created_at DESC, f.user_a_id DESC
+                  LIMIT :max)
+            ) page
+             ORDER BY page.created_at DESC,
+                      CASE WHEN page.user_a_id = :userId THEN page.user_b_id ELSE page.user_a_id END DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FriendshipEntity> findByUserFirstPage(@Param("userId") UUID userId, @Param("max") int max);
+
+    /** The next page, strictly after {@code (before, beforeId)}. See {@link #findByUserFirstPage}. */
+    @Query(value = """
+            SELECT * FROM (
+                (SELECT f.* FROM socialgraph_friendship f
+                  WHERE f.user_a_id = :userId
+                    AND (f.created_at, f.user_b_id) < (:before, :beforeId)
+                  ORDER BY f.created_at DESC, f.user_b_id DESC
+                  LIMIT :max)
+                UNION ALL
+                (SELECT f.* FROM socialgraph_friendship f
+                  WHERE f.user_b_id = :userId
+                    AND (f.created_at, f.user_a_id) < (:before, :beforeId)
+                  ORDER BY f.created_at DESC, f.user_a_id DESC
+                  LIMIT :max)
+            ) page
+             ORDER BY page.created_at DESC,
+                      CASE WHEN page.user_a_id = :userId THEN page.user_b_id ELSE page.user_a_id END DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FriendshipEntity> findByUserBefore(@Param("userId") UUID userId,
+                                            @Param("before") java.time.Instant before,
+                                            @Param("beforeId") UUID beforeId,
+                                            @Param("max") int max);
+
+    /**
+     * Friendships, dispatching on the cursor.
+     *
+     * @param beforeId null keeps the timestamp-only meaning; see {@link GraphKeyset}
+     */
+    default List<FriendshipEntity> findByUser(UUID userId, java.time.Instant before, UUID beforeId, int max) {
+        return before == null
+                ? findByUserFirstPage(userId, max)
+                : findByUserBefore(userId, before, GraphKeyset.idOrLowest(beforeId), max);
+    }
 
     @Query("""
             SELECT COUNT(f) FROM FriendshipEntity f

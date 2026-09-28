@@ -2,13 +2,16 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { SearchResults } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { NewConversation } from './NewConversation';
 
-export const metadata: Metadata = {
-  title: 'New message',
-  // The query is in the URL. Same rule as /search: a crawled URL would publish what somebody typed.
-  robots: { index: false, follow: false },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  return {
+    title: (await getT())('messages.newMessage'),
+    // The query is in the URL. Same rule as /search: a crawled URL would publish what somebody typed.
+    robots: { index: false, follow: false },
+  };
+}
 
 /**
  * Starting a conversation.
@@ -34,6 +37,7 @@ export default async function NewMessagePage({
 }) {
   const { q } = await searchParams;
   const query = (q ?? '').trim();
+  const t = await getT();
 
   let results: SearchResults | null = null;
   let error: string | null = null;
@@ -44,18 +48,18 @@ export default async function NewMessagePage({
         `/api/v1/search/users?q=${encodeURIComponent(query)}&limit=25`,
       );
     } catch (caught) {
-      error = caught instanceof Error ? caught.message : 'We could not search for people.';
+      error = caught instanceof Error ? caught.message : t('messages.peopleSearchFailed');
     }
   }
 
   return (
     <section aria-labelledby="new-message-heading" className="space-y-16">
       <div className="flex items-center gap-12">
-        <Link href="/messages" aria-label="Back to messages" className="nx-btn-ghost px-8">
+        <Link href="/messages" aria-label={t('messages.backToInbox')} className="nx-btn-ghost px-8">
           <span aria-hidden="true">←</span>
         </Link>
         <h1 id="new-message-heading" className="text-xl font-bold text-text">
-          New message
+          {t('messages.newMessage')}
         </h1>
       </div>
 
@@ -65,19 +69,19 @@ export default async function NewMessagePage({
       */}
       <form action="/messages/new" method="get" role="search" className="flex gap-8">
         <label htmlFor="people-query" className="sr-only">
-          Search for people
+          {t('messages.peopleSearchLabel')}
         </label>
         <input
           id="people-query"
           name="q"
           type="search"
           defaultValue={query}
-          placeholder="Search by name or @handle"
+          placeholder={t('messages.peopleSearchPlaceholder')}
           autoComplete="off"
           className="nx-input"
         />
         <button type="submit" className="nx-btn-primary shrink-0">
-          Search
+          {t('common.search')}
         </button>
       </form>
 
@@ -89,19 +93,15 @@ export default async function NewMessagePage({
 
       {query === '' ? (
         <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">Search for somebody to message.</p>
-          <p className="mt-4 text-xs text-text-muted">
-            Pick one person for a direct conversation, or several to start a group.
-          </p>
+          <p className="text-sm font-medium text-text">{t('messages.newPrompt')}</p>
+          <p className="mt-4 text-xs text-text-muted">{t('messages.newPromptHint')}</p>
         </div>
       ) : null}
 
       {results && results.results.length === 0 ? (
         <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">No people found for “{query}”.</p>
-          <p className="mt-4 text-xs text-text-muted">
-            Some accounts choose not to be findable in search.
-          </p>
+          <p className="text-sm font-medium text-text">{t('messages.peopleNone', { query })}</p>
+          <p className="mt-4 text-xs text-text-muted">{t('messages.peopleNoneHint')}</p>
         </div>
       ) : null}
 

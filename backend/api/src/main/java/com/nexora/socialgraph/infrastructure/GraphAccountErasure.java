@@ -19,23 +19,25 @@ import java.util.UUID;
  * surviving follow row is a record that they followed them. The relationship is data about both people, and the
  * one asking to be erased gets it removed.
  *
- * <h2>Counters are dropped, not decremented</h2>
- * {@code socialgraph_counter} for this account is deleted outright, which is trivially idempotent. The counters
- * belonging to <em>other</em> accounts are left alone for the reason set out in {@code ReactionAccountErasure}: a
- * decrement run twice is worse than a figure that is briefly high, and drift reconciliation already exists to
- * recompute a total from the edges.
- *
- * <p>The consequence is visible and worth stating plainly: for a while after somebody deletes their account, the
- * people they followed show a follower count one too high. That is the correct trade — the alternative is a count
- * that walks downward on every retry of a deletion.
+ * <h2>Counterparties' counters are decremented, exactly once</h2>
+ * {@code socialgraph_counter} for this account is deleted outright. The counters of the <em>other</em> accounts —
+ * everybody the erased account followed, was followed by, or was friends with — are decremented by the same
+ * statement that deletes the edges ({@link GraphCounterStore#eraseFollowEdges},
+ * {@link GraphCounterStore#eraseFriendships}): the decrement is computed from the rows the {@code DELETE …
+ * RETURNING} actually removed. That is what makes it safe under the saga's retries, which was the reason this class
+ * used to leave those counters alone ("a decrement run twice is worse than a figure that is briefly high"): a
+ * retry finds no edges, so it removes nothing and decrements nothing. The follower count of somebody the deleted
+ * account followed is now right immediately rather than one too high until a repair.
  */
 @Component
 public class GraphAccountErasure implements AccountErasure {
 
     private final TableEraser eraser;
+    private final GraphCounterStore counters;
 
-    public GraphAccountErasure(TableEraser eraser) {
+    public GraphAccountErasure(TableEraser eraser, GraphCounterStore counters) {
         this.eraser = eraser;
+        this.counters = counters;
     }
 
     @Override
@@ -61,7 +63,10 @@ public class GraphAccountErasure implements AccountErasure {
                 "socialgraph_interaction_limit",
                 "socialgraph_counter",
                 "socialgraph_counter_drift",
-                "socialgraph_follow_churn");
+                "socialgraph_follow_churn",
+                "socialgraph_invite",
+                "socialgraph_invite_redemption",
+                "socialgraph_follower_daily");
     }
 
     @Override
@@ -69,6 +74,10 @@ public class GraphAccountErasure implements AccountErasure {
     public Result erase(UUID userId) {
         int removed = 0;
 
+        // Edges first, through the counter-aware deletes; the generic erasers below then find nothing left in
+        // these two tables and remain as the coverage guarantee.
+        removed += counters.eraseFollowEdges(userId);
+        removed += counters.eraseFriendships(userId);
         removed += eraser.eraseByAny("socialgraph_follow", List.of("follower_id", "followee_id"), userId);
         removed += eraser.eraseByAny("socialgraph_follow_churn",
                 List.of("follower_id", "followee_id"), userId);
@@ -83,6 +92,9 @@ public class GraphAccountErasure implements AccountErasure {
         removed += eraser.eraseBy("socialgraph_interaction_limit", "user_id", userId);
         removed += eraser.eraseBy("socialgraph_counter", "user_id", userId);
         removed += eraser.eraseBy("socialgraph_counter_drift", "user_id", userId);
+        // Redemptions either side first (as invitee, or on one of the person's links), then the links themselves.
+        removed += eraser.eraseByAny("socialgraph_invite_redemption", List.of("invitee_id", "inviter_id"), userId);
+        removed += eraser.eraseBy("socialgraph_invite", "inviter_id", userId);
 
         return Result.of(removed);
     }

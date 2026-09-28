@@ -32,6 +32,17 @@ class ApiException implements Exception {
     return null;
   }
 
+  /// The server's machine code for one field of a `VALIDATION_FAILED` (e.g. `TOO_LONG`), if it named that
+  /// field. What a client maps to its own localised copy; [fieldMessage] is the server's English.
+  String? fieldCode(String field) {
+    final list = details;
+    if (list is! List) return null;
+    for (final entry in list) {
+      if (entry is Map && entry['field'] == field) return entry['code'] as String?;
+    }
+    return null;
+  }
+
   /// A sensitive action needs the second factor re-asserted first (`POST /auth/step-up`).
   bool get needsStepUp => code == 'STEP_UP_REQUIRED';
 

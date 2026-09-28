@@ -29,10 +29,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <h2>What a green result means, stated here because it is easy to over-read</h2>
  * A pass proves no row was altered or removed <em>in place</em> without also rewriting every later row in its
- * shard. It does not prove rows were not removed from the <b>end</b> of a shard, because the chain has no head
- * known independently of the database being checked — that needs the hourly shipper to a separate account's
- * Object Lock bucket, which does not exist. {@link AdminAuditTrail.ChainVerification#headProtected()} is false,
- * and this worker logs that alongside a pass rather than announcing an unqualified success.
+ * shard. Rows removed from the <b>end</b> of a shard are detected only against the seals {@code AuditArchiveSealer}
+ * ships to the off-account Object Lock bucket (enabled by {@code nexora.audit.archive.enabled});
+ * {@link AdminAuditTrail.ChainVerification#headProtected()} says whether that anchor was in force and checked, and
+ * this worker logs it alongside a pass rather than announcing an unqualified success.
  *
  * <h2>Two metrics, and the second one is the one that matters</h2>
  * A gauge for the verdict is the obvious instrument and is not sufficient on its own: a worker that stops running
@@ -112,9 +112,11 @@ public class AuditChainVerificationWorker {
             // headProtected qualifier travels with it so a log reader does not take this as a stronger
             // statement than it is.
             log.info("Audit chain verified: {} row(s) across {} shard(s) in {} ms, "
-                     + "no breaks. headProtected={} — end-truncation remains undetectable without the "
-                     + "off-account archive.",
-                    result.rowsChecked(), result.shardsChecked(), duration, result.headProtected());
+                     + "no breaks. headProtected={} archiveEnabled={} archiveCrossChecked={}{}",
+                    result.rowsChecked(), result.shardsChecked(), duration, result.headProtected(),
+                    result.archiveEnabled(), result.archiveCrossChecked(),
+                    result.archiveEnabled() ? "" : " — end-truncation is undetectable while the off-account "
+                            + "archive is disabled (nexora.audit.archive.enabled).");
 
             if (result.rowsChecked() == 0) {
                 // A pass over nothing is not evidence, and on a running deployment it means the audit log is

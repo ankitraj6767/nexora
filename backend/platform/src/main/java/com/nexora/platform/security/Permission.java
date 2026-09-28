@@ -62,6 +62,11 @@ public final class Permission {
     public static final String USERS_FOLLOWERSLIST_READ = "users:followerslist:read";
     public static final String USERS_DISCOVERY_CONTACTS = "users:discovery:contacts";
     /**
+     * Create, list and revoke one's own invite links. Own-scoped with no {@code :any} counterpart: staff have no
+     * reason to mint or read somebody else's links, and a link's token is shown to its creator exactly once.
+     */
+    public static final String USERS_INVITE_WRITE_OWN = "users:invite:write:own";
+    /**
      * Read one's own search history.
      *
      * <p>Own-scoped with no {@code :any} counterpart, and there will not be one. A search history is
@@ -275,6 +280,15 @@ public final class Permission {
     public static final String MODERATION_CASE_RELEASE = "moderation:case:release";
     public static final String MODERATION_CASE_ESCALATE = "moderation:case:escalate";
     public static final String MODERATION_CASE_COMMENT = "moderation:case:comment";
+    /**
+     * Open a case on a piece of content or an account without a user report ({@code source_type = STAFF_RAISED}).
+     *
+     * <p>Held by the reviewer roles only. Opening a case is not a decision — the case enters the ordinary queue and
+     * is decided through the claim/decide path like any other — but it does put content in front of reviewers and,
+     * for an immediate-escalation reason, contain it pending review. {@code SUPPORT} escalates an existing case; it
+     * does not open one.
+     */
+    public static final String MODERATION_CASE_CREATE = "moderation:case:create";
     public static final String MODERATION_DECISION_CREATE = "moderation:decision:create";
     public static final String MODERATION_DECISION_CREATE_SEVERE = "moderation:decision:create:severe";
     public static final String MODERATION_CONTENT_REMOVE = "moderation:content:remove";
@@ -318,6 +332,15 @@ public final class Permission {
      */
     public static final String ADMIN_DEAD_LETTER_READ = "admin:dead-letter:read";
     public static final String ADMIN_DEAD_LETTER_RESOLVE = "admin:dead-letter:resolve";
+
+    /**
+     * Generate, read and publish moderation transparency reports.
+     *
+     * <p>In {@code admin:} rather than {@code moderation:} on purpose. A report is suppressed aggregate counts — no
+     * case, no person, no content — and {@code ADMIN} must be able to publish one while holding no enforcement power
+     * ({@code RolePermissionsTest.adminCanGrantRolesAndCannotModerate} sweeps the {@code moderation:} namespace).
+     */
+    public static final String ADMIN_TRANSPARENCY_REPORT_WRITE = "admin:transparency-report:write";
 
     // ------------------------------------------------------------------ flags / config
     public static final String FLAGS_READ = "flags:read";

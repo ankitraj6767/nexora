@@ -150,12 +150,15 @@ class TestHarness {
     pushPlatform: push,
     connectivity: connectivity,
     realtimeConnect: (_) => SilentSocket(),
+    // No flush or retry timers: a pending timer fails a widget test. Tests flush explicitly.
+    analyticsTimers: false,
   );
 
   /// Signs in (from the scripted `/users/me`) and loads config, as the app's bootstrap does.
   Future<void> boot() async {
     await services.settings.load();
     await services.outbox.load();
+    await services.analytics.load();
     await services.session.bootstrap();
     await services.config.load();
   }

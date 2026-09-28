@@ -51,6 +51,23 @@ export function shortDate(iso: string | null | undefined): string {
 }
 
 /**
+ * An absolute date and time, e.g. "31 Aug 2026, 14:05". For "as of" lines, where the minute matters and a
+ * relative time would drift while the page stays open.
+ */
+export function shortDateTime(iso: string | null | undefined): string {
+  if (!iso) {
+    return '';
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(
+    date,
+  );
+}
+
+/**
  * A relative time: "just now", "3h ago", "2d ago".
  *
  * Falls back to {@link shortDate} beyond a week, because "37d ago" is harder to read than a date.

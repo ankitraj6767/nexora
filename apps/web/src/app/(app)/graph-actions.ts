@@ -18,11 +18,12 @@ import type { ActionResult } from './actions';
  * the profile page it was invoked from. Using `revalidatePath('/u/[handle]', 'page')` would invalidate
  * every profile in the cache to refresh one, which is a heavier hammer than needed.
  *
- * <h2>What is deliberately not here</h2>
- * There is no `restrict` action. Restriction is real on the server, but it is invisible to its target
- * *and* the API never reports whether it is in force — `RelationshipResponse` omits the field on
- * purpose. A control whose state cannot be read back would render as a button that never looks
- * "on", so it needs a surface that can explain itself rather than a toggle. Recorded in TODO.md.
+ * <h2>Restrict has no readable state</h2>
+ * Restriction is invisible to its target *and* the API never reports whether it is in force —
+ * `RelationshipResponse` omits the field on purpose, because an API that reported it would turn a
+ * de-escalation tool into a notification. So `restrict` and `unrestrict` are offered as two explicit,
+ * idempotent actions behind a confirmation that explains them, never as a toggle that would have to
+ * guess its own state.
  */
 
 /** Shared failure mapping, so every action reports the server's own message and code. */
@@ -248,6 +249,31 @@ export async function unmute(targetId: string, handle?: string): Promise<ActionR
     return { ok: true };
   } catch (error) {
     return failure(error, 'We could not unmute that account.');
+  }
+}
+
+/**
+ * Restricts an account: their new comments on the caller's posts are held for the caller's review (and read
+ * as published to them), and they are not told. Idempotent server-side.
+ */
+export async function restrict(targetId: string, handle?: string): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/graph/restrictions/${targetId}`, { method: 'POST' });
+    refresh(handle);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not restrict that account.');
+  }
+}
+
+/** Lifts a restriction. Idempotent: lifting one that was never set is a no-op. */
+export async function unrestrict(targetId: string, handle?: string): Promise<ActionResult> {
+  try {
+    await api<void>(`/api/v1/graph/restrictions/${targetId}`, { method: 'DELETE' });
+    refresh(handle);
+    return { ok: true };
+  } catch (error) {
+    return failure(error, 'We could not unrestrict that account.');
   }
 }
 

@@ -53,6 +53,15 @@ public class GraphAccountExport implements AccountExport {
 
     private static final List<String> CLOSE_FRIEND_COLUMNS = List.of("target_id", "created_at");
 
+    /** Never {@code token_hash}: the link's secret is not a fact about the account, and it would let a copy redeem it. */
+    private static final List<String> INVITE_COLUMNS = List.of(
+            "id", "max_uses", "use_count", "expires_at", "revoked_at", "created_at");
+
+    private static final List<String> INVITE_REDEMPTION_COLUMNS = List.of(
+            "invitee_id", "invite_id", "inviter_id", "registered_at", "completed_at", "follow_state");
+
+    private static final List<String> FOLLOWER_DAILY_COLUMNS = List.of("day", "gained_removed", "lost");
+
     private final TableExporter exporter;
 
     public GraphAccountExport(TableExporter exporter) {
@@ -77,7 +86,10 @@ public class GraphAccountExport implements AccountExport {
                 "socialgraph_friend_request", FRIEND_REQUEST_COLUMNS,
                 "socialgraph_block", BLOCK_COLUMNS,
                 "socialgraph_mute", MUTE_COLUMNS,
-                "socialgraph_close_friend", CLOSE_FRIEND_COLUMNS);
+                "socialgraph_close_friend", CLOSE_FRIEND_COLUMNS,
+                "socialgraph_invite", INVITE_COLUMNS,
+                "socialgraph_invite_redemption", INVITE_REDEMPTION_COLUMNS,
+                "socialgraph_follower_daily", FOLLOWER_DAILY_COLUMNS);
     }
 
     @Override
@@ -119,6 +131,29 @@ public class GraphAccountExport implements AccountExport {
                 "The people you added to your close friends list.");
         exporter.exportBy("socialgraph_close_friend", CLOSE_FRIEND_COLUMNS, "owner_id", userId,
                 "created_at", closeFriends::row);
+
+        Dataset invites = sink.dataset("socialgraph_invites",
+                "Invite links you created",
+                "Every invite link you made: how many times it may be used, how many times it was, and when it "
+                        + "expires or was revoked. The link itself is not included — it is a secret, and a copy of "
+                        + "it in an archive would still work.");
+        exporter.exportBy("socialgraph_invite", INVITE_COLUMNS, "inviter_id", userId, "created_at", invites::row);
+
+        Dataset redemptions = sink.dataset("socialgraph_invite_redemptions",
+                "Sign-ups through invite links",
+                "Accounts that joined through one of your links (you are inviter_id), and the link you joined "
+                        + "through if you did (you are invitee_id). completed_at is when the new account was "
+                        + "verified; follow_state is whether that led to a follow.");
+        exporter.exportByAny("socialgraph_invite_redemption", INVITE_REDEMPTION_COLUMNS,
+                List.of("invitee_id", "inviter_id"), userId, "registered_at", redemptions::row);
+
+        Dataset followerDaily = sink.dataset("socialgraph_follower_daily",
+                "Daily follower losses",
+                "For each day an active follow of you ended: lost is how many ended that day, and gained_removed "
+                        + "is how many follows that began that day have since ended. Counts only — who unfollowed "
+                        + "is not recorded anywhere.");
+        exporter.exportBy("socialgraph_follower_daily", FOLLOWER_DAILY_COLUMNS, "followee_id", userId, "day",
+                followerDaily::row);
 
         sink.omit("Anyone who has blocked, muted or restricted you",
                 "A block is invisible on purpose. Telling the blocked person is what turns a block into "

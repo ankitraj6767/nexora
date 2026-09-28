@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import type { CommunityView } from '@/lib/types';
+import { useT } from '@/i18n/client';
 import { closeCommunity } from '../../../communities/community-actions';
 
 /**
@@ -22,6 +23,7 @@ import { closeCommunity } from '../../../communities/community-actions';
  * members page, where the list of people who could receive it already is.
  */
 export function DangerZone({ community }: { community: CommunityView }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -32,17 +34,13 @@ export function DangerZone({ community }: { community: CommunityView }) {
   return (
     <section aria-labelledby="danger-heading" className="nx-card border-danger p-16">
       <h2 id="danger-heading" className="text-base font-semibold text-text">
-        Close this community
+        {t('communityManage.danger.title')}
       </h2>
       <p className="mt-4 text-xs text-text-muted">
-        Every member loses access. This cannot be undone from here, and the address{' '}
-        <strong>@{community.slug}</strong> stays permanently reserved — you will not be able to
-        create a new community with it.
+        {t('communityManage.danger.bodyBefore')} <strong>@{community.slug}</strong>{' '}
+        {t('communityManage.danger.bodyAfter')}
       </p>
-      <p className="mt-4 text-xs text-text-muted">
-        If you just want to step away, transfer ownership to another member from the members page
-        instead.
-      </p>
+      <p className="mt-4 text-xs text-text-muted">{t('communityManage.danger.transferHint')}</p>
 
       {!open ? (
         <button
@@ -50,12 +48,14 @@ export function DangerZone({ community }: { community: CommunityView }) {
           onClick={() => setOpen(true)}
           className="nx-btn-secondary mt-16 text-danger"
         >
-          Close community…
+          {t('communityManage.danger.open')}
         </button>
       ) : (
         <div className="mt-16 space-y-8 rounded-md border border-danger p-12">
           <label htmlFor="close-confirm" className="nx-label">
-            Type <span className="font-mono">{community.slug}</span> to confirm
+            {t('communityManage.danger.typeBefore')}{' '}
+            <span className="font-mono">{community.slug}</span>{' '}
+            {t('communityManage.danger.typeAfter')}
           </label>
           <input
             id="close-confirm"
@@ -72,13 +72,15 @@ export function DangerZone({ community }: { community: CommunityView }) {
                 startTransition(async () => {
                   // Redirects on success, so a returned result only ever means failure.
                   const result = await closeCommunity(community.id);
-                  setError(result.error ?? 'We could not close that community.');
+                  setError(result.error ?? t('communityManage.danger.error'));
                 });
               }}
               disabled={isPending || !matches}
               className="nx-btn-danger"
             >
-              {isPending ? 'Closing…' : `Close ${community.name}`}
+              {isPending
+                ? t('communityManage.danger.closing')
+                : t('communityManage.danger.confirm', { name: community.name })}
             </button>
             <button
               type="button"
@@ -90,7 +92,7 @@ export function DangerZone({ community }: { community: CommunityView }) {
               disabled={isPending}
               className="nx-btn-ghost"
             >
-              Cancel
+              {t('common.cancel')}
             </button>
           </div>
           {error ? (

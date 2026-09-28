@@ -3,10 +3,14 @@ import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import { hydratePeople } from '@/lib/people';
 import type { FriendRequestView, PendingFollowView } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { PersonRow } from '../PersonRow';
 import { RequestActions } from './RequestActions';
 
-export const metadata: Metadata = { title: 'Requests' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('requests.title') };
+}
 
 /**
  * Friend requests and follow requests.
@@ -33,6 +37,7 @@ export const metadata: Metadata = { title: 'Requests' };
 const LIMIT = 50;
 
 export default async function RequestsPage() {
+  const t = await getT();
   /*
    * All three lists in parallel, each allowed to fail alone.
    *
@@ -64,16 +69,16 @@ export default async function RequestsPage() {
 
   return (
     <div className="space-y-24">
-      <h1 className="text-xl">Requests</h1>
+      <h1 className="text-xl">{t('requests.title')}</h1>
 
       {nothingAtAll ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg">Nothing waiting</h2>
+          <h2 className="text-lg">{t('requests.emptyTitle')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-            Friend requests and, if you approve your followers, follow requests will appear here.
+            {t('requests.emptyBody')}
           </p>
           <Link href="/search" className="nx-btn-secondary mt-16">
-            Find people
+            {t('requests.findPeople')}
           </Link>
         </div>
       ) : null}
@@ -81,7 +86,7 @@ export default async function RequestsPage() {
       {incoming && incoming.length > 0 ? (
         <section aria-labelledby="incoming-friends" className="space-y-8">
           <h2 id="incoming-friends" className="text-base font-semibold">
-            Friend requests
+            {t('requests.friendRequests')}
           </h2>
           <ul className="nx-card divide-y divide-border">
             {incoming.map((request) => (
@@ -89,7 +94,7 @@ export default async function RequestsPage() {
                 <PersonRow
                   summary={people.get(request.userId)}
                   since={request.createdAt}
-                  sinceLabel="asked"
+                  sinceLabel={t('requests.asked')}
                   action={
                     // No buttons for somebody the viewer can no longer see: there is no reachable
                     // account to accept, and the server would refuse.
@@ -117,18 +122,16 @@ export default async function RequestsPage() {
       {followRequests && followRequests.length > 0 ? (
         <section aria-labelledby="incoming-follows" className="space-y-8">
           <h2 id="incoming-follows" className="text-base font-semibold">
-            Follow requests
+            {t('requests.followRequests')}
           </h2>
-          <p className="text-xs text-text-muted">
-            You approve who follows you, so these accounts cannot see your followers-only posts yet.
-          </p>
+          <p className="text-xs text-text-muted">{t('requests.followRequestsNote')}</p>
           <ul className="nx-card divide-y divide-border">
             {followRequests.map((request) => (
               <li key={request.followId}>
                 <PersonRow
                   summary={people.get(request.userId)}
                   since={request.requestedAt}
-                  sinceLabel="asked"
+                  sinceLabel={t('requests.asked')}
                   action={
                     people.get(request.userId) ? (
                       <RequestActions kind="follow-incoming" id={request.followId} />
@@ -144,7 +147,7 @@ export default async function RequestsPage() {
       {outgoing && outgoing.length > 0 ? (
         <section aria-labelledby="outgoing-friends" className="space-y-8">
           <h2 id="outgoing-friends" className="text-base font-semibold">
-            Sent
+            {t('requests.sent')}
           </h2>
           <p className="text-xs text-text-muted">
             {/*
@@ -152,7 +155,7 @@ export default async function RequestsPage() {
               deliberately never reports a decline — so "waiting" is the only thing that can honestly be
               said about every row here.
             */}
-            Requests you have sent that are still waiting.
+            {t('requests.sentNote')}
           </p>
           <ul className="nx-card divide-y divide-border">
             {outgoing.map((request) => (
@@ -160,7 +163,7 @@ export default async function RequestsPage() {
                 <PersonRow
                   summary={people.get(request.userId)}
                   since={request.createdAt}
-                  sinceLabel="sent"
+                  sinceLabel={t('requests.sentSince')}
                   action={
                     <RequestActions
                       kind="friend-outgoing"
@@ -177,9 +180,9 @@ export default async function RequestsPage() {
 
       {incoming === null || outgoing === null || followRequests === null ? (
         <p role="alert" className="nx-card p-16 text-sm text-danger">
-          Some of your requests could not be loaded.{' '}
+          {t('requests.partial')}{' '}
           <Link href="/requests" className="underline">
-            Try again
+            {t('common.retry')}
           </Link>
           .
         </p>

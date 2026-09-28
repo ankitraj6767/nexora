@@ -35,6 +35,8 @@ class LocalStore {
   static const _draftKey = 'nx_composer_draft';
   static const _recentSearchKey = 'nx_recent_searches';
   static const _profileCacheKey = 'nx_cached_profiles';
+  static const _dataSaverKey = 'nx_data_saver';
+  static const _analyticsKey = 'nx_analytics_state';
 
   // ---------------------------------------------------------------- profile
 
@@ -74,6 +76,23 @@ class LocalStore {
 
   Future<void> writeTextScale(double value) =>
       _storage.write(key: _textScaleKey, value: value.toString());
+
+  /// One of `off`, `cellular`, `always`; null when never chosen.
+  Future<String?> readDataSaver() => _read(_dataSaverKey);
+
+  Future<void> writeDataSaver(String mode) => _storage.write(key: _dataSaverKey, value: mode);
+
+  // ------------------------------------------------------------- analytics
+
+  /// The analytics queue and its identifiers (`AnalyticsService`), as one JSON object.
+  ///
+  /// Not in [clearSessionScoped]: the service itself decides what survives a sign-out (strictly-necessary
+  /// events do, consent-gated ones do not, and the anonymous id rotates), and a blanket delete here would
+  /// race it.
+  Future<Map<String, dynamic>?> readAnalyticsState() => _readJsonObject(_analyticsKey);
+
+  Future<void> writeAnalyticsState(Map<String, dynamic> state) =>
+      _storage.write(key: _analyticsKey, value: jsonEncode(state));
 
   // ----------------------------------------------------------------- feed
 
@@ -216,7 +235,7 @@ class LocalStore {
     await _storage.delete(key: _draftKey);
     await _storage.delete(key: _recentSearchKey);
     await _storage.delete(key: _profileCacheKey);
-    for (final name in const ['home', 'following', 'friends']) {
+    for (final name in const ['home', 'following', 'friends', 'communities']) {
       await _storage.delete(key: '$_feedPrefix$name');
     }
   }

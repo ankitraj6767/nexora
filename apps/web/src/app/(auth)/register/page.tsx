@@ -10,6 +10,7 @@ import { BrowserTimezone } from './BrowserTimezone';
 import { signInCapabilities } from '@/lib/capabilities';
 import { ProviderButtons } from '../ProviderButtons';
 import { getT } from '@/i18n/server';
+import { readInviteToken } from '@/lib/invite-cookie';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('auth.createAccount') };
@@ -23,11 +24,18 @@ export default async function RegisterPage() {
   const guessed = guessCountry((await headers()).get('accept-language'));
   const countries = countryOptions();
   const capabilities = await signInCapabilities();
+  // Only whether one is pending; the token itself stays in its httpOnly cookie and is read by the action.
+  const invited = (await readInviteToken()) !== undefined;
 
   return (
     <>
       <h1 className="mb-4 text-xl">{t('auth.registerTitle')}</h1>
       <p className="mb-24 text-sm text-text-muted">{t('auth.registerLead')}</p>
+      {invited ? (
+        <p className="mb-24 rounded-md border border-border bg-accent-subtle px-12 py-8 text-sm text-text">
+          {t('auth.inviteNotice')}
+        </p>
+      ) : null}
 
       <AuthForm
         action={register}
@@ -153,6 +161,18 @@ export default async function RegisterPage() {
       </AuthForm>
 
       <ProviderButtons google={capabilities.google} apple={capabilities.apple} />
+
+      {/* Only when this deployment can text codes; the invite cookie is carried by the phone flow too. */}
+      {capabilities.phone ? (
+        <p className="mt-16 text-center text-sm">
+          <Link
+            href="/register/phone"
+            className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
+          >
+            {t('auth.phoneRegister.link')}
+          </Link>
+        </p>
+      ) : null}
 
       <p className="mt-24 text-center text-sm text-text-muted">
         {t('auth.haveAccount')}{' '}

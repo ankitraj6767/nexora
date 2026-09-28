@@ -4,6 +4,7 @@ import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import type { CommunityView, CommunityVisibility } from '@/lib/types';
 import { visibilityExplanation, visibilityLabel } from '@/lib/communities';
+import { useT } from '@/i18n/client';
 import { updateCommunity } from '../../../communities/community-actions';
 
 const VISIBILITIES: CommunityVisibility[] = ['PUBLIC', 'RESTRICTED', 'PRIVATE'];
@@ -26,6 +27,7 @@ const VISIBILITIES: CommunityVisibility[] = ['PUBLIC', 'RESTRICTED', 'PRIVATE'];
  * refusal is still the authority, this just stops the form from proposing something impossible.
  */
 export function SettingsForm({ community }: { community: CommunityView }) {
+  const t = useT();
   const [name, setName] = useState(community.name);
   const [description, setDescription] = useState(community.description ?? '');
   const [category, setCategory] = useState(community.category ?? '');
@@ -74,7 +76,7 @@ export function SettingsForm({ community }: { community: CommunityView }) {
             setSaved(true);
             router.refresh();
           } else {
-            setError(result.error ?? 'We could not save those settings.');
+            setError(result.error ?? t('communityManage.settings.saveError'));
           }
         });
       }}
@@ -82,7 +84,7 @@ export function SettingsForm({ community }: { community: CommunityView }) {
     >
       <div>
         <label htmlFor="community-name" className="nx-label">
-          Name
+          {t('communityManage.settings.name')}
         </label>
         <input
           id="community-name"
@@ -96,7 +98,7 @@ export function SettingsForm({ community }: { community: CommunityView }) {
 
       <div>
         <label htmlFor="community-description" className="nx-label">
-          Description
+          {t('communityManage.settings.description')}
         </label>
         <textarea
           id="community-description"
@@ -108,31 +110,30 @@ export function SettingsForm({ community }: { community: CommunityView }) {
           className="nx-input resize-none"
         />
         <p id="description-hint" className="mt-4 text-2xs text-text-subtle">
-          Shown to anybody who can find this community, including people who are not members. Up to
-          2000 characters.
+          {t('communityManage.settings.descriptionHint')}
         </p>
       </div>
 
       <div>
         <label htmlFor="community-category" className="nx-label">
-          Category
+          {t('communityManage.settings.category')}
         </label>
         <input
           id="community-category"
           value={category}
           onChange={(event) => setCategory(event.target.value)}
           maxLength={48}
-          placeholder="Photography, Cricket, Kannada literature…"
+          placeholder={t('communityManage.settings.categoryPlaceholder')}
           aria-describedby="category-hint"
           className="nx-input"
         />
         <p id="category-hint" className="mt-4 text-2xs text-text-subtle">
-          Free text, used to group communities in discovery.
+          {t('communityManage.settings.categoryHint')}
         </p>
       </div>
 
       <fieldset>
-        <legend className="nx-label">Who can see this community</legend>
+        <legend className="nx-label">{t('communityManage.settings.visibilityLegend')}</legend>
         <div className="space-y-8">
           {VISIBILITIES.map((option) => (
             <label
@@ -167,8 +168,11 @@ export function SettingsForm({ community }: { community: CommunityView }) {
         {visibility !== community.visibility ? (
           <p className="mt-8 rounded-md border border-warning bg-warning-subtle p-8 text-2xs text-text">
             {visibility === 'PRIVATE'
-              ? 'Changing to Private will make this community invisible to everybody who is not a member. Links people have shared will stop working for them.'
-              : `Changing from ${visibilityLabel(community.visibility)} to ${visibilityLabel(visibility)} changes what non-members can see.`}
+              ? t('communityManage.settings.toPrivateWarning')
+              : t('communityManage.settings.visibilityChangeWarning', {
+                  from: visibilityLabel(community.visibility),
+                  to: visibilityLabel(visibility),
+                })}
           </p>
         ) : null}
       </fieldset>
@@ -183,11 +187,13 @@ export function SettingsForm({ community }: { community: CommunityView }) {
             className="nx-focusable mt-2 size-16 shrink-0 rounded-sm accent-accent"
           />
           <span>
-            <span className="block text-sm font-medium text-text">Review join requests</span>
+            <span className="block text-sm font-medium text-text">
+              {t('communityManage.settings.reviewRequests')}
+            </span>
             <span className="block text-2xs text-text-muted">
               {approvalForced
-                ? 'A private community always reviews requests, so this cannot be turned off.'
-                : 'People ask to join and a moderator decides. With this off, anybody can join immediately.'}
+                ? t('communityManage.settings.reviewForced')
+                : t('communityManage.settings.reviewHelp')}
             </span>
           </span>
         </label>
@@ -200,10 +206,11 @@ export function SettingsForm({ community }: { community: CommunityView }) {
             className="nx-focusable mt-2 size-16 shrink-0 rounded-sm accent-accent"
           />
           <span>
-            <span className="block text-sm font-medium text-text">Members can invite people</span>
+            <span className="block text-sm font-medium text-text">
+              {t('communityManage.settings.memberInvites')}
+            </span>
             <span className="block text-2xs text-text-muted">
-              With this off, only moderators can invite. Either way, an invitation still respects
-              the other person&rsquo;s settings about who may contact them.
+              {t('communityManage.settings.memberInvitesHelp')}
             </span>
           </span>
         </label>
@@ -211,11 +218,11 @@ export function SettingsForm({ community }: { community: CommunityView }) {
 
       <div className="flex items-center gap-8 border-t border-border pt-16">
         <button type="submit" disabled={isPending || !changed} className="nx-btn-primary">
-          {isPending ? 'Saving…' : 'Save settings'}
+          {isPending ? t('common.saving') : t('communityManage.settings.save')}
         </button>
         {saved ? (
           <p aria-live="polite" className="text-xs text-text-muted">
-            Saved.
+            {t('common.saved')}
           </p>
         ) : null}
       </div>

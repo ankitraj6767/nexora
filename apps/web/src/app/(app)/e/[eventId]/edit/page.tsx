@@ -3,9 +3,12 @@ import { notFound, redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { EventView } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { EditEventForm } from './EditEventForm';
-
-export const metadata: Metadata = { title: 'Edit event', robots: { index: false, follow: false } };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('events.editTitle'), robots: { index: false, follow: false } };
+}
 
 /**
  * Edit an event. Host or co-host, and only while it is scheduled — a cancelled or finished event is a record,
@@ -26,6 +29,7 @@ export default async function EditEventPage({ params }: { params: Promise<{ even
   if (!event.canManage || event.state !== 'SCHEDULED') {
     redirect(`/e/${eventId}`);
   }
+  const t = await getT();
 
   return (
     <div className="space-y-16">
@@ -34,12 +38,11 @@ export default async function EditEventPage({ params }: { params: Promise<{ even
           href={`/e/${eventId}`}
           className="nx-focusable rounded-sm text-sm text-text-muted hover:underline"
         >
-          <span aria-hidden="true">← </span>Back to event
+          <span aria-hidden="true">← </span>
+          {t('events.backToEvent')}
         </Link>
-        <h1 className="mt-4 text-xl">Edit event</h1>
-        <p className="mt-4 text-sm text-text-muted">
-          Changes appear on the event page straight away.
-        </p>
+        <h1 className="mt-4 text-xl">{t('events.editTitle')}</h1>
+        <p className="mt-4 text-sm text-text-muted">{t('events.editLead')}</p>
       </div>
       <EditEventForm event={event} />
     </div>

@@ -2,7 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../core/local_store.dart';
 
-/// Device-local presentation preferences: appearance, language, motion and text size.
+/// When data saver applies. See `DataSaver` for what it changes.
+///
+///  - [off]: never, whatever the connection.
+///  - [cellular]: on mobile data only — the default, because that is where a byte costs somebody money.
+///  - [always]: on every connection, for a capped wifi plan or a phone on somebody else's hotspot.
+enum DataSaverMode { off, cellular, always }
+
+/// Device-local presentation preferences: appearance, language, motion, text size and data saver.
 ///
 /// Deliberately **not** server state. Brief §26 puts privacy settings on the server because they are
 /// enforcement decisions and a client cannot be trusted with them; these four are the opposite — they
@@ -22,6 +29,7 @@ class SettingsController extends ChangeNotifier {
   Locale? _locale;
   bool _reduceMotion = false;
   double _textScale = 1.0;
+  DataSaverMode _dataSaver = DataSaverMode.cellular;
   bool _loaded = false;
 
   ThemeMode get themeMode => _themeMode;
@@ -38,6 +46,9 @@ class SettingsController extends ChangeNotifier {
   /// intact. Not a replacement for the system setting: it composes with it.
   double get textScale => _textScale;
 
+  /// When data saver applies; [DataSaverMode.cellular] until chosen.
+  DataSaverMode get dataSaver => _dataSaver;
+
   bool get isLoaded => _loaded;
 
   /// True when either this app's preference or the platform's own accessibility setting asks for less
@@ -52,6 +63,7 @@ class SettingsController extends ChangeNotifier {
     final tag = await _store.readLocale();
     final motion = await _store.readReduceMotion();
     final scale = await _store.readTextScale();
+    final saver = await _store.readDataSaver();
 
     _themeMode = switch (mode) {
       'light' => ThemeMode.light,
@@ -61,6 +73,10 @@ class SettingsController extends ChangeNotifier {
     _locale = tag == null || tag.isEmpty ? null : _parseTag(tag);
     _reduceMotion = motion ?? false;
     _textScale = _clampScale(scale ?? 1.0);
+    _dataSaver = DataSaverMode.values.firstWhere(
+      (mode) => mode.name == saver,
+      orElse: () => DataSaverMode.cellular,
+    );
     _loaded = true;
     notifyListeners();
   }
@@ -97,6 +113,13 @@ class SettingsController extends ChangeNotifier {
     _textScale = next;
     notifyListeners();
     await _store.writeTextScale(next);
+  }
+
+  Future<void> setDataSaver(DataSaverMode mode) async {
+    if (_dataSaver == mode) return;
+    _dataSaver = mode;
+    notifyListeners();
+    await _store.writeDataSaver(mode.name);
   }
 
   /// 0.85–1.4. The ceiling is not arbitrary: past roughly 1.4 the feed's two-line author row wraps to

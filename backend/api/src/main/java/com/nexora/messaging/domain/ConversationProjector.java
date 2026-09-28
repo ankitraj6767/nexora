@@ -69,6 +69,9 @@ public class ConversationProjector {
     /** Ordered attachments for a page of messages, one query per page. */
     private final com.nexora.messaging.infrastructure.MessageAttachmentStore attachments;
 
+    /** Restrictions, for withholding a restrictor's read receipts from the account they restrict. */
+    private final com.nexora.socialgraph.api.SocialGraph socialGraph;
+
     public ConversationProjector(ConversationRepository conversations,
                                  ParticipantRepository participants,
                                  MessageRepository messages,
@@ -78,7 +81,9 @@ public class ConversationProjector {
                                  MediaAccess media,
                                  ViewerReactions reactions,
                                  PrivacyDecisionService privacy,
-                                 com.nexora.messaging.infrastructure.MessageAttachmentStore attachments) {
+                                 com.nexora.messaging.infrastructure.MessageAttachmentStore attachments,
+                                 com.nexora.socialgraph.api.SocialGraph socialGraph) {
+        this.socialGraph = socialGraph;
         this.attachments = attachments;
         this.conversations = conversations;
         this.participants = participants;
@@ -452,7 +457,7 @@ public class ConversationProjector {
      * who have theirs on. Two settings loads for the page — the viewer's and every reader's — rather than one per
      * message.
      */
-    private Map<UUID, Set<UUID>> visibleReaders(UUID viewerId, UUID conversationId,
+    Map<UUID, Set<UUID>> visibleReaders(UUID viewerId, UUID conversationId,
                                                 Collection<UUID> messageIds) {
         PrivacySettings viewerSettings = privacy.settingsOf(viewerId);
         if (!viewerSettings.flag(PrivacySetting.READ_RECEIPTS)) {
@@ -476,6 +481,11 @@ public class ConversationProjector {
             if (settings != null && settings.flag(PrivacySetting.READ_RECEIPTS)) {
                 sharing.add(readerId);
             }
+        }
+        // A reader who restricts the viewer does not show the viewer that they have read. One query for the page;
+        // to the viewer it is indistinguishable from that reader having receipts off.
+        if (!sharing.isEmpty()) {
+            sharing.removeAll(socialGraph.restrictingAmong(viewerId, sharing));
         }
 
         Map<UUID, Set<UUID>> filtered = new HashMap<>();

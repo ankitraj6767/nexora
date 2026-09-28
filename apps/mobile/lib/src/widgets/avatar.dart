@@ -1,12 +1,16 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+
+import '../models/media.dart';
 
 /// A circular avatar.
 ///
-/// There is no avatar rendition endpoint in the API yet — profiles carry an `avatarMediaId`, not a URL
-/// — so this renders initials on a stable per-identity colour rather than fetching an image that does
-/// not exist. When a rendition endpoint lands, this is the one place an image goes.
+/// Renders the profile photo when one is supplied as [image] — the `avatar` asset a `ProfileView` carries,
+/// with signed rendition URLs — and initials on a stable per-identity colour otherwise. Most surfaces only
+/// hold an id and a name (posts, comments, messages carry no avatar asset), so the initials are the common
+/// case rather than a fallback, and they are also what shows while the photo loads or if it fails.
 class Avatar extends StatelessWidget {
-  const Avatar({super.key, required this.label, this.size = 40, this.seed});
+  const Avatar({super.key, required this.label, this.size = 40, this.seed, this.image});
 
   final String label;
 
@@ -15,12 +19,15 @@ class Avatar extends StatelessWidget {
   final String? seed;
   final double size;
 
+  /// The profile photo, when the caller has it.
+  final MediaAsset? image;
+
   @override
   Widget build(BuildContext context) {
     final initials = _initials(label);
     final tint = _tintFor(seed ?? label);
 
-    return Container(
+    final fallback = Container(
       width: size,
       height: size,
       alignment: Alignment.center,
@@ -32,6 +39,19 @@ class Avatar extends StatelessWidget {
           fontWeight: FontWeight.w600,
           fontSize: size * 0.38,
         ),
+      ),
+    );
+
+    final rendition = image?.renditionFor(targetWidth: size * MediaQuery.devicePixelRatioOf(context));
+    if (rendition == null || rendition.url.isEmpty) return fallback;
+    return ClipOval(
+      child: CachedNetworkImage(
+        imageUrl: rendition.url,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        placeholder: (_, _) => fallback,
+        errorWidget: (_, _, _) => fallback,
       ),
     );
   }

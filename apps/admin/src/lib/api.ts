@@ -6,7 +6,7 @@ import {
   clearSession,
   toSessionTokens,
 } from './session';
-import type { TokenResponse } from './types';
+import type { FieldError, TokenResponse } from './types';
 import { cookies, headers as requestHeaders } from 'next/headers';
 import { DEVICE_COOKIE, edgeHeadersFrom } from './edge-core';
 
@@ -46,10 +46,38 @@ export interface ApiErrorBody {
   error: { code: string; message: string; requestId?: string; details?: unknown };
 }
 
+/**
+ * Narrows `error.details` to field errors.
+ *
+ * The body is untrusted JSON, so every entry is checked rather than asserted: a detail that is not a
+ * `{ field, code, message }` triple is dropped instead of rendered as `undefined`.
+ */
+function fieldErrorsOf(details: unknown): FieldError[] {
+  if (!Array.isArray(details)) {
+    return [];
+  }
+  return details.flatMap((detail: unknown) => {
+    if (typeof detail !== 'object' || detail === null) {
+      return [];
+    }
+    const { field, code, message } = detail as Record<string, unknown>;
+    return typeof field === 'string' && typeof code === 'string' && typeof message === 'string'
+      ? [{ field, code, message }]
+      : [];
+  });
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string | undefined;
+  /**
+   * Per-field validation failures from a `400 VALIDATION_FAILED`.
+   *
+   * The top-level message on a validation failure is the generic "Some of the information you entered
+   * isn't valid." — the sentence that says *what* is wrong (`OUT_OF_BOUNDS`, `TOO_SOON`) is here.
+   */
+  readonly fieldErrors: FieldError[];
 
   constructor(status: number, body: ApiErrorBody | undefined, fallback: string) {
     super(body?.error?.message ?? fallback);
@@ -57,6 +85,7 @@ export class ApiError extends Error {
     this.status = status;
     this.code = body?.error?.code ?? 'UNKNOWN';
     this.requestId = body?.error?.requestId;
+    this.fieldErrors = fieldErrorsOf(body?.error?.details);
   }
 
   get isUnauthenticated(): boolean {

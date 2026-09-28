@@ -5,7 +5,7 @@ import { compactCount, relativeTime } from '@/lib/format';
 import { PageHeader, EmptyState } from '@/components/ui';
 import { Composer, type PublishablePage } from './Composer';
 import { PostActions } from './PostActions';
-import type { CreatorDashboard, MetaConfig, PostView } from '@/lib/types';
+import type { CreatorDashboard, MetaConfig, OwnProfileView, PostView } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Content' };
 
@@ -47,15 +47,30 @@ export default async function ContentPage() {
   const publishable: PublishablePage[] = (dashboard?.pages ?? [])
     .filter((page) => page.canPublish)
     .map((page) => ({ pageId: page.pageId, name: page.name }));
+  /*
+   * Whether to offer the scheduler. The server's own answer for this principal (`posts:schedule:write:own`),
+   * so a plain account is never shown a control that would be refused. Absent counts as not allowed.
+   */
+  const me = await api<OwnProfileView>('/api/v1/users/me');
+  const canSchedule = me.canSchedulePosts === true;
 
   return (
     <>
       <PageHeader
         title="Content"
-        description="Publish a post and review how your recent posts did."
+        description={
+          canSchedule
+            ? 'Publish or schedule a post, and review how your recent posts did.'
+            : 'Publish a post, and review how your recent posts did.'
+        }
+        action={
+          <Link href="/content/scheduled" className="nx-btn-secondary">
+            Scheduled posts
+          </Link>
+        }
       />
 
-      <Composer maxChars={config.postBodyMaxChars} pages={publishable} />
+      <Composer maxChars={config.postBodyMaxChars} pages={publishable} canSchedule={canSchedule} />
 
       {pending.length > 0 ? (
         <section className="mb-24">

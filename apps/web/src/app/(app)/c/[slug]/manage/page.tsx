@@ -7,8 +7,12 @@ import { canAdminister } from '@/lib/communities';
 import { SettingsForm } from './SettingsForm';
 import { RulesEditor } from './RulesEditor';
 import { DangerZone } from './DangerZone';
+import { getT } from '@/i18n/server';
 
-export const metadata: Metadata = { title: 'Community settings' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('communityManage.metaTitle') };
+}
 
 /**
  * Owner-only settings.
@@ -26,6 +30,7 @@ export const metadata: Metadata = { title: 'Community settings' };
  */
 export default async function ManagePage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
+  const t = await getT();
 
   let community: CommunityView;
   try {
@@ -46,13 +51,12 @@ export default async function ManagePage({ params }: { params: Promise<{ slug: s
       <section className="space-y-16">
         <Header slug={community.slug} name={community.name} />
         <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">Only the owner can change settings</p>
+          <p className="text-sm font-medium text-text">{t('communityManage.ownerOnlyTitle')}</p>
           <p className="mx-auto mt-8 max-w-prose text-xs text-text-muted">
-            Moderators can review join requests, manage members and write announcements. Changing
-            the community&rsquo;s name, visibility or rules is the owner&rsquo;s.
+            {t('communityManage.ownerOnlyBody')}
           </p>
           <Link href={`/c/${community.slug}`} className="nx-btn-secondary mt-16">
-            Back to the community
+            {t('communities.backToCommunity')}
           </Link>
         </div>
       </section>
@@ -64,15 +68,14 @@ export default async function ManagePage({ params }: { params: Promise<{ slug: s
       <Header slug={community.slug} name={community.name} />
 
       <div className="nx-card p-16">
-        <p className="nx-label">Address</p>
+        <p className="nx-label">{t('communityManage.address')}</p>
         <p className="text-sm text-text">@{community.slug}</p>
         <p className="mt-4 text-2xs text-text-subtle">
           {/*
             Not a disabled input. A greyed-out field reads as "not yet" and invites somebody to look for the way to
             enable it; a sentence explains that there is not one.
           */}
-          A community&rsquo;s address is permanent. Changing it would break every link anybody has
-          shared, and would free the old address for somebody else to claim.
+          {t('communityManage.addressPermanent')}
         </p>
       </div>
 
@@ -85,14 +88,19 @@ export default async function ManagePage({ params }: { params: Promise<{ slug: s
   );
 }
 
-function Header({ slug, name }: { slug: string; name: string }) {
+async function Header({ slug, name }: { slug: string; name: string }) {
+  const t = await getT();
   return (
     <div className="flex items-center gap-12">
-      <Link href={`/c/${slug}`} aria-label="Back to the community" className="nx-btn-ghost px-8">
+      <Link
+        href={`/c/${slug}`}
+        aria-label={t('communities.backToCommunity')}
+        className="nx-btn-ghost px-8"
+      >
         <span aria-hidden="true">←</span>
       </Link>
       <div className="min-w-0">
-        <h1 className="truncate text-xl font-bold text-text">Settings</h1>
+        <h1 className="truncate text-xl font-bold text-text">{t('communityManage.title')}</h1>
         <p className="truncate text-xs text-text-muted">{name}</p>
       </div>
     </div>

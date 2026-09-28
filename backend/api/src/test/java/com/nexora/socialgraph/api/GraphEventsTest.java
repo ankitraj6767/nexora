@@ -45,7 +45,16 @@ class GraphEventsTest {
                     GraphEvents.FriendshipCreated.TYPE,
                     GraphEvents.FriendshipRemoved.TYPE,
                     GraphEvents.UserBlocked.TYPE,
-                    GraphEvents.UserUnblocked.TYPE);
+                    GraphEvents.UserUnblocked.TYPE,
+                    GraphEvents.FollowRequestApproved.TYPE,
+                    GraphEvents.FriendRequestDeclined.TYPE,
+                    GraphEvents.FriendRequestCancelled.TYPE,
+                    GraphEvents.CloseFriendAdded.TYPE,
+                    GraphEvents.CloseFriendRemoved.TYPE,
+                    GraphEvents.UserMuted.TYPE,
+                    GraphEvents.UserUnmuted.TYPE,
+                    GraphEvents.UserRestricted.TYPE,
+                    GraphEvents.UserUnrestricted.TYPE);
 
             assertThat(types).doesNotHaveDuplicates();
             assertThat(types).allSatisfy(type -> assertThat(type).startsWith("socialgraph."));

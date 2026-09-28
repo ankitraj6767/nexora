@@ -75,49 +75,19 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
     }
   }
 
-  Future<void> _download(DataRequest request) async {
+  /// [part] is null for a single-part export, so the request stays exactly what it was before parts.
+  Future<void> _download(DataRequest request, {int? part}) async {
     final l10n = L10n.of(context);
-    final controller = TextEditingController();
     final password = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.accountDataScreenConfirmPassword),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              l10n.accountDataScreenPasswordBody,
-              style: const TextStyle(fontSize: 13, height: 1.4),
-            ),
-            const SizedBox(height: Space.x12),
-            TextField(
-              controller: controller,
-              obscureText: true,
-              autofocus: true,
-              decoration: InputDecoration(labelText: l10n.authPassword),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(l10n.actionCancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(controller.text),
-            child: Text(l10n.accountDataScreenGetLink),
-          ),
-        ],
-      ),
+      builder: (context) => const _PasswordDialog(),
     );
-    controller.dispose();
     if (password == null || password.isEmpty || !mounted) return;
 
     try {
       final url = await NexoraScope.of(context)
           .account
-          .exportDownloadUrl(request.requestId, password: password);
+          .exportDownloadUrl(request.requestId, password: password, part: part);
       if (!mounted) return;
       if (url == null) {
         showMessage(context, l10n.accountDataScreenNoLink, isError: true);
@@ -173,22 +143,22 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
                           title: l10n.accountDataScreenYourRequests,
                           footnote: l10n.accountDataScreenRequestsFootnote,
                           children: [
-                            for (final request in exports)
+                            for (final request in exports) ...[
                               ListTile(
                                 leading: Icon(
                                   request.isReady
                                       ? Icons.folder_zip_outlined
-                                      : request.status == 'FAILED'
+                                      : _failed(request)
                                           ? Icons.error_outline
                                           : Icons.hourglass_top,
                                   color: request.isReady
                                       ? colors.success
-                                      : request.status == 'FAILED'
+                                      : _failed(request)
                                           ? colors.danger
                                           : colors.textMuted,
                                 ),
                                 title: Text(
-                                  _statusLabel(l10n, request.status),
+                                  _statusLabel(l10n, request),
                                   style: const TextStyle(fontSize: 14),
                                 ),
                                 subtitle: Text(
@@ -202,13 +172,43 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
                                   ].join(' · '),
                                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                                 ),
-                                trailing: request.isReady
+                                trailing: request.isReady && request.downloadParts.length == 1
                                     ? TextButton(
                                         onPressed: () => _download(request),
                                         child: Text(l10n.accountDataScreenDownload),
                                       )
                                     : null,
                               ),
+                              // A multi-part archive: one action per part, because each part is its own
+                              // password-checked link on the server.
+                              if (request.isReady && request.downloadParts.length > 1)
+                                Padding(
+                                  padding: const EdgeInsetsDirectional.fromSTEB(
+                                      Space.x16, 0, Space.x16, Space.x8),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        l10n.accountDataScreenPartsIntro(request.downloadParts.length),
+                                        style: TextStyle(color: colors.textMuted, fontSize: 12),
+                                      ),
+                                      Wrap(
+                                        spacing: Space.x8,
+                                        children: [
+                                          for (final part in request.downloadParts)
+                                            OutlinedButton.icon(
+                                              key: Key('export-part-${request.requestId}-$part'),
+                                              onPressed: () => _download(request, part: part),
+                                              icon: const Icon(Icons.download_outlined, size: 18),
+                                              label: Text(l10n.accountDataScreenDownloadPart(
+                                                  part, request.downloadParts.length)),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
                           ],
                         ),
                       const SizedBox(height: Space.x32),
@@ -218,12 +218,76 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
     );
   }
 
-  static String _statusLabel(L10n l10n, String status) => switch (status) {
-        'PENDING' => l10n.accountDataScreenStatusQueued,
-        'RUNNING' => l10n.accountDataScreenStatusRunning,
-        'READY' => l10n.accountDataScreenStatusReady,
-        'FAILED' => l10n.accountDataScreenStatusFailed,
-        'EXPIRED' => l10n.accountDataScreenStatusExpired,
-        _ => status,
-      };
+  static bool _failed(DataRequest request) =>
+      request.status == 'FAILED' || request.status == 'REJECTED';
+
+  static String _statusLabel(L10n l10n, DataRequest request) {
+    if (request.isReady) return l10n.accountDataScreenStatusReady;
+    return switch (request.status) {
+      'PENDING' || 'RECEIVED' || 'VERIFIED' => l10n.accountDataScreenStatusQueued,
+      'IN_PROGRESS' => l10n.accountDataScreenStatusRunning,
+      // Finished, but no longer downloadable: the archive has been deleted from storage.
+      'COMPLETED' || 'PARTIALLY_FULFILLED' => l10n.accountDataScreenStatusExpired,
+      'REJECTED' => l10n.accountDataScreenStatusFailed,
+      'CANCELLED' => l10n.accountDataScreenStatusCancelled,
+      'RUNNING' => l10n.accountDataScreenStatusRunning,
+      'READY' => l10n.accountDataScreenStatusReady,
+      'FAILED' => l10n.accountDataScreenStatusFailed,
+      'EXPIRED' => l10n.accountDataScreenStatusExpired,
+      _ => request.status,
+    };
+  }
+}
+
+/// Owns its controller so it is disposed with the dialog, not while the dialog is still animating out.
+class _PasswordDialog extends StatefulWidget {
+  const _PasswordDialog();
+
+  @override
+  State<_PasswordDialog> createState() => _PasswordDialogState();
+}
+
+class _PasswordDialogState extends State<_PasswordDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return AlertDialog(
+      title: Text(l10n.accountDataScreenConfirmPassword),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            l10n.accountDataScreenPasswordBody,
+            style: const TextStyle(fontSize: 13, height: 1.4),
+          ),
+          const SizedBox(height: Space.x12),
+          TextField(
+            controller: _controller,
+            obscureText: true,
+            autofocus: true,
+            decoration: InputDecoration(labelText: l10n.authPassword),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.actionCancel),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: Text(l10n.accountDataScreenGetLink),
+        ),
+      ],
+    );
+  }
 }

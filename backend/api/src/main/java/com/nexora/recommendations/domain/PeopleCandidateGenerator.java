@@ -2,6 +2,7 @@ package com.nexora.recommendations.domain;
 
 import com.nexora.communities.api.CommunityAccess;
 import com.nexora.recommendations.api.RecommendationView;
+import com.nexora.socialgraph.api.Invites;
 import com.nexora.socialgraph.api.SocialGraph;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -69,13 +70,17 @@ public class PeopleCandidateGenerator {
     private static final double WEIGHT_MUTUAL_FRIEND = 10.0;
     private static final double WEIGHT_FOLLOWS_YOU = 6.0;
     private static final double WEIGHT_SHARED_COMMUNITY = 1.5;
+    /** Above every other signal: the one person a brand-new account demonstrably knows. */
+    private static final double WEIGHT_INVITED_YOU = 50.0;
 
     private final SocialGraph socialGraph;
     private final CommunityAccess communities;
+    private final Invites invites;
 
-    public PeopleCandidateGenerator(SocialGraph socialGraph, CommunityAccess communities) {
+    public PeopleCandidateGenerator(SocialGraph socialGraph, CommunityAccess communities, Invites invites) {
         this.socialGraph = socialGraph;
         this.communities = communities;
+        this.invites = invites;
     }
 
     /**
@@ -128,6 +133,13 @@ public class PeopleCandidateGenerator {
             }
         }
 
+        // 4. The inviter, for an account that joined through their link. Redemption already follows them (or asks
+        //    to), so this only surfaces when there is no edge at all — the request was declined, or the follow was
+        //    skipped — and only for a few weeks after joining. The port applies the block and opt-out checks.
+        invites.inviterToSuggest(viewerId)
+                .filter(inviterId -> !exclude.contains(inviterId))
+                .ifPresent(inviterId -> scores.computeIfAbsent(inviterId, id -> new Accumulator()).invitedViewer = true);
+
         if (scores.isEmpty()) {
             return List.of();
         }
@@ -153,6 +165,7 @@ public class PeopleCandidateGenerator {
         private int mutualFriends;
         private boolean followsViewer;
         private int sharedCommunities;
+        private boolean invitedViewer;
 
         /**
          * Combines the signals, and picks the reason from the strongest one.
@@ -168,8 +181,12 @@ public class PeopleCandidateGenerator {
             // dominate every list.
             double score = WEIGHT_MUTUAL_FRIEND * Math.log1p(mutualFriends)
                     + (followsViewer ? WEIGHT_FOLLOWS_YOU : 0)
-                    + WEIGHT_SHARED_COMMUNITY * Math.log1p(sharedCommunities);
+                    + WEIGHT_SHARED_COMMUNITY * Math.log1p(sharedCommunities)
+                    + (invitedViewer ? WEIGHT_INVITED_YOU : 0);
 
+            if (invitedViewer) {
+                return new Scored(candidateId, score, RecommendationView.INVITED_YOU, null);
+            }
             if (mutualFriends > 0) {
                 return new Scored(candidateId, score, RecommendationView.MUTUAL_FRIENDS,
                         mutualFriends);

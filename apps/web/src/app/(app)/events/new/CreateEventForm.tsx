@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react';
 import type { EventVisibility } from '@/lib/types';
 import { visibilityExplanation, visibilityLabel } from '@/lib/events';
+import { useT } from '@/i18n/client';
 import { createEvent } from '../event-actions';
 
 /** A community the caller may host in: an active, unbanned membership. Resolved by the page. */
@@ -77,6 +78,7 @@ export function CreateEventForm({
   communities: HostableCommunity[];
   initialCommunityId?: string;
 }) {
+  const t = useT();
   const visibilities: EventVisibility[] =
     communities.length > 0
       ? [...BASE_VISIBILITIES.slice(0, 4), 'COMMUNITY', 'PRIVATE']
@@ -131,7 +133,7 @@ export function CreateEventForm({
             onlineUrl,
             locationName,
           });
-          setError(result.error ?? 'We could not create that event.');
+          setError(result.error ?? t('events.form.createError'));
         });
       }}
       className="space-y-16"
@@ -139,7 +141,7 @@ export function CreateEventForm({
       <div className="nx-card space-y-16 p-16">
         <div>
           <label htmlFor="event-title" className="nx-label">
-            Name
+            {t('events.form.name')}
           </label>
           <input
             id="event-title"
@@ -147,14 +149,14 @@ export function CreateEventForm({
             onChange={(event) => setTitle(event.target.value)}
             maxLength={160}
             required
-            placeholder="Saturday morning ride"
+            placeholder={t('events.form.namePlaceholder')}
             className="nx-input"
           />
         </div>
 
         <div>
           <label htmlFor="event-description" className="nx-label">
-            Details (optional)
+            {t('events.form.details')}
           </label>
           <textarea
             id="event-description"
@@ -166,7 +168,7 @@ export function CreateEventForm({
             className="nx-input resize-none"
           />
           <p id="event-description-hint" className="mt-4 text-2xs text-text-subtle">
-            Anybody who can see the event can read this.
+            {t('events.form.detailsHint')}
           </p>
         </div>
       </div>
@@ -174,7 +176,7 @@ export function CreateEventForm({
       <div className="nx-card space-y-16 p-16">
         <div>
           <label htmlFor="event-starts" className="nx-label">
-            Starts
+            {t('events.form.starts')}
           </label>
           <input
             id="event-starts"
@@ -188,14 +190,15 @@ export function CreateEventForm({
             className="nx-input"
           />
           <p id="event-starts-hint" className="mt-4 text-2xs text-text-subtle">
-            In your timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone}). Attendees see
-            this time and the zone, not their own local time.
+            {t('events.form.startsHint', {
+              zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            })}
           </p>
         </div>
 
         <div>
           <label htmlFor="event-ends" className="nx-label">
-            Ends (optional)
+            {t('events.form.ends')}
           </label>
           <input
             id="event-ends"
@@ -210,7 +213,7 @@ export function CreateEventForm({
           />
           {endsBeforeStart ? (
             <p id="event-ends-error" role="alert" className="mt-4 text-2xs text-danger">
-              The end has to be after the start.
+              {t('events.form.endsBeforeStart')}
             </p>
           ) : null}
         </div>
@@ -225,17 +228,15 @@ export function CreateEventForm({
             className="nx-focusable mt-2 size-16 shrink-0 rounded-sm accent-accent"
           />
           <span>
-            <span className="block text-sm font-medium text-text">This event is online</span>
-            <span className="block text-2xs text-text-muted">
-              The joining link is shown only to people who say they are going, and to you.
-            </span>
+            <span className="block text-sm font-medium text-text">{t('events.form.online')}</span>
+            <span className="block text-2xs text-text-muted">{t('events.form.onlineHint')}</span>
           </span>
         </label>
 
         {online ? (
           <div>
             <label htmlFor="event-url" className="nx-label">
-              Joining link
+              {t('events.form.joiningLink')}
             </label>
             <input
               id="event-url"
@@ -249,33 +250,32 @@ export function CreateEventForm({
               className="nx-input"
             />
             <p id="event-url-hint" className="mt-4 text-2xs text-text-subtle">
-              People who are only “interested” do not get this link — a link given to everybody who
-              clicked a button is a link given to everybody.
+              {t('events.form.joiningLinkHint')}
             </p>
           </div>
         ) : null}
 
         <div>
           <label htmlFor="event-location" className="nx-label">
-            {online ? 'Venue, if there is also one in person (optional)' : 'Where (optional)'}
+            {online ? t('events.form.venueAlso') : t('events.form.where')}
           </label>
           <input
             id="event-location"
             value={locationName}
             onChange={(event) => setLocationName(event.target.value)}
             maxLength={200}
-            placeholder="Cubbon Park, main gate"
+            placeholder={t('events.form.wherePlaceholder')}
             aria-describedby="event-location-hint"
             className="nx-input"
           />
           <p id="event-location-hint" className="mt-4 text-2xs text-text-subtle">
-            A place name, not an exact address. Everybody who can see the event can read it.
+            {t('events.form.whereHint')}
           </p>
         </div>
       </div>
 
       <fieldset className="nx-card space-y-8 p-16">
-        <legend className="nx-label">Who can see it</legend>
+        <legend className="nx-label">{t('events.form.whoCanSee')}</legend>
         {visibilities.map((option) => (
           <label
             key={option}
@@ -301,7 +301,7 @@ export function CreateEventForm({
         {visibility === 'COMMUNITY' ? (
           <div className="pt-8">
             <label htmlFor="event-community" className="nx-label">
-              Community
+              {t('events.form.community')}
             </label>
             <select
               id="event-community"
@@ -311,7 +311,7 @@ export function CreateEventForm({
               aria-describedby="event-community-hint"
               className="nx-input"
             >
-              <option value="">Choose a community</option>
+              <option value="">{t('events.form.chooseCommunity')}</option>
               {communities.map((community) => (
                 <option key={community.id} value={community.id}>
                   {community.name}
@@ -319,7 +319,7 @@ export function CreateEventForm({
               ))}
             </select>
             <p id="event-community-hint" className="mt-4 text-2xs text-text-subtle">
-              Only communities you are a member of are listed.
+              {t('events.form.communityHint')}
             </p>
           </div>
         ) : null}
@@ -327,11 +327,9 @@ export function CreateEventForm({
 
       <div className="flex items-center gap-8">
         <button type="submit" disabled={isPending || !submittable} className="nx-btn-primary">
-          {isPending ? 'Creating…' : 'Create event'}
+          {isPending ? t('events.form.creating') : t('events.form.submit')}
         </button>
-        <p className="text-2xs text-text-subtle">
-          You will be its host, and counted as going. Up to 20 events a day.
-        </p>
+        <p className="text-2xs text-text-subtle">{t('events.form.hostNote')}</p>
       </div>
 
       {error ? (

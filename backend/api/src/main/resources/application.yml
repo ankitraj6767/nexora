@@ -60,7 +60,21 @@ spring:
         max_fetch_depth: 2
 
   flyway:
-    enabled: true
+    # true locally so nothing changes for development. Deployed services set
+    # NEXORA_FLYWAY_ENABLED=false and migrations run once per deploy in the one-off
+    # migrate task (the workers image with --nexora.migrate-only, MigrateOnlyTask),
+    # which is then the only process holding the owner credential below
+    # (docs/operations/DATABASE_ACCESS.md section 2.5). The migrate task forces this on.
+    enabled: ${NEXORA_FLYWAY_ENABLED:true}
+    # Flyway runs as the schema OWNER; the pool above connects as a non-owner member
+    # of nexora_app (V1050), which is what puts the audit log's REVOKE in force.
+    # Each defaults to the datasource value, so an environment that sets neither
+    # behaves exactly as before (owner for both). The URL is explicit so migrations
+    # always open their own connection to the primary, whichever pool — single or
+    # replica-routed — the application uses.
+    url: ${NEXORA_DB_MIGRATION_URL:${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/nexora}}
+    user: ${NEXORA_DB_MIGRATION_USER:${SPRING_DATASOURCE_USERNAME:nexora}}
+    password: ${NEXORA_DB_MIGRATION_PASSWORD:${SPRING_DATASOURCE_PASSWORD:nexora_local_only}}
     # Migrations live outside the jar so that the same SQL is used by the app, by
     # Testcontainers, and by the standalone migrate task in the deploy pipeline.
     locations: ${NEXORA_FLYWAY_LOCATIONS:filesystem:../../database/migrations}
@@ -208,6 +222,27 @@ nexora:
     admin-base-url: ${NEXORA_ADMIN_BASE_URL:http://localhost:3100}
     api-base-url: ${NEXORA_API_BASE_URL:http://localhost:8080}
 
+  # Optional read replica (platform.persistence.routing). With the URL empty there is
+  # no routing bean and no second pool: one primary pool, exactly as before. With it
+  # set, @Transactional(readOnly = true) on request threads reads the replica unless
+  # the principal wrote within pin-window, the request already wrote, or the replica
+  # lags beyond max-lag; schedulers, workers and Flyway always use the primary.
+  # docs/operations/DATABASE_ACCESS.md.
+  datasource:
+    replica:
+      url: ${NEXORA_DB_REPLICA_URL:}
+      # Roles replicate with the data, so the application's login works on the replica.
+      username: ${NEXORA_DB_REPLICA_USERNAME:${SPRING_DATASOURCE_USERNAME:nexora}}
+      password: ${NEXORA_DB_REPLICA_PASSWORD:${SPRING_DATASOURCE_PASSWORD:nexora_local_only}}
+      pin-window: ${NEXORA_DB_REPLICA_PIN_WINDOW:5s}
+      max-lag: ${NEXORA_DB_REPLICA_MAX_LAG:2s}
+      lag-check-interval: ${NEXORA_DB_REPLICA_LAG_CHECK_INTERVAL:2s}
+      maximum-pool-size: ${NEXORA_DB_REPLICA_POOL_SIZE:10}
+    # Logs at startup whether the login can modify security_audit_event (owner or
+    # UPDATE) and exports nexora_db_app_role_privileged. Never blocks startup.
+    role-check:
+      enabled: ${NEXORA_DB_ROLE_CHECK_ENABLED:true}
+
   jwt:
     algorithm: ${NEXORA_JWT_ALGORITHM:HS256}
     secret: ${NEXORA_JWT_SECRET:}
@@ -249,6 +284,34 @@ nexora:
     signed-read-ttl-private: PT5M
     signed-read-ttl-public: PT60M
     local-base-path: ${NEXORA_STORAGE_LOCAL_PATH:./.data/media}
+
+  # Off-account audit archive (AuditArchiveSealer, V1052). Deliberately separate from
+  # `storage`: its own bucket, endpoint, region and credentials, so nothing that can
+  # reach media can reach the archive. Off by default; see RB-23 and
+  # docs/operations/DISASTER_RECOVERY.md. Only the workers process should enable it.
+  audit:
+    archive:
+      enabled: ${NEXORA_AUDIT_ARCHIVE_ENABLED:false}
+      # With enabled=true, whether THIS process runs the hourly sealer. False in the
+      # api tasks, true in workers; the api still uses the archive to verify.
+      sealer-enabled: ${NEXORA_AUDIT_ARCHIVE_SEALER_ENABLED:true}
+      provider: ${NEXORA_AUDIT_ARCHIVE_PROVIDER:s3}
+      bucket: ${NEXORA_AUDIT_ARCHIVE_BUCKET:}
+      endpoint: ${NEXORA_AUDIT_ARCHIVE_ENDPOINT:}
+      region: ${NEXORA_AUDIT_ARCHIVE_REGION:ap-south-1}
+      path-style-access: ${NEXORA_AUDIT_ARCHIVE_PATH_STYLE_ACCESS:false}
+      # Blank in production: the task role is what the archive bucket policy trusts.
+      access-key: ${NEXORA_AUDIT_ARCHIVE_ACCESS_KEY:}
+      secret-key: ${NEXORA_AUDIT_ARCHIVE_SECRET_KEY:}
+      prefix: ${NEXORA_AUDIT_ARCHIVE_PREFIX:audit-seals/v1}
+      local-directory: ${NEXORA_AUDIT_ARCHIVE_LOCAL_DIRECTORY:./.data/audit-archive}
+      interval: ${NEXORA_AUDIT_ARCHIVE_INTERVAL:PT1H}
+      initial-delay: ${NEXORA_AUDIT_ARCHIVE_INITIAL_DELAY:PT10M}
+      batch-max-rows: ${NEXORA_AUDIT_ARCHIVE_BATCH_MAX_ROWS:5000}
+      # Needs s3:GetObject on the archive. With a PutObject-only bucket policy leave it
+      # false: the verifier then checks the tip against the seal ledger only and reports
+      # archiveCrossChecked=false / headProtected=false.
+      verify-against-archive: ${NEXORA_AUDIT_ARCHIVE_VERIFY_AGAINST_ARCHIVE:false}
 
   feed:
     fanout-threshold: ${NEXORA_FEED_FANOUT_THRESHOLD:10000}
@@ -301,14 +364,14 @@ nexora:
     max-image-bytes: ${NEXORA_MEDIA_MAX_IMAGE_BYTES:26214400}
     max-video-bytes: ${NEXORA_MEDIA_MAX_VIDEO_BYTES:536870912}
     max-video-seconds: ${NEXORA_MEDIA_MAX_VIDEO_SECONDS:600}
-    # Ceiling on one data-export archive, compressed. 2 GiB.
+    # Ceiling on the data (NDJSON) one export carries, uncompressed. 2 GiB.
     #
     # A ceiling has to exist somewhere: an export's size is set by how much one person has
     # done, and DataExportWorker refuses rather than truncating, because handing somebody a
     # silently shortened copy of their account is the one outcome worse than telling them it
-    # failed. Set high enough that no real account reaches it — a very heavy text-and-image
-    # account produces single-digit megabytes, since media bytes are NOT in the archive (it
-    # carries the metadata and the storage keys, not the originals).
+    # failed. Media originals are counted separately (nexora.users.export.max-file-bytes) and
+    # the archive is split into parts (nexora.users.export.max-part-bytes), so this bounds the
+    # records only — a very heavy account produces single-digit megabytes of them.
     max-export-archive-bytes: ${NEXORA_MAX_EXPORT_ARCHIVE_BYTES:2147483648}
     # SVG is absent deliberately: it is a script container. Any SVG that enters the
     # system is rasterised (THREAT_MODEL.md section 7.11).
@@ -348,6 +411,18 @@ nexora:
       max-audio-seconds: ${NEXORA_MEDIA_MAX_AUDIO_SECONDS:900}
       max-per-message: ${NEXORA_MESSAGE_MAX_ATTACHMENTS:10}
 
+  users:
+    export:
+      # Data export parts (DataExportWorker). An export that carries media originals is split
+      # into numbered ZIPs, each planned to stay under max-part-bytes and each with its own
+      # manifest and download URL (POST /users/me/export/{id}/download?part=N). One file never
+      # spans parts — a file larger than this gets a part of its own. Also bounds the temporary
+      # disk one export uses (about two parts' worth). 1 GiB; at least 1 MiB.
+      max-part-bytes: ${NEXORA_EXPORT_MAX_PART_BYTES:1073741824}
+      # Ceiling on the media originals one export carries, by their recorded sizes. Above it the
+      # export is refused with a reason, never truncated. 50 GiB.
+      max-file-bytes: ${NEXORA_EXPORT_MAX_FILE_BYTES:53687091200}
+
   media:
     processing:
       enabled: ${NEXORA_MEDIA_PROCESSING_ENABLED:true}
@@ -386,6 +461,21 @@ nexora:
       max-per-account: 100
       batch-size: 50
       restriction-retry: PT15M
+    # Link previews (posts.domain.LinkPreviewProperties). A post's first http(s) link is queued from
+    # posts.PostCreated and fetched by LinkPreviewWorker through platform SafeHttpClient: https only,
+    # port 443, private/metadata ranges refused on every redirect hop, 512 KB body ceiling. The
+    # og:image is stored as a URL and never fetched or proxied. Off in the test profile, so no test
+    # reaches the network; set NEXORA_LINK_PREVIEWS_ENABLED=false for a deployment with no egress.
+    link-previews:
+      enabled: ${NEXORA_LINK_PREVIEWS_ENABLED:true}
+      # Per host contacted: the connect and the whole exchange of each hop. Capped at 10s in code.
+      timeout: ${NEXORA_LINK_PREVIEWS_TIMEOUT:PT3S}
+      interval-ms: 5000
+      initial-delay-ms: 15000
+      batch-size: 10
+      max-attempts: 3
+      retry-after: PT5M
+      refresh-after: P7D
 
   # Account risk scoring and anti-abuse signals (brief §36). See security.domain.RiskProperties and RiskScorer,
   # whose javadoc states the one invariant the weights must keep: the three "account is being attacked" types
@@ -444,7 +534,26 @@ nexora:
       code-ttl: ${NEXORA_DEVICE_VERIFICATION_CODE_TTL:PT10M}
       max-attempts: 5
       max-resends: 3
+    # Pwned Passwords range check on register, password change and reset. k-anonymity: only the first five hex
+    # characters of the SHA-1 leave the process. Fails OPEN on timeout or error (logged, counted as
+    # nexora_breached_password_check_total{outcome="unavailable"}). Off in the local and test profiles.
+    breached-password:
+      enabled: ${NEXORA_BREACHED_PASSWORD_CHECK_ENABLED:true}
+      range-url: ${NEXORA_BREACHED_PASSWORD_RANGE_URL:https://api.pwnedpasswords.com/range/}
+      timeout: PT2S
+      minimum-count: ${NEXORA_BREACHED_PASSWORD_MIN_COUNT:1}
 
+  # Denormalised follower/following/friend counters (socialgraph_counter, backfilled by V1053). Every edge change
+  # adjusts them in its own transaction; GraphCounterReconciliationWorker walks a rolling slice each interval and
+  # REPORTS drift (error log, nexora_graph_counter_reconciliation_total{outcome="drifted"}, a socialgraph_counter_drift
+  # row). repair=true is the admin-free repair path: for as long as it is on, each pass also recounts exactly the
+  # accounts it has just reported and stamps corrected_at. Turn it on for one cycle, then off again.
+  socialgraph:
+    counter-reconciliation:
+      enabled: ${NEXORA_GRAPH_COUNTER_RECONCILIATION_ENABLED:true}
+      interval-ms: ${NEXORA_GRAPH_COUNTER_RECONCILIATION_INTERVAL_MS:3600000}
+      initial-delay-ms: 240000
+      repair: ${NEXORA_GRAPH_COUNTER_REPAIR:false}
   # Handle (username) changes. See identity.api.HandlePolicy.
   identity:
     handle:
@@ -468,8 +577,21 @@ nexora:
   secrets:
     contact-lookup-pepper: ${NEXORA_CONTACT_LOOKUP_PEPPER:}
     pseudonymisation-key: ${NEXORA_PSEUDONYMISATION_KEY:}
+    # The legacy SecretBox key (id "legacy"). The data-encryption key IS rotatable, through the keyring below
+    # and the re-encryption worker - see RB-31 in docs/operations/RUNBOOKS.md. Further keys are a list of
+    # {id, key}, supplied per environment as NEXORA_SECRETS_DATAENCRYPTIONKEYS_0_ID / _0_KEY, _1_ID / _1_KEY ...
     data-encryption-key: ${NEXORA_DATA_ENCRYPTION_KEY:}
+    active-key-id: ${NEXORA_DATA_ENCRYPTION_ACTIVE_KEY_ID:legacy}
+    # The legacy analytics salt, always version 1. Further salts are a list of {version, salt}, supplied per
+    # environment as NEXORA_SECRETS_ANALYTICSSALTS_0_VERSION / _0_SALT, _1_VERSION / _1_SALT ... (not declared
+    # here, so the environment's list is the whole list). New events are keyed under the active version; every
+    # other configured version is in a transition window - see RB-32 in docs/operations/RUNBOOKS.md.
     analytics-salt: ${NEXORA_ANALYTICS_SALT:}
+    analytics-salt-active-version: ${NEXORA_ANALYTICS_SALT_ACTIVE_VERSION:1}
+    # Re-seals every SealedColumn with the active key. Idempotent and batched; enable for a rotation only.
+    reencryption:
+      enabled: ${NEXORA_SECRET_REENCRYPTION_ENABLED:false}
+      interval: ${NEXORA_SECRET_REENCRYPTION_INTERVAL:PT10M}
 
   # Lets the web BFFs assert the end user's address. See EdgeTrustProperties. Empty
   # disables it (asserted addresses are ignored), which is safe but meters every web
@@ -640,6 +762,10 @@ logging:
 
 nexora:
   env: LOCAL
+  auth:
+    # Off so a clean clone never calls a third party; set the variable to try it locally.
+    breached-password:
+      enabled: ${NEXORA_BREACHED_PASSWORD_CHECK_ENABLED:false}
   jwt:
     # Local-only HMAC secret so a clean clone boots without any setup. The staging and
     # production profiles force RS256 and StartupSafetyValidator refuses HMAC there, so
@@ -682,6 +808,14 @@ logging:
 
 nexora:
   env: TEST
+  posts:
+    # Tests never reach the network. The enqueuer stays registered and becomes a no-op.
+    link-previews:
+      enabled: false
+  auth:
+    # Nor does the breached-password check; BreachedPasswordCheckTest drives it through a fake.
+    breached-password:
+      enabled: false
   jwt:
     secret: test_only_secret_value_at_least_32_bytes_long_x
   cursor:

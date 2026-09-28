@@ -2,9 +2,13 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import { absoluteTime, relativeTime } from '@/lib/format';
+import { getT } from '@/i18n/server';
+import type { MessageKey, Translator } from '@/i18n/translate';
 import { RevokeOthersButton, SessionRowActions } from './SessionActions';
 
-export const metadata: Metadata = { title: 'Where you’re signed in' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('security.sessions.title') };
+}
 
 interface SessionView {
   sessionId: string;
@@ -26,32 +30,36 @@ interface SigninView {
   currentSession: boolean;
 }
 
-const PLATFORM: Record<string, string> = {
-  web: 'Web browser',
-  android: 'Android app',
-  ios: 'iPhone app',
-  admin: 'Staff console',
+const PLATFORM: Record<string, MessageKey> = {
+  web: 'security.sessions.platform.web',
+  android: 'security.sessions.platform.android',
+  ios: 'security.sessions.platform.ios',
+  admin: 'security.sessions.platform.admin',
 };
 
-function platformName(platform: string | undefined): string {
-  return platform ? (PLATFORM[platform] ?? platform) : 'Unknown device';
+function platformName(t: Translator, platform: string | undefined): string {
+  if (!platform) {
+    return t('security.sessions.platform.unknown');
+  }
+  const key = PLATFORM[platform];
+  return key ? t(key) : platform;
 }
 
 /** What the sign-in outcome means to a person, not to the ledger. */
-function outcomeLabel(outcome: string): string {
+function outcomeLabel(t: Translator, outcome: string): string {
   switch (outcome) {
     case 'SUCCESS':
-      return 'Signed in';
+      return t('security.sessions.outcome.success');
     case 'FAILED_CREDENTIALS':
-      return 'Wrong password';
+      return t('security.sessions.outcome.failedCredentials');
     case 'FAILED_MFA':
-      return 'Wrong second-step code';
+      return t('security.sessions.outcome.failedMfa');
     case 'FAILED_LOCKED':
-      return 'Blocked — account temporarily locked';
+      return t('security.sessions.outcome.failedLocked');
     case 'THROTTLED':
-      return 'Blocked — too many attempts';
+      return t('security.sessions.outcome.throttled');
     case 'FAILED_STATE':
-      return 'Refused — account not active';
+      return t('security.sessions.outcome.failedState');
     default:
       return outcome.replace(/_/g, ' ').toLowerCase();
   }
@@ -65,6 +73,7 @@ function outcomeLabel(outcome: string): string {
  * somebody hunting for an intruder who is not there, or reassures them about one who is.
  */
 export default async function SessionsPage() {
+  const t = await getT();
   let sessions: SessionView[] | null = null;
   let signins: SigninView[] = [];
   let error: string | null = null;
@@ -75,7 +84,7 @@ export default async function SessionsPage() {
       api<SigninView[]>('/api/v1/auth/signins?limit=20'),
     ]);
   } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : 'We could not load your devices.';
+    error = caught instanceof ApiError ? caught.message : t('security.sessions.loadError');
   }
 
   const others = (sessions ?? []).filter((session) => !session.current);
@@ -87,16 +96,17 @@ export default async function SessionsPage() {
           href="/settings/security"
           className="nx-focusable rounded-sm text-sm text-text-muted hover:underline"
         >
-          <span aria-hidden="true">← </span>Security
+          <span aria-hidden="true">← </span>
+          {t('settings.security')}
         </Link>
-        <h1 className="mt-4 text-xl">Where you’re signed in</h1>
+        <h1 className="mt-4 text-xl">{t('security.sessions.title')}</h1>
       </div>
 
       {error || !sessions ? (
         <div role="alert" className="nx-card p-24">
-          <p className="text-sm text-text">{error ?? 'We could not load your devices.'}</p>
+          <p className="text-sm text-text">{error ?? t('security.sessions.loadError')}</p>
           <Link href="/settings/security/sessions" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       ) : (
@@ -104,7 +114,7 @@ export default async function SessionsPage() {
           <section aria-labelledby="devices" className="space-y-8">
             <div className="flex items-center justify-between gap-8">
               <h2 id="devices" className="text-base font-semibold">
-                Devices
+                {t('security.sessions.devices')}
               </h2>
               {/* Always mounted: after a revocation the list revalidates to zero others, and unmounting
                   here would discard the confirmation the moment it was earned. */}
@@ -118,23 +128,26 @@ export default async function SessionsPage() {
                 >
                   <span className="min-w-0">
                     <span className="block text-sm text-text">
-                      {platformName(session.platform)}
+                      {platformName(t, session.platform)}
                       {session.current ? (
                         <span className="ms-8 rounded-full bg-accent-subtle px-8 py-2 text-2xs font-medium text-accent-text">
-                          This device
+                          {t('security.sessions.thisDevice')}
                         </span>
                       ) : null}
                     </span>
                     <span className="block text-xs text-text-muted">
                       {session.approximateCity ? `${session.approximateCity} · ` : ''}
-                      Active{' '}
+                      {t('security.sessions.active')}{' '}
                       <time
                         dateTime={session.lastSeenAt ?? session.createdAt}
                         title={absoluteTime(session.lastSeenAt ?? session.createdAt)}
                       >
                         {relativeTime(session.lastSeenAt ?? session.createdAt)}
                       </time>
-                      {' · '}signed in {relativeTime(session.createdAt)}
+                      {' · '}
+                      {t('security.sessions.signedInAgo', {
+                        time: relativeTime(session.createdAt),
+                      })}
                     </span>
                   </span>
                   <SessionRowActions sessionId={session.sessionId} current={session.current} />
@@ -145,12 +158,10 @@ export default async function SessionsPage() {
 
           <section aria-labelledby="signins" className="space-y-8">
             <h2 id="signins" className="text-base font-semibold">
-              Recent sign-in activity
+              {t('security.sessions.recent')}
             </h2>
             {signins.length === 0 ? (
-              <p className="nx-card p-16 text-sm text-text-muted">
-                No sign-in activity recorded yet.
-              </p>
+              <p className="nx-card p-16 text-sm text-text-muted">{t('security.sessions.none')}</p>
             ) : (
               <ul className="nx-card divide-y divide-border">
                 {signins.map((signin) => (
@@ -162,12 +173,12 @@ export default async function SessionsPage() {
                       <span
                         className={`block text-sm ${signin.outcome === 'SUCCESS' ? 'text-text' : 'text-danger'}`}
                       >
-                        {outcomeLabel(signin.outcome)}
-                        {signin.newDevice ? ' · new device' : ''}
-                        {signin.currentSession ? ' · this session' : ''}
+                        {outcomeLabel(t, signin.outcome)}
+                        {signin.newDevice ? ` · ${t('security.sessions.newDevice')}` : ''}
+                        {signin.currentSession ? ` · ${t('security.sessions.thisSession')}` : ''}
                       </span>
                       <span className="block text-xs text-text-muted">
-                        {platformName(signin.platform)}
+                        {platformName(t, signin.platform)}
                         {signin.approximateCity ? ` · ${signin.approximateCity}` : ''}
                       </span>
                     </span>
@@ -183,14 +194,14 @@ export default async function SessionsPage() {
               </ul>
             )}
             <p className="text-xs text-text-subtle">
-              Don’t recognise something? Sign out that device and{' '}
+              {t('security.sessions.unrecognised')}{' '}
               <Link
                 href="/settings/security"
                 className="nx-focusable rounded-sm text-accent-text hover:underline"
               >
-                change your password
+                {t('security.sessions.changePassword')}
               </Link>
-              .
+              {t('security.sessions.unrecognisedEnd')}
             </p>
           </section>
         </>

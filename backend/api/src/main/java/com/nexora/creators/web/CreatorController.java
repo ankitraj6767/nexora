@@ -1,7 +1,9 @@
 package com.nexora.creators.web;
 
 import com.nexora.creators.api.CreatorDashboard;
+import com.nexora.creators.api.CreatorFollowerSeries;
 import com.nexora.creators.domain.CreatorDashboardService;
+import com.nexora.creators.domain.CreatorFollowerService;
 import com.nexora.platform.security.CurrentPrincipal;
 import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.RequiresPermission;
@@ -31,9 +33,24 @@ import java.util.UUID;
 public class CreatorController {
 
     private final CreatorDashboardService dashboard;
+    private final CreatorFollowerService followers;
 
-    public CreatorController(CreatorDashboardService dashboard) {
+    public CreatorController(CreatorDashboardService dashboard, CreatorFollowerService followers) {
         this.dashboard = dashboard;
+        this.followers = followers;
+    }
+
+    /**
+     * The caller's follower movement per UTC day: {@code {from, to, followers, days: [{date, gained, lost, net,
+     * total}]}}. {@code days} defaults to 30 and is clamped to 1..90.
+     *
+     * <p>Owner-only: the account is the caller's, there is no id in the path. Counts only — the series never says who
+     * followed or unfollowed.
+     */
+    @GetMapping("/me/followers/series")
+    @RequiresPermission(Permission.ANALYTICS_CREATOR_INSIGHTS_READ_OWN)
+    public CreatorFollowerSeries followerSeries(@RequestParam(name = "days", required = false) Integer days) {
+        return followers.forCaller(CurrentPrincipal.require(), days);
     }
 
     /**

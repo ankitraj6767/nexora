@@ -29,6 +29,15 @@ output "database_secret_arn" {
   value       = aws_secretsmanager_secret.database.arn
 }
 
+output "database_app_secret_arn" {
+  description = <<-EOT
+    Secrets Manager ARN holding the non-owner application login (username, password, jdbc_url).
+    Consumed by the compute module only when the environment sets use_dedicated_database_role, i.e.
+    after the role has been created in the database (docs/operations/DATABASE_ACCESS.md §2.3).
+  EOT
+  value       = aws_secretsmanager_secret.database_app.arn
+}
+
 output "cache_primary_endpoint" {
   description = "Redis primary. Writes and, in Phase 1, reads too."
   value       = aws_elasticache_replication_group.main.primary_endpoint_address
@@ -54,6 +63,7 @@ output "secret_arns" {
   description = "Every secret this module owns, for the task role's read policy."
   value = [
     aws_secretsmanager_secret.database.arn,
+    aws_secretsmanager_secret.database_app.arn,
     aws_secretsmanager_secret.redis.arn,
   ]
 }

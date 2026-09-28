@@ -2,6 +2,8 @@ package com.nexora.users.domain;
 
 import com.nexora.platform.account.AccountErasure;
 import com.nexora.platform.account.AccountTombstone;
+import com.nexora.platform.event.DomainEventPublisher;
+import com.nexora.users.api.AccountLifecycleEvents;
 import com.nexora.users.infrastructure.DataRequestRepository;
 import com.nexora.users.infrastructure.DeletionRecordStore;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -11,8 +13,9 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.domain.Limit;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -89,7 +92,19 @@ public class AccountDeletionWorker {
     private final AccountTombstone tombstone;
     private final DeletionRecordStore records;
     private final NotificationPreferenceService notificationPreferences;
+    private final DomainEventPublisher events;
     private final Clock clock;
+
+    /**
+     * {@code REQUIRES_NEW}, for every status write.
+     *
+     * <p>An explicit template rather than {@code @Transactional} on the status methods. They are called on
+     * {@code this} from {@link #process}, which the scheduler reaches directly, so an annotation on them never passes
+     * through the Spring proxy and is inert. They carried {@code @Transactional(REQUIRES_NEW)} for a long time and
+     * ran in auto-commit — harmless for a single save, fatal for {@link #completeAndAnnounce}, whose outbox append
+     * refuses to run without a transaction. That is why {@code UserDeleted} could not be published before.
+     */
+    private final TransactionTemplate statusTransaction;
 
     /**
      * Held rather than derived at registration time.
@@ -109,6 +124,8 @@ public class AccountDeletionWorker {
                                  AccountTombstone tombstone,
                                  DeletionRecordStore records,
                                  NotificationPreferenceService notificationPreferences,
+                                 DomainEventPublisher events,
+                                 PlatformTransactionManager transactionManager,
                                  MeterRegistry meterRegistry,
                                  Clock clock) {
         this.requests = requests;
@@ -121,6 +138,9 @@ public class AccountDeletionWorker {
         this.tombstone = tombstone;
         this.records = records;
         this.notificationPreferences = notificationPreferences;
+        this.events = events;
+        this.statusTransaction = new TransactionTemplate(transactionManager);
+        this.statusTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.meterRegistry = meterRegistry;
         this.clock = clock;
 
@@ -235,7 +255,18 @@ public class AccountDeletionWorker {
         // PARTIALLY_FULFILLED when anything was retained. Recording it as COMPLETED would make the record claim we
         // deleted everything, which is exactly the claim the retention list exists to avoid making.
         boolean partial = !retained.isEmpty();
-        complete(requestId, completedAt, partial);
+        try {
+            complete(requestId, userId, completedAt, partial);
+        } catch (RuntimeException e) {
+            // The status change and the UserDeleted append rolled back together, so the request is still
+            // IN_PROGRESS and no consumer has been told anything. resumeStalled re-runs the (idempotent) saga and
+            // tries the completion again; what must not happen is a COMPLETED row with no event, or the reverse.
+            meterRegistry.counter("nexora_deletion_completion_failures_total").increment();
+            log.error("Deletion {} sealed but could not be marked complete; it stays IN_PROGRESS and will be "
+                    + "resumed.", requestId, e);
+            recordFailure(requestId, "Completion failed: " + e.getClass().getSimpleName());
+            return;
+        }
 
         int totalRows = rowsByParticipant.values().stream().mapToInt(Integer::intValue).sum();
         meterRegistry.counter("nexora_deletion_completed_total",
@@ -251,31 +282,50 @@ public class AccountDeletionWorker {
     //
     // Each in its own transaction, REQUIRES_NEW, so that a status write survives whatever the participants did.
     // A deletion that failed and could not record that it failed is one nobody will find.
+    //
+    // Opened through statusTransaction, never through @Transactional: these are self-invoked (see the field).
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     void markInProgress(java.util.UUID requestId, Instant now) {
-        requests.findById(requestId).ifPresent(request -> {
-            request.markInProgress(now);
-            requests.save(request);
-        });
+        statusTransaction.executeWithoutResult(status ->
+                requests.findById(requestId).ifPresent(request -> {
+                    request.markInProgress(now);
+                    requests.save(request);
+                }));
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     void recordFailure(java.util.UUID requestId, String reason) {
-        requests.findById(requestId).ifPresent(request -> {
-            // Deliberately NOT markFailed(): that moves the request to REJECTED, which is terminal, and a
-            // participant failure is a retry rather than a refusal. Only the reason is recorded, so the person can
-            // see something is wrong and support can see what.
-            request.recordAttemptFailure(reason);
-            requests.save(request);
-        });
+        statusTransaction.executeWithoutResult(status ->
+                requests.findById(requestId).ifPresent(request -> {
+                    // Deliberately NOT markFailed(): that moves the request to REJECTED, which is terminal, and a
+                    // participant failure is a retry rather than a refusal. Only the reason is recorded, so the
+                    // person can see something is wrong and support can see what.
+                    request.recordAttemptFailure(reason);
+                    requests.save(request);
+                }));
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    void complete(java.util.UUID requestId, Instant now, boolean partial) {
+    /** Marks the request terminal and appends {@code UserDeleted}, atomically. Throws if either fails. */
+    void complete(java.util.UUID requestId, java.util.UUID userId, Instant now, boolean partial) {
+        statusTransaction.executeWithoutResult(status -> completeAndAnnounce(requestId, userId, now, partial));
+    }
+
+    /**
+     * The body of the completion transaction. Not annotated and must only be called inside
+     * {@link #statusTransaction}; {@code DomainEventPublisher} throws otherwise, which is the guard.
+     *
+     * <p>Publishes only on the transition into a terminal state. A request that is already terminal (a resume that
+     * raced a completion on another pod) is left alone and announces nothing, so consumers see one
+     * {@code UserDeleted} per deletion rather than one per pass.
+     */
+    void completeAndAnnounce(java.util.UUID requestId, java.util.UUID userId, Instant now, boolean partial) {
         requests.findById(requestId).ifPresent(request -> {
+            if (request.getStatus().isTerminal()) {
+                log.info("Deletion {} is already {}; not completing it again", requestId, request.getStatus());
+                return;
+            }
             request.markCompleted(now, partial);
             requests.save(request);
+            events.publish(AccountLifecycleEvents.UserDeleted.of(userId, requestId, partial, now));
         });
     }
 

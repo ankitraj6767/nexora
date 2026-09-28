@@ -8,6 +8,7 @@ import java.util.stream.Collectors;
 
 import static com.nexora.analytics.api.ConsentBucket.CONSENT_GATED;
 import static com.nexora.analytics.api.ConsentBucket.NECESSARY;
+import static com.nexora.analytics.api.MinorEligibility.MINOR_13_17_ELIGIBLE;
 
 /**
  * The event registry. An unregistered name is rejected, never stored.
@@ -43,14 +44,23 @@ import static com.nexora.analytics.api.ConsentBucket.NECESSARY;
  * about what somebody looked at, for how long, and what they engaged with is gated. A blocked user is a
  * safety signal and is necessary; a muted user is a preference and is gated. That is a fine line and it
  * is the line the document draws.
+ *
+ * <h2>Minor eligibility is declared per event, and the default is no</h2>
+ * A consenting {@code MINOR_13_17} account contributes {@code N} plus only the consent-gated events marked
+ * {@link MinorEligibility#MINOR_13_17_ELIGIBLE} ({@code EVENT_SCHEMA.md} §4, {@code PRIVACY_MODEL.md} §10.1). The marked
+ * set is deliberately small and has one rule: it describes whether the product worked for the account — its sessions,
+ * its own uploads, its own setup and settings — and never what it looked at, engaged with, searched for or watched,
+ * because those are the personalisation inputs a minor account must not feed. Anything unmarked is refused for a
+ * minor even with consent; {@code EventIngestService} enforces it and {@code AnalyticsEventRegistryTest} keeps §4's
+ * list and this enum in step.
  */
 public enum AnalyticsEventName {
 
     // ------------------------------------------------------------------ §3.1 lifecycle and session
     APP_OPENED(NECESSARY),
-    APP_BACKGROUNDED(CONSENT_GATED),
-    SESSION_STARTED(CONSENT_GATED),
-    SESSION_ENDED(CONSENT_GATED),
+    APP_BACKGROUNDED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    SESSION_STARTED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    SESSION_ENDED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
     SCREEN_VIEWED(CONSENT_GATED),
     ERROR_SHOWN(NECESSARY),
     OFFLINE_DETECTED(NECESSARY),
@@ -69,11 +79,11 @@ public enum AnalyticsEventName {
     LOGIN_FAILED(NECESSARY),
     MFA_ENROLLED(NECESSARY),
     MFA_CHALLENGE_COMPLETED(NECESSARY),
-    ONBOARDING_STEP_VIEWED(CONSENT_GATED),
-    ONBOARDING_STEP_COMPLETED(CONSENT_GATED),
-    ONBOARDING_STEP_SKIPPED(CONSENT_GATED),
-    ONBOARDING_COMPLETED(CONSENT_GATED),
-    HANDLE_SUGGESTION_ACCEPTED(CONSENT_GATED),
+    ONBOARDING_STEP_VIEWED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    ONBOARDING_STEP_COMPLETED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    ONBOARDING_STEP_SKIPPED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    ONBOARDING_COMPLETED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    HANDLE_SUGGESTION_ACCEPTED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
     CONTACT_DISCOVERY_CONSENTED(NECESSARY),
     CONTACT_DISCOVERY_DECLINED(NECESSARY),
 
@@ -110,13 +120,13 @@ public enum AnalyticsEventName {
     NEGATIVE_FEEDBACK(CONSENT_GATED),
 
     // ------------------------------------------------------------------ §3.4 media
-    MEDIA_UPLOAD_STARTED(CONSENT_GATED),
-    MEDIA_UPLOAD_PROGRESS(CONSENT_GATED),
-    MEDIA_UPLOAD_COMPLETED(CONSENT_GATED),
-    MEDIA_UPLOAD_FAILED(CONSENT_GATED),
-    MEDIA_UPLOAD_CANCELLED(CONSENT_GATED),
-    MEDIA_UPLOAD_RETRIED(CONSENT_GATED),
-    MEDIA_PROCESSING_WAIT(CONSENT_GATED),
+    MEDIA_UPLOAD_STARTED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    MEDIA_UPLOAD_PROGRESS(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    MEDIA_UPLOAD_COMPLETED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    MEDIA_UPLOAD_FAILED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    MEDIA_UPLOAD_CANCELLED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    MEDIA_UPLOAD_RETRIED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
+    MEDIA_PROCESSING_WAIT(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
     MEDIA_VIEWED(CONSENT_GATED),
 
     // ------------------------------------------------------------------ §3.5 social graph
@@ -171,7 +181,7 @@ public enum AnalyticsEventName {
     NOTIFICATION_PERMISSION_REQUESTED(NECESSARY),
     NOTIFICATION_PERMISSION_GRANTED(NECESSARY),
     NOTIFICATION_PERMISSION_DENIED(NECESSARY),
-    NOTIFICATION_CATEGORY_DISABLED(CONSENT_GATED),
+    NOTIFICATION_CATEGORY_DISABLED(CONSENT_GATED, MINOR_13_17_ELIGIBLE),
 
     // ------------------------------------------------------------------ §3.8 search, communities, safety
     SEARCH_PERFORMED(CONSENT_GATED),
@@ -211,10 +221,20 @@ public enum AnalyticsEventName {
     public static final int MAX_WIRE_LENGTH = 64;
 
     private final ConsentBucket bucket;
+    private final MinorEligibility minorEligibility;
     private final String wireName;
 
     AnalyticsEventName(ConsentBucket bucket) {
+        this(bucket, MinorEligibility.ADULTS_ONLY);
+    }
+
+    AnalyticsEventName(ConsentBucket bucket, MinorEligibility minorEligibility) {
+        if (bucket == NECESSARY && minorEligibility == MINOR_13_17_ELIGIBLE) {
+            // Meaningless on a necessary event, and marking one would suggest the flag gates it.
+            throw new IllegalArgumentException("Minor eligibility applies to consent-gated events only");
+        }
         this.bucket = bucket;
+        this.minorEligibility = minorEligibility;
         this.wireName = name().toLowerCase(Locale.ROOT);
     }
 
@@ -229,6 +249,19 @@ public enum AnalyticsEventName {
 
     public boolean requiresConsent() {
         return bucket.requiresConsent();
+    }
+
+    /** The declared flag. {@link MinorEligibility#ADULTS_ONLY} unless the constant says otherwise. */
+    public MinorEligibility minorEligibility() {
+        return minorEligibility;
+    }
+
+    /**
+     * Whether a {@code MINOR_13_17} account may contribute this event (given consent, where it needs consent): every
+     * strictly-necessary event, and the consent-gated events marked {@link MinorEligibility#MINOR_13_17_ELIGIBLE}.
+     */
+    public boolean collectableFromMinor13To17() {
+        return !requiresConsent() || minorEligibility == MinorEligibility.MINOR_13_17_ELIGIBLE;
     }
 
     private static final Map<String, AnalyticsEventName> BY_WIRE_NAME = Arrays.stream(values())

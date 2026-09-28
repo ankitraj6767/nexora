@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/api_exception.dart';
 import '../core/local_store.dart';
+import '../models/post.dart';
 import 'comment_service.dart';
 import 'post_service.dart';
 
@@ -42,6 +43,8 @@ class OutboxEntry {
     this.reactionType,
     this.attempts = 0,
     this.lastError,
+    this.feeling,
+    this.locationName,
   });
 
   /// The idempotency key. Generated once, when the entry is queued, and **never regenerated** — that is
@@ -69,6 +72,11 @@ class OutboxEntry {
   final int attempts;
   final String? lastError;
 
+  /// A queued post's feeling key and place name. Plain values with nothing to reap, so unlike media they
+  /// survive the queue.
+  final String? feeling;
+  final String? locationName;
+
   OutboxEntry withAttempt({String? error}) => OutboxEntry(
         key: key,
         kind: kind,
@@ -84,6 +92,8 @@ class OutboxEntry {
         reactionType: reactionType,
         attempts: attempts + 1,
         lastError: error,
+        feeling: feeling,
+        locationName: locationName,
       );
 
   Map<String, Object?> toJson() => {
@@ -101,6 +111,8 @@ class OutboxEntry {
         if (reactionType != null) 'reactionType': reactionType,
         'attempts': attempts,
         if (lastError != null) 'lastError': lastError,
+        if (feeling != null) 'feeling': feeling,
+        if (locationName != null) 'locationName': locationName,
       };
 
   static OutboxEntry? tryFromJson(Map<String, dynamic> json) {
@@ -127,6 +139,8 @@ class OutboxEntry {
       reactionType: json['reactionType'] as String?,
       attempts: (json['attempts'] as num?)?.toInt() ?? 0,
       lastError: json['lastError'] as String?,
+      feeling: json['feeling'] as String?,
+      locationName: json['locationName'] as String?,
     );
   }
 }
@@ -231,6 +245,8 @@ class Outbox extends ChangeNotifier {
     String? replySettings,
     String? communityId,
     String? communityName,
+    String? feeling,
+    String? locationName,
   }) =>
       _add(OutboxEntry(
         key: _newKey('post'),
@@ -240,6 +256,8 @@ class Outbox extends ChangeNotifier {
         replySettings: replySettings,
         communityId: communityId,
         communityName: communityName,
+        feeling: feeling,
+        locationName: locationName,
       ));
 
   /// Queues a comment on [postId].
@@ -361,6 +379,8 @@ class Outbox extends ChangeNotifier {
           audience: entry.audience,
           replySettings: entry.replySettings,
           communityId: entry.communityId,
+          feeling: entry.feeling,
+          location: entry.locationName == null ? null : PostLocation(name: entry.locationName),
           idempotencyKey: entry.key,
         );
         return true;

@@ -52,7 +52,7 @@ export async function generateMetadata({
   params: Promise<{ eventId: string }>;
 }): Promise<Metadata> {
   const { eventId } = await params;
-
+  const t = await getT();
   /*
    * An anonymous read, so metadata can only describe what a stranger may see; a FRIENDS event opened by a friend
    * gets a neutral, noindex title. Only a PUBLIC event is described at all, and only a scheduled one is indexable
@@ -65,13 +65,13 @@ export async function generateMetadata({
     () => null,
   );
   if (!event || event.visibility !== 'PUBLIC') {
-    return { title: 'Event', robots: NOINDEX };
+    return { title: t('search.eventLabel'), robots: NOINDEX };
   }
   const when = `${eventTime(event.startsAt, event.timezone)}${
     venueSummary(event) ? ` · ${venueSummary(event)}` : ''
   }`;
   return publicMetadata({
-    title: `${event.title} on ${brand.name}`,
+    title: t('events.metaTitle', { title: event.title, brand: brand.name }),
     description: describe(`${when}. ${event.description ?? ''}`) ?? when,
     path: `/e/${event.id}`,
     indexable: event.state === 'SCHEDULED',
@@ -172,7 +172,7 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
       {structured ? <JsonLd data={structured} /> : null}
       {anonymous ? null : (
         <div className="flex items-center gap-12">
-          <Link href="/events" aria-label="Back to events" className="nx-btn-ghost px-8">
+          <Link href="/events" aria-label={t('events.backToEvents')} className="nx-btn-ghost px-8">
             <span aria-hidden="true" className="inline-block rtl:-scale-x-100">
               ←
             </span>
@@ -185,12 +185,12 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
           <div className="flex flex-wrap items-center gap-6">
             {cancelled ? (
               <span className="rounded-full bg-danger-subtle px-6 text-2xs font-semibold text-danger">
-                Cancelled
+                {t('events.cancelled')}
               </span>
             ) : null}
             {event.state === 'COMPLETED' ? (
               <span className="rounded-full border border-border px-6 text-2xs font-medium text-text-muted">
-                Finished
+                {t('events.finished')}
               </span>
             ) : null}
             <span
@@ -201,7 +201,7 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
             </span>
             {event.viewerInvited ? (
               <span className="rounded-full bg-accent-subtle px-6 text-2xs font-semibold text-accent-text">
-                You were invited
+                {t('events.youWereInvited')}
               </span>
             ) : null}
           </div>
@@ -219,7 +219,7 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
           */}
           {cancelled && event.cancelReason ? (
             <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-text">
-              <span className="font-semibold">Cancelled by the host: </span>
+              <span className="font-semibold">{t('events.cancelledByHost')}</span>
               {event.cancelReason}
             </p>
           ) : null}
@@ -245,7 +245,12 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
 
         <div className="mt-16 flex items-center gap-8 border-t border-border pt-16">
           {event.hostHandle ? (
-            <Link href={`/u/${event.hostHandle}`} className="nx-focusable rounded-full">
+            <Link
+              href={`/u/${event.hostHandle}`}
+              className="nx-focusable rounded-full"
+              tabIndex={-1}
+              aria-hidden="true"
+            >
               <Avatar displayName={event.hostDisplayName ?? event.hostHandle} size="md" />
             </Link>
           ) : (
@@ -264,16 +269,16 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
                 The host's profile did not resolve for this viewer — deactivated, or a privacy setting. Named
                 rather than left blank, because an event with no visible host looks like broken data.
               */
-              <span className="block text-sm font-semibold text-text-muted">A Nexora account</span>
+              <span className="block text-sm font-semibold text-text-muted">
+                {t('events.aBrandAccount', { brand: brand.name })}
+              </span>
             )}
             <p className="text-xs text-text-subtle">
-              Host
+              {t('events.host.label')}
               {event.cohostIds.length > 0 ? (
                 <>
                   <span aria-hidden="true"> · </span>
-                  {event.cohostIds.length === 1
-                    ? 'with 1 co-host'
-                    : `with ${event.cohostIds.length} co-hosts`}
+                  {t('events.withCohosts', { count: event.cohostIds.length })}
                 </>
               ) : null}
             </p>
@@ -291,7 +296,7 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
         <div className="mt-16 flex flex-wrap gap-16 border-t border-border pt-16 text-sm">
           <p>
             <span className="font-semibold text-text">{event.goingCount}</span>
-            <span className="text-text-muted"> going</span>
+            <span className="text-text-muted"> {t('events.goingWord')}</span>
           </p>
           {/*
             Both counts, labelled, and only here. On a list row two numbers invite the reader to add them, and
@@ -299,7 +304,7 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
           */}
           <p>
             <span className="font-semibold text-text">{event.interestedCount}</span>
-            <span className="text-text-muted"> interested</span>
+            <span className="text-text-muted"> {t('events.interestedWord')}</span>
           </p>
         </div>
       </article>
@@ -309,7 +314,7 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
       {acceptsAttendance(event) ? (
         <section aria-labelledby="rsvp-heading" className="nx-card space-y-12 p-16">
           <h2 id="rsvp-heading" className="text-base font-semibold text-text">
-            Are you going?
+            {t('events.areYouGoing')}
           </h2>
           {anonymous ? (
             <Link href="/login" className="nx-btn-primary">
@@ -328,13 +333,11 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
         */
         <section aria-labelledby="rsvp-heading" className="nx-card space-y-8 p-16">
           <h2 id="rsvp-heading" className="text-base font-semibold text-text">
-            Your answer
+            {t('events.rsvp.yourAnswer')}
           </h2>
           <p className="text-sm text-text">{rsvpLabel(event.viewerRsvp)}</p>
           <p className="text-xs text-text-muted">
-            {cancelled
-              ? 'This event was cancelled, so answers are closed.'
-              : 'This event has finished, so answers are closed.'}
+            {cancelled ? t('events.closedCancelled') : t('events.closedFinished')}
           </p>
         </section>
       )}
@@ -346,7 +349,7 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
       {event.canManage && event.state === 'SCHEDULED' ? (
         <section aria-labelledby="invite-heading" className="nx-card space-y-12 p-16">
           <h2 id="invite-heading" className="text-base font-semibold text-text">
-            Invite people
+            {t('events.invitePeople')}
           </h2>
           <InvitePanel eventId={event.id} candidates={candidates} />
         </section>
@@ -354,7 +357,7 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
 
       {isCohost && !isHost && viewerId ? (
         <section className="nx-card flex flex-wrap items-center justify-between gap-8 p-16">
-          <p className="text-sm text-text">You’re a co-host of this event.</p>
+          <p className="text-sm text-text">{t('events.youAreCohost')}</p>
           <CohostButton eventId={event.id} userId={viewerId} mode="step-down" name="" />
         </section>
       ) : null}
@@ -364,23 +367,28 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
       {event.canManage ? (
         <section aria-labelledby="roster-heading" className="space-y-8">
           <h2 id="roster-heading" className="text-base font-semibold text-text">
-            Who answered
+            {t('events.whoAnswered')}
           </h2>
 
           {roster === null ? (
             <div role="alert" className="nx-card p-24 text-center">
-              <p className="text-sm text-text">We could not load the guest list just now.</p>
+              <p className="text-sm text-text">{t('events.rosterError')}</p>
             </div>
           ) : roster.items.length === 0 ? (
             <div className="nx-card p-24 text-center">
-              <p className="text-sm text-text">Nobody has answered yet.</p>
+              <p className="text-sm text-text">{t('events.nobodyAnswered')}</p>
             </div>
           ) : (
             <>
               <ul className="nx-card divide-y divide-border">
                 {roster.items.map((attendee) => (
                   <li key={attendee.userId} className="flex items-center gap-12 p-12">
-                    <Link href={`/u/${attendee.handle}`} className="nx-focusable rounded-full">
+                    <Link
+                      href={`/u/${attendee.handle}`}
+                      className="nx-focusable rounded-full"
+                      tabIndex={-1}
+                      aria-hidden="true"
+                    >
                       <Avatar displayName={attendee.displayName} size="sm" />
                     </Link>
                     <div className="min-w-0 flex-1">
@@ -393,11 +401,13 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
                       <p className="truncate text-xs text-text-muted">@{attendee.handle}</p>
                     </div>
                     {attendee.invited ? (
-                      <span className="shrink-0 text-2xs text-text-subtle">Invited</span>
+                      <span className="shrink-0 text-2xs text-text-subtle">
+                        {t('events.invited')}
+                      </span>
                     ) : null}
                     {event.cohostIds.includes(attendee.userId) ? (
                       <span className="shrink-0 text-2xs font-semibold text-accent-text">
-                        Co-host
+                        {t('events.cohostBadge')}
                       </span>
                     ) : null}
                     <span className="shrink-0 text-xs text-text-muted">
@@ -429,10 +439,7 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
                 "more" link would render once and never work.
               */}
               {roster.items.length < event.goingCount + event.interestedCount ? (
-                <p className="text-2xs text-text-subtle">
-                  Some people who answered are not listed. An account that has since been closed
-                  still counts, but is no longer somebody to name.
-                </p>
+                <p className="text-2xs text-text-subtle">{t('events.rosterIncomplete')}</p>
               ) : null}
             </>
           )}

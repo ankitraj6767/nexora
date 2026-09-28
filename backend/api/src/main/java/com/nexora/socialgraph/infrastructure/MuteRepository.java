@@ -48,6 +48,32 @@ public interface MuteRepository extends JpaRepository<MuteEntity, UUID> {
             """)
     List<String> findActiveKeywords(@Param("muterId") UUID muterId, @Param("now") Instant now);
 
+    /**
+     * Active keyword mutes that apply to one surface, capped.
+     *
+     * <p>{@code ALL} applies everywhere; {@code FEED} to content surfaces (feed and comment threads);
+     * {@code NOTIFICATIONS} to notifications. The cap is the matcher's cost bound, applied at the source.
+     */
+    @Query("""
+            SELECT m.keyword FROM MuteEntity m
+             WHERE m.muterId = :muterId
+               AND m.keyword IS NOT NULL
+               AND m.scope IN :scopes
+               AND (m.expiresAt IS NULL OR m.expiresAt > :now)
+             ORDER BY m.createdAt DESC
+            """)
+    List<String> findActiveKeywordsIn(@Param("muterId") UUID muterId,
+                                      @Param("scopes") Collection<String> scopes,
+                                      @Param("now") Instant now,
+                                      org.springframework.data.domain.Limit limit);
+
+    @Query("""
+            SELECT COUNT(m) FROM MuteEntity m
+             WHERE m.muterId = :muterId AND m.keyword IS NOT NULL
+               AND (m.expiresAt IS NULL OR m.expiresAt > :now)
+            """)
+    long countActiveKeywords(@Param("muterId") UUID muterId, @Param("now") Instant now);
+
     @Modifying
     @Query("DELETE FROM MuteEntity m WHERE m.muterId = :muterId AND m.mutedId = :mutedId")
     int deleteUserMute(@Param("muterId") UUID muterId, @Param("mutedId") UUID mutedId);

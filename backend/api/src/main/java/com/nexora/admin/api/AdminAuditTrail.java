@@ -88,9 +88,11 @@ public interface AdminAuditTrail {
      * recomputes every row hash from its predecessor, and reports the first break per shard.
      *
      * <p>What a pass does and does not mean: it proves no row was altered or removed <em>in place</em>
-     * without also rewriting every later row in that shard. It does not prove rows were not removed from
-     * the end of a shard, because the chain has no independently-known head — that needs the off-account
-     * archive, which does not exist yet, and this method's result says so.
+     * without also rewriting every later row in that shard. Where the off-account archive is enabled it also
+     * compares each shard's tip with its latest seal ({@code security_audit_seal}): a tip behind the last
+     * sealed row is truncation, a row at the sealed position with a different hash is a rewrite, and both are
+     * reported as breaks. {@code headProtected} is true only when every shard with rows is sealed, every seal
+     * check passed, and the seal ledger itself was cross-checked against the archive.
      */
     ChainVerification verifyChain(Instant from, Instant to);
 
@@ -125,17 +127,46 @@ public interface AdminAuditTrail {
      * @param rowsChecked  how many rows were walked. A verification that checked nothing is not a pass,
      *                     and this is what lets a caller tell the two apart
      * @param breaks       the first break found in each shard, empty when intact
-     * @param headProtected whether the chain head is anchored anywhere outside this database. False
-     *                     today, and surfaced rather than omitted so a green result is not read as a
-     *                     stronger claim than it is
+     * @param headProtected whether the chain head is anchored outside this database and was checked against
+     *                     that anchor. Surfaced rather than omitted so a green result is not read as a stronger
+     *                     claim than it is
+     * @param archiveEnabled      whether sealing to the off-account archive is configured here
+     * @param archiveCrossChecked whether the seal ledger was compared with the archive objects themselves (needs
+     *                     read access to the archive); false means the seal checks trust the ledger table
+     * @param seals        one entry per shard that has rows or seals, empty when the archive is disabled
      */
     record ChainVerification(
             boolean intact,
             long rowsChecked,
             int shardsChecked,
             List<ChainBreak> breaks,
-            boolean headProtected
+            boolean headProtected,
+            boolean archiveEnabled,
+            boolean archiveCrossChecked,
+            List<SealCheck> seals
     ) {
+
+        /** Without the archive: the shape before V1052. */
+        public ChainVerification(boolean intact, long rowsChecked, int shardsChecked, List<ChainBreak> breaks,
+                                 boolean headProtected) {
+            this(intact, rowsChecked, shardsChecked, breaks, headProtected, false, false, List.of());
+        }
+    }
+
+    /**
+     * The chain tip of one shard against its latest seal.
+     *
+     * @param status        {@code OK}, {@code UNSEALED} (rows, no seal yet), {@code TRUNCATED}, {@code REWRITTEN},
+     *                      {@code LEDGER_BROKEN} or {@code ARCHIVE_MISMATCH}
+     * @param lastSealIndex the newest seal's index, 0 when none
+     * @param lastSealedSeq the sequence number that seal anchors, 0 when none
+     * @param dbTipSeq      the newest sequence number in the database, 0 when the shard is empty
+     * @param unsealedRows  rows after the last seal: written since the last sealer pass, and not yet protected
+     *                      against end-truncation
+     * @param archiveChecked whether this shard's latest seal was compared with the archive
+     */
+    record SealCheck(int shardKey, String status, long sealsChecked, long lastSealIndex, long lastSealedSeq,
+                     long dbTipSeq, long unsealedRows, boolean archiveChecked, String detail) {
     }
 
     record ChainBreak(int shardKey, long sequenceNo, UUID eventId, Instant occurredAt, String detail) {

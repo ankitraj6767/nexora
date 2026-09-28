@@ -1,19 +1,25 @@
 'use client';
 
-import { useActionState } from 'react';
+import { useActionState, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import Link from 'next/link';
-import { updateProfile } from '../settings-actions';
-import type { ActionResult } from '../../actions';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
+import { updateProfile, type ProfileActionResult } from '../settings-actions';
 
 /**
  * The profile edit form.
  *
  * <h2>What is editable, and what is not</h2>
- * Six fields, matching `PATCH /users/me/profile` exactly: bio, pronouns, location, website, workplace,
- * education. Handle and display name are shown read-only because that endpoint does not accept them —
- * the handle has a reservation and confusable-skeleton check behind it, and changing one needs handle
- * history so old links keep working.
+ * Seven fields, matching `PATCH /users/me/profile`: display name, bio, pronouns, location, website,
+ * workplace, education. The handle is shown read-only because that endpoint does not accept it — the
+ * handle has a reservation and confusable-skeleton check behind it, and changing one needs handle history
+ * so old links keep working.
+ *
+ * The display name is required (the server has no "clear" for it) and is a controlled input, so a refused
+ * name stays in the box beside its error instead of being reset by the form action. Its limit is in code
+ * points and comes from `/meta/config`; `maxLength` counts UTF-16 units, so it is only set to the server's
+ * 200-unit backstop and the real limit is stated in the hint.
  *
  * Avatar and cover are absent for a harder reason: `ProfileEntity` has the columns and there is no write
  * path to them at all. An upload control here would need an avatar rendition endpoint that does not
@@ -28,41 +34,62 @@ import type { ActionResult } from '../../actions';
 const FIELDS = [
   {
     name: 'bio',
-    label: 'Bio',
+    label: 'settings.profilePage.field.bio.label',
     max: 300,
     multiline: true,
-    hint: 'A short description. Who can see it is a separate privacy setting.',
+    hint: 'settings.profilePage.field.bio.hint',
   },
   {
     name: 'pronouns',
-    label: 'Pronouns',
+    label: 'settings.profilePage.field.pronouns.label',
     max: 40,
     multiline: false,
-    hint: 'Shown to anyone who can see your profile.',
+    hint: 'settings.profilePage.field.pronouns.hint',
   },
   {
     name: 'locationText',
-    label: 'Location',
+    label: 'settings.profilePage.field.locationText.label',
     max: 120,
     multiline: false,
-    hint: 'Free text, not a verified place. Followers-only by default.',
+    hint: 'settings.profilePage.field.locationText.hint',
   },
   {
     name: 'websiteUrl',
-    label: 'Website',
+    label: 'settings.profilePage.field.websiteUrl.label',
     max: 500,
     multiline: false,
-    hint: 'Links on your profile are marked so they pass no search ranking.',
+    hint: 'settings.profilePage.field.websiteUrl.hint',
   },
-  { name: 'workplace', label: 'Work', max: 120, multiline: false, hint: '' },
-  { name: 'education', label: 'Education', max: 120, multiline: false, hint: '' },
-] as const;
+  {
+    name: 'workplace',
+    label: 'settings.profilePage.field.workplace.label',
+    max: 120,
+    multiline: false,
+    hint: null,
+  },
+  {
+    name: 'education',
+    label: 'settings.profilePage.field.education.label',
+    max: 120,
+    multiline: false,
+    hint: null,
+  },
+] as const satisfies readonly {
+  name: string;
+  label: MessageKey;
+  max: number;
+  multiline: boolean;
+  hint: MessageKey | null;
+}[];
 
 function SaveButton() {
+  const t = useT();
   const { pending } = useFormStatus();
   return (
     <button type="submit" className="nx-btn-primary px-20" disabled={pending}>
-      <span aria-live="polite">{pending ? 'Saving…' : 'Save changes'}</span>
+      <span aria-live="polite">
+        {pending ? t('common.saving') : t('privacySettings.saveChanges')}
+      </span>
     </button>
   );
 }
@@ -70,6 +97,8 @@ function SaveButton() {
 export function ProfileForm(props: {
   handle: string;
   displayName: string;
+  /** `MetaConfig.displayNameMaxChars`, in code points; absent when the config could not be read. */
+  displayNameMax?: number;
   bio: string;
   pronouns: string;
   locationText: string;
@@ -77,7 +106,12 @@ export function ProfileForm(props: {
   workplace: string;
   education: string;
 }) {
-  const [state, formAction] = useActionState<ActionResult, FormData>(updateProfile, { ok: true });
+  const t = useT();
+  const [state, formAction] = useActionState<ProfileActionResult, FormData>(updateProfile, {
+    ok: true,
+  });
+  const [displayName, setDisplayName] = useState(props.displayName);
+  const nameError = state.field === 'displayName' ? state.error : undefined;
 
   return (
     <form action={formAction} className="space-y-16">
@@ -85,30 +119,49 @@ export function ProfileForm(props: {
       <input type="hidden" name="handle" value={props.handle} />
 
       <div className="nx-card p-16">
-        <h2 className="text-base font-semibold">Identity</h2>
-        <p className="mt-4 text-xs text-text-muted">
-          Your handle and display name are not editable here yet. Changing a handle needs handle
-          history so that existing links keep working, and that is not built.
-        </p>
-        <dl className="mt-12 space-y-8">
-          <div>
-            <dt className="text-xs text-text-muted">Handle</dt>
-            <dd className="text-sm text-text">@{props.handle}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-text-muted">Display name</dt>
-            <dd className="text-sm text-text">{props.displayName}</dd>
-          </div>
+        <h2 className="text-base font-semibold">{t('settings.profilePage.identity')}</h2>
+        <div className="mt-12">
+          <label htmlFor="displayName" className="nx-label">
+            {t('settings.displayName')}
+          </label>
+          <input
+            id="displayName"
+            name="displayName"
+            type="text"
+            value={displayName}
+            onChange={(event) => setDisplayName(event.target.value)}
+            required
+            maxLength={200}
+            autoComplete="name"
+            className="nx-input"
+            aria-invalid={nameError ? true : undefined}
+            aria-describedby={nameError ? 'displayName-hint displayName-error' : 'displayName-hint'}
+          />
+          <p id="displayName-hint" className="mt-4 text-xs text-text-muted">
+            {props.displayNameMax
+              ? t('settings.displayNameHintMax', { max: props.displayNameMax })
+              : t('settings.displayNameHint')}
+          </p>
+          {nameError ? (
+            <p id="displayName-error" role="alert" className="mt-4 text-xs text-danger">
+              {nameError}
+            </p>
+          ) : null}
+        </div>
+        <dl className="mt-12">
+          <dt className="text-xs text-text-muted">{t('settings.handle')}</dt>
+          <dd className="text-sm text-text">@{props.handle}</dd>
         </dl>
+        <p className="mt-4 text-xs text-text-muted">{t('settings.handleNotEditable')}</p>
       </div>
 
       <div className="nx-card space-y-16 p-16">
-        <h2 className="text-base font-semibold">About you</h2>
+        <h2 className="text-base font-semibold">{t('settings.profilePage.about')}</h2>
 
         {FIELDS.map((field) => (
           <div key={field.name}>
             <label htmlFor={field.name} className="nx-label">
-              {field.label}
+              {t(field.label)}
             </label>
             {field.multiline ? (
               <textarea
@@ -133,28 +186,25 @@ export function ProfileForm(props: {
             )}
             {field.hint ? (
               <p id={`${field.name}-hint`} className="mt-4 text-xs text-text-muted">
-                {field.hint}
+                {t(field.hint)}
               </p>
             ) : null}
           </div>
         ))}
 
-        <p className="text-xs text-text-subtle">
-          Clearing a field and saving removes it. There is no avatar or cover image yet — the
-          platform has no way to upload one.
-        </p>
+        <p className="text-xs text-text-subtle">{t('settings.profilePage.clearNote')}</p>
       </div>
 
-      {state.error ? (
+      {state.error && !nameError ? (
         <p role="alert" className="text-sm text-danger">
           {state.error}
         </p>
       ) : null}
 
-      {state.ok && state.error === undefined ? (
-        // Only after a confirmed save. Shown via aria-live so it is announced rather than only seen.
+      {state.saved ? (
+        // Only after a confirmed save — the initial state is not one. Announced rather than only seen.
         <p aria-live="polite" className="text-sm text-success">
-          Saved.
+          {t('common.saved')}
         </p>
       ) : null}
 
@@ -162,7 +212,7 @@ export function ProfileForm(props: {
         <SaveButton />
         {props.handle ? (
           <Link href={`/u/${props.handle}`} className="nx-btn-secondary">
-            View profile
+            {t('notifications.viewProfile')}
           </Link>
         ) : null}
       </div>

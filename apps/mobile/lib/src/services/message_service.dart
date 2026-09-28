@@ -134,10 +134,32 @@ class MessageService {
   /// Reciprocal by design: with read receipts off, the caller's own unread badge still clears but
   /// nothing is announced to anybody else. So a client must not render "seen" from its own call — only
   /// from a receipt it actually received.
-  Future<void> markRead(String conversationId, {String? throughMessageId}) => _api.post(
-        '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/read',
-        body: throughMessageId == null ? null : {'messageId': throughMessageId},
-      );
+  ///
+  /// `MarkReadRequest` requires `throughMessageId`, so nothing is sent without one.
+  Future<void> markRead(String conversationId, {String? throughMessageId}) async {
+    if (throughMessageId == null) return;
+    await _api.post(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/read',
+      body: {'throughMessageId': throughMessageId},
+    );
+  }
+
+  /// Forwards one message into up to five conversations the caller is in.
+  ///
+  /// Each target is an ordinary send — membership, blocks, message requests and the rate limit all apply
+  /// per target — and the answer reports every target separately, so one refusal does not fail the rest.
+  Future<List<ForwardOutcome>> forward(
+    String conversationId,
+    String messageId, {
+    required List<String> targetConversationIds,
+  }) async {
+    final json = await _api.post(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}/forward',
+      body: {'conversationIds': targetConversationIds},
+    );
+    final items = json is Map<String, dynamic> ? json['items'] as List<dynamic>? ?? const [] : const [];
+    return items.whereType<Map<String, dynamic>>().map(ForwardOutcome.fromJson).toList(growable: false);
+  }
 
   // -------------------------------------------------------------- membership
 

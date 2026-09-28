@@ -21,7 +21,6 @@ import { JsonLd } from '@/app/JsonLd';
 import {
   canModerate,
   canAdminister,
-  memberCountLabel,
   roleLabel,
   viewerStanding,
   visibilityExplanation,
@@ -41,6 +40,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
+  const t = await getT();
   /*
    * An anonymous read — the gate applied deliberately, as the old note here asked for once this route moved out
    * of the authenticated shell. A PRIVATE community 404s to a stranger and gets a neutral, noindex title; a
@@ -56,12 +56,15 @@ export async function generateMetadata({
     return { title: `@${slug}`, robots: NOINDEX };
   }
   return publicMetadata({
-    title: `${community.name} on ${brand.name}`,
+    title: t('communities.page.metaTitle', { name: community.name, brand: brand.name }),
     description: describe(community.description) ?? `${community.name} · @${community.slug}`,
     path: `/c/${community.slug}`,
     indexable: !community.quarantined,
   });
 }
+
+/** Posts per page of the community timeline. */
+const COMMUNITY_PAGE_SIZE = 20;
 
 /**
  * One community.
@@ -84,8 +87,15 @@ export async function generateMetadata({
  * every restricted community, and it keeps the authorization decision on the server where `adr/0007` puts it.
  * This page contains no logic that infers access from `visibility` directly.
  */
-export default async function CommunityPage({ params }: { params: Promise<{ slug: string }> }) {
+export default async function CommunityPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ before?: string }>;
+}) {
   const { slug } = await params;
+  const { before } = await searchParams;
   const [viewer, t] = await Promise.all([getViewer(), getT()]);
   const anonymous = viewer.kind !== 'signed-in';
 
@@ -138,7 +148,12 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
     // The community's posts. Gated on `canRead` like the other contents rather than requested and allowed to
     // 403, so a restricted community does not issue a guaranteed-failing request on every render.
     community.canRead
-      ? api<PostView[]>(`/api/v1/posts/community/${community.id}?limit=20`, { anonymous })
+      ? api<PostView[]>(
+          `/api/v1/posts/community/${community.id}?limit=${COMMUNITY_PAGE_SIZE}${
+            before ? `&before=${encodeURIComponent(before)}` : ''
+          }`,
+          { anonymous },
+        )
           .then((items) => (anonymous ? items.filter((post) => post.audience === 'PUBLIC') : items))
           .catch(() => null)
       : Promise.resolve(null),
@@ -186,7 +201,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
             <p className="mt-2 text-xs text-text-muted">
               @{community.slug}
               <span aria-hidden="true"> · </span>
-              {memberCountLabel(community.memberCount)}
+              {t('common.members', { count: community.memberCount })}
               {community.category ? (
                 <>
                   <span aria-hidden="true"> · </span>
@@ -194,7 +209,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
                 </>
               ) : null}
               <span aria-hidden="true"> · </span>
-              created{' '}
+              {t('communities.page.created')}{' '}
               <time dateTime={community.createdAt} title={absoluteTime(community.createdAt)}>
                 {relativeTime(community.createdAt)}
               </time>
@@ -209,7 +224,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
               </span>
               {role ? (
                 <span className="rounded-full bg-accent-subtle px-8 py-2 text-2xs font-semibold text-accent-text">
-                  You are a {role.toLowerCase()}
+                  {t('communities.page.youAreA', { role: role.toLowerCase() })}
                 </span>
               ) : null}
             </div>
@@ -240,18 +255,18 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
 
         {moderator || owner ? (
           <nav
-            aria-label="Community management"
+            aria-label={t('communities.page.management')}
             className="mt-16 flex flex-wrap gap-8 border-t border-border pt-16"
           >
             <Link href={`/c/${community.slug}/members`} className="nx-btn-ghost px-12 text-xs">
-              Members
+              {t('communityModeration.members.title')}
             </Link>
             <Link href={`/c/${community.slug}/moderation`} className="nx-btn-ghost px-12 text-xs">
-              Moderation
+              {t('communityModeration.title')}
             </Link>
             {owner ? (
               <Link href={`/c/${community.slug}/manage`} className="nx-btn-ghost px-12 text-xs">
-                Settings
+                {t('communityManage.title')}
               </Link>
             ) : null}
           </nav>
@@ -260,26 +275,23 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
 
       {community.quarantined ? (
         <div className="nx-card border-warning bg-warning-subtle p-16">
-          <h2 className="text-sm font-semibold text-text">This community is under review</h2>
+          <h2 className="text-sm font-semibold text-text">
+            {t('communities.page.quarantineTitle')}
+          </h2>
           <p className="mt-4 text-xs text-text-muted">
             {/*
               Honest about all three effects, because the member who reads this is often the person who reported
               it and is entitled to know what has and has not happened.
             */}
-            Our moderation team is reviewing it. Members can still read and post announcements, but
-            it has been removed from discovery and nobody new can join or be invited while the
-            review is open.
+            {t('communities.page.quarantineBody')}
           </p>
         </div>
       ) : null}
 
       {community.viewerBanned ? (
         <div className="nx-card border-danger p-16">
-          <h2 className="text-sm font-semibold text-text">You are banned from this community</h2>
-          <p className="mt-4 text-xs text-text-muted">
-            You can still read what is public here, and you cannot join or be invited. Community
-            bans are set by that community&rsquo;s moderators, not by Nexora.
-          </p>
+          <h2 className="text-sm font-semibold text-text">{t('communities.page.bannedTitle')}</h2>
+          <p className="mt-4 text-xs text-text-muted">{t('communities.page.bannedBody')}</p>
         </div>
       ) : null}
 
@@ -291,7 +303,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
 
           <section aria-labelledby="posts-heading" className="space-y-8">
             <h2 id="posts-heading" className="text-base font-semibold text-text">
-              Posts
+              {t('communities.page.posts')}
             </h2>
 
             {/*
@@ -311,18 +323,19 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
                 {anonymous
                   ? t('public.signInToJoin')
                   : standing === 'banned'
-                    ? 'You cannot post in this community.'
-                    : 'Join this community to post in it.'}
+                    ? t('communities.page.cannotPost')
+                    : t('communities.page.joinToPost')}
               </p>
             )}
 
             {posts === null ? (
               <p role="alert" className="nx-card p-16 text-xs text-danger">
-                We could not load posts just now.
+                {t('communities.page.postsError')}
               </p>
             ) : posts.length === 0 ? (
               <p className="nx-card p-24 text-center text-sm text-text-muted">
-                No posts yet.{standing === 'member' ? ' Be the first.' : ''}
+                {t('communities.page.noPosts')}
+                {standing === 'member' ? ` ${t('communities.page.beFirst')}` : ''}
               </p>
             ) : (
               <ul className="space-y-16">
@@ -339,11 +352,24 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
               </ul>
             )}
 
-            {posts && posts.length >= 20 ? (
-              <p className="text-center text-xs text-text-subtle">
-                Showing the most recent 20. Paging through a community&rsquo;s posts is not built
-                yet.
-              </p>
+            {/*
+              The community timeline is a bare array paged by `before` (the oldest post's timestamp). A full page
+              is the only "there may be more" signal it gives; a short one can still stop a page early, because
+              the gate drops posts during hydration — never a duplicate or a wrong post.
+            */}
+            {posts && posts.length >= COMMUNITY_PAGE_SIZE && posts[posts.length - 1] ? (
+              <div className="flex justify-center">
+                <Link
+                  href={`/c/${community.slug}?before=${encodeURIComponent(
+                    posts[posts.length - 1]?.createdAt ?? '',
+                  )}#posts-heading`}
+                  className="nx-btn-secondary"
+                >
+                  {t('common.showOlder')}
+                </Link>
+              </div>
+            ) : before && posts ? (
+              <p className="text-center text-xs text-text-subtle">{t('common.endOfList')}</p>
             ) : null}
           </section>
 
@@ -352,7 +378,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
           <section aria-labelledby="events-heading" className="space-y-8">
             <div className="flex items-center gap-12">
               <h2 id="events-heading" className="text-base font-semibold text-text">
-                Upcoming events
+                {t('rail.events')}
               </h2>
               {/* Members only: the server refuses a community event from a non-member or a banned account. */}
               {standing === 'member' ? (
@@ -360,18 +386,18 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
                   href={`/events/new?community=${community.id}`}
                   className="nx-btn-ghost ms-auto px-12 text-xs"
                 >
-                  Create an event
+                  {t('communities.page.createEvent')}
                 </Link>
               ) : null}
             </div>
 
             {events === null ? (
               <p role="alert" className="nx-card p-16 text-xs text-danger">
-                We could not load events just now.
+                {t('communities.page.eventsError')}
               </p>
             ) : events.length === 0 ? (
               <p className="nx-card p-24 text-center text-sm text-text-muted">
-                No upcoming events.
+                {t('rail.noEvents')}
               </p>
             ) : (
               <ul className="space-y-8">
@@ -387,7 +413,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
           <section aria-labelledby="announcements-heading" className="space-y-8">
             <div className="flex items-center gap-12">
               <h2 id="announcements-heading" className="text-base font-semibold text-text">
-                Announcements
+                {t('communities.page.announcements')}
               </h2>
             </div>
 
@@ -395,10 +421,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
               Announcements are no longer the community's only content surface — posts exist now — so this says
               what distinguishes them rather than apologising for the absence of posting.
             */}
-            <p className="text-xs text-text-subtle">
-              Written by moderators, and kept apart from posts so the important things stay
-              findable.
-            </p>
+            <p className="text-xs text-text-subtle">{t('communities.page.announcementsIntro')}</p>
 
             {moderator ? (
               <AnnouncementComposer communityId={community.id} slug={community.slug} />
@@ -406,11 +429,11 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
 
             {announcements === null ? (
               <p role="alert" className="nx-card p-16 text-xs text-danger">
-                We could not load announcements just now.
+                {t('communities.page.announcementsError')}
               </p>
             ) : announcements.length === 0 ? (
               <p className="nx-card p-24 text-center text-sm text-text-muted">
-                No announcements yet.
+                {t('communities.page.noAnnouncements')}
               </p>
             ) : (
               <ul className="space-y-8">
@@ -426,7 +449,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
                             @{announcement.createdByHandle}
                           </Link>
                         ) : (
-                          'A moderator'
+                          t('communities.page.aModerator')
                         )}
                       </p>
                       <time
@@ -453,7 +476,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
                     */}
                     {announcement.pinnedUntil ? (
                       <p className="mt-6 text-2xs text-text-subtle">
-                        Pinned until{' '}
+                        {t('communities.page.pinnedUntil')}{' '}
                         <time dateTime={announcement.pinnedUntil}>
                           {absoluteTime(announcement.pinnedUntil)}
                         </time>
@@ -479,13 +502,13 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
             <section aria-labelledby="members-heading" className="space-y-8">
               <div className="flex items-center gap-12">
                 <h2 id="members-heading" className="text-base font-semibold text-text">
-                  Members
+                  {t('communityModeration.members.title')}
                 </h2>
                 <Link
                   href={`/c/${community.slug}/members`}
                   className="nx-btn-ghost ms-auto px-12 text-xs"
                 >
-                  See all
+                  {t('common.seeAll')}
                 </Link>
               </div>
               <ul className="nx-card divide-y divide-border">
@@ -502,7 +525,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
                         </Link>
                       ) : (
                         <span className="block truncate text-sm font-medium text-text-muted">
-                          Account unavailable
+                          {t('communityModeration.members.accountUnavailable')}
                         </span>
                       )}
                       <p className="truncate text-xs text-text-muted">
@@ -531,12 +554,12 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
          */
         <section aria-labelledby="restricted-heading" className="nx-card p-24 text-center">
           <h2 id="restricted-heading" className="text-base font-semibold text-text">
-            Members only
+            {t('communities.page.membersOnly')}
           </h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
             {community.quarantined
-              ? 'This community is under review, so its members and announcements are visible only to people already in it.'
-              : 'This community shows its name, description and rules to everybody, and keeps its members and announcements for members. Join to see inside.'}
+              ? t('communities.page.restrictedQuarantined')
+              : t('communities.page.restricted')}
           </p>
         </section>
       )}
@@ -545,16 +568,16 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
 
       <section aria-labelledby="rules-heading" className="space-y-8">
         <h2 id="rules-heading" className="text-base font-semibold text-text">
-          Rules
+          {t('communityManage.rules.title')}
         </h2>
 
         {rules === null ? (
           <p role="alert" className="nx-card p-16 text-xs text-danger">
-            We could not load the rules just now.
+            {t('communities.page.rulesError')}
           </p>
         ) : rules.length === 0 ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
-            This community has not set any rules.
+            {t('communities.page.noRules')}
           </p>
         ) : (
           /*
@@ -576,7 +599,9 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
                 </span>
                 <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-text">
-                    <span className="sr-only">Rule {rule.sortOrder}: </span>
+                    <span className="sr-only">
+                      {t('communityManage.rules.ruleLabel', { number: rule.sortOrder })}{' '}
+                    </span>
                     {rule.title}
                   </h3>
                   {rule.description ? (
@@ -603,8 +628,7 @@ export default async function CommunityPage({ params }: { params: Promise<{ slug
             is the `notifications` module's decision, not something this page can assert. So this promises nothing
             about approval and is explicit only about the case that is guaranteed.
           */}
-          A moderator reviews requests to join this community. If they decide not to let you in, you
-          won&rsquo;t be notified — so it is worth checking back.
+          {t('communities.page.reviewNotice')}
         </p>
       ) : null}
     </div>

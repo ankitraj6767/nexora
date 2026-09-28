@@ -21,15 +21,16 @@ import java.util.UUID;
  * The brief's formula, with weights from {@code nexora.feed.weights} so they can be tuned without a deploy and
  * a metric change can be attributed to a weight version. There is <b>no machine learning here</b>.
  *
- * <p>Eight of the nine terms are computed from signals that genuinely exist: recency, relationship, engagement
- * counts, structural quality, negative signals, safety (moderators' labels and reach limits), interest, and spam.
- * One still contributes exactly zero, and says precisely what is missing rather than "needs a model":
+ * <p>All nine terms are computed from signals that genuinely exist: recency, relationship, engagement counts,
+ * structural quality, negative signals, safety (moderators' labels and reach limits), interest, spam, and
+ * conversation outcomes.
  *
- * <ul>
- *   <li>{@code conversationProbability}. Nothing records reply <em>outcomes</em>, so there is no training data
- *       and no heuristic either: {@code feed_seen_marker} holds impressions with deliberately no dwell time,
- *       {@code feed_negative_signal} is negative-only, and {@code analytics_event} has no user id by design.</li>
- * </ul>
+ * <p>{@code conversationProbability} is fed by {@link Candidate#conversation()}: a smoothed estimate of how often an
+ * impression of this <em>kind</em> — relationship bucket × feed source — was followed by the viewer commenting or
+ * replying within 24 hours, normalised so the most conversational bucket is 1 ({@link FeedConversationModel}). It is
+ * learned from recorded outcomes ({@code feed_seen_marker.conversed} → {@code feed_conversation_outcome_daily},
+ * V1055), aggregated so nothing about an individual viewer, author or post is used, and it is exactly zero until
+ * enough outcomes exist to trust it.
  *
  * <p>{@code spamPenalty} is fed by {@link Candidate#spam()}, which {@code FeedService} computes from two batched
  * reads per page and nothing else: the author's computed account risk ({@code security_account_risk} through the
@@ -53,11 +54,37 @@ import java.util.UUID;
 public class FeedRanker {
 
     private final NexoraProperties.FeedWeights weights;
+    /**
+     * {@link RankingVariant#TREATMENT}'s weights: the control set with the two personalised terms — relationship and
+     * interest — replaced from {@code nexora.feed.personalisation.treatment}. Same terms, same clamps, same
+     * formula; only the budget between them moves, so every invariant {@code FeedRankerTest} holds for control
+     * (each term bounded by its weight) holds here too.
+     */
+    private final NexoraProperties.FeedWeights treatment;
     private final Duration halfLife;
 
     public FeedRanker(NexoraProperties properties) {
+        this(properties, FeedPersonalisationProperties.defaults());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public FeedRanker(NexoraProperties properties, FeedPersonalisationProperties personalisation) {
         this.weights = properties.feed().weights();
         this.halfLife = properties.feed().weights().freshnessHalfLife();
+        FeedPersonalisationProperties.Treatment boost = personalisation.treatment();
+        int version = boost.version() == weights.version() ? weights.version() + 1000 : boost.version();
+        this.treatment = new NexoraProperties.FeedWeights(
+                version,
+                weights.freshness(),
+                boost.relationshipStrength(),
+                weights.engagementQuality(),
+                boost.userInterest(),
+                weights.conversationProbability(),
+                weights.contentQuality(),
+                weights.spamPenalty(),
+                weights.repetitionPenalty(),
+                weights.safetyPenalty(),
+                weights.freshnessHalfLife());
     }
 
     /**
@@ -79,6 +106,8 @@ public class FeedRanker {
      * @param spam                abuse evidence against this candidate, 0..1: the larger of the author's computed
      *                            account risk and {@link #SUSPICIOUS_LINK_SPAM} when the post links to a SUSPICIOUS
      *                            domain. Clamped here, like interest
+     * @param conversation        the {@link FeedConversationModel} feature for this candidate's bucket, 0..1; 0 when
+     *                            the model has no data. Clamped here, like interest
      */
     public record Candidate(
             UUID postId,
@@ -92,7 +121,8 @@ public class FeedRanker {
             int authorPostsInPage,
             Safety safety,
             double interest,
-            double spam
+            double spam,
+            double conversation
     ) {
 
         public Candidate {
@@ -104,6 +134,15 @@ public class FeedRanker {
             interest = Double.isFinite(interest) ? Math.max(0, Math.min(1, interest)) : 0;
             // Clamped like interest, so no caller can make the spam term exceed its weight.
             spam = Double.isFinite(spam) ? Math.max(0, Math.min(1, spam)) : 0;
+            conversation = Double.isFinite(conversation) ? Math.max(0, Math.min(1, conversation)) : 0;
+        }
+
+        /** A candidate with no conversation estimate — the shape before the conversation term existed. */
+        public Candidate(UUID postId, UUID authorId, Instant createdAt, Relationship relationship,
+                         int reactionCount, int commentCount, int notInterestedCount, boolean seen,
+                         int authorPostsInPage, Safety safety, double interest, double spam) {
+            this(postId, authorId, createdAt, relationship, reactionCount, commentCount, notInterestedCount,
+                    seen, authorPostsInPage, safety, interest, spam, 0);
         }
 
         /** A candidate with no spam evidence — the shape before the spam term existed. */
@@ -111,7 +150,7 @@ public class FeedRanker {
                          int reactionCount, int commentCount, int notInterestedCount, boolean seen,
                          int authorPostsInPage, Safety safety, double interest) {
             this(postId, authorId, createdAt, relationship, reactionCount, commentCount, notInterestedCount,
-                    seen, authorPostsInPage, safety, interest, 0);
+                    seen, authorPostsInPage, safety, interest, 0, 0);
         }
 
         /** A candidate with no interest signal — the shape before the interest term existed. */
@@ -119,7 +158,7 @@ public class FeedRanker {
                          int reactionCount, int commentCount, int notInterestedCount, boolean seen,
                          int authorPostsInPage, Safety safety) {
             this(postId, authorId, createdAt, relationship, reactionCount, commentCount, notInterestedCount,
-                    seen, authorPostsInPage, safety, 0, 0);
+                    seen, authorPostsInPage, safety, 0, 0, 0);
         }
     }
 
@@ -164,6 +203,15 @@ public class FeedRanker {
      * @param now the reference time, passed in rather than read, so a ranking pass is reproducible
      */
     public double score(Candidate candidate, Instant now) {
+        return score(candidate, now, weights);
+    }
+
+    /** The composite score under a variant's weight set. {@code null} is control. */
+    public double score(Candidate candidate, Instant now, RankingVariant variant) {
+        return score(candidate, now, variant == RankingVariant.TREATMENT ? treatment : weights);
+    }
+
+    private double score(Candidate candidate, Instant now, NexoraProperties.FeedWeights weights) {
         double score = 0;
 
         score += weights.freshness() * freshness(candidate.createdAt(), now);
@@ -174,10 +222,10 @@ public class FeedRanker {
         // Interest is a normalised tag overlap, already clamped to 0..1 by Candidate — see FeedInterest.
         score += weights.userInterest() * candidate.interest();
 
-        // One term is still exactly zero. The class comment names the uncollected data that is missing. It is
-        // written out rather than omitted so that the score is the brief's whole formula and a reader can see
-        // which parts are live.
-        score += weights.conversationProbability() * 0.0;
+        // Conversation: the smoothed reply-outcome rate of this candidate's bucket, normalised to 0..1 and clamped
+        // by Candidate, so the term never exceeds its weight. Zero when the model has no data — see
+        // FeedConversationModel.
+        score += weights.conversationProbability() * candidate.conversation();
 
         score += weights.contentQuality() * contentQuality(candidate);
 
@@ -402,5 +450,10 @@ public class FeedRanker {
     /** Which weight set produced a score. Recorded so a metric shift can be attributed to a change. */
     public int weightsVersion() {
         return weights.version();
+    }
+
+    /** The version a variant's pages report as {@code rankingVersion}. */
+    public int weightsVersion(RankingVariant variant) {
+        return variant == RankingVariant.TREATMENT ? treatment.version() : weights.version();
     }
 }

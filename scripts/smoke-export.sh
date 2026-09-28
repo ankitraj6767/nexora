@@ -401,7 +401,9 @@ print(v if not isinstance(v, list) else ','.join(map(str, v)))" "$1"; }
 check "README.txt present" True "$(rfield has_readme)"
 check "index.html present" True "$(rfield has_index)"
 check "manifest.json present" True "$(rfield has_manifest)"
-check "manifest schema version" 1 "$(rfield schema_version)"
+# 2 since multi-part exports (ExportArchiveBuilder.ARCHIVE_SCHEMA_VERSION): a manifest describes one part
+# and carries a `files` array mapping media asset ids to their paths.
+check "manifest schema version" 2 "$(rfield schema_version)"
 
 # The digest the API returned must be the digest of the manifest actually shipped.
 # This is the whole verifiability claim: without it, the hash in the response is a

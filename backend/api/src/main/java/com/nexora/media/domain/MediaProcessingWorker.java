@@ -91,6 +91,7 @@ public class MediaProcessingWorker {
     private final ObjectProvider<MeterRegistry> meters;
     private final FileAssetVerifier files;
     private final com.nexora.media.api.AttachmentLimits attachmentLimits;
+    private final CaptionProperties captionConfig;
 
     public MediaProcessingWorker(MediaAssetRepository assets,
                                  MediaVariantRepository variants,
@@ -104,7 +105,9 @@ public class MediaProcessingWorker {
                           com.nexora.platform.config.EffectiveLimits effectiveLimits,
                                  ObjectProvider<MeterRegistry> meters,
                                  FileAssetVerifier files,
-                                 com.nexora.media.api.AttachmentLimits attachmentLimits) {
+                                 com.nexora.media.api.AttachmentLimits attachmentLimits,
+                                 CaptionProperties captionConfig) {
+        this.captionConfig = captionConfig;
         this.files = files;
         this.attachmentLimits = attachmentLimits;
         this.assets = assets;
@@ -235,6 +238,11 @@ public class MediaProcessingWorker {
             return;
         }
 
+        if (asset.getKind() == MediaAssetEntity.Kind.CAPTION) {
+            runCaptionPipeline(asset);
+            return;
+        }
+
         String uploadsBucket = storageConfig.uploadsBucket();
         String mediaBucket = storageConfig.mediaBucket();
 
@@ -356,6 +364,60 @@ public class MediaProcessingWorker {
         storage.delete(uploadsBucket, asset.getStorageKey());
         log.info("Asset {} ready: {} {} bytes, duration={}ms, scan={}", asset.getId(), asset.getKind(),
                 original.length, durationMs, verdict);
+    }
+
+    /**
+     * Caption tracks: scan, parse strictly, promote <b>our</b> serialisation.
+     *
+     * <p>Unlike voice notes and documents, the upload is never what gets served. {@link WebVttParser} refuses anything
+     * malformed and reduces the rest to timings and plain text, and the file written to the media bucket is its
+     * {@code serialize()} output — so markup, styles and cue settings in the upload cannot reach a player. A refusal is
+     * terminal ({@code REJECTED}, {@code CAPTION_<reason>}): the same bytes will fail the same way every time.
+     */
+    private void runCaptionPipeline(MediaAssetEntity asset) {
+        String uploadsBucket = storageConfig.uploadsBucket();
+        byte[] original = storage.getBoundedForProcessing(uploadsBucket, asset.getStorageKey(),
+                captionConfig.maxBytes());
+
+        MalwareScanner.Verdict verdict = scanner.scan(uploadsBucket, asset.getStorageKey());
+        asset.recordScan(verdict, clock.instant());
+        if (verdict == MalwareScanner.Verdict.INFECTED) {
+            asset.markRejected("MALWARE_DETECTED");
+            assets.save(asset);
+            storage.delete(uploadsBucket, asset.getStorageKey());
+            log.warn("Asset {} rejected: malware detected", asset.getId());
+            return;
+        }
+        if (verdict.isRetryable()) {
+            asset.markFailed("SCANNER_UNAVAILABLE");
+            assets.save(asset);
+            log.info("Asset {} deferred: scanner unavailable", asset.getId());
+            return;
+        }
+
+        WebVttParser.Track track;
+        try {
+            track = WebVttParser.parse(original, captionConfig.maxCues(), captionConfig.maxCueChars());
+        } catch (WebVttParser.InvalidCaptionException e) {
+            // Rethrown as the verifier's rejection so processOne records it in its own transaction, as for files.
+            throw new FileAssetVerifier.RejectedFileException("CAPTION_" + e.reason(), e.getMessage());
+        }
+        byte[] sanitised = track.serialize().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        long durationMs = Math.min(Integer.MAX_VALUE, track.durationMs());
+        asset.recordProbe(null, null, (int) durationMs, sha256(sanitised), null);
+
+        variants.deleteByAssetId(asset.getId());
+        Instant now = clock.instant();
+        String key = "%s/%s/captions.vtt".formatted(asset.getOwnerId(), asset.getId());
+        storage.putDerived(storageConfig.mediaBucket(), key, sanitised, CaptionProperties.CONTENT_TYPE);
+        variants.save(new MediaVariantEntity(Uuid7.generate(), asset.getId(), MediaVariantEntity.Variant.ORIGINAL,
+                key, CaptionProperties.CONTENT_TYPE, (long) sanitised.length, null, null, now));
+
+        asset.markReady(now);
+        assets.save(asset);
+        storage.delete(uploadsBucket, asset.getStorageKey());
+        log.info("Asset {} ready: caption track, {} cue(s), {} bytes after sanitising, scan={}", asset.getId(),
+                track.cues().size(), sanitised.length, verdict);
     }
 
     /**

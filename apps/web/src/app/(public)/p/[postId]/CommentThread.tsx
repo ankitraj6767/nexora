@@ -2,17 +2,31 @@
 
 import { useOptimistic, useState, useTransition } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import type { CommentView } from '@/lib/types';
 import { absoluteTime, compactCount, relativeTime } from '@/lib/format';
 import { Avatar } from '@/app/(app)/Avatar';
+import { useAnalytics } from '@/app/_analytics/AnalyticsProvider';
 import { useLocale } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
 import {
   approveComment,
   createComment,
   deleteComment,
   hideComment,
+  pinComment,
   reactToComment,
+  revealMutedComment,
 } from './comment-actions';
+
+export type CommentSort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
+
+const SORT_LABELS: Record<CommentSort, MessageKey> = {
+  OLDEST: 'comments.sortOldest',
+  NEWEST: 'comments.sortNewest',
+  MOST_LIKED: 'comments.sortMostLiked',
+  RELEVANT: 'comments.sortRelevant',
+};
 
 /**
  * The comment thread on a post.
@@ -26,9 +40,20 @@ import {
  * parent is named instead — at phone widths a fourth-level indent leaves about twelve characters of
  * usable line.
  *
- * <h2>Oldest first</h2>
- * Unlike every other list in the product. A reply that appeared above the comment it answers is
- * incoherent, so the server orders the thread ascending and this renders it in the order given.
+ * <h2>Order is the server's</h2>
+ * `?sort=` orders the top-level comments (oldest first by default, then newest, most liked, relevant), and every
+ * order puts the pinned comment first. Replies always stay oldest first under their root — a reply above the
+ * comment it answers is incoherent — so this renders exactly the order given. The sort control is a row of
+ * links, not a `<select>` that navigates on change: arrowing through a select would reload the page per step.
+ *
+ * <h2>Pinning</h2>
+ * The post author may pin one top-level comment (`PUT /comments/{id}/pin`); pinning another replaces it. The
+ * control is offered only where the server would accept it: the author's own post, a published root comment.
+ *
+ * <h2>Muted words</h2>
+ * A comment matching one of the viewer's muted words arrives `collapsed` with a null body, so the words never
+ * reach the page unless asked for. It renders as a one-line row with a Show control that refetches the thread
+ * with `?showMuted=true` and reveals that one comment only.
  */
 
 const MAX_BODY = 2000;
@@ -46,21 +71,58 @@ export function CommentThread({
    * account, so they are absent rather than present and failing with a 401 — brief §69's no-fake-buttons rule.
    */
   interactive = true,
+  sort = 'OLDEST',
+  sorts = [],
+  canPin = false,
+  pageSize = 50,
 }: {
   postId: string;
   comments: CommentView[];
   canComment: boolean;
   closedReason?: React.ReactNode;
   interactive?: boolean;
+  /** The order the server was asked for. */
+  sort?: CommentSort;
+  /** The orders to offer. Empty hides the control. */
+  sorts?: readonly CommentSort[];
+  /** True when the viewer wrote the post, which is who may pin. */
+  canPin?: boolean;
+  /** The `limit` this page was read with, so revealing a muted comment re-reads the same page. */
+  pageSize?: number;
 }) {
   const { t } = useLocale();
   const total = countComments(comments);
 
   return (
     <section aria-labelledby="comments-heading" className="space-y-16">
-      <h2 id="comments-heading" className="text-lg">
-        {total === 0 ? t('comments.heading') : t('post.commentCount', { count: total })}
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-8">
+        <h2 id="comments-heading" className="text-lg">
+          {total === 0 ? t('comments.heading') : t('post.commentCount', { count: total })}
+        </h2>
+        {sorts.length > 1 && comments.length > 0 ? (
+          <nav aria-label={t('comments.sortLabel')} className="flex flex-wrap items-center gap-4">
+            {sorts.map((candidate) => {
+              const active = candidate === sort;
+              return (
+                <Link
+                  key={candidate}
+                  href={candidate === 'OLDEST' ? `/p/${postId}` : `/p/${postId}?sort=${candidate}`}
+                  aria-current={active ? 'true' : undefined}
+                  scroll={false}
+                  replace
+                  className={`nx-focusable rounded-full px-8 py-2 text-xs ${
+                    active
+                      ? 'bg-accent-subtle font-semibold text-accent-text'
+                      : 'text-text-muted hover:text-text'
+                  }`}
+                >
+                  {t(SORT_LABELS[candidate])}
+                </Link>
+              );
+            })}
+          </nav>
+        ) : null}
+      </div>
 
       {canComment ? (
         <CommentComposer postId={postId} />
@@ -75,13 +137,20 @@ export function CommentThread({
       {comments.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted">
           {t('comments.empty')}
-          {canComment ? ' Be the first.' : ''}
+          {canComment ? ` ${t('comments.beFirst')}` : ''}
         </p>
       ) : (
         <ul className="space-y-4">
           {comments.map((comment) => (
             <li key={comment.id}>
-              <CommentItem postId={postId} comment={comment} interactive={interactive} />
+              <CommentItem
+                postId={postId}
+                comment={comment}
+                interactive={interactive}
+                canPin={canPin}
+                sort={sort}
+                pageSize={pageSize}
+              />
             </li>
           ))}
         </ul>
@@ -112,6 +181,7 @@ function CommentComposer({
   const [held, setHeld] = useState(false);
   const [isPending, startTransition] = useTransition();
 
+  const { track } = useAnalytics();
   const length = Array.from(text).length;
   const over = length > MAX_BODY;
 
@@ -122,9 +192,16 @@ function CommentComposer({
       const result = await createComment(postId, text, parentCommentId);
       if (!result.ok) {
         // The text is deliberately not cleared. Brief §45: do not silently lose user-created content.
-        setError(result.error ?? 'We could not post that comment.');
+        setError(result.error ?? t('comments.postFailed'));
         return;
       }
+      // The length only; the comment itself never leaves for analytics.
+      track('comment_created', {
+        postId,
+        isReply: Boolean(parentCommentId),
+        bodyLength: Array.from(text.trim()).length,
+        commentId: result.comment?.id,
+      });
       setText('');
       if (result.comment?.pendingReview) {
         // Labelled, not hidden. The comment exists and its author can see it; saying so is what
@@ -139,13 +216,13 @@ function CommentComposer({
   return (
     <div className={parentCommentId ? 'mt-8' : 'nx-card p-16'}>
       <label htmlFor={`comment-${parentCommentId ?? 'root'}`} className="sr-only">
-        {parentCommentId ? 'Write a reply' : t('comments.write')}
+        {parentCommentId ? t('comments.writeReply') : t('comments.write')}
       </label>
       <textarea
         id={`comment-${parentCommentId ?? 'root'}`}
         value={text}
         onChange={(event) => setText(event.target.value)}
-        placeholder={parentCommentId ? 'Write a reply…' : 'Write a comment…'}
+        placeholder={parentCommentId ? t('comments.replyPlaceholder') : t('comments.placeholder')}
         rows={parentCommentId ? 2 : 3}
         // No maxLength: it truncates a paste silently, which loses text without saying so.
         className="nx-input resize-y"
@@ -166,7 +243,7 @@ function CommentComposer({
 
       {held ? (
         <p aria-live="polite" className="mt-8 text-sm text-text-muted">
-          Posted, and waiting for the author to approve it. You can see it; other people cannot yet.
+          {t('comments.heldNotice')}
         </p>
       ) : null}
 
@@ -193,7 +270,11 @@ function CommentComposer({
           className="nx-btn-primary px-20"
         >
           <span aria-live="polite">
-            {isPending ? t('composer.posting') : parentCommentId ? t('comments.reply') : 'Comment'}
+            {isPending
+              ? t('composer.posting')
+              : parentCommentId
+                ? t('comments.reply')
+                : t('comments.submit')}
           </span>
         </button>
       </div>
@@ -205,16 +286,27 @@ function CommentItem({
   postId,
   comment,
   interactive,
+  canPin,
+  sort,
+  pageSize,
 }: {
   postId: string;
   comment: CommentView;
   interactive: boolean;
+  canPin: boolean;
+  sort: CommentSort;
+  pageSize: number;
 }) {
+  const { t } = useLocale();
+  const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [replying, setReplying] = useState(false);
   const [removed, setRemoved] = useState(false);
   const [hidden, setHidden] = useState(false);
+  /** The body fetched with `showMuted`, once the viewer chose to see a collapsed comment. */
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const body = comment.body ?? revealed;
 
   const [optimistic, applyOptimistic] = useOptimistic(
     { count: comment.reactionCount, own: comment.viewerReaction },
@@ -233,7 +325,7 @@ function CommentItem({
   if (removed) {
     return (
       <p aria-live="polite" className="py-8 text-sm text-text-muted">
-        Comment deleted.
+        {t('comments.deleted')}
       </p>
     );
   }
@@ -247,7 +339,19 @@ function CommentItem({
       if (!result.ok) {
         // useOptimistic discards the optimistic value when the transition ends, so there is no manual
         // rollback. Surfacing the reason is the part that needs doing.
-        setError(result.error ?? 'That did not register.');
+        setError(result.error ?? t('post.reactionFailed'));
+      }
+    });
+  }
+
+  function reveal() {
+    setError(null);
+    startTransition(async () => {
+      const result = await revealMutedComment(postId, comment.id, sort, pageSize);
+      if (result.ok && result.body !== undefined) {
+        setRevealed(result.body);
+      } else {
+        setError(result.error ?? t('comments.revealFailed'));
       }
     });
   }
@@ -259,7 +363,7 @@ function CommentItem({
       if (result.ok) {
         onOk();
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('post.actionFailed'));
       }
     });
   }
@@ -267,175 +371,240 @@ function CommentItem({
   return (
     // A logical margin, so a reply indents from the reading edge — the right, in a right-to-left layout.
     <div style={{ marginInlineStart: `${indent * 24}px` }}>
-      <article className={`py-12 ${comment.depth > 0 ? 'border-s border-border ps-12' : ''}`}>
-        <header className="flex items-start gap-8">
-          <Link href={`/u/${comment.authorHandle}`} className="nx-focusable rounded-full">
-            <Avatar displayName={comment.authorDisplayName} size="sm" />
-          </Link>
-
-          <div className="min-w-0 flex-1">
-            <p className="flex flex-wrap items-center gap-6 text-xs">
-              <Link
-                href={`/u/${comment.authorHandle}`}
-                className="nx-focusable rounded-sm text-sm font-semibold text-text hover:underline"
-              >
-                {comment.authorDisplayName}
-              </Link>
-              <span className="text-text-muted">@{comment.authorHandle}</span>
-              <span aria-hidden="true" className="text-text-muted">
-                ·
+      {body === null ? (
+        // Collapsed by the viewer's own muted words. Nothing of the comment is drawn — not even its author,
+        // whose name can be the very thing muted — until the viewer asks.
+        <div
+          className={`flex flex-wrap items-center gap-6 py-12 text-xs text-text-muted ${
+            comment.depth > 0 ? 'border-s border-border ps-12' : ''
+          }`}
+        >
+          <span>{t('comments.collapsedMuted')}</span>
+          {interactive ? <span aria-hidden="true">·</span> : null}
+          {interactive ? (
+            <button
+              type="button"
+              onClick={reveal}
+              disabled={isPending}
+              className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
+            >
+              <span aria-live="polite">
+                {isPending ? t('common.loading') : t('comments.showMuted')}
               </span>
-              <time
-                dateTime={comment.createdAt}
-                title={absoluteTime(comment.createdAt)}
-                className="text-text-muted"
-              >
-                {relativeTime(comment.createdAt)}
-              </time>
-              {comment.editedAt ? (
-                <span
-                  className="text-text-muted"
-                  title={`Edited ${absoluteTime(comment.editedAt)}`}
-                >
-                  · edited
-                </span>
-              ) : null}
-              {comment.pinned ? (
-                <span className="rounded-full bg-accent-subtle px-6 text-2xs font-medium text-accent-text">
-                  Pinned
-                </span>
-              ) : null}
-            </p>
+            </button>
+          ) : null}
+          {error ? (
+            <span role="alert" className="basis-full text-danger">
+              {error}
+            </span>
+          ) : null}
+        </div>
+      ) : (
+        <article className={`py-12 ${comment.depth > 0 ? 'border-s border-border ps-12' : ''}`}>
+          <header className="flex items-start gap-8">
+            <Link
+              href={`/u/${comment.authorHandle}`}
+              className="nx-focusable rounded-full"
+              tabIndex={-1}
+              aria-hidden="true"
+            >
+              <Avatar displayName={comment.authorDisplayName} size="sm" />
+            </Link>
 
-            {/*
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-6 text-xs">
+                <Link
+                  href={`/u/${comment.authorHandle}`}
+                  className="nx-focusable rounded-sm text-sm font-semibold text-text hover:underline"
+                >
+                  {comment.authorDisplayName}
+                </Link>
+                <span className="text-text-muted">@{comment.authorHandle}</span>
+                <span aria-hidden="true" className="text-text-muted">
+                  ·
+                </span>
+                <time
+                  dateTime={comment.createdAt}
+                  title={absoluteTime(comment.createdAt)}
+                  className="text-text-muted"
+                >
+                  {relativeTime(comment.createdAt)}
+                </time>
+                {comment.editedAt ? (
+                  <span
+                    className="text-text-muted"
+                    title={t('post.editedAt', { time: absoluteTime(comment.editedAt) })}
+                  >
+                    · {t('post.edited')}
+                  </span>
+                ) : null}
+                {comment.pinned ? (
+                  <span className="rounded-full bg-accent-subtle px-6 text-2xs font-medium text-accent-text">
+                    <span aria-hidden="true">📌 </span>
+                    {t('comments.pinned')}
+                  </span>
+                ) : null}
+              </p>
+
+              {/*
               `pendingReview` can only be true for the viewer's own comment — a held comment belonging
               to somebody else is not returned at all. So this label always means "yours, waiting", and
               showing it is what makes the hold honest rather than a shadow ban.
             */}
-            {comment.pendingReview ? (
-              <p className="mt-4 text-2xs text-warning">
-                Waiting for the author to approve. Only you can see this.
-              </p>
-            ) : null}
+              {comment.pendingReview ? (
+                <p className="mt-4 text-2xs text-warning">{t('comments.pendingOwn')}</p>
+              ) : null}
 
-            {hidden ? (
-              <p className="mt-4 text-2xs text-text-muted">
-                Hidden on your post. They have not been told, and they still see their own comment.
-              </p>
-            ) : null}
+              {hidden ? (
+                <p className="mt-4 text-2xs text-text-muted">{t('comments.hiddenNotice')}</p>
+              ) : null}
 
-            <p className="mt-4 whitespace-pre-wrap text-base text-text">{comment.body}</p>
+              {comment.collapsed ? (
+                <p className="mt-4 text-2xs text-text-muted">{t('comments.shownMuted')}</p>
+              ) : null}
 
-            {error ? (
-              <p role="alert" className="mt-8 text-xs text-danger">
-                {error}
-              </p>
-            ) : null}
+              <p className="mt-4 whitespace-pre-wrap text-base text-text">{body}</p>
 
-            {interactive ? (
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={toggleReaction}
-                  disabled={isPending}
-                  aria-pressed={liked}
-                  aria-label={liked ? 'Remove your reaction' : 'Like this comment'}
-                  className={`nx-btn-ghost min-h-0 px-8 py-4 text-xs ${liked ? 'text-accent' : ''}`}
-                >
-                  <span aria-hidden="true">{liked ? '♥' : '♡'}</span>
-                  {optimistic.count > 0 ? <span>{compactCount(optimistic.count)}</span> : null}
-                </button>
+              {error ? (
+                <p role="alert" className="mt-8 text-xs text-danger">
+                  {error}
+                </p>
+              ) : null}
 
-                {comment.canReply ? (
+              {interactive ? (
+                <div className="mt-4 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setReplying(!replying)}
-                    className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
-                    aria-expanded={replying}
-                  >
-                    Reply
-                  </button>
-                ) : null}
-
-                {comment.isOwn ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      run(
-                        () => deleteComment(postId, comment.id),
-                        () => setRemoved(true),
-                      )
-                    }
+                    onClick={toggleReaction}
                     disabled={isPending}
-                    className="nx-btn-ghost min-h-0 px-8 py-4 text-xs text-danger hover:text-danger"
+                    aria-pressed={liked}
+                    aria-label={liked ? t('post.removeReaction') : t('comments.like')}
+                    className={`nx-btn-ghost min-h-0 px-8 py-4 text-xs ${liked ? 'text-accent' : ''}`}
                   >
-                    Delete
+                    <span aria-hidden="true">{liked ? '♥' : '♡'}</span>
+                    {optimistic.count > 0 ? <span>{compactCount(optimistic.count)}</span> : null}
                   </button>
-                ) : null}
 
-                {/* Post-author controls. `canModerate` is the server's answer, not a guess from ownership. */}
-                {comment.canModerate && !comment.isOwn ? (
-                  <>
-                    {comment.pendingReview ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          run(
-                            () => approveComment(postId, comment.id),
-                            () => {},
-                          )
-                        }
-                        disabled={isPending}
-                        className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
-                      >
-                        Approve
-                      </button>
-                    ) : null}
-                    {!hidden ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          run(
-                            () => hideComment(postId, comment.id),
-                            () => setHidden(true),
-                          )
-                        }
-                        disabled={isPending}
-                        className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
-                      >
-                        Hide
-                      </button>
-                    ) : null}
-                  </>
-                ) : null}
-              </div>
-            ) : optimistic.count > 0 ? (
-              <p className="mt-4 text-xs text-text-muted">
-                <span aria-hidden="true">♥ </span>
-                {compactCount(optimistic.count)}
-              </p>
-            ) : null}
+                  {comment.canReply ? (
+                    <button
+                      type="button"
+                      onClick={() => setReplying(!replying)}
+                      className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
+                      aria-expanded={replying}
+                    >
+                      {t('comments.reply')}
+                    </button>
+                  ) : null}
 
-            {replying ? (
-              <CommentComposer
-                postId={postId}
-                parentCommentId={comment.id}
-                onDone={() => setReplying(false)}
-                /* eslint-disable-next-line jsx-a11y/no-autofocus -- Reached only when `replying` is true,
-                   i.e. the user has just pressed Reply. Focus-on-interaction, not focus-on-load; see the
-                   fuller note in CommentComposer. */
-                autoFocus
-              />
-            ) : null}
-          </div>
-        </header>
-      </article>
+                  {comment.isOwn ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        run(
+                          () => deleteComment(postId, comment.id),
+                          () => setRemoved(true),
+                        )
+                      }
+                      disabled={isPending}
+                      className="nx-btn-ghost min-h-0 px-8 py-4 text-xs text-danger hover:text-danger"
+                    >
+                      {t('comments.delete')}
+                    </button>
+                  ) : null}
+
+                  {/*
+                  Pin: the post author, a root comment, and one that is published — the server refuses a held
+                  comment. The server's answer (the new order) arrives by refresh, because pinning moves the
+                  comment to the top and may unpin another.
+                */}
+                  {canPin && comment.depth === 0 && !comment.pendingReview && !hidden ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        run(
+                          () => pinComment(postId, comment.id, !comment.pinned),
+                          () => router.refresh(),
+                        )
+                      }
+                      disabled={isPending}
+                      aria-pressed={comment.pinned}
+                      className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
+                    >
+                      {comment.pinned ? t('comments.unpin') : t('comments.pin')}
+                    </button>
+                  ) : null}
+
+                  {/* Post-author controls. `canModerate` is the server's answer, not a guess from ownership. */}
+                  {comment.canModerate && !comment.isOwn ? (
+                    <>
+                      {comment.pendingReview ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            run(
+                              () => approveComment(postId, comment.id),
+                              () => {},
+                            )
+                          }
+                          disabled={isPending}
+                          className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
+                        >
+                          {t('comments.approve')}
+                        </button>
+                      ) : null}
+                      {!hidden ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            run(
+                              () => hideComment(postId, comment.id),
+                              () => setHidden(true),
+                            )
+                          }
+                          disabled={isPending}
+                          className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
+                        >
+                          {t('post.hide')}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
+              ) : optimistic.count > 0 ? (
+                <p className="mt-4 text-xs text-text-muted">
+                  <span aria-hidden="true">♥ </span>
+                  {compactCount(optimistic.count)}
+                </p>
+              ) : null}
+
+              {replying ? (
+                <CommentComposer
+                  postId={postId}
+                  parentCommentId={comment.id}
+                  onDone={() => setReplying(false)}
+                  /* eslint-disable-next-line jsx-a11y/no-autofocus -- Reached only when `replying` is true,
+                     i.e. the user has just pressed Reply. Focus-on-interaction, not focus-on-load; see the
+                     fuller note in CommentComposer. */
+                  autoFocus
+                />
+              ) : null}
+            </div>
+          </header>
+        </article>
+      )}
 
       {comment.replies && comment.replies.length > 0 ? (
         <ul>
           {comment.replies.map((reply) => (
             <li key={reply.id}>
-              <CommentItem postId={postId} comment={reply} interactive={interactive} />
+              <CommentItem
+                postId={postId}
+                comment={reply}
+                interactive={interactive}
+                canPin={canPin}
+                sort={sort}
+                pageSize={pageSize}
+              />
             </li>
           ))}
         </ul>

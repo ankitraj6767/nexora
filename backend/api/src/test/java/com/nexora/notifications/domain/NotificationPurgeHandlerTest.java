@@ -32,7 +32,10 @@ class NotificationPurgeHandlerTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
     private final NotificationRepository notifications = Mockito.mock(NotificationRepository.class);
-    private final NotificationPurgeHandler handler = new NotificationPurgeHandler(notifications);
+    private final com.nexora.notifications.infrastructure.NotificationGroupStore groups =
+            Mockito.mock(com.nexora.notifications.infrastructure.NotificationGroupStore.class);
+    private final NotificationPurgeHandler handler = new NotificationPurgeHandler(notifications, groups,
+            java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC));
 
     @Test
     @DisplayName("consumes only the block event")
@@ -56,6 +59,21 @@ class NotificationPurgeHandlerTest {
         // block matrix forbids.
         verify(notifications).deleteBetween(BLOCKER, BLOCKED);
         Mockito.verifyNoMoreInteractions(notifications);
+    }
+
+    @Test
+    @DisplayName("closes the groups the purged rows fronted, for both parties, after the delete")
+    void closesOrphanedGroupsAfterThePurge() {
+        GraphEvents.UserBlocked event = new GraphEvents.UserBlocked(UUID.randomUUID(), BLOCKER, BLOCKED, NOW);
+        JsonNode payload = objectMapper.valueToTree(event);
+
+        handler.handle(outboxFor(payload), payload);
+
+        // Without this, an open group whose only row was the blocked actor's swallows every later actor on that
+        // target: notify() adds to an open group instead of writing a row, so nobody is ever told again.
+        var order = Mockito.inOrder(notifications, groups);
+        order.verify(notifications).deleteBetween(BLOCKER, BLOCKED);
+        order.verify(groups).closeOrphanedOpen(java.util.List.of(BLOCKER, BLOCKED), NOW);
     }
 
     @Test

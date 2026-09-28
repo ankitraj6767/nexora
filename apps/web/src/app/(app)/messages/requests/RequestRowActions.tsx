@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { acceptMessageRequest, declineMessageRequest } from '../messaging-actions';
 
 /**
@@ -38,6 +39,7 @@ export function RequestRowActions({
   /** Where to go on accept. The conversation the request is attached to. */
   conversationId: string;
 }) {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -50,7 +52,7 @@ export function RequestRowActions({
       if (result.ok) {
         router.push(`/messages/${conversationId}`);
       } else {
-        setError(result.error ?? 'We could not accept that request.');
+        setError(result.error ?? t('messages.acceptFailed'));
       }
     });
   }
@@ -60,7 +62,7 @@ export function RequestRowActions({
     startTransition(async () => {
       const result = await declineMessageRequest(requestId);
       if (!result.ok) {
-        setError(result.error ?? 'We could not decline that request.');
+        setError(result.error ?? t('messages.declineFailed'));
       }
       // No success branch. The action revalidates this route, so the row leaves the list as part of the
       // action's response — there is nothing left to update and nothing to say.
@@ -70,14 +72,14 @@ export function RequestRowActions({
   if (confirming) {
     return (
       <div className="flex flex-wrap items-center gap-8">
-        <p className="text-xs text-text">Decline permanently?</p>
+        <p className="text-xs text-text">{t('messages.declineConfirmShort')}</p>
         <button
           type="button"
           onClick={decline}
           disabled={isPending}
           className="nx-btn-danger px-12 text-xs"
         >
-          {isPending ? 'Declining…' : 'Yes, decline'}
+          {isPending ? t('messages.declining') : t('messages.declineYes')}
         </button>
         <button
           type="button"
@@ -85,7 +87,7 @@ export function RequestRowActions({
           disabled={isPending}
           className="nx-btn-ghost px-12 text-xs"
         >
-          Cancel
+          {t('common.cancel')}
         </button>
         {error ? (
           <p role="alert" className="text-xs text-danger">
@@ -104,7 +106,7 @@ export function RequestRowActions({
         disabled={isPending}
         className="nx-btn-primary px-12 text-xs"
       >
-        {isPending ? 'Accepting…' : 'Accept and reply'}
+        {isPending ? t('messages.accepting') : t('messages.acceptReply')}
       </button>
       <button
         type="button"
@@ -112,7 +114,7 @@ export function RequestRowActions({
         disabled={isPending}
         className="nx-btn-secondary px-12 text-xs"
       >
-        Decline
+        {t('messages.decline')}
       </button>
       {error ? (
         <p role="alert" className="text-xs text-danger">

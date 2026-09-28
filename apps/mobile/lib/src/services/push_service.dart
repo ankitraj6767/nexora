@@ -196,6 +196,8 @@ String pushTargetRoute(String? path) {
     '/settings/notifications' => '/settings/notifications',
     '/settings/security' => '/settings/security',
     '/settings/security/sessions' => '/settings/sessions',
+    // DATA_REQUEST_READY: the web's account page is where the export is downloaded; here that is the data screen.
+    '/settings/account' => '/settings/data',
     _ => '/activity',
   };
 }

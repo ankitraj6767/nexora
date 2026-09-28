@@ -72,6 +72,16 @@ resource "aws_kms_key" "alarms" {
           StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
         }
       },
+      {
+        # EventBridge delivers the AWS Backup job-failure events (backup.tf) to this
+        # encrypted topic, and needs the key to do it. Without this statement the
+        # rule's invocations fail silently — FailedInvocations climbs and nobody is paged.
+        Sid       = "AllowEventBridgeToPublish"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:GenerateDataKey*", "kms:Decrypt"]
+        Resource  = "*"
+      },
     ]
   })
 
@@ -118,6 +128,22 @@ data "aws_iam_policy_document" "topic" {
     principals {
       type        = "Service"
       identifiers = ["cloudwatch.amazonaws.com"]
+    }
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alarms.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+
+  statement {
+    sid    = "EventBridgePublishes"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
     }
     actions   = ["sns:Publish"]
     resources = [aws_sns_topic.alarms.arn]

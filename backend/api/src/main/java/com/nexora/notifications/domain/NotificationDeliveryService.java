@@ -80,7 +80,8 @@ public class NotificationDeliveryService {
             rows.add(DeliveryEntity.pending(Uuid7.generate(), notification.getId(),
                     notification.getRecipientId(), DeliveryEntity.Channel.PUSH, now));
         }
-        if (emailAvailable) {
+        // A category whose producer sends its own transactional mail gets no generic activity mail on top of it.
+        if (emailAvailable && !notification.getCategory().hasOwnEmail()) {
             rows.add(DeliveryEntity.pending(Uuid7.generate(), notification.getId(),
                     notification.getRecipientId(), DeliveryEntity.Channel.EMAIL, now));
         }

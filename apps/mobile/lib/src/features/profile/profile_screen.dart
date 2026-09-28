@@ -45,6 +45,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _loading = true;
   bool _actionBusy = false;
 
+  /// Whether the viewer has restricted this account, as far as this screen knows. The API never reports it
+  /// (`RelationshipResponse` omits it on purpose), so it starts null — unknown, both actions offered — and is set
+  /// only by a restrict or unrestrict made here. The restricted person's view of the viewer shows none of it.
+  bool? _restricted;
+
   /// True when the profile came from the on-device LRU because the network was unreachable.
   bool _fromCache = false;
 
@@ -100,7 +105,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _fromCache = fromCache;
         _loading = false;
       });
-      services.analytics.record('profile_viewed', properties: {'userId': profile.userId});
+      services.analytics.record('profile_viewed', properties: {
+        'targetUserId': profile.userId,
+        'isOwn': profile.isSelf,
+        'relationship': relationship == null
+            ? null
+            : relationship.friends
+                ? 'FRIEND'
+                : relationship.following
+                    ? 'FOLLOWING'
+                    : 'NONE',
+      });
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -171,12 +186,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 subtitle: Text(l10n.postMenuMuteBody),
                 onTap: () => Navigator.of(context).pop('mute'),
               ),
-              ListTile(
-                leading: const Icon(Icons.speaker_notes_off_outlined),
-                title: Text(l10n.profileRestrict),
-                subtitle: Text(l10n.profileRestrictBody),
-                onTap: () => Navigator.of(context).pop('restrict'),
-              ),
+              if (_restricted != true)
+                ListTile(
+                  leading: const Icon(Icons.speaker_notes_off_outlined),
+                  title: Text(l10n.profileRestrict),
+                  subtitle: Text(l10n.profileRestrictBody),
+                  onTap: () => Navigator.of(context).pop('restrict'),
+                ),
+              if (_restricted != false)
+                ListTile(
+                  leading: const Icon(Icons.speaker_notes_outlined),
+                  title: Text(l10n.profileUnrestrict),
+                  subtitle: Text(l10n.profileUnrestrictSubtitle),
+                  onTap: () => Navigator.of(context).pop('unrestrict'),
+                ),
               ListTile(
                 leading: const Icon(Icons.block),
                 title: Text(l10n.actionBlock),
@@ -219,7 +242,29 @@ class _ProfileScreenState extends State<ProfileScreen> {
           success: relationship?.muted == true ? l10n.profileUnmuted : l10n.profileMuted,
         );
       case 'restrict':
-        await _runAction(() => services.social.restrict(profile.userId), success: l10n.profileRestricted);
+        final ok = await confirmDestructive(
+          context,
+          title: l10n.profileRestrictTitle(profile.title),
+          message: l10n.profileRestrictConfirm,
+          confirmLabel: l10n.profileRestrict,
+        );
+        if (!ok || !mounted) return;
+        await _runAction(() async {
+          await services.social.restrict(profile.userId);
+          _restricted = true;
+        }, success: l10n.profileRestricted);
+      case 'unrestrict':
+        final ok = await confirmDestructive(
+          context,
+          title: l10n.profileUnrestrictTitle(profile.title),
+          message: l10n.profileUnrestrictConfirm,
+          confirmLabel: l10n.profileUnrestrict,
+        );
+        if (!ok || !mounted) return;
+        await _runAction(() async {
+          await services.social.unrestrict(profile.userId);
+          _restricted = false;
+        }, success: l10n.profileUnrestricted);
       case 'block':
         final ok = await confirmDestructive(
           context,
@@ -505,7 +550,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
               : FilledButton(
                   onPressed: _actionBusy
                       ? null
-                      : () => _runAction(() => services.social.follow(profile.userId)),
+                      : () => _runAction(() async {
+                            await services.social.follow(profile.userId);
+                            services.analytics.record('follow_created', properties: {
+                              'targetUserId': profile.userId,
+                              'source': 'profile',
+                            });
+                          }),
                   child: Text(l10n.actionFollow),
                 ),
         ),
@@ -525,7 +576,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         if (ok) await _runAction(() => services.social.unfriend(profile.userId));
                       }
                     : () => _runAction(
-                          () => services.social.sendFriendRequest(profile.userId),
+                          () async {
+                            await services.social.sendFriendRequest(profile.userId);
+                            services.analytics.record('friend_request_sent', properties: {
+                              'targetUserId': profile.userId,
+                              'source': 'profile',
+                            });
+                          },
                           success: l10n.profileRequestSent,
                         ),
             child: Text(friends ? l10n.profileFriends : l10n.actionAddFriend),

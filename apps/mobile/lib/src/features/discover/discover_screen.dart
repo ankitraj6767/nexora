@@ -12,6 +12,7 @@ import '../../widgets/avatar.dart';
 import '../../widgets/paged_list.dart';
 import '../../widgets/states.dart';
 import '../home/post_card.dart';
+import '../home/post_extras.dart';
 
 /// Discover: trending topics, people worth following, and recent public posts.
 ///
@@ -113,6 +114,10 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
     final services = NexoraScope.of(context);
     try {
       await services.social.follow(recommendation.candidateId);
+      services.analytics.record('follow_created', properties: {
+        'targetUserId': recommendation.candidateId,
+        'source': 'suggestion',
+      });
       await services.discovery.acceptRecommendation(
         domain: recommendation.domain,
         candidateId: recommendation.candidateId,
@@ -168,9 +173,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
                   for (final term in _trending)
                     ActionChip(
                       label: Text('#${term.term}', style: const TextStyle(fontSize: 12)),
-                      onPressed: () => context.push(
-                        '/search?q=${Uri.encodeQueryComponent('#${term.term}')}',
-                      ),
+                      onPressed: () => context.push(hashtagRoute(term.term)),
                       side: BorderSide(color: colors.border),
                       backgroundColor: colors.surface,
                       visualDensity: VisualDensity.compact,

@@ -1,6 +1,12 @@
 package com.nexora.reactions.domain;
 
+import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.pagination.Cursor;
+import com.nexora.platform.pagination.CursorKeys;
+import com.nexora.platform.pagination.Page;
+import com.nexora.platform.pagination.PageRequest;
+import com.nexora.platform.pagination.SignedCursor;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
@@ -21,6 +27,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
@@ -51,6 +58,11 @@ public class ReactionService implements ViewerReactions {
 
     private static final int ACTORS_PAGE = 50;
 
+    /** Binds a paged-actors cursor to this endpoint, so it cannot be replayed against another list. */
+    private static final String ACTORS_ENDPOINT = "reactions.actors";
+
+    private final SignedCursor cursors;
+    private final NexoraProperties.Limits limits;
     private final ReactionRepository reactions;
     private final ReactionCounterStore counters;
     private final ReactionTypeRepository types;
@@ -67,7 +79,11 @@ public class ReactionService implements ViewerReactions {
                            RateLimiter rateLimiter,
                            DomainEventPublisher events,
                            Clock clock,
-                           List<ReactableTarget> targetResolvers) {
+                           List<ReactableTarget> targetResolvers,
+                           SignedCursor cursors,
+                           NexoraProperties properties) {
+        this.cursors = cursors;
+        this.limits = properties.limits();
         this.reactions = reactions;
         this.counters = counters;
         this.types = types;
@@ -224,6 +240,59 @@ public class ReactionService implements ViewerReactions {
                 ? reactions.findActorIds(targetType.name(), targetId, Limit.of(ACTORS_PAGE))
                 : reactions.findActorIdsByType(targetType.name(), targetId, reactionType,
                         Limit.of(ACTORS_PAGE));
+    }
+
+    /** One entry on the paged reactions sheet. The id is hydrated through the profile endpoint's privacy gate. */
+    public record ReactionActor(UUID userId, String reactionType, Instant reactedAt) {
+    }
+
+    /**
+     * Who reacted, keyset-paged on {@code (created_at, actor_id)} newest first.
+     *
+     * <p>The gate is exactly {@link #actors}' — the target resolver, and nothing per actor — so the paged and
+     * unpaged lists always agree about who may see them. The tiebreak is the actor, which the unique index
+     * {@code (target_type, target_id, actor_id)} makes unique per target, so equal timestamps never skip or repeat a
+     * row. The cursor is signed and bound to the caller, the endpoint and the filter, and carries the timestamp as
+     * ISO-8601 so the microsecond precision of {@code timestamptz} survives the round trip — an epoch-millisecond
+     * key would silently skip rows that share a millisecond with the page boundary.
+     */
+    @Transactional(readOnly = true)
+    public Page<ReactionActor> actorsPage(NexoraPrincipal viewer, ReactionTarget targetType, UUID targetId,
+                                          String reactionType, String cursor, Integer limit) {
+        resolverFor(targetType).resolveForActor(viewer, targetId)
+                .orElseThrow(() -> NexoraException.notFound(targetType.notFoundCode()));
+
+        PageRequest request = PageRequest.of(limit, cursor, limits);
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        String filterHash = SignedCursor.filterHash(ACTORS_ENDPOINT, targetType.name(), targetId,
+                reactionType == null ? "" : reactionType);
+        Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ACTORS_ENDPOINT, filterHash);
+
+        List<ReactionEntity> rows = decoded
+                .map(c -> reactions.findActorsBefore(targetType.name(), targetId, reactionType,
+                        CursorKeys.instant(c.sortKey()), c.lastId(), request.fetchLimit()))
+                .orElseGet(() -> reactions.findActorsFirst(targetType.name(), targetId, reactionType,
+                        request.fetchLimit()));
+
+        boolean more = rows.size() > request.limit();
+        List<ReactionEntity> page = more ? rows.subList(0, request.limit()) : rows;
+        List<ReactionActor> items = page.stream()
+                .map(row -> new ReactionActor(row.getActorId(), row.getReactionType(), row.getCreatedAt()))
+                .toList();
+
+        String next = null;
+        if (more) {
+            ReactionEntity last = page.get(page.size() - 1);
+            next = cursors.encode(new Cursor(last.getCreatedAt().toString(), last.getActorId(), viewerId,
+                    ACTORS_ENDPOINT, filterHash, clock.instant()));
+        }
+        if (decoded.isPresent()) {
+            return Page.of(items, next);
+        }
+        long total = reactionType == null
+                ? reactions.countForTarget(targetType.name(), targetId)
+                : reactions.countForTargetAndType(targetType.name(), targetId, reactionType);
+        return Page.of(items, next, total);
     }
 
     /**

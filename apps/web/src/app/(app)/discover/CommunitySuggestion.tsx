@@ -8,6 +8,7 @@ import { reasonSentence } from '@/lib/recommendations';
 import { joinCommunity } from '../communities/community-actions';
 import { acceptSuggestion, dismissSuggestion } from './discover-actions';
 import { Avatar } from '../Avatar';
+import { useT } from '@/i18n/client';
 
 /**
  * One suggested community, with its reason and its two controls.
@@ -30,6 +31,7 @@ export function CommunitySuggestion({
   recommendation: RecommendationView;
   community: CommunityView;
 }) {
+  const t = useT();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [joined, setJoined] = useState<'no' | 'joined' | 'requested'>('no');
@@ -40,14 +42,19 @@ export function CommunitySuggestion({
   if (dismissed) {
     return (
       <div className="p-12 text-xs text-text-muted" aria-live="polite">
-        Hidden. We will not suggest {community.name} again.
+        {t('discover.hidden', { name: community.name })}
       </div>
     );
   }
 
   return (
     <div className="flex items-start gap-12 p-12">
-      <Link href={`/c/${community.slug}`} className="nx-focusable rounded-full">
+      <Link
+        href={`/c/${community.slug}`}
+        className="nx-focusable rounded-full"
+        tabIndex={-1}
+        aria-hidden="true"
+      >
         <Avatar displayName={community.name} size="md" />
       </Link>
 
@@ -98,7 +105,7 @@ export function CommunitySuggestion({
               startTransition(async () => {
                 const result = await joinCommunity(community.id, community.slug);
                 if (!result.ok) {
-                  setError(result.error ?? 'We could not join that community.');
+                  setError(result.error ?? t('discover.joinError'));
                   return;
                 }
                 // The server's answer, not our guess. See the note at the top of this file.
@@ -108,19 +115,19 @@ export function CommunitySuggestion({
             }}
             className="nx-btn-primary px-12 text-xs"
           >
-            Join
+            {t('onboarding.join')}
           </button>
         ) : (
           <span className="text-xs font-medium text-text-muted">
-            {joined === 'requested' ? 'Requested' : 'Joined'}
+            {joined === 'requested' ? t('onboarding.requested') : t('onboarding.joined')}
           </span>
         )}
 
         <button
           type="button"
           disabled={isPending}
-          aria-label={`Not interested in ${community.name}`}
-          title="Not interested"
+          aria-label={t('discover.notInterestedIn', { name: community.name })}
+          title={t('discover.notInterested')}
           onClick={() => {
             setError(null);
             startTransition(async () => {
@@ -128,7 +135,7 @@ export function CommunitySuggestion({
               if (result.ok) {
                 setDismissed(true);
               } else {
-                setError(result.error ?? 'We could not hide that suggestion.');
+                setError(result.error ?? t('discover.hideError'));
               }
             });
           }}

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
 import {
   acceptFriendRequest,
   approveFollowRequest,
@@ -35,6 +36,7 @@ export function RequestActions({
   id: string;
   handle?: string;
 }) {
+  const t = useT();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -46,7 +48,7 @@ export function RequestActions({
       if (result.ok) {
         setDone(doneLabel);
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('requests.failed'));
       }
     });
   }
@@ -66,19 +68,19 @@ export function RequestActions({
           <>
             <button
               type="button"
-              onClick={() => run(() => acceptFriendRequest(id, handle), 'Accepted')}
+              onClick={() => run(() => acceptFriendRequest(id, handle), t('requests.accepted'))}
               disabled={isPending}
               className="nx-btn-primary px-12 text-xs"
             >
-              Accept
+              {t('requests.accept')}
             </button>
             <button
               type="button"
-              onClick={() => run(() => declineFriendRequest(id, handle), 'Declined')}
+              onClick={() => run(() => declineFriendRequest(id, handle), t('requests.declined'))}
               disabled={isPending}
               className="nx-btn-secondary px-12 text-xs"
             >
-              Decline
+              {t('requests.decline')}
             </button>
           </>
         ) : null}
@@ -86,11 +88,11 @@ export function RequestActions({
         {kind === 'friend-outgoing' ? (
           <button
             type="button"
-            onClick={() => run(() => cancelFriendRequest(id, handle), 'Withdrawn')}
+            onClick={() => run(() => cancelFriendRequest(id, handle), t('requests.withdrawn'))}
             disabled={isPending}
             className="nx-btn-secondary px-12 text-xs"
           >
-            Withdraw
+            {t('requests.withdraw')}
           </button>
         ) : null}
 
@@ -98,19 +100,19 @@ export function RequestActions({
           <>
             <button
               type="button"
-              onClick={() => run(() => approveFollowRequest(id), 'Approved')}
+              onClick={() => run(() => approveFollowRequest(id), t('requests.approved'))}
               disabled={isPending}
               className="nx-btn-primary px-12 text-xs"
             >
-              Approve
+              {t('requests.approve')}
             </button>
             <button
               type="button"
-              onClick={() => run(() => rejectFollowRequest(id), 'Declined')}
+              onClick={() => run(() => rejectFollowRequest(id), t('requests.declined'))}
               disabled={isPending}
               className="nx-btn-secondary px-12 text-xs"
             >
-              Decline
+              {t('requests.decline')}
             </button>
           </>
         ) : null}

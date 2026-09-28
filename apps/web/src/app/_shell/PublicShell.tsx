@@ -58,7 +58,12 @@ export async function PublicShell({ children }: { children: React.ReactNode }) {
       <footer className="border-t border-border">
         <div className="mx-auto flex max-w-content flex-wrap items-center justify-between gap-16 px-16 py-16 text-xs text-text-muted">
           <p>{t('public.footerNote')}</p>
-          <LanguageSwitcher current={locale.requested} />
+          <div className="flex flex-wrap items-center gap-16">
+            <Link href="/transparency" className="nx-focusable rounded-sm hover:underline">
+              {t('public.transparency')}
+            </Link>
+            <LanguageSwitcher current={locale.requested} />
+          </div>
         </div>
       </footer>
     </div>

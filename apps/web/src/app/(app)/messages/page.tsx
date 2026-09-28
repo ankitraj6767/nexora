@@ -3,11 +3,13 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { ConversationView, PendingRequestCount, ProfileView } from '@/lib/types';
 import { isIncomingRequest } from '@/lib/conversations';
+import { getT } from '@/i18n/server';
+import type { Translator } from '@/i18n/translate';
 import { InboxList } from './InboxList';
 
-export const metadata: Metadata = {
-  title: 'Messages',
-};
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('nav.messages') };
+}
 
 /**
  * The inbox.
@@ -39,6 +41,7 @@ export default async function MessagesPage({
   searchParams: Promise<{ before?: string }>;
 }) {
   const { before } = await searchParams;
+  const t = await getT();
 
   const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
   if (before) {
@@ -66,24 +69,20 @@ export default async function MessagesPage({
 
   if (!inboxResult.ok) {
     const message =
-      inboxResult.error instanceof ApiError
-        ? inboxResult.error.message
-        : 'We could not load your messages.';
+      inboxResult.error instanceof ApiError ? inboxResult.error.message : t('messages.loadError');
     return (
       <section aria-labelledby="messages-heading" className="space-y-16">
-        <Header pending={requestCount.pending} />
+        <Header pending={requestCount.pending} t={t} />
         <div className="nx-card p-24 text-center">
           <p className="text-sm text-text">{message}</p>
-          <p className="mt-4 text-xs text-text-muted">
-            Your messages are safe. This is a problem loading them, not a problem with them.
-          </p>
+          <p className="mt-4 text-xs text-text-muted">{t('messages.loadErrorHint')}</p>
           {/*
             A link to itself, not a client-side retry button. This is a Server Component, so there is
             no local state to re-run — navigating is what actually refetches, and a button that only
             looked like it retried would be worse than a link that does.
           */}
           <Link href="/messages" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       </section>
@@ -107,25 +106,23 @@ export default async function MessagesPage({
 
   return (
     <section aria-labelledby="messages-heading" className="space-y-16">
-      <Header pending={requestCount.pending} />
+      <Header pending={requestCount.pending} t={t} />
 
       {inbox.length === 0 ? (
         <div className="nx-card p-24 text-center">
           <p className="text-sm font-medium text-text">
-            {before ? 'No older conversations.' : 'No conversations yet.'}
+            {before ? t('messages.noOlder') : t('messages.empty')}
           </p>
           <p className="mt-4 text-xs text-text-muted">
-            {before
-              ? 'You have reached the end of your inbox.'
-              : 'Start one from somebody’s profile, or create a group.'}
+            {before ? t('messages.endOfInbox') : t('messages.emptyHint')}
           </p>
           {before ? (
             <Link href="/messages" className="nx-btn-secondary mt-16">
-              Back to the top
+              {t('messages.backToTop')}
             </Link>
           ) : (
             <Link href="/messages/new" className="nx-btn-primary mt-16">
-              New message
+              {t('messages.newMessage')}
             </Link>
           )}
         </div>
@@ -135,12 +132,12 @@ export default async function MessagesPage({
       )}
 
       {nextCursor ? (
-        <nav aria-label="Pagination" className="flex justify-center">
+        <nav aria-label={t('messages.pagination')} className="flex justify-center">
           <Link
             href={`/messages?before=${encodeURIComponent(nextCursor)}`}
             className="nx-btn-secondary"
           >
-            Older conversations
+            {t('messages.olderConversations')}
           </Link>
         </nav>
       ) : null}
@@ -156,15 +153,15 @@ export default async function MessagesPage({
  * would put a stranger's first contact into the same number as a friend's reply, which is precisely
  * the distinction the request queue exists to preserve.
  */
-function Header({ pending }: { pending: number }) {
+function Header({ pending, t }: { pending: number; t: Translator }) {
   return (
     <div className="space-y-16">
       <div className="flex items-center gap-12">
         <h1 id="messages-heading" className="text-xl font-bold text-text">
-          Messages
+          {t('nav.messages')}
         </h1>
         <Link href="/messages/new" className="nx-btn-primary ms-auto">
-          New message
+          {t('messages.newMessage')}
         </Link>
       </div>
 
@@ -178,11 +175,9 @@ function Header({ pending }: { pending: number }) {
           </span>
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-semibold text-text">
-              {pending === 1 ? 'One message request' : `${pending} message requests`}
+              {t('messages.requestCount', { count: pending })}
             </span>
-            <span className="block text-xs text-text-muted">
-              People you don’t know who want to reach you.
-            </span>
+            <span className="block text-xs text-text-muted">{t('messages.requestBannerHint')}</span>
           </span>
           <span
             aria-hidden="true"

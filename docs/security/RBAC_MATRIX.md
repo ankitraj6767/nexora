@@ -221,6 +221,7 @@ Covers `identity`, `profiles`, `socialgraph`, and the user's own privacy setting
 | `users:friendlist:read`              | Read a user's friends list                                    | `NotBlockedBy`, `PrivacySettingPermits(friends_list.visibility)`                                      |          |
 | `users:followinglist:read`           | Read a user's following list                                  | `NotBlockedBy`, `PrivacySettingPermits(following_list.visibility)`                                    |          |
 | `users:discovery:contacts`           | Contact discovery by hashed contact                           | `IsSelf`, `HasVerifiedContactOfType`, `DiscoveryRateWithinBudget`                                     | A        |
+| `users:invite:write:own`             | Create, list and revoke one's own invite links                | `IsSelf`, `InviteCreateWithinBudget` (20/day)                                                         | —        |
 | `users:search-history:read:own`      | Read own recent searches                                      | `IsSelf`                                                                                              |          |
 | `users:search-history:clear:own`     | Erase own recent searches                                     | `IsSelf`                                                                                              |          |
 | `users:notification-prefs:write:own` | Change notification preferences                               | `IsSelf`                                                                                              |          |
@@ -457,6 +458,7 @@ single role can both administer staff and enforce policy (§5.4).
 | `admin:role:revoke`                   | Revoke a role                                                                                                          | `StepUpRecent(15m)`, `AuditRequired`                                                                                             | A, SU, J     |
 | `admin:permission:read`               | Read the permission catalogue and effective sets                                                                       | —                                                                                                                                |              |
 | `admin:announcement:write`            | Publish an in-product announcement                                                                                     | `AuditRequired`                                                                                                                  | A, J         |
+| `admin:transparency-report:write`     | Generate, read and publish aggregate, suppressed transparency reports (no case, person or content)                     | `AuditRequired` (generate, publish)                                                                                              | A            |
 | `admin:approval:grant`                | Act as the second approver for a `2P` action                                                                           | `IsNotRequester`, `AuditRequired`                                                                                                | A, J         |
 | `admin:break-glass:activate`          | Activate a `SUPER_ADMIN` session                                                                                       | `SecondApproverPresent`, `TimeBoxed(60m)`, `AuditRequired`                                                                       | A, J, 2P     |
 
@@ -602,6 +604,7 @@ with zero factors; the request is rejected unless a stronger factor is already e
 | `users:friendlist:read`              | ✅  | ✅  | ✅  | ❌  | ➖  | ➖   | ➖  | ❌  | ❌  | ❌  | ➖  | ❌  |
 | `users:followinglist:read`           | ✅  | ✅  | ✅  | ❌  | ➖  | ➖   | ➖  | ❌  | ❌  | ❌  | ➖  | ❌  |
 | `users:discovery:contacts`           | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
+| `users:invite:write:own`             | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
 | `users:search-history:read:own`      | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
 | `users:search-history:clear:own`     | ✅  | ✅  | ✅  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌  |
 | `users:notification-prefs:write:own` | ✅  | ✅  | ✅  | ✅  | ✅  | ✅   | ✅  | ✅  | ✅  | ✅  | ❌  | ❌  |
@@ -856,6 +859,7 @@ Reporter identity is hidden from `MODERATOR` by default — cases show a reporte
 | `admin:role:revoke`                   | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ➖  | ❌  | ❌  | ✅  | ➖  | ❌  |
 | `admin:permission:read`               | ❌  | ❌  | ❌  | ✅  | ✅  | ✅   | ✅  | ✅  | ✅  | ✅  | ➖  | ❌  |
 | `admin:announcement:write`            | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ➖  | ❌  | ✅  | ✅  | ➖  | ❌  |
+| `admin:transparency-report:write`     | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ✅  | ❌  | ❌  | ✅  | ➖  | ❌  |
 | `admin:approval:grant`                | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ✅  | ❌  | ❌  | ✅  | ➖  | ❌  |
 | `admin:break-glass:activate`          | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ✅  | ➖  | ❌  |
 

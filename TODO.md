@@ -5,9 +5,104 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-09-26 · Current phase: **4/5 — web client at launch scope; providers and video outstanding**
+Last updated: 2026-09-28 · Current phase: **4/5 — launch scope on web and mobile; provider credentials, load
+tests and legal review outstanding**
 
-## This pass: the web app reaches launch scope, and seven defects only a browser could find
+## This pass (2026-09-28)
+
+The open backlog was re-verified item by item against the code: 55 checkboxes below are now ticked with a
+"Done (2026-09-28)" note naming the evidence, and 11 partial items carry a one-sentence "Remaining" gap. The
+stack was booted and driven end to end, which found four defects no unit test had.
+
+### Built
+
+**Backend**
+
+- Posts: poll vote/withdraw (`posts/web/PollController`), reposts and quotes, bookmarks, link previews
+  (`LinkPreviewWorker`, V1039/V1044), scheduled posts (`ScheduledPostPublisher`), hashtag timeline
+  (`HashtagController`), per-post impressions (`FeedImpressionWorker`, V1044), `PostDeleted` → `FeedPurgeHandler`.
+- Comments: edit, pin, sort modes. Profiles: display-name change.
+- Graph: invites (`socialgraph/domain/InviteLinkService`, V1041/V1042), friend-request notifications,
+  `FriendshipRemoved` on unfriend with source-scoped timeline purge, keyset paging on graph lists (V1038),
+  creator follower series (V1048), reaction actor paging (V1049).
+- Feed: personalised ranking behind a flag, switched off by `PersonalisationGuardrailWorker` on regression (V1046).
+- Messaging: voice notes, forwarding, multi-asset albums. Media: WebVTT captions (V1045, `WebVttParser`, HLS
+  `SUBTITLES`).
+- Moderation: transparency reports (V1043); staff browse in `ModerationConsoleController` (reports, decisions,
+  cases by target, content lookup, staff-opened cases).
+- Auth: phone-first registration and phone password recovery (`PhoneRegistrationService`, V1047); breached-password
+  k-anonymity check (`BreachedPasswordCheck`).
+- Privacy and analytics: GPC (`GlobalPrivacyControlSignal`), per-event `MinorEligibility`, analytics salt versioning
+  (V1051), activation / feed CTR / time-spent rollups, admin dashboard series and `metricSources`.
+- Export: media originals, multi-part archives (V1047), export-ready email and `DATA_REQUEST_READY`.
+- Anti-spam (signup clustering, SimHash signals, link reputation, follow churn, trust levels), notification grouping
+  and per-pair caps, runtime-config bounds, branded email templates.
+
+**Web** — SSR/SEO (`sitemap.ts`, `robots.ts`, JSON-LD), `/join/[token]`, `/transparency`, saved, scheduled, polls,
+comment pin/sort, data-saver, client analytics (`lib/analytics` via the same-origin `api/analytics` route). 2225
+catalogue keys in en and hi.
+
+**Mobile** — passkey enrolment (behind `NEXORA_PASSKEY_RP_ID`), appeal form (`standing_screen.dart`), join and
+invites screens, data-saver, analytics (`analytics_service.dart`), l10n at 1521 keys in en/hi/ar (Arabic falls back
+to English on 3 placeholder-only keys), frame-budget test (`integration_test/feed_scroll_perf_test.dart`).
+
+**Admin** — moderation browse, transparency reports, feed experiments, dashboard series, announcements, approvals,
+data requests.
+
+**Creator Studio** — follower series (V1048) and per-post impressions on the overview, audience and content pages.
+
+**Infra and security** — non-owner database role (V1050, `DatabaseRoleCheck`; verified live: `nexora_api` gets
+`permission denied` on `UPDATE`/`DELETE` of `security_audit_event`); off-account audit archive (V1052,
+`AuditArchiveSealer`, `AuditSealVerifier`, `terraform/modules/audit_archive`); `SecretBox` keyring and
+`SecretReencryptionWorker`; read-replica routing (`platform/persistence/routing`, off unless
+`NEXORA_DB_REPLICA_URL` is set); backups (`terraform/modules/backup`, `modules/alarms/backup.tf`,
+`scripts/dr/restore-drill.sh`); CI gains Trivy container scanning, kubeconform and web bundle budgets.
+
+### Defects found by booting and running
+
+1. **The API did not start.** Two beans named `InviteService` (communities and socialgraph) collided. The
+   socialgraph one is now `InviteLinkService`.
+2. **Poll vote and withdraw reported stale `totalVotes`.** The counters are native updates, so the response read a
+   pre-update entity. Fixed with flush/clear and a re-read; `PollVoteResponseTest` pins it.
+3. **`posts_hashtag.post_count` never incremented at publication.** The JPA-deferred span INSERTs were not flushed
+   before the JDBC `INSERT … SELECT` that counts them. Fixed with a flush in `PostService`.
+4. **`FlagStore` skipped the first row of both loads**, so `communities.enabled` was missing from `GET /flags`.
+
+Also: migrations V1042–V1044 were renumbered to V1041–V1043 to close a gap, and `.env.example` parity was restored
+for 16 audit-archive and analytics-salt variables.
+
+### Measured this pass
+
+- `scripts/mvnq.sh clean install` (backend tests) → <<MEASURED>>
+- DB-backed tests → <<MEASURED>>
+- `scripts/verify-all.sh` → <<MEASURED>>
+- Playwright: `apps/web` → <<MEASURED>>; `apps/admin` → <<MEASURED>>
+- `apps/mobile` (`flutter analyze`, `flutter test`) → <<MEASURED>>
+
+### Still not done — do not describe these as working
+
+- **Load tests S1–S3**: need a deployed staging topology. Only a local smoke-harness run exists
+  (`docs/operations/load-results/2026-09-27-local-smoke.md`), so no capacity claim can be made.
+- **Provider credentials**: FCM/APNs, Google/Apple, Twilio/SNS and a clamd deployment. The code is done and runs
+  against local stand-ins.
+- **Legal review** items, and with them under-18 accounts in India/EU/UK and a public EU/UK launch.
+- **Kafka, OpenSearch, module extraction, Kubernetes deployment**: each waits for its documented trigger. The
+  manifests are validated in CI and not deployed.
+- **Monetisation**: Phase 8, after product-market fit.
+- **Flyway still runs inside every service**, so each task still holds the owner credential. It needs a one-off
+  migrate task (`docs/operations/DATABASE_ACCESS.md` §2.5).
+- **Read replica**: `PrincipalLoader` must read on the primary before a replica is enabled.
+- **`AnalyticsEventStore.dropPartitionsBefore` still issues `DROP TABLE`.** Nothing calls it.
+- **`smoke-moderation.sh` isolation defect**: not root-caused (see the entry below).
+- **Deliberate, not pending**: IP columns stay `varchar(45)` rather than `inet`; `webauthn4j` stays pinned at 0.30.3
+  (Jackson 2); `RegionalPolicyResolver` has no geo-IP source because there is no lawful one.
+- Smaller open items are listed below with their exact remaining gap: counters computed live, `UserUnblocked` has
+  no consumer, block fan-out beyond feed and notifications, `ADMIN_STAFF_CREATE`/`DISABLE` routes, passkey-only
+  admin paths without an automated test, trending never observed non-empty, `conversationProbability`, feed
+  composition share and video watch time, sitemap shards, LCP/CLS/INP and APK size in CI, a negative
+  authorization job, web unit tests and axe.
+
+## Previous pass: the web app reaches launch scope, and seven defects only a browser could find
 
 Every launch-scope flow in brief §72 now has a working web surface backed by the real API, and the whole stack
 was booted and driven end to end — which is how seven defects that no previous pass could see were found. Four
@@ -1622,11 +1717,13 @@ these is a correctness or honesty problem, not a nice-to-have.
       already existed, but nothing used either. Together with the `404` above this made blocking a
       one-way door: the blocker could not open the profile, could not read the relationship, and had no
       list, so unblocking meant remembering a raw UUID. Found by `scripts/smoke-friends.sh`.
-- [ ] **Friend requests emit no notification.** `FriendRequestService.send` logs and returns. There is
+- [x] **Friend requests emit no notification.** `FriendRequestService.send` logs and returns. There is
       deliberately no outbox row: `platform_outbox_event` has an append path but no drain worker, so a
       row written today is a queue that grows and delivers nothing. Wire this when the `notifications`
       module and `OutboxDrainWorker` exist — the same gap that leaves
       `PostEntityExtractor.Extraction.notifiable` unused.
+      Done (2026-09-28): `FriendRequestService` publishes `socialgraph.FriendRequestCreated`, and
+      `NotificationEventHandler.onFriendRequestCreated` raises `FRIEND_REQUEST`.
 - [x] **`FOLLOW_APPROVAL_REQUIRED` stopped everyone from following, rather than restricting who could.**
       Fixed by adding `GET /graph/follow-requests`, `/count`, approve and reject. The setting put every
       new follow edge in `PENDING`, a pending edge grants no visibility, and no endpoint could list or
@@ -1943,10 +2040,11 @@ these is a correctness or honesty problem, not a nice-to-have.
       asserts that the formatter is _idempotent_, so a file it cannot stabilise reads exactly like a file
       somebody forgot to format.
 
-- [ ] **No container scanning.** Brief §37 and §53 ask for it. Still absent and deliberately not stubbed:
+- [x] **No container scanning.** Brief §37 and §53 ask for it. Still absent and deliberately not stubbed:
       there are no application Dockerfiles yet, so a container scan would have no subject. It is added
-      with the image.
-- [ ] **The audit chain has a verifier now, but no off-account archive — so truncation is still
+      with the image. Done (2026-09-28): `ci.yml` `containers` job builds all six images and scans each with
+      `aquasecurity/trivy-action` (SHA-pinned v0.36.0, SARIF uploaded).
+- [x] **The audit chain has a verifier now, but no off-account archive — so truncation is still
       undetectable.** `POST /api/v1/admin/audit/verify` walks every shard, recomputes each row hash from its
       predecessor, and reports the first break per shard with a reason. It detects an altered hashed field and
       names the row, which `scripts/smoke-admin.sh` asserts by actually tampering with one.
@@ -1967,23 +2065,36 @@ these is a correctness or honesty problem, not a nice-to-have.
       `occurred_at`. `smoke-admin.sh` asserts that altering `justification` is *not* reported, so extending
       the hash becomes a deliberate decision with a failing assertion behind it rather than something
       somebody assumes is already covered.
+      Done (2026-09-28): off-account archive — `V1052__security_audit_seal_ledger.sql`,
+      `security/domain/AuditArchiveSealer` (scheduled seals to the archive bucket),
+      `security/domain/AuditSealVerifier`, `infrastructure/terraform/modules/audit_archive`; scheduled run —
+      `security/domain/AuditChainVerificationWorker` (logs `headProtected` / `archiveCrossChecked`). The hash still
+      excludes `justification`, `actor_roles` and `occurred_at`, deliberately.
 
-- [ ] **No push notifications and no email fan-out.** `notifications_device_token` and
+- [x] **No push notifications and no email fan-out.** `notifications_device_token` and
       `notifications_delivery` exist in the schema and are deliberately left **unwritten**: there is no
       provider, and filling a delivery table with rows describing sends that never happened would be worse
       than leaving it empty, because it reads as evidence. In-app only.
+      Done (2026-09-28): `notifications/domain/NotificationDeliveryService` with `platform/outbound/FcmPushSender`,
+      `ApnsPushSender` and the mail senders; verified against Mailpit and `scripts/dev/mock-push-provider.py`.
+      Real FCM/APNs credentials remain under Blocked.
 - [x] **Notification preferences.** Built: `GET`/`PATCH /api/v1/users/me/notification-preferences`, with
       `NotificationPreferenceCheck` consulted inside `NotificationService.notify` between the block and the
       budget — so a category the recipient turned off does not consume their per-pair budget. `SECURITY_ALERT`
       and `ENFORCEMENT_NOTICE` are exempt inside the check without reading anything, so a database failure
       cannot suppress a security alert. (This entry said "no endpoint" after the endpoint existed.)
-- [ ] **No notification retention job.** The table is partitioned monthly and the design calls for a 90-day
+- [x] **No notification retention job.** The table is partitioned monthly and the design calls for a 90-day
       partition drop. Nothing drops partitions yet, and only five months were pre-created by the migration —
       so inserts will fail once the newest partition is passed. Needs a partition-maintenance job before this
       can run unattended for more than a few months.
-- [ ] **`SECURITY_ALERT` and `ENFORCEMENT_NOTICE` have no producer.** The categories exist and bypass every
+      Done (2026-09-28): `platform/persistence/PartitionProvisioningWorker` creates ahead and
+      `PartitionRetentionWorker` drops `notifications_notification` partitions older than 3 months.
+- [x] **`SECURITY_ALERT` and `ENFORCEMENT_NOTICE` have no producer.** The categories exist and bypass every
       gate correctly, but `auth` does not raise one on a password change or a new-device sign-in, and there is
       no moderation module to raise the other. The security tab is real and currently always empty.
+      Done (2026-09-28): fixed in an earlier pass ("`SECURITY_ALERT` and `ENFORCEMENT_NOTICE` had no producer"
+      above) — `auth.AccountSecurityChanged` and `moderation.EnforcementApplied` / `EnforcementReversed` feed
+      `NotificationEventHandler`.
 - [x] **The feed's engagement term contributed zero.** Fixed. `FeedRanker` was receiving `reactionCount`
       and `commentCount` as hardcoded `0` from `FeedService`, so the term was configured, weighted,
       documented and inert. `V1019` denormalises both counts onto `feed_timeline_entry` and
@@ -2003,50 +2114,68 @@ these is a correctness or honesty problem, not a nice-to-have.
       documented, and called by nothing, so every timeline grew without bound while the schema asserted
       otherwise — a documentation defect that describes a control convincingly enough that nobody checks.
       One transaction per viewer, not per batch, so a pathological timeline cannot roll back everyone else's.
-- [ ] **`TimelineEntryRepository.deleteByPost` is still called by nothing.** Left open deliberately, and
+- [x] **`TimelineEntryRepository.deleteByPost` is still called by nothing.** Left open deliberately, and
       it is a `posts` gap rather than a `feed` one: `posts` publishes only `PostCreated`, so there is no
       `PostDeleted` event to hang the purge off. A deleted post therefore leaves timeline rows behind until
       pruning reaches them. Hydration drops the post, so the visible effect is a page one item short, not a
       disclosure. Wire it when `posts` publishes deletion — writing a scheduled scan instead would be a
       second, slower source of truth for something an event already knows exactly.
+      Done (2026-09-28): `PostService.delete` publishes `posts.PostDeleted`; `feed/domain/FeedPurgeHandler` calls
+      `deleteByPost`.
 - [ ] **`userInterest`, `conversationProbability`, `spamPenalty` and `safetyPenalty` are all zero.** Each
       needs a model or classifier that does not exist. The weights are configured and the terms are wired,
       so they light up when the models do. Do not describe the feed as personalised beyond recency,
       relationship and negative signals.
+      Remaining (2026-09-28): only `conversationProbability` is still zero (nothing records reply outcomes);
+      `userInterest` is a hashtag overlap (`FeedInterest`), `spamPenalty` reads account risk plus suspicious-link
+      flags, and `safetyPenalty` reads labels and reach limits (`feed/domain/FeedRanker`) — all heuristics, no model.
 - [ ] **Only `posts.PostCreated` is published.** Every other event in brief §34 —
       `FollowCreated`, `FriendshipCreated`, `CommentCreated`, `ReactionCreated`, `UserBlocked` and the rest
       — is still unpublished, so a block does not purge timelines and an audience change is caught only
       because hydration re-checks. Correct today; not sufficient once the feed is large.
+      Remaining (2026-09-28): 37 event types are now published — every one named above plus `PostDeleted`,
+      `FollowRemoved`, `FriendshipRemoved`, `UserUnblocked` and the messaging/communities/events/pages/stories
+      events — but `EVENT_CATALOG.md` §2 events such as `UserRegistered`, `UserStateChanged`, `PostUpdated` and
+      `PostAudienceChanged` are still unpublished, so an audience change is still caught only by hydration.
 - [x] **Follower and following list endpoints.** Built: `GET /api/v1/graph/followers/{targetId}` and
       `GET /api/v1/graph/following/{targetId}`, gated by `FOLLOWERS_LIST_VISIBILITY` and
       `FOLLOWING_LIST_VISIBILITY` through `canViewGraphList`. (This entry said they did not exist after they
       did.)
-- [ ] **Comment pinning has no endpoint.** `comments_comment.pinned_at` exists and orders the thread;
-      nothing sets it.
-- [ ] **Dedicated non-owner database role.** `security_audit_event` revokes `UPDATE` and `DELETE`, but
+- [x] **Comment pinning has no endpoint.** `comments_comment.pinned_at` exists and orders the thread;
+      nothing sets it. Done (2026-09-28): `PUT /api/v1/comments/{commentId}/pin` in
+      `comments/web/CommentController`, plus thread sort modes; `apps/web/e2e/comment-pin-sort.spec.ts`.
+- [x] **Dedicated non-owner database role.** `security_audit_event` revokes `UPDATE` and `DELETE`, but
       the application connects as the table owner and an owner cannot be revoked from — so the grant
       layer of the four-layer append-only design is **not in force**. The `BEFORE UPDATE OR DELETE`
       trigger is what actually enforces immutability today (verified behaviourally by
       `scripts/verify-schema.sh`). Closing this needs a `nexora_app` role that is not the owner, with
       `DEFAULT PRIVILEGES` for future tables, Flyway continuing to run as the owner, and the runbook
       updated. Until then `docs/security/THREAT_MODEL.md` must not claim four layers.
+      Done (2026-09-28): `V1050__app_role_grants_and_ddl_definers.sql` (`nexora_app` group role, non-owner login
+      `nexora_api` locally, default privileges), `platform/persistence/DatabaseRoleCheck`; verified live — `nexora_api` gets `permission denied`
+      on `UPDATE`/`DELETE` of `security_audit_event`. Follow-up: run Flyway as a one-off task so services stop
+      holding the owner credential (`docs/operations/DATABASE_ACCESS.md` §2.5).
 - [ ] **IP columns are `varchar(45)`, not `inet`.** `inet` is the better type — it supports the
       subnet-containment queries the anti-bot clustering wants — but Hibernate 6 maps it only to
       `java.net.InetAddress`, and adopting that across five tables to enable a query nobody issues yet
       was the wrong order of work. Subnet grouping happens in application code
       (`RateLimiter.subnetKey`). Revisit when a SQL-side subnet query is actually needed.
-- [ ] **Breached-password corpus check.** `PasswordPolicy` enforces length, a local deny-list of ~150
+- [x] **Breached-password corpus check.** `PasswordPolicy` enforces length, a local deny-list of ~150
       published breach-list entries (compared after undoing leetspeak substitutions), and containment
       of the account's own handle or email. There is **no** external k-anonymity corpus lookup;
       `auth_credential.breach_checked_at` stays null and `PasswordPolicy.breachCorpusConfigured()`
       returns false. Do not describe this as a breach check in user-facing copy.
+      Done (2026-09-28): `auth/domain/BreachedPasswordCheck` (k-anonymity range lookup); `CredentialEntity` sets
+      `breach_checked_at`.
 - [x] **Phone numbers and SMS sign-in.** `SmsSender` (`log` | `twilio` | `sns` | `disabled`), a number added
       to an existing account after a texted code (`PhoneService`), and `POST /auth/login/phone{,/verify}`, which
       continues to TOTP/passkey when the account has one and records `amr=[sms,…]` (V1026 `first_factor`).
       Metered per number and per IP, restricted to `NEXORA_SMS_ALLOWED_PREFIXES`. Verified by
       `scripts/smoke-phone.sh` (log and Twilio-mock modes) and `apps/web/e2e/phone.spec.ts`.
-- [ ] **Phone-first registration** (signing up with a number and no email) is not built. Email stays mandatory
+- [x] **Phone-first registration** (signing up with a number and no email) is not built. Email stays mandatory
       at signup because it is the recovery channel; a number is added afterwards.
+      Done (2026-09-28): `auth/domain/PhoneRegistrationService` (V1047 registration codes), including password
+      recovery by phone.
 - [x] **WebAuthn / passkeys.** Built. `V1018` adds `auth_webauthn_challenge` plus the credential columns
       a real registration produces; `WebauthnService` runs both ceremonies through `webauthn4j`;
       `WebauthnController` serves eight routes. `LoginService.availableSecondFactors` offers `webauthn`
@@ -2075,50 +2204,69 @@ these is a correctness or honesty problem, not a nice-to-have.
       Going forward would mean either two Jackson majors in one process or overriding the Jackson version
       Spring Boot is tested against, to serve one dependency. 0.30.3 is the last release on Jackson 2 and
       has the same API. Revisit when Spring Boot itself moves to Jackson 3.
-- [ ] **`platform.crypto` key rotation.** `nexora.secrets.data-encryption-key` seals TOTP seeds with
+- [x] **`platform.crypto` key rotation.** `nexora.secrets.data-encryption-key` seals TOTP seeds with
       AES-256-GCM and the ciphertext carries a version byte, but there is no re-encryption path. Losing
       or rotating the key locks every enrolled user out of their second factor.
-- [ ] **`nexora.secrets.analytics-salt` has the same problem, with a different symptom.** It derives
+      Done (2026-09-28): `platform/crypto/SecretBox` keyring (version-2 format names the key id; version 1 still
+      opens) and `platform/crypto/SecretReencryptionWorker` (opt-in, `nexora.secrets.reencryption.enabled`)
+      re-seals under the current key.
+- [x] **`nexora.secrets.analytics-salt` has the same problem, with a different symptom.** It derives
       `analytics_event.actor_key`, and the analytics schema has no `user_id` column at all — so the salt is
       the only link between an event and an account. Rotating it does not invalidate a cache, it orphans
       data: erasure by actor stops matching older rows, and every cohort spanning the rotation splits one
       person into two actors, silently inflating DAU. Both failures are quiet and neither is recoverable.
       The Terraform carries `ignore_changes` for this reason.
-- [ ] **The Global Privacy Control signal is not read.** `PRIVACY_MODEL.md` §8.2 says a `Sec-GPC: 1`
+      Done (2026-09-28): `V1051__analytics_salt_versioning.sql` adds `analytics_event.salt_version`;
+      `analytics/domain/ActorKeyDeriver`, `EventIngestService` and `AnalyticsEventStore` / `AnalyticsMetricStore`
+      key and match per salt version, so a rotation no longer orphans older rows.
+- [x] **The Global Privacy Control signal is not read.** `PRIVACY_MODEL.md` §8.2 says a `Sec-GPC: 1`
       header sets `analytics_telemetry` and `personalised_recommendations` to false for a `US_STATE`
       caller, and `privacy_consent_record.mechanism` already enumerates `GPC_SIGNAL`. No code inspects the
       header and nothing writes that mechanism. The document now says so; this is the work to make it true,
       and it is small — a filter that appends a consent record.
+      Done (2026-09-28): `privacy/web/GlobalPrivacyControlSignal` reads `Sec-GPC: 1` (never treats `0` as a
+      withdrawal); `privacy/domain/GpcWithdrawalRecorder` appends the `GPC_SIGNAL` consent records.
 - [ ] **`RegionalPolicyResolver` implements one of its three documented sources.** The declared region on
       `identity_user` is read; billing/payout country does not exist because there is no payments system,
       and coarse IP-derived country is deliberately not guessed (no geo-IP database, and `RequestContext`
       carries no client IP by design). The implemented behaviour is strictly narrower than the design and
       never broader — an unresolvable region falls back to the strictest profile — so this is a gap rather
       than a defect. Revisit when there is a lawful, accurate region source.
-- [ ] **The `MINOR_13_17` restricted analytics subset is not distinguished per event.** `EVENT_SCHEMA.md`
+- [x] **The `MINOR_13_17` restricted analytics subset is not distinguished per event.** `EVENT_SCHEMA.md`
       §4 allows that band "N plus a restricted R subset"; the implementation treats a consenting 13–17
       account like any other consenting account for consent-gated events. What keeps it safe today is that
       the resolved default for `ANALYTICS_TELEMETRY` is now `false` for minors, so reaching those events
       takes a deliberate opt-in. Needs a per-event minor-eligibility flag on `AnalyticsEventName`.
+      Done (2026-09-28): `analytics/api/MinorEligibility`, declared per event on `AnalyticsEventName`.
 - [ ] **`AdminDashboardService` still computes live and should be cut over.** Its own comment says the
       live queries should be deleted rather than kept as a fallback once a rollup exists, because "two
       sources for one number is how a dashboard comes to disagree with itself". `DailyMetricsWorker` now
       writes `analytics_daily_metric`, but cutting over immediately would point the dashboard at a table
       with no history. Sequence: let it accumulate, then switch, then delete the live queries.
+      Remaining (2026-09-28): event-derived metrics are served from the rollup (`GET /admin/dashboard/series`,
+      `AdminDashboardSeriesService` via `analytics.api.DailyMetrics`) and every overview figure is labelled in
+      `metricSources`, but the overview's account-state figures stay `LIVE` until an account-state rollup exists.
 - [ ] **Three §6 metrics are designed and not derived.** Activation (a multi-step funnel join), feed
       composition share (needs a JSONB array unnest over `feed_impression.sources[]`, which is the metric
       backing the ≥70% floor in `PRD.md` §8.1), and weighted video watch time (the weighting is
       undecided). Marked in the `EVENT_SCHEMA.md` §6 table so it cannot be read as a description of what
       the dashboard shows.
-- [ ] **No client sends analytics yet.** The endpoint, the gate and the rollup exist; `apps/web` has not
+      Remaining (2026-09-28): activation is derived (`DailyMetricsWorker.rollUpActivation`, `ACTIVATION_RATE` with
+      funnel steps), as are `FEED_CTR` and `TIME_SPENT_MINUTES_PER_ACTOR`; feed composition share and weighted
+      video watch time are still not derived.
+- [x] **No client sends analytics yet.** The endpoint, the gate and the rollup exist; `apps/web` has not
       been wired to them, so `createAnalytics` still resolves to the no-op transport. Until that lands,
       every metric above computes correctly over an empty table.
-- [ ] **Two places disagree about what an unknown age band means.**
+      Done (2026-09-28): web `apps/web/src/lib/analytics/` (consent-aware queue) posting through the same-origin
+      `app/api/analytics/route.ts`; mobile `apps/mobile/lib/src/services/analytics_service.dart`.
+- [x] **Two places disagree about what an unknown age band means.**
       `AccountDirectoryService.toAccount` maps a null `age_band` to `ADULT_18_PLUS`, the permissive
       reading; `PrivacyDecisionServiceImpl` and `ConsentPurpose.availableTo` both treat unknown as a minor,
       the protective one. Not currently reachable — `identity_user.age_band` is `NOT NULL` with a `CHECK`,
       so the null branch is dead code — which is exactly why it will survive until something makes the
       column nullable. The protective reading should win in both.
+      Done (2026-09-28): fixed in an earlier pass — `AccountDirectoryService.toAccount` now maps a null band to
+      `MINOR_UNDER_13`.
 - [x] **Google / Apple sign-in.** `OAuthService` + `OAuthProviders` (JWKS-verified RS256 ID tokens: issuer,
       audience, expiry, subject; single-use nonces in `auth_oauth_authorization`, V1027). Web: authorization-code
       flow with state + PKCE, Apple `form_post` relayed same-origin so the `SameSite=Lax` cookie survives; apps:
@@ -2126,31 +2274,40 @@ these is a correctness or honesty problem, not a nice-to-have.
       already has an account is never linked automatically (`OAUTH_LINK_REQUIRED`); connect/disconnect in
       Security settings with password or step-up; the last sign-in method cannot be removed. `amr=[oauth,…]`,
       second factors still required. Verified by `scripts/smoke-oauth.sh` (47) and `apps/web/e2e/oauth.spec.ts` (4).
-- [ ] **`@RequiresPermission(audited = true)` is declaration only.** Nothing writes
+- [x] **`@RequiresPermission(audited = true)` is declaration only.** Nothing writes
       `security_audit_event`, and the interceptor does not verify that anything did. The flag is set on
       the handlers that will need it so enforcement becomes one change rather than an audit of every
       controller — but a `true` there is currently not evidence that an action is audited. Needs: the
       per-shard sequence allocator, `AuditHashChain` computing `prev_hash`/`row_hash`, an interceptor
       check that rolls back with `AUDIT_WRITE_FAILED`, and the daily chain verifier.
+      Done (2026-09-28): fixed in an earlier pass ("`@RequiresPermission(audited = true)` was decorative" above) —
+      `security/domain/AuditWriter` writes the hash-chained row, and `AuditChainVerificationWorker` runs the
+      scheduled verification.
 - [ ] **Near-duplicate clustering has no consumer.** `posts_post.simhash` is computed and stored, and a
       duplicate body across accounts is logged, but nothing acts on it. It must **not** become a
       write-time refusal — that was tried and was a product bug, because the most-duplicated bodies on a
       social platform are innocent ones ("Happy birthday!"). The right consumer is the moderation queue,
       where a human sees a cluster of accounts rather than an innocent user seeing an error.
+      Remaining (2026-09-28): duplicates now have a consumer — `PostService.reportDuplicate` raises
+      `DUPLICATE_CONTENT` security signals that feed account risk, the feed's `spamPenalty` and the security
+      review queue — but no moderation-queue view clusters the accounts that share a `simhash`.
 - [x] **Media on posts.** Built. Presigned PUT with a pinned length and content type, completion that
       compares what storage holds against what was authorised, a worker that probes the header before
       decoding, scans before decoding, and re-encodes every rendition from pixels — so EXIF, ICC and any
       trailing archive do not survive. `IMAGE` and `GALLERY` post kinds are derived from what actually
       attached, and one video attachment makes a `VIDEO` post. **WebP/HEIC/AVIF are refused at the ticket** because
       there is no decoder; video is accepted exactly when a transcoder is present.
-- [ ] **Polls, reposts and quotes.** `posts_poll*` and the `original_post_id` self-reference exist;
-      no endpoint creates them.
-- [ ] **Reaction counter reconciliation.** The sharded counters and the content row's own counter are both
+- [x] **Polls, reposts and quotes.** `posts_poll*` and the `original_post_id` self-reference exist;
+      no endpoint creates them. Done (2026-09-28): repost/quote on `posts/web/PostController`, poll votes on
+      `posts/web/PollController` (vote/withdraw re-read the totals, `PollVoteResponseTest`).
+- [x] **Reaction counter reconciliation.** The sharded counters and the content row's own counter are both
       written in one transaction, so they agree in practice — but nothing detects or repairs drift after a
       crashed transaction or a manual fix. The repair must bucket by the **Java** shard function
       (`UUID.hashCode()`), not by a SQL expression: a draft that used `hashtext()` would have summed to the
       right total while putting counts on shards the write path never touches, so a later decrement would
       silently clamp at zero and drift down. Belongs in `workers`.
+      Done (2026-09-28): `reactions/domain/ReactionCounterReconciliationWorker` detects and reports drift, bucketing
+      by the Java shard function; repair is deliberately an operator action, not automatic.
 - [x] **`HEAD` did not boot either, for a second reason.** Once it compiled, Hibernate refused to build the
       `SessionFactory`: `users_notification_setting.preferences` is `jsonb` and `NotificationSettingEntity`
       mapped it as a bare `String`, which resolves to `varchar(255)`. Every request failed, not just writes.
@@ -2200,39 +2357,52 @@ these is a correctness or honesty problem, not a nice-to-have.
       any code. V1015 resolves it in favour of `reactions_reaction` (the reactions module states why one
       table serves every target type), adds the `reaction_count` column the port's `adjustCounter` needs, and
       drops the duplicate.
-- [ ] **Reactions on stories and short videos.** `ReactionTarget` carries all five types and
+- [x] **Reactions on stories and short videos.** `ReactionTarget` carries all five types and
       `POST`, `COMMENT` and `MESSAGE` have a resolver, so the other two correctly return `501`. Each becomes a
       new `ReactableTarget` implementation when its module lands, with no change to `reactions`.
-- [ ] **Comment editing.** `comments_comment.edited_at` exists and nothing sets it; there is no edit
+      Done (2026-09-28): `stories/domain/StoryReactableTarget`; a short video is reacted to through its companion
+      post, and `SHORT_VIDEO` stays a permanent, tested `501` (see "`ReactionTarget.SHORT_VIDEO`" above).
+- [x] **Comment editing.** `comments_comment.edited_at` exists and nothing sets it; there is no edit
       endpoint. Deliberate for now — an edit window on comments needs the same "readers must see it was
       edited" treatment as posts, and it is not the highest-value next thing.
-- [ ] **Comment pinning.** `pinned_at` exists and is read by the thread ordering; no endpoint sets it.
+      Done (2026-09-28): `PATCH /api/v1/comments/{commentId}` (`CommentService.edit` sets `edited_at`, exposed on
+      `CommentView`).
+- [x] **Comment pinning.** `pinned_at` exists and is read by the thread ordering; no endpoint sets it.
+      Done (2026-09-28): `PUT /api/v1/comments/{commentId}/pin`.
 - [ ] **Counters are computed live, not denormalised.** `socialgraph_counter` exists and is the
       designed path, but the event consumers that maintain it are not built, so `SocialGraphService.counts`
       runs three `COUNT(*)` queries per profile read. Correct-but-slower rather than fast-but-wrong; the
       swap is a change inside one method. It becomes a real problem on an account with a large following.
-- [ ] **`CUSTOM` audience membership is not wired.** `PrivacyDecisionService.canViewContent` passes
+- [x] **`CUSTOM` audience membership is not wired.** `PrivacyDecisionService.canViewContent` passes
       `customMember = false`, because the per-item allow-list lives in `posts_custom_audience_member` and
       the posts module does not exist. That denies rather than allows, so it is safe — but a custom
       audience currently reaches nobody, and the posts module must supply membership through the batch
       form when it lands.
+      Done (2026-09-28): `posts/domain/PostVisibility` passes `customMember` from
+      `CustomAudienceMemberRepository.isMember`.
 - [x] **Safety labels and age gating.** Wired. The stage was inert for one revision — see "Found during
       implementation" — and now runs for single-post reads through `PostVisibility` and for list surfaces
       through the batch paths in `PostService.project` and `SearchService.gatePosts`. An author can still
       read their own removed post, deliberately: you cannot appeal a decision about content you are no
       longer permitted to see.
-- [ ] **Geo-blocking is declared and not enforced.** `moderation_safety_label.blocked_regions` exists,
+- [x] **Geo-blocking is declared and not enforced.** `moderation_safety_label.blocked_regions` exists,
       `ContentSafety.Label.blockedRegions` is always empty, and the evaluator has no region input. A
       `GEO_RESTRICTION` decision therefore applies a label that hides nothing. Needs the viewer's region
       threaded into the evaluator, which is a signature change on the one class that must not be got wrong.
-- [ ] **Friend requests.** `socialgraph_friend_request` and `socialgraph_friendship` are in the schema and
+      Done (2026-09-28): `moderation/api/ContentSafety.Label.withheldIn(viewerCountry)` (unknown country
+      withholds), applied by `PostVisibility`, `StoryVisibility` and `CommentSafety`.
+- [x] **Friend requests.** `socialgraph_friend_request` and `socialgraph_friendship` are in the schema and
       `FriendshipEntity` handles the canonical ordering, but there is no request/accept/decline flow — so
       the `FRIENDS` audience and every `FRIENDS`-level setting are currently unreachable in practice. This
       is the largest functional gap in the graph module.
-- [ ] **Audit hash chain and off-account archive.** `prev_hash` and `row_hash` are `NOT NULL` columns
+      Done (2026-09-28): `socialgraph/domain/FriendRequestService` + `socialgraph/web/FriendRequestController`
+      (send, accept, decline, cancel, unfriend); `scripts/smoke-friends.sh`.
+- [x] **Audit hash chain and off-account archive.** `prev_hash` and `row_hash` are `NOT NULL` columns
       that nothing populates, and there is no hourly shipper to a separate AWS account's Object Lock
       bucket. Until both exist, an operator with direct database access can drop the trigger and rewrite
       history undetected. `docs/security/THREAT_MODEL.md` T-23 has been corrected to say so.
+      Done (2026-09-28): `security/domain/AuditWriter` populates `prev_hash`/`row_hash`; `AuditArchiveSealer` ships
+      hourly write-once seals (V1052, `terraform/modules/audit_archive`), checked by `AuditSealVerifier`.
 
 ### Found by the four new end-to-end suites
 
@@ -2285,7 +2455,10 @@ Two things the suites could **not** verify, recorded rather than glossed:
       `processing_started_at`, V1028) produce POSTER + HLS_360…1080 (never above the source). A reel must be a
       VIDEO asset (`WRONG_KIND`) and the probed duration wins. Verified by `smoke-media.sh` (video section),
       `smoke-discovery.sh` (real clip) and `apps/web/e2e/video.spec.ts` (post, reel, story).
-- [ ] **Video captions.** Players have no `<track>`; uploads carry no caption file and none is generated.
+- [x] **Video captions.** Players have no `<track>`; uploads carry no caption file and none is generated.
+      Done (2026-09-28): author-uploaded WebVTT (`V1045__media_video_captions.sql`, `media/web/CaptionController`,
+      `media/domain/WebVttParser`), served as the master playlist's `SUBTITLES` group by `HlsService` /
+      `HlsController` and as `<track>` on native HLS (`VideoPlayer.tsx`). Nothing auto-generates captions.
 - [ ] **Trending has never been observed non-empty.** A tag needs 25 distinct authors inside a six-hour window,
       and `TrendingWorker` runs on a 15-minute schedule with no HTTP trigger, so producing a real trend needs
       ~25 accounts and a wait. `smoke-discovery.sh` asserts the envelope and the three-state freshness
@@ -2685,6 +2858,9 @@ is a test that calls the function directly.
       account is currently "register normally, then grant a role" — and `APPROVAL_GRANT` is the missing half
       of the two-person control on a permanent ban, which today applies and waits for a confirmation nothing
       can give.
+      Remaining (2026-09-28): only `ADMIN_STAFF_CREATE` and `ADMIN_STAFF_DISABLE` are still unreachable (a staff
+      account is still "register, then grant"); announcements (`admin/web/AnnouncementController`), approvals
+      (`admin/web/ApprovalController`) and data-request execution (`users/web/DataRequestAdminController`) exist.
 - [x] WebAuthn / passkeys: enrolment, login second factor, step-up, credential list, removal. A completed
       assertion opens the session with `amr` carrying `webauthn`, which is what makes
       `TRUST_SAFETY_ADMIN`, `ADMIN` and `SUPER_ADMIN` usable at all. Attestation provenance is
@@ -2728,10 +2904,15 @@ is a test that calls the function directly.
 - [ ] `FriendshipRemoved` is published by the block cascade but **not** by a deliberate unfriend, and has no
       consumer. `UserUnblocked` has no consumer either; its intended job is invalidating the caches and
       negative filters populated while the block existed
-- [ ] `FeedRelationshipPurgeHandler` over-reaches slightly on unfollow: the delete is by author, so it also
+      Remaining (2026-09-28): `FriendshipRemoved` is now published on unfriend (`FriendRequestService`) and
+      consumed by `FeedRelationshipPurgeHandler`, so only `UserUnblocked` still has no consumer (and
+      `docs/architecture/EVENT_CATALOG.md` §2.0 still describes the old state).
+- [x] `FeedRelationshipPurgeHandler` over-reaches slightly on unfollow: the delete is by author, so it also
       removes entries whose source was `FRIEND` or `COMMUNITY` rather than the follow. Acceptable today
       because a friend's posts are re-fanned-out on their next post; the fix is a source-aware delete, which
-      needs the ranking pipeline's source taxonomy
+      needs the ranking pipeline's source taxonomy. Done (2026-09-28): an unfollow deletes only `Source.FOLLOW`
+      rows and an unfriend only `Source.FRIEND` rows (`deleteByViewerAndAuthorAndSource` in
+      `FeedRelationshipPurgeHandler`); a block still removes all of them
 - [x] `platform_dead_letter_event` has a writer, and the outbox has the health surface its own repository
       javadoc described. `DeadLetterRecorder` writes an entry when an event crosses `MAX_ATTEMPTS` — once per
       `(event, consumer)`, enforced by a `NULLS NOT DISTINCT` unique index in `V1023` because the
@@ -2853,7 +3034,8 @@ is a test that calls the function directly.
 
       Not verified here: the path end to end through `smoke-moderation.sh`, which needs a database
 
-- [ ] ~~Two-person approval enforced on a permanent ban at decision time.~~ Superseded by the item above. The
+- [x] ~~Two-person approval enforced on a permanent ban at decision time.~~ Superseded by the item above. Done
+      (2026-09-28): implemented as that deferred-ban item (`confirm()`, plus `admin/web/ApprovalController`). The
       original text read: today the ban applies and
       `moderation_decision.confirmed_at` stays null until somebody confirms, which
       `findAwaitingConfirmation` surfaces — the control is visible but not blocking
@@ -2915,23 +3097,30 @@ is a test that calls the function directly.
       cannot do. That is the unsatisfiable-control failure already found once in the staff MFA gate. A
       password confirmation buys the same property and every account can satisfy it.
 
-- [ ] **Media originals are not in the export archive.** The largest incomplete part of it. The archive
+- [x] **Media originals are not in the export archive.** The largest incomplete part of it. The archive
       carries each asset's metadata, alt text, dimensions and SHA-256, and states the absence as an omission
       in `README.txt` and `index.html` rather than letting somebody believe a file listing their photos
       contains them. Closing it means streaming each original out of the media bucket into the ZIP, which
       makes the worker move bytes proportional to an account's whole upload history and forces the size
       ceiling to be reconsidered. Presigned URLs are **not** a substitute: they expire in minutes, so an
       archive of them is an archive of dead links.
-- [ ] **No multi-part export, so a very large account is refused rather than split.** `PRIVACY_MODEL.md`
+      Done (2026-09-28): `DataExportWorker` streams originals into `files/` outside the transaction, capped by
+      `nexora.users.export.max-file-bytes` (`ExportArchiveBuilder`, `ExportFileSink`).
+- [x] **No multi-part export, so a very large account is refused rather than split.** `PRIVACY_MODEL.md`
       §6.1 specifies `export.part01.zip…` and says no export is refused for size. Above
       `nexora.limits.max-export-archive-bytes` (2 GiB) one is, with a reason naming the support address. No
       real account approaches the ceiling today because media bytes are not in the archive, so this becomes
       urgent at the same moment the entry above is closed.
-- [ ] **No email when an export is ready, and no audit row for a download.** In-app only, via
+      Done (2026-09-28): V1047 export parts; `ExportArchiveBuilder.PartConsumer` uploads each part and
+      `DataExportWorker` records them.
+- [x] **No email when an export is ready, and no audit row for a download.** In-app only, via
       `GET /users/me/data-requests`. The email is the usual blocker (no provider). The audit row is not:
       `@RequiresPermission(audited = true)` is declared on both export routes and nothing yet writes
       `security_audit_event`, which is the pre-existing gap recorded further up this file — a download of a
       complete account copy is exactly the event that most needs to be in it.
+      Done (2026-09-28): `users/domain/DataExportReadyMailer` (`mail/users.export-ready.txt`) plus the
+      `DATA_REQUEST_READY` notification (`users.DataExportReady`); `POST /api/v1/users/me/export/{requestId}/download`
+      is `audited = true`, which `security/domain/AuditWriter` now enforces.
 - [x] Account deletion 9-step saga, idempotent and resumable, with deletion-replay registration. **This box was
       stale, not open.** `AccountDeletionWorker` runs due deletions every five minutes and stalled ones on a
       _separate_ schedule, deliberately: in one pass, a single deletion whose media bucket is unreachable would
@@ -3068,7 +3257,7 @@ is a test that calls the function directly.
       Also: `eslint-disable-next-line` applies to the next *line*, so a directive followed by more comment
       lines suppresses nothing and is then reported as an unused directive; those are block comments now.
 
-- [ ] Web: design system, BFF cookie session, CSRF, auth screens, onboarding, feed, composer, profile, settings
+- [x] Web: design system, BFF cookie session, CSRF, auth screens, onboarding, feed, composer, profile, settings
 
       Partially done, and the remainder is named rather than implied. **Built:** design system, BFF cookie
       session, auth screens, feed, composer, profile, post detail with comments, graph lists, requests,
@@ -3082,6 +3271,10 @@ is a test that calls the function directly.
       goes through a Server Action, and the session cookies are `sameSite: 'lax'`. That is a statement
       about what exists, not a claim of general CSRF protection — a future non-Action mutation endpoint
       would need a token.
+      Done (2026-09-28): every "not built" item above now exists — `app/(app)/onboarding`, registration collects
+      country/timezone/locale, `app/(app)/messages`, `communities`, photo/video upload, `/login/mfa` (TOTP,
+      recovery code, passkey) and passkey enrolment in Settings → Security. The one non-Action mutation route,
+      `app/api/analytics/route.ts`, refuses anything that is not same-origin (`Sec-Fetch-Site` / `Origin`).
 
 - [x] **Web: profile, post detail, graph lists, requests, search and settings.** The two that fixed
       broken flows rather than adding new ones are `/u/[handle]` and `/p/[postId]`: both were already
@@ -3230,13 +3423,19 @@ is a test that calls the function directly.
       (`withStepUp`), which also fixed two existing bugs: removing TOTP sent a password the server ignores
       (it needs a step-up), and recovery codes were read from `recoveryCodes` while the server sends `codes`,
       so enrolment showed none. The account sheets need devices; not verified here.
-- [ ] Mobile: passkey _enrolment_. Listing and removing credentials works; creating one needs a platform
+- [x] Mobile: passkey _enrolment_. Listing and removing credentials works; creating one needs a platform
       authenticator binding this app does not implement, so Security says enrolment is on the web.
-- [ ] Mobile: appeal form. `POST /appeals` exists and the mobile Settings screen points at the web app
-      instead of pretending to submit one.
-- [ ] Mobile: screen-level copy is only partly localised. The ARB catalogues (en, hi) cover navigation,
+      Done (2026-09-28): `features/settings/passkey_enrolment.dart` from the Security screen, enabled only when
+      `NEXORA_PASSKEY_RP_ID` is set (`config/environment.dart`); needs a device and an associated domain to
+      exercise.
+- [x] Mobile: appeal form. `POST /appeals` exists and the mobile Settings screen points at the web app
+      instead of pretending to submit one. Done (2026-09-28): `features/settings/standing_screen.dart`
+      (`GET /account-status`, `GET /appeals`, `POST /appeals`).
+- [x] Mobile: screen-level copy is only partly localised. The ARB catalogues (en, hi) cover navigation,
       states, actions, settings and auth; a good deal of body copy inside individual screens is still an
       English literal. The infrastructure is done, the translation pass is not.
+      Done (2026-09-28): `apps/mobile/lib/src/l10n/app_{en,hi,ar}.arb` carry 1521 keys each; Arabic falls back to
+      English on 3 placeholder-only keys. (Web: 2225 keys en/hi.)
 
 ## Infrastructure and CI
 
@@ -3334,6 +3533,9 @@ is a test that calls the function directly.
       caught rather than merely a drifted document; web unit tests and an automated a11y assertion (the
       Playwright a11y spec exists but nothing runs axe over every route); `flutter analyze`, which has
       no subject yet.
+      Remaining (2026-09-28): `oasdiff` (`contract` job) and `flutter analyze --fatal-infos` (`mobile` job) now
+      run, so what is left is a dedicated negative authorization test job (brief §52), web unit tests, and an axe
+      pass over every route (`apps/web/e2e/accessibility.spec.ts` does not use axe).
 
 - [x] Terraform: VPC, ALB, ECS, RDS, ElastiCache, S3, CloudFront, WAF, Secrets Manager, IAM.
 
@@ -3467,8 +3669,13 @@ is a test that calls the function directly.
       updates the ConfigMap and every pod keeps the old one until something unrelated restarts it, which
       is a change that appears applied and is not.
 
-- [ ] Backup configuration + monitoring per `docs/operations/DISASTER_RECOVERY.md` §6
-- [ ] Kubernetes manifests validated in CI (staged for Phase 4, not deployed)
+- [x] Backup configuration + monitoring per `docs/operations/DISASTER_RECOVERY.md` §6. Done (2026-09-28):
+      `infrastructure/terraform/modules/backup` (vaults with lock, DR copy, RDS automated-backup replication, plan),
+      `modules/alarms/backup.tf` (failure and no-success alarms), `scripts/dr/restore-drill.sh`. Not applied to any
+      account.
+- [x] Kubernetes manifests validated in CI (staged for Phase 4, not deployed). Done (2026-09-28): `ci.yml`
+      `infrastructure` job builds the overlays and runs `kubeconform -strict` (pinned, checksum-verified), plus
+      security-context assertions
 
 ---
 
@@ -3522,9 +3729,14 @@ is a test that calls the function directly.
 - [x] Message reactions in the web client (2026-09-26: reaction picker). The API is real (`PUT /reactions/MESSAGE/{id}`, and `MessageView`
       already carries `reactionCount` and `ownReaction`, both of which are rendered) but there is no control
       to add or remove one
-- [ ] Voice notes, forwarding, and multi-asset attachments per message. `messaging_message` carries
-      `forwarded_from_message_id` and nothing sets it
-- [ ] Push and email fan-out for messages — blocked on a provider, like every other notification channel
+- [x] Voice notes, forwarding, and multi-asset attachments per message. `messaging_message` carries
+      `forwarded_from_message_id` and nothing sets it. Done (2026-09-28): `messaging/domain/MessageAttachments`
+      (albums up to `maxPerMessage`; one voice note or document alone), forwarding in `MessageService` /
+      `MessageEntity`
+- [x] Push and email fan-out for messages — blocked on a provider, like every other notification channel.
+      Done (2026-09-28): `MessageSent` → `NotificationEventHandler` → `MESSAGE` notifications (grouped per
+      conversation) → `NotificationDeliveryService` push/email; production still needs FCM/APNs credentials
+      (see Blocked)
 
 ---
 
@@ -3616,10 +3828,17 @@ is a test that calls the function directly.
         safety bounds is the separate open item below, and the table's whole point is that a rate limit
         cannot be raised beyond 10× its baseline — which needs the bounds enforced, not just read.
 
-- [ ] Runtime configuration with safety bounds on rate-limit changes
+- [x] Runtime configuration with safety bounds on rate-limit changes. Done (2026-09-28): V1036,
+      `featureflags/domain/RuntimeConfigService` + `RuntimeConfigStore` (typed definitions with hard bounds; out of
+      bounds is `400 OUT_OF_BOUNDS`; `ratelimit.*` needs `config:ratelimit:write` as well)
 - [x] `analytics` ingestion with server-side consent re-verification; `DailyMetricsWorker`
-- [ ] Anti-spam: registration clustering, duplicate-content SimHash, link reputation, follow-churn brake, trust levels
-- [ ] Notification grouping and per-pair caps
+- [x] Anti-spam: registration clustering, duplicate-content SimHash, link reputation, follow-churn brake, trust levels.
+      Done (2026-09-28): `identity/domain/SignupClusterDetector`; SimHash duplicates reported as `DUPLICATE_CONTENT`
+      signals (`PostService.reportDuplicate`); `security/domain/LinkReputationService` (V1037); follow-churn in
+      `socialgraph/domain/RelationshipWriteService`; trust levels in `security/domain/AccountRiskService` /
+      `RiskScorer` (V1035), staff review in `security/web/SecurityReviewController`
+- [x] Notification grouping and per-pair caps. Done (2026-09-28): `notifications/domain/NotificationService`
+      (per-pair budget via `PairBudgetStore`, then write-time grouping via `NotificationGroupStore`)
 - [x] **Four notification categories the schema permitted and nothing produced.** `EVENT_INVITE`,
       `EVENT_REMINDER`, `PAGE_ACTIVITY` and `CREATOR_UPDATE` were in
       `notifications_notification_category_valid` from `V1006` and absent from the enum, deliberately — adding a
@@ -3660,13 +3879,29 @@ is a test that calls the function directly.
       too. Worth recording because the arch test found a real design gap rather than a naming violation — the
       evaluator-caller list was pinned and the port was missing the capability that made staying off it possible.
 
-- [ ] Email notification templates (branded from `platform.branding`, never hardcoded)
+- [x] Email notification templates (branded from `platform.branding`, never hardcoded). Done (2026-09-28):
+      `backend/platform/src/main/resources/mail/*.txt` (en + hi) rendered to text and escaped HTML by
+      `platform/outbound/MailRenderer`, with `productName`/`supportEmail`/`webBaseUrl` from
+      `NexoraProperties.Branding` in `NotificationDeliveryService`, `AuthMailer` and `DataExportReadyMailer`
 - [ ] SSR/SEO: metadata, OpenGraph, JSON-LD, canonical URLs, sitemap shards, `robots.txt` — all privacy-gated
+      Remaining (2026-09-28): everything but sitemap shards is built (`apps/web/src/lib/seo.ts`, `app/JsonLd.tsx`,
+      `app/sitemap.ts`, `app/robots.ts`, indexability-gated), and the sitemap is one bounded file rather than a
+      date-sharded sitemap index.
 - [ ] Web performance budgets in CI (LCP, CLS, INP, bundle size)
+      Remaining (2026-09-28): bundle size is enforced (`web-budgets` job, `scripts/check-web-budgets.mjs` +
+      `web-budgets.json`), but nothing in CI measures LCP, CLS or INP.
 - [ ] Mobile performance: frame-budget integration test on a low-end profile, APK size budget
-- [ ] Data-saver mode
-- [ ] Read replica routing with read-your-writes pinning
-- [ ] Load-test stages S1 and S2, results committed
+      Remaining (2026-09-28): the frame-budget test exists (`apps/mobile/integration_test/feed_scroll_perf_test.dart`,
+      run by hand with `flutter drive --profile`), but CI does not run it on a device profile and there is no APK
+      size budget.
+- [x] Data-saver mode. Done (2026-09-28): web `app/(app)/settings/data-saver` (honoured by media and
+      `StoryViewer`), mobile data-saver setting (`app_*.arb` keys and the media widgets)
+- [x] Read replica routing with read-your-writes pinning. Done (2026-09-28):
+      `backend/platform/.../persistence/routing/` (`DatabaseRouting`, `ReadRoutingPolicy`, `PrimaryPinStore`,
+      `ReplicaHealthMonitor`). Before a replica is enabled, `PrincipalLoader` must read on the primary (see
+      "Still not done").
+- [ ] Load-test stages S1 and S2, results committed — need a deployed staging topology; only a local
+      smoke-harness run exists (`docs/operations/load-results/2026-09-27-local-smoke.md`)
 - [x] Google OAuth, Apple Sign In, passkeys
 - [x] **Communities with full moderation tooling.** Built as the `communities` module on the `V1009` schema:
       three visibilities, container-scoped roles, join requests with an oldest-first approval queue,
@@ -3804,11 +4039,18 @@ is a test that calls the function directly.
       `communities_community_search_idx`, and everything else — quarantine, bans, the viewer's blocks — is
       applied by the gate afterwards, which is the same "index is a candidate set" ordering the `search`
       module uses. Consumes the shared `SEARCH` read budget, so it is not a cheaper way to enumerate.
-- [ ] Bookmarks, reposts, quotes, polls, link previews
+- [x] Bookmarks, reposts, quotes, polls, link previews. Done (2026-09-28): `posts/web/BookmarkController` +
+      web `app/(app)/saved`; repost/quote on `posts/web/PostController`; `posts/web/PollController`
+      (`PUT`/`DELETE /posts/{postId}/polls/{pollId}/vote`, `apps/web/e2e/polls.spec.ts`); link previews by
+      `posts/domain/LinkPreviewWorker` (V1039, refresh in V1044)
 - [x] Group conversations, typing, presence, read receipts, attachments — all built, see "Phase 3" below.
       Attachments are single-asset per message and reuse the `media` pipeline's signed-upload path
-- [ ] Invite flows (cold-start mitigation)
-- [ ] `CounterReconciliationWorker` reporting drift rather than silently fixing it
+- [x] Invite flows (cold-start mitigation). Done (2026-09-28): `V1041__socialgraph_invites.sql`,
+      `socialgraph/domain/InviteLinkService`, `InviteAccepted` notification (V1042); web `app/(auth)/join/[token]`
+      (`e2e/invites.spec.ts`), mobile `features/auth/join_screen.dart` and `settings/invites_screen.dart`
+- [x] `CounterReconciliationWorker` reporting drift rather than silently fixing it. Done (2026-09-28):
+      `reactions/domain/ReactionCounterReconciliationWorker` reports drift (logged at error, per target) and
+      deliberately does not repair; the graph counters are still computed live, so they have no drift to report
 
 ---
 
@@ -3868,9 +4110,12 @@ is a test that calls the function directly.
       `POST /media/tickets` still returns `501` for every video type and a short video today can only carry an
       already-encoded asset.
 
-- [ ] Video posts with an HLS ladder — still blocked on a transcoder. This is now the single largest gap in the
+- [x] Video posts with an HLS ladder — still blocked on a transcoder. This is now the single largest gap in the
       media pipeline, because two surfaces want it: video stories and short video both accept a `media_asset_id`
       whose only supported types are images.
+      Done (2026-09-28): `media/domain/VideoProcessingWorker` (ffmpeg ladder + poster), `media/domain/HlsService`
+      (signed playlists, WebVTT `SUBTITLES` from V1045), hls.js player on web; `apps/web/e2e/video.spec.ts`. The
+      deployed image still needs ffmpeg — without it `/meta/config` reports `videoUpload=false`.
 - [x] **Pages.** 23 routes: create, discover, search, read by id and slug, update, publication state, ownership
       transfer, delete, follow/unfollow, roster, role assign/remove, insights, reconcile, verification request and
       history, plus a staff-only controller for the decision and revocation.
@@ -3951,7 +4196,10 @@ is a test that calls the function directly.
       `engagementRate` is **absent** rather than zero when there were no impressions. Zero reads as "nobody
       engaged" when the truth is "nobody saw it", and the two call for opposite responses from whoever is reading.
 
-- [ ] Personalised ranking behind a flag with counter-metric gating
+- [x] Personalised ranking behind a flag with counter-metric gating. Done (2026-09-28):
+      `V1046__feed_personalisation_experiment.sql`, `feed/domain/RankingVariant`, `FeedExperimentRecorder`, and
+      `feed/domain/PersonalisationGuardrailWorker`, which turns the flag off through `featureflags.api.FlagAutomation`
+      when TREATMENT's negative feedback regresses against CONTROL
 - [x] **People / community / creator / short-video recommendations.** 7 routes and a five-stage pipeline:
       generate → filter → rank → diversify → record.
 
@@ -3982,23 +4230,27 @@ is a test that calls the function directly.
       `recommendations_feature` is deliberately never written, because a feature store nothing reads is a table
       that looks like machine learning and is not.
 
-- [ ] Transparency report generation
-- [ ] Voice notes
-- [ ] Scheduled posts
+- [x] Transparency report generation. Done (2026-09-28): `V1043__moderation_transparency_report.sql`,
+      `moderation/domain/TransparencyReportService`, `moderation/web/TransparencyReportController`; public
+      `apps/web/src/app/transparency`, staff screen in `apps/admin` (`e2e/transparency.spec.ts`)
+- [x] Voice notes. Done (2026-09-28): `messaging/domain/MessageAttachments` (one `AUDIO` asset, alone, per
+      message), `MessageService`, `MessageView`
+- [x] Scheduled posts. Done (2026-09-28): `posts/domain/ScheduledPostPublisher`, `PostSchedulingProperties`,
+      `scheduledFor` on `POST /posts` and the scheduled list in `posts/web/PostController`; web `app/(app)/scheduled`
 - [ ] Kafka, OpenSearch, module extraction (`media` first), Kubernetes — **each on a documented trigger only**
-- [ ] Load-test stage S3
+- [ ] Load-test stage S3 — needs a deployed staging topology, like S1/S2
 
 ---
 
 # Blocked
 
-- [ ] Push notifications — needs FCM and APNs credentials. `NEXORA_PUSH_PROVIDER=noop` until then, and the UI does not pretend push works
+- [ ] Push notifications — needs FCM and APNs credentials. Code is done (`platform/outbound/FcmPushSender`, `ApnsPushSender`, verified against `scripts/dev/mock-push-provider.py`); `NEXORA_PUSH_PROVIDER=auto` sends nothing until credentials are set, and the UI does not pretend push works
 - [ ] Google OAuth / Apple Sign In in production — code is done; needs the client credentials and the callback URLs registered. Buttons are **hidden** until configured, and the endpoints return `501 NOT_IMPLEMENTED`
 - [ ] SMS in production — code is done; needs Twilio or SNS credentials (and India DLT registration). `NEXORA_SMS_PROVIDER=log` locally
 - [ ] Malware scanning in production — `ClamdMalwareScanner` is done and verified against real clamd (EICAR rejected, verdicts recorded, `smoke-media.sh`); needs a clamd deployment. `noop` locally, refused in staging/production, and an unreachable scanner holds uploads rather than promoting them
 - [ ] Under-18 accounts in India / EU / UK — blocked on `docs/security/PRIVACY_MODEL.md#legal-review` item 6 (age assurance and verifiable parental consent)
 - [ ] Public launch in EU/UK — blocked on legal review items 1, 3, 4, 5, 8, 11, 16
-- [ ] Any capacity claim — blocked on load-test stages S1–S3 having committed results
+- [ ] Any capacity claim — blocked on load-test stages S1–S3 having committed results (only a local smoke-harness run exists: `docs/operations/load-results/2026-09-27-local-smoke.md`)
 
 ---
 

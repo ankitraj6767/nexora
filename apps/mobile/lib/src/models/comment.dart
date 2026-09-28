@@ -31,6 +31,8 @@ class Comment {
     required this.pendingReview,
     required this.pinned,
     required this.state,
+    this.collapsed = false,
+    this.bodyWithheld = false,
   });
 
   final String id;
@@ -59,8 +61,17 @@ class Comment {
   final bool pendingReview;
   final bool pinned;
 
-  /// `PUBLISHED` | `HELD` | `HIDDEN` | `DELETED`.
+  /// `PUBLISHED` | `HELD` | `HIDDEN` | `DELETED`. Every row of the post author's approval queue is `HELD`,
+  /// whatever held it — the author's controls, a restricted commenter, or interaction limits; the reason is not
+  /// sent, and to the commenter a restricted or limited hold reads as `PUBLISHED`.
   final String state;
+
+  /// True when the body matches one of the viewer's muted keywords. Never true for the viewer's own comment.
+  final bool collapsed;
+
+  /// True when [collapsed] and the server withheld the body (the thread was read without `showMuted`). [body]
+  /// is then empty, and the tile must render the collapsed row rather than an empty comment.
+  final bool bodyWithheld;
 
   String get authorTitle =>
       authorDisplayName.isNotEmpty ? authorDisplayName : '@$authorHandle';
@@ -91,7 +102,19 @@ class Comment {
         pendingReview: json['pendingReview'] as bool? ?? false,
         pinned: json['pinned'] as bool? ?? false,
         state: json['state'] as String? ?? 'PUBLISHED',
+        collapsed: json['collapsed'] as bool? ?? false,
+        bodyWithheld: (json['collapsed'] as bool? ?? false) && json['body'] == null,
       );
+
+  /// This comment or one of its replies, by id.
+  Comment? find(String commentId) {
+    if (id == commentId) return this;
+    for (final reply in replies) {
+      final found = reply.find(commentId);
+      if (found != null) return found;
+    }
+    return null;
+  }
 }
 
 /// How a comment thread is ordered. The server accepts these as the `sort` parameter.
@@ -123,6 +146,24 @@ class ReactionType {
         key: json['key'] as String,
         iconKey: json['iconKey'] as String? ?? json['key'] as String,
         sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// One row of the paged "who reacted" list, `GET /reactions/{type}/{id}/actors/page`.
+///
+/// Ids only by design: the person is hydrated through `GET /users/summaries`, which withholds anybody the
+/// viewer may not see.
+class ReactionActor {
+  const ReactionActor({required this.userId, required this.reactionType, this.reactedAt});
+
+  final String userId;
+  final String reactionType;
+  final DateTime? reactedAt;
+
+  factory ReactionActor.fromJson(Map<String, dynamic> json) => ReactionActor(
+        userId: json['userId'] as String? ?? '',
+        reactionType: json['reactionType'] as String? ?? '',
+        reactedAt: _date(json['reactedAt']),
       );
 }
 

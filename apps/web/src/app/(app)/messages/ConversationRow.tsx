@@ -1,7 +1,10 @@
+'use client';
+
 import Link from 'next/link';
 import type { ConversationView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { conversationTitle, messagePreview, unreadBadge } from '@/lib/conversations';
+import { useT } from '@/i18n/client';
 import { Avatar } from '../Avatar';
 
 /**
@@ -26,6 +29,7 @@ export function ConversationRow({
   conversation: ConversationView;
   viewerId: string;
 }) {
+  const t = useT();
   const title = conversationTitle(conversation, viewerId);
   const preview = messagePreview(conversation.lastMessage);
   const badge = unreadBadge(conversation);
@@ -47,7 +51,11 @@ export function ConversationRow({
    * and a timestamp is meaningless. Spelling out "3 unread" once here is clearer than any amount of
    * per-element labelling.
    */
-  const label = [title, badge ? `${badge} unread` : null, conversation.muted ? 'muted' : null]
+  const label = [
+    title,
+    badge ? t('messages.rowUnread', { badge }) : null,
+    conversation.muted ? t('messages.rowMuted') : null,
+  ]
     .filter(Boolean)
     .join(', ');
 
@@ -69,7 +77,7 @@ export function ConversationRow({
 
           {conversation.type === 'GROUP' ? (
             <span className="shrink-0 text-2xs uppercase tracking-wide text-text-subtle">
-              Group
+              {t('messages.groupTag')}
             </span>
           ) : null}
 
@@ -100,15 +108,15 @@ export function ConversationRow({
             className={`truncate text-xs ${badge ? 'font-medium text-text' : 'text-text-muted'}`}
           >
             {lastIsOwn && !conversation.lastMessage?.deletedForEveryone ? (
-              <span className="text-text-subtle">You: </span>
+              <span className="text-text-subtle">{t('messages.youPrefix')}</span>
             ) : null}
             {preview}
           </p>
 
           {conversation.muted ? (
-            <span title="Muted" className="shrink-0 text-xs text-text-subtle">
+            <span title={t('messages.muted')} className="shrink-0 text-xs text-text-subtle">
               <span aria-hidden="true">🔇</span>
-              <span className="sr-only">Muted</span>
+              <span className="sr-only">{t('messages.muted')}</span>
             </span>
           ) : null}
 

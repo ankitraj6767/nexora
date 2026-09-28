@@ -1,7 +1,10 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
+import { getT } from '@/i18n/server';
 
-export const metadata: Metadata = { title: 'Secure your account' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('auth.recover.metaTitle') };
+}
 
 /**
  * The target of the contact-change alert (`AuthMailer.sendContactChangeAlert` → `/recover`).
@@ -11,27 +14,24 @@ export const metadata: Metadata = { title: 'Secure your account' };
  * password reset to the old address — which the change record still honours — and a reset ends every
  * session, including the intruder's. So this page says that plainly and points at it.
  */
-export default function RecoverPage() {
+export default async function RecoverPage() {
+  const t = await getT();
   return (
     <>
-      <h1 className="mb-4 text-xl">Didn’t make that change?</h1>
-      <p className="mb-16 text-sm text-text-muted">
-        Reset your password using the email address that received our alert. Resetting signs out
-        every device, including one that is not yours, and your address can then be restored from
-        Settings.
-      </p>
+      <h1 className="mb-4 text-xl">{t('auth.recover.title')}</h1>
+      <p className="mb-16 text-sm text-text-muted">{t('auth.recover.body')}</p>
       <Link href="/forgot-password" className="nx-btn-primary mb-16 w-full">
-        Reset my password
+        {t('auth.recover.cta')}
       </Link>
       <p className="text-sm text-text-muted">
-        Already signed in on a device you trust? Review your devices in{' '}
+        {t('auth.recover.devicesPrefix')}{' '}
         <Link
           href="/settings/security"
           className="nx-focusable rounded-sm font-medium text-accent-text hover:underline"
         >
-          Security settings
+          {t('auth.recover.devicesLink')}
         </Link>
-        .
+        {t('auth.recover.devicesSuffix')}
       </p>
     </>
   );

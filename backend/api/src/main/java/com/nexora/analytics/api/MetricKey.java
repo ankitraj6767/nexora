@@ -37,6 +37,45 @@ public enum MetricKey {
     POST_SUCCESS_RATE("post_success_rate", Kind.PRIMARY),
     UPLOAD_SUCCESS_RATE("upload_success_rate", Kind.PRIMARY),
     NOTIFICATION_CTR("notification_ctr", Kind.PRIMARY),
+    /**
+     * Share of a day's registration cohort that activated within 7 days: {@code registration_completed} →
+     * {@code onboarding_completed} → ≥ 3 connections → ≥ 1 {@code post_created | comment_created}
+     * ({@code PRD.md} §8.1). Keyed on the <em>cohort</em> date, written once the 7-day window has closed.
+     * Dimensions {@code step_onboarded} and {@code step_connected} carry the cumulative funnel steps as shares
+     * of the same cohort; {@code all} is the full activation rate.
+     */
+    ACTIVATION_RATE("activation_rate", Kind.PRIMARY),
+    /** {@code post_opened} with a feed origin ÷ {@code post_impression}. */
+    FEED_CTR("feed_ctr", Kind.PRIMARY),
+    /**
+     * Minutes per actor with a {@code session_ended} that day: {@code Σ durationMs ÷ 60 000 ÷ actors}.
+     *
+     * <p>{@link Kind#CONTEXT}, not {@link Kind#PRIMARY}: {@code PRD.md} §8.3 — "time spent is reported as
+     * context, never as a goal, and never alone".
+     */
+    TIME_SPENT_MINUTES_PER_ACTOR("time_spent_minutes_per_actor", Kind.CONTEXT),
+    /**
+     * Share of the day's served feed items by source, from {@code feed_impression.sources[]}.
+     *
+     * <p>Dimension {@code all} is the followed share — {@code FOLLOW + FRIEND} over every source — which is the
+     * metric behind the ≥70% floor in {@code PRD.md} §8.1. Dimensions {@code follow}, {@code friend},
+     * {@code community}, {@code page}, {@code recommendation} and {@code other} are each source's share, summing to
+     * 1. {@code RECOMMENDED} (the timeline's name) and {@code RECOMMENDATION} are the same source. Every dimension's
+     * {@code sample_size} is the distinct actors who reported an impression that day.
+     */
+    FEED_COMPOSITION_SHARE("feed_composition_share", Kind.PRIMARY),
+    /**
+     * Weighted video watch minutes per viewer, from {@code video_*} progress events.
+     *
+     * <p>The weighting, decided here because {@code EVENT_SCHEMA.md} §6 left it open: one view is one
+     * (session, item); its watch time is the largest {@code watchedMs} any of its progress events reported, capped at
+     * ten minutes (a looping clip left running is not ten hours of interest); a view whose {@code video_started} says
+     * {@code autoplay = true} counts half, because the viewer did not choose it. Dimension {@code all} is weighted
+     * minutes per viewer; {@code total_minutes} is the day's weighted total.
+     *
+     * <p>{@link Kind#CONTEXT}: it is time spent, so {@code PRD.md} §8.3 applies — context, never a goal, never alone.
+     */
+    WEIGHTED_VIDEO_WATCH_MINUTES_PER_VIEWER("weighted_video_watch_minutes_per_viewer", Kind.CONTEXT),
 
     // ------------------------------------------------------------------ counter-metrics
     /**
@@ -52,7 +91,12 @@ public enum MetricKey {
     public enum Kind {
         PRIMARY,
         /** A metric whose rise means the product got worse. */
-        COUNTER
+        COUNTER,
+        /**
+         * Reported for context and never as a target. Treated like a primary by every read surface — served only
+         * with the counter-metrics beside it — so it cannot be charted alone either.
+         */
+        CONTEXT
     }
 
     /**

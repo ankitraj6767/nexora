@@ -3,12 +3,16 @@ import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { CommunityInviteView, JoinRequestView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
-import { memberCountLabel, visibilityExplanation, visibilityLabel } from '@/lib/communities';
+import { visibilityExplanation, visibilityLabel } from '@/lib/communities';
+import { getT } from '@/i18n/server';
 import { Avatar } from '../../Avatar';
 import { InviteActions } from './InviteActions';
 import { WithdrawRequestButton } from './WithdrawRequestButton';
 
-export const metadata: Metadata = { title: 'Community invitations' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('communities.invites.metaTitle') };
+}
 
 /**
  * Invitations received, and join requests the caller is waiting on.
@@ -26,6 +30,7 @@ export const metadata: Metadata = { title: 'Community invitations' };
  * Both endpoints return **bare arrays** with a `limit` and no cursor.
  */
 export default async function CommunityInvitesPage() {
+  const t = await getT();
   const [invites, requests] = await Promise.all([
     api<CommunityInviteView[]>('/api/v1/communities/invites?limit=50'),
     // The caller's own pending join requests, across every community. Allowed to fail alone — it is the second
@@ -36,22 +41,26 @@ export default async function CommunityInvitesPage() {
   return (
     <div className="space-y-24">
       <div className="flex items-center gap-12">
-        <Link href="/communities" aria-label="Back to communities" className="nx-btn-ghost px-8">
+        <Link
+          href="/communities"
+          aria-label={t('communities.new.back')}
+          className="nx-btn-ghost px-8"
+        >
           <span aria-hidden="true">←</span>
         </Link>
-        <h1 className="text-xl font-bold text-text">Invitations</h1>
+        <h1 className="text-xl font-bold text-text">{t('communities.invites.title')}</h1>
       </div>
 
       {/* ------------------------------------------------------------- invitations */}
 
       <section aria-labelledby="invites-heading" className="space-y-8">
         <h2 id="invites-heading" className="text-base font-semibold text-text">
-          Invitations to you
+          {t('communities.invites.toYou')}
         </h2>
 
         {invites.length === 0 ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
-            No invitations waiting.
+            {t('communities.invites.none')}
           </p>
         ) : (
           <ul className="nx-card divide-y divide-border">
@@ -78,10 +87,10 @@ export default async function CommunityInvitesPage() {
                     <p className="truncate text-xs text-text-muted">
                       @{invite.communitySlug}
                       <span aria-hidden="true"> · </span>
-                      {memberCountLabel(invite.communityMemberCount)}
+                      {t('common.members', { count: invite.communityMemberCount })}
                     </p>
                     <p className="mt-4 text-xs text-text-muted">
-                      Invited by{' '}
+                      {t('communities.invites.invitedBy')}{' '}
                       {invite.inviterHandle ? (
                         <Link
                           href={`/u/${invite.inviterHandle}`}
@@ -90,7 +99,7 @@ export default async function CommunityInvitesPage() {
                           @{invite.inviterHandle}
                         </Link>
                       ) : (
-                        'a member'
+                        t('communities.invites.aMember')
                       )}
                       <span aria-hidden="true"> · </span>
                       <time dateTime={invite.createdAt} title={absoluteTime(invite.createdAt)}>
@@ -113,16 +122,16 @@ export default async function CommunityInvitesPage() {
 
       <section aria-labelledby="pending-heading" className="space-y-8">
         <h2 id="pending-heading" className="text-base font-semibold text-text">
-          Requests you have sent
+          {t('communities.invites.sent')}
         </h2>
 
         {requests === null ? (
           <p role="alert" className="nx-card p-16 text-xs text-danger">
-            We could not load your requests just now.
+            {t('communities.invites.sentError')}
           </p>
         ) : requests.length === 0 ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
-            You are not waiting on any communities.
+            {t('communities.invites.sentNone')}
           </p>
         ) : (
           <>
@@ -139,9 +148,11 @@ export default async function CommunityInvitesPage() {
                       So this row states what it can: when it was asked, and the message that was sent. Naming the
                       community would need an extra field on the endpoint, which is recorded in TODO.md.
                     */}
-                    <p className="text-sm font-medium text-text">Waiting for a decision</p>
+                    <p className="text-sm font-medium text-text">
+                      {t('communities.invites.waitingDecision')}
+                    </p>
                     <p className="text-xs text-text-muted">
-                      asked{' '}
+                      {t('communities.invites.asked')}{' '}
                       <time dateTime={request.createdAt} title={absoluteTime(request.createdAt)}>
                         {relativeTime(request.createdAt)}
                       </time>
@@ -157,10 +168,7 @@ export default async function CommunityInvitesPage() {
                 </li>
               ))}
             </ul>
-            <p className="text-2xs text-text-subtle">
-              Moderators are not required to answer, and a refusal is not announced. Withdrawing
-              lets you ask again later.
-            </p>
+            <p className="text-2xs text-text-subtle">{t('communities.invites.footer')}</p>
           </>
         )}
       </section>

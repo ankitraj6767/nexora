@@ -66,3 +66,15 @@ output "log_group_names" {
   description = "One log group per service, all six."
   value       = { for k, g in aws_cloudwatch_log_group.services : k => g.name }
 }
+
+output "migrate_task" {
+  description = <<-EOT
+    What the deploy workflow needs to run the one-off migrate task: its family, and the network
+    configuration the services use. Null when migrate_task_enabled is false.
+  EOT
+  value = var.migrate_task_enabled ? {
+    family          = aws_ecs_task_definition.migrate[0].family
+    subnets         = var.private_subnet_ids
+    security_groups = [var.tasks_security_group_id]
+  } : null
+}

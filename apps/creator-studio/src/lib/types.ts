@@ -19,6 +19,18 @@ export type {
   ProfileView,
 } from '@nexora/contracts';
 
+import type { ProfileView } from '@nexora/contracts';
+
+/**
+ * `GET /api/v1/users/me` — `profiles/api/ProfileView` read by its own account.
+ *
+ * `canSchedulePosts` is the viewer's `posts:schedule:write:own` (CREATOR and BUSINESS), present on self-reads
+ * only. It is additive on the server and not yet in the generated contract, so it is declared here. Absent
+ * means "not told", which the composer treats as not allowed — the server refuses a schedule without the
+ * permission either way.
+ */
+export type OwnProfileView = ProfileView & { canSchedulePosts?: boolean };
+
 // ---------------------------------------------------------------- posts
 
 export type Audience = 'PUBLIC' | 'FOLLOWERS' | 'FRIENDS' | 'CLOSE_FRIENDS' | 'PRIVATE' | 'CUSTOM';
@@ -53,8 +65,15 @@ export interface PostAuthorPage {
   avatarMediaId?: string;
 }
 
+/** `PostView.state`. Anything but `PUBLISHED` is only ever seen by the author (or community moderators). */
+export type PostState = 'PUBLISHED' | 'SCHEDULED' | 'PENDING_APPROVAL';
+
 export interface PostView {
   id: string;
+  /** Absent from older servers; treat absent as `PUBLISHED`. */
+  state?: PostState;
+  /** When a `SCHEDULED` post will publish. Absent for every other state. */
+  scheduledFor?: string;
   /**
    * Absent on a post published as a page, along with the handle and display name.
    *
@@ -97,6 +116,35 @@ export interface ReactionState {
   total: number;
   breakdown: Record<string, number>;
   ownReaction?: string;
+}
+
+/**
+ * `GET /api/v1/posts/{postId}/insights` — `posts/domain/PostInsightsService.Insights`.
+ *
+ * Readable by the post's author, or by a role holder on the page it was published as; everybody else gets
+ * `404 POST_NOT_FOUND`. Every figure is a total since publication, read at `asOf` — not a windowed snapshot.
+ * `shares` is the post's maintained counter; `reposts` and `quotes` are counted live, so where
+ * `reposts + quotes` disagrees with `shares` the counted pair is the one to believe.
+ *
+ * `impressions` is how many times the post was reported shown to somebody other than its author, at most once
+ * per viewer per seven-day seen-marker window, lagging real time by about a minute. `uniqueViewers` is a
+ * HyperLogLog estimate of distinct accounts among those (±3% at large counts) and never exceeds `impressions`.
+ * Both are Java `long`s, so always present. Counting began with migration V1044: posts older than that carry
+ * only the markers still inside the window at the time, so their totals under-read.
+ *
+ * Per-type reactions and saves are absent on purpose: the reaction split is on `ReactionState`, and saves are
+ * never surfaced to the author.
+ */
+export interface PostInsights {
+  postId: string;
+  reactions: number;
+  comments: number;
+  shares: number;
+  reposts: number;
+  quotes: number;
+  impressions: number;
+  uniqueViewers: number;
+  asOf: string;
 }
 
 // ---------------------------------------------------------------- creators
@@ -157,6 +205,38 @@ export interface CreatorDashboard {
   totalFollowers: number;
 }
 
+/** One UTC day of `creators/api/CreatorFollowerSeries.Point`. */
+export interface FollowerSeriesDay {
+  /** `LocalDate`, `YYYY-MM-DD`. */
+  date: string;
+  /** Follows that began that day, including ones since removed. */
+  gained: number;
+  /** Active follows that ended that day — unfollows, and follows removed by a block. */
+  lost: number;
+  /** `gained - lost`; may be negative. */
+  net: number;
+  /**
+   * Followers at the end of that day, reconstructed backwards from today's live count by the nets.
+   *
+   * **Absent** (Jackson `non_null`) once that reconstruction would go below zero: unfollows from before loss
+   * tracking began (V1048) and followers removed by account erasure were never counted, so the server cannot
+   * rebuild the count that far back and refuses to invent one. Once a day is absent, every earlier day is too.
+   */
+  total?: number;
+}
+/**
+ * `GET /api/v1/creators/me/followers/series?days=` — the caller's own follower movement, one point per UTC day,
+ * oldest first, with no gaps. `days` defaults to 30 and is clamped to 1..90. Owner-only and counts only: nothing
+ * says who followed or unfollowed. Needs `analytics:creator-insights:read:own` (CREATOR, BUSINESS).
+ */
+export interface CreatorFollowerSeries {
+  from: string;
+  /** Always today (UTC). */
+  to: string;
+  /** The live follower count now — what the last day's `total` starts from. */
+  followers: number;
+  days: FollowerSeriesDay[];
+}
 // ---------------------------------------------------------------- pages
 
 /** Mirrors `pages/api/PageState`. */

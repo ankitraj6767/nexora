@@ -67,9 +67,17 @@ public final class AuthRequests {
 
             @Size(max = 10) String locale,
             @Size(max = 64) String timezone,
-            @Size(max = 128) String clientFingerprint
+            @Size(max = 128) String clientFingerprint,
+
+            /**
+             * The token from an invite link, optional and additive. A token that is unknown, revoked, expired or
+             * used up is ignored rather than refused, so the response cannot confirm whether a link existed. The
+             * follow it leads to happens at email verification — see {@code socialgraph.api.Invites}.
+             */
+            @Size(max = 64) @Pattern(regexp = "^[A-Za-z0-9_-]*$", message = "That invite link isn't valid.")
+            String inviteToken
     ) {
-        /** Never prints the password or the email. */
+        /** Never prints the password, the email or the invite token. */
         @Override
         public String toString() {
             return "RegisterRequest[handle=%s, region=%s, country=%s]"
@@ -143,6 +151,73 @@ public final class AuthRequests {
     }
 
     /** @param phone a full international number; spaces and hyphens are fine */
+    /**
+     * Starts phone-first registration. The number may be typed with spaces or a leading {@code 00}; it is normalised
+     * to E.164 server-side.
+     */
+    public record PhoneRegistrationStartRequest(
+            @NotBlank @Size(max = 32) String phoneE164,
+            @Size(max = 10) String locale
+    ) {
+        @Override
+        public String toString() {
+            return "PhoneRegistrationStartRequest[number withheld]";
+        }
+    }
+
+    /**
+     * Completes phone-first registration. The same field rules as {@link RegisterRequest}, minus the email, plus the
+     * number and its code. {@code password} is optional: without one the account signs in by texted code and can set
+     * a password through {@code POST /password/forgot/phone}.
+     */
+    public record PhoneRegistrationVerifyRequest(
+            @NotBlank @Size(max = 32) String phone,
+            @NotBlank @Pattern(regexp = "^[0-9]{6}$", message = "Enter the 6-digit code.") String code,
+            @NotBlank
+            @Size(min = 3, max = 24)
+            @Pattern(regexp = "^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$",
+                    message = "Use 3-24 lower-case letters, numbers, dots or underscores.")
+            String handle,
+            @NotBlank @Size(max = 50) String displayName,
+            @Size(min = 1, max = 200) String password,
+            @NotNull @Past LocalDate birthDate,
+            /** ISO-3166 alpha-2. Required here: it decides the privacy region, as it does for email registration. */
+            @NotBlank @Pattern(regexp = "^[A-Za-z]{2}$", message = "Use a two-letter country code.") String country,
+            @Size(max = 10) String locale,
+            @Size(max = 64) String timezone,
+            @Size(max = 128) String clientFingerprint,
+            @Size(max = 64) @Pattern(regexp = "^[A-Za-z0-9_-]*$", message = "That invite link isn't valid.")
+            String inviteToken
+    ) {
+        /** Never prints the number, the code, the password or the invite token. */
+        @Override
+        public String toString() {
+            return "PhoneRegistrationVerifyRequest[handle=%s, country=%s]".formatted(handle, country);
+        }
+    }
+
+    /** Starts a password reset by text, for an account whose recovery channel is its number. */
+    public record PhonePasswordForgotRequest(
+            @NotBlank @Size(max = 32) String phone,
+            @Size(max = 10) String locale
+    ) {
+        @Override
+        public String toString() {
+            return "PhonePasswordForgotRequest[number withheld]";
+        }
+    }
+
+    public record PhonePasswordResetRequest(
+            @NotBlank @Size(max = 32) String phone,
+            @NotBlank @Pattern(regexp = "^[0-9]{6}$", message = "Enter the 6-digit code.") String code,
+            @NotBlank @Size(max = 200) String newPassword
+    ) {
+        @Override
+        public String toString() {
+            return "PhonePasswordResetRequest[number, code and password withheld]";
+        }
+    }
+
     public record PhoneSignInRequest(
             @NotBlank @Size(max = 32) String phone
     ) {

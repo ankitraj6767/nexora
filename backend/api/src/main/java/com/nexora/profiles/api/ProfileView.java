@@ -70,7 +70,17 @@ public record ProfileView(
          * and each input is either already visible to anybody who can see the profile or a yes/no its owner chose
          * to publish.
          */
-        boolean indexable
+        boolean indexable,
+        /**
+         * Whether the viewer may schedule posts — i.e. holds {@code posts:schedule:write:own} (the CREATOR and
+         * BUSINESS roles). Self-reads only: null, and therefore absent from the JSON, on anybody else's profile,
+         * because which role an account holds is not something another person's client needs or should learn.
+         *
+         * <p>Read from the principal that made this request rather than from the role table, so it is exactly the
+         * answer {@code POST /posts} with {@code scheduledFor} would get. A client uses it to show or hide the
+         * scheduler; the server still refuses without the permission. Additive.
+         */
+        Boolean canSchedulePosts
 ) {
 
     /**

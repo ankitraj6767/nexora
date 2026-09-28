@@ -5,11 +5,12 @@ import type { ConversationView, ProfileView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { conversationTitle, messagePreview, otherParticipants } from '@/lib/conversations';
 import { Avatar } from '../../Avatar';
+import { getT } from '@/i18n/server';
 import { RequestRowActions } from './RequestRowActions';
 
-export const metadata: Metadata = {
-  title: 'Message requests',
-};
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('messages.requestsTitle') };
+}
 
 /**
  * First contact from people the viewer has no connection to.
@@ -37,29 +38,25 @@ export default async function MessageRequestsPage() {
   ]);
 
   const viewerId = me.userId ?? '';
+  const t = await getT();
 
   return (
     <section aria-labelledby="requests-heading" className="space-y-16">
       <div className="flex items-center gap-12">
-        <Link href="/messages" aria-label="Back to messages" className="nx-btn-ghost px-8">
+        <Link href="/messages" aria-label={t('messages.backToInbox')} className="nx-btn-ghost px-8">
           <span aria-hidden="true">←</span>
         </Link>
         <h1 id="requests-heading" className="text-xl font-bold text-text">
-          Message requests
+          {t('messages.requestsTitle')}
         </h1>
       </div>
 
-      <p className="text-xs text-text-muted">
-        These people aren’t in your connections. They can’t tell whether you’ve seen their message,
-        and they won’t be told if you decline.
-      </p>
+      <p className="text-xs text-text-muted">{t('messages.requestsLead')}</p>
 
       {requests.length === 0 ? (
         <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">No message requests.</p>
-          <p className="mt-4 text-xs text-text-muted">
-            When somebody you don’t know messages you, it waits here instead of interrupting you.
-          </p>
+          <p className="text-sm font-medium text-text">{t('messages.requestsEmpty')}</p>
+          <p className="mt-4 text-xs text-text-muted">{t('messages.requestsEmptyHint')}</p>
         </div>
       ) : (
         <ul className="nx-card divide-y divide-border">
@@ -120,7 +117,7 @@ export default async function MessageRequestsPage() {
                     href={`/messages/${conversation.id}`}
                     className="nx-btn-ghost px-12 text-xs"
                   >
-                    Open
+                    {t('messages.open')}
                   </Link>
                   {conversation.request ? (
                     <RequestRowActions

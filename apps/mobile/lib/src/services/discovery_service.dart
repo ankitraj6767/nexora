@@ -1,5 +1,6 @@
 import '../core/api_client.dart';
 import '../core/local_store.dart';
+import '../models/bookmark.dart';
 import '../models/cursor_page.dart';
 import '../models/post.dart';
 import '../models/search.dart';
@@ -30,18 +31,12 @@ class DiscoveryService {
   Future<List<SearchResult>> suggestUsers(String query, {int limit = 8}) =>
       _results('/api/v1/search/users/suggest', query, limit);
 
-  Future<CursorPage<Post>> searchPosts(String query, {String? cursor, int limit = 20}) async {
-    final json = await _api
-        .get('/api/v1/search/posts', query: {'q': query, 'cursor': cursor, 'limit': limit});
-    if (json is Map<String, dynamic>) {
-      // The posts endpoint returns `results` rather than `items` on some builds; both are accepted so a
-      // shape change does not silently render an empty list.
-      if (json['items'] == null && json['results'] is List) {
-        return CursorPage.fromJson({...json, 'items': json['results']}, Post.fromJson);
-      }
-      return CursorPage.fromJson(json, Post.fromJson);
-    }
-    return CursorPage.fromArray(json, Post.fromJson);
+  /// Post search: `GET /search/posts`. Hits, not posts — each carries the post id, the author's handle and a
+  /// matched snippet, and opening one fetches the post through its own gate. One page: the endpoint has no
+  /// cursor, only `hasMore`.
+  Future<SearchResponse> searchPosts(String query, {int limit = 20}) async {
+    final json = await _api.get('/api/v1/search/posts', query: {'q': query, 'limit': limit});
+    return SearchResponse.fromJson(json as Map<String, dynamic>);
   }
 
   /// Trending terms.
@@ -170,24 +165,37 @@ class BookmarkService {
     return CursorPage.fromArray(json, Post.fromJson);
   }
 
-  Future<List<String>> collections() async {
+  /// The caller's collections with a count each, including the unlabelled default (name null).
+  Future<List<BookmarkCollection>> collections() async {
     final json = await _api.get('/api/v1/bookmarks/collections');
     if (json is List) {
-      return json
-          .map((entry) => entry is Map<String, dynamic> ? (entry['name'] as String? ?? '') : '$entry')
-          .where((name) => name.isNotEmpty)
-          .toList(growable: false);
+      return json.whereType<Map<String, dynamic>>().map(BookmarkCollection.fromJson).toList(growable: false);
     }
     return const [];
   }
 
-  Future<void> renameCollection({required String from, required String to}) =>
-      _api.post('/api/v1/bookmarks/collections/rename', body: {'from': from, 'to': to});
+  /// Files a post under [collection] — saving it if it was not saved, moving it if it was.
+  ///
+  /// There is no create or move route: a collection comes into existence by saving into it, and a move is
+  /// a re-`PUT` with a different name. Null or blank files it under the default collection.
+  Future<void> saveTo(String postId, String? collection) => _api.put(
+        '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
+        body: {'collection': collection},
+      );
+
+  /// Renames a collection. Returns how many bookmarks moved.
+  Future<int> renameCollection({required String from, required String to}) async {
+    final json = await _api.post('/api/v1/bookmarks/collections/rename', body: {'from': from, 'to': to});
+    return json is Map<String, dynamic> ? (json['moved'] as num?)?.toInt() ?? 0 : 0;
+  }
 
   Future<int> count() async {
     try {
       final json = await _api.get('/api/v1/bookmarks/count');
-      if (json is Map<String, dynamic>) return (json['count'] as num?)?.toInt() ?? 0;
+      // `saved` is the contract's name (BookmarkController.CountResponse).
+      if (json is Map<String, dynamic>) {
+        return (json['saved'] as num?)?.toInt() ?? (json['count'] as num?)?.toInt() ?? 0;
+      }
     } catch (_) {
       // Non-fatal.
     }

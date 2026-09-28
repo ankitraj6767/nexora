@@ -82,15 +82,17 @@ public class CommentController {
                                     com.nexora.comments.api.CommentSort sort,
                                     @RequestParam(name = "cursor", required = false) String cursor,
                                     @RequestParam(name = "limit", defaultValue = "20") int limit,
+                                    @RequestParam(name = "showMuted", defaultValue = "false") boolean showMuted,
                                     jakarta.servlet.http.HttpServletResponse response) {
         if (after != null) {
             if (sort != null || cursor != null) {
                 throw com.nexora.platform.error.NexoraException.validation("after", "CONFLICTING_PAGER",
                         "Page with either after or sort/cursor, not both.");
             }
-            return comments.thread(CurrentPrincipal.get(), postId, after, limit);
+            return comments.thread(CurrentPrincipal.get(), postId, after, limit, showMuted);
         }
-        CommentService.ThreadPage page = comments.thread(CurrentPrincipal.get(), postId, sort, cursor, limit);
+        CommentService.ThreadPage page = comments.thread(CurrentPrincipal.get(), postId, sort, cursor, limit,
+                showMuted);
         if (page.nextCursor() != null) {
             response.setHeader(NEXT_CURSOR_HEADER, page.nextCursor());
         }

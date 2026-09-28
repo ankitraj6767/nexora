@@ -92,6 +92,71 @@ export async function hideComment(postId: string, commentId: string): Promise<Ac
   return { ok: true };
 }
 
+/**
+ * Pins or unpins a comment on the caller's own post — `PUT /comments/{id}/pin` with `{ pinned }`.
+ *
+ * One pinned comment per post: pinning another unpins the previous one server-side. Only the post author may pin
+ * (anybody else is refused), and a comment still held for review cannot be pinned (`CONFLICT`).
+ */
+export async function pinComment(
+  postId: string,
+  commentId: string,
+  pinned: boolean,
+): Promise<ActionResult & { comment?: CommentView }> {
+  try {
+    const comment = await api<CommentView>(`/api/v1/comments/${commentId}/pin`, {
+      method: 'PUT',
+      body: { pinned },
+    });
+    revalidatePath(`/p/${postId}`);
+    return { ok: true, comment };
+  } catch (error) {
+    return failure(error, pinned ? 'We could not pin that comment.' : 'We could not unpin it.');
+  }
+}
+
+/**
+ * The body of one comment collapsed by the viewer's muted words.
+ *
+ * Refetches the same page of the thread with `?showMuted=true` — the server withholds a collapsed body unless it
+ * is asked for — and returns just the one the viewer chose to see, so revealing one comment does not reveal every
+ * other muted one on the page.
+ */
+export async function revealMutedComment(
+  postId: string,
+  commentId: string,
+  sort: string,
+  limit: number,
+): Promise<ActionResult & { body?: string }> {
+  let thread: CommentView[];
+  try {
+    thread = await api<CommentView[]>(
+      `/api/v1/posts/${postId}/comments?limit=${limit}&sort=${encodeURIComponent(sort)}&showMuted=true`,
+    );
+  } catch (error) {
+    return failure(error, 'We could not show that comment.');
+  }
+  const body = findComment(thread, commentId)?.body;
+  if (typeof body !== 'string') {
+    // Deleted or hidden since the page rendered, or moved off this page by the sort.
+    return { ok: false, code: 'NOT_FOUND' };
+  }
+  return { ok: true, body };
+}
+
+function findComment(comments: CommentView[], id: string): CommentView | undefined {
+  for (const comment of comments) {
+    if (comment.id === id) {
+      return comment;
+    }
+    const nested = findComment(comment.replies ?? [], id);
+    if (nested) {
+      return nested;
+    }
+  }
+  return undefined;
+}
+
 /** Approves a held comment. Post author only. */
 export async function approveComment(postId: string, commentId: string): Promise<ActionResult> {
   try {

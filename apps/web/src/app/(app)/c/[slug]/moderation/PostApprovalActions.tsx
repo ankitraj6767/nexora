@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { approveCommunityPost, rejectCommunityPost } from '../../../communities/community-actions';
 
 /**
@@ -29,6 +30,7 @@ export function PostApprovalActions({
   postId: string;
   authorName: string;
 }) {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -44,7 +46,7 @@ export function PostApprovalActions({
         // here — the same constraint that made an in-place label impossible on the join-request queue.
         router.refresh();
       } else {
-        setError(result.error ?? 'That did not work.');
+        setError(result.error ?? t('communities.actionFailed'));
       }
     });
   }
@@ -53,8 +55,7 @@ export function PostApprovalActions({
     return (
       <div className="space-y-8 rounded-md border border-danger p-12">
         <p className="text-2xs text-text">
-          Reject this post? It is deleted rather than hidden, {authorName} is not notified, and it
-          cannot be recovered. It will simply leave their list of posts awaiting review.
+          {t('communityModeration.posts.rejectConfirm', { name: authorName })}
         </p>
         <div className="flex items-center gap-8">
           <button
@@ -63,7 +64,9 @@ export function PostApprovalActions({
             disabled={isPending}
             className="nx-btn-danger px-12 text-xs"
           >
-            {isPending ? 'Rejecting…' : 'Reject'}
+            {isPending
+              ? t('communityModeration.posts.rejecting')
+              : t('communityModeration.posts.reject')}
           </button>
           <button
             type="button"
@@ -71,7 +74,7 @@ export function PostApprovalActions({
             disabled={isPending}
             className="nx-btn-ghost px-12 text-xs"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </div>
         {error ? (
@@ -91,7 +94,7 @@ export function PostApprovalActions({
         disabled={isPending}
         className="nx-btn-primary px-12 text-xs"
       >
-        {isPending ? 'Publishing…' : 'Approve'}
+        {isPending ? t('communityModeration.posts.publishing') : t('communityModeration.approve')}
       </button>
       <button
         type="button"
@@ -99,7 +102,7 @@ export function PostApprovalActions({
         disabled={isPending}
         className="nx-btn-secondary px-12 text-xs"
       >
-        Reject
+        {t('communityModeration.posts.reject')}
       </button>
       {error ? (
         <p role="alert" className="text-xs text-danger">

@@ -2,11 +2,14 @@
 
 import { useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { sendMessage, startTyping } from '../messaging-actions';
 import { AttachmentTray } from '../../AttachmentTray';
 import { useAttachments } from '../../useAttachments';
 import { setMediaAltText } from '../../media-actions';
 import { ACCEPTED_IMAGE_TYPES } from '@/lib/upload-client';
+import { VoiceNoteRecorder } from './VoiceNoteRecorder';
+import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
 
 /**
  * The message input.
@@ -39,13 +42,22 @@ import { ACCEPTED_IMAGE_TYPES } from '@/lib/upload-client';
 /** How long to wait after a keystroke before telling the server the user is typing. */
 const TYPING_THROTTLE_MS = 3000;
 
-export function MessageComposer({ conversationId }: { conversationId: string }) {
+export function MessageComposer({
+  conversationId,
+  voice,
+}: {
+  conversationId: string;
+  /** `MetaConfig.attachments` for voice notes. Absent hides recording. */
+  voice?: { allowedTypes: string[]; maxSeconds: number; maxBytes: number };
+}) {
+  const t = useT();
   const [body, setBody] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const lastTypingSentAt = useRef(0);
   const router = useRouter();
+  const { track } = useAnalytics();
   const fileRef = useRef<HTMLInputElement>(null);
   // One photo per message: `messaging_message.media_asset_id` is a single column.
   const photo = useAttachments(1);
@@ -70,19 +82,30 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
         // Before the send, so the recipient's first render already has it. A failure is not fatal.
         await setMediaAltText(attached.assetId, attached.alt);
       }
+      const startedAt = performance.now();
       const result = await sendMessage(conversationId, trimmed, {
         clientId,
         ...(attached?.assetId ? { mediaAssetId: attached.assetId } : {}),
       });
 
       if (result.ok) {
+        // The kind and the length, never the message.
+        track('message_sent', {
+          conversationId,
+          kind: attached?.assetId ? 'IMAGE' : 'TEXT',
+          bodyLength: Array.from(trimmed).length,
+          hasAttachment: Boolean(attached?.assetId),
+          viaWebsocket: false,
+          queuedOffline: false,
+          sendMs: Math.round(performance.now() - startedAt),
+        });
         setBody('');
         photo.clear();
         // The action revalidated server-side; this pulls the new render in without a navigation, so the
         // message appears without the page jumping or losing scroll position.
         router.refresh();
       } else {
-        setError(result.error ?? 'We could not send that message.');
+        setError(result.error ?? t('messages.sendFailed'));
       }
       inputRef.current?.focus();
     });
@@ -119,7 +142,7 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
       className="nx-card sticky bottom-0 space-y-8 p-12"
     >
       <label htmlFor="message-body" className="sr-only">
-        Write a message
+        {t('messages.writeLabel')}
       </label>
       <textarea
         id="message-body"
@@ -142,7 +165,7 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
         // The server's ceiling. Enforced here so the limit is felt while typing rather than reported
         // as a rejection after the user has written a long message.
         maxLength={4000}
-        placeholder="Write a message…"
+        placeholder={t('messages.writePlaceholder')}
         aria-describedby={error ? 'message-error' : 'message-hint'}
         className="nx-input resize-none"
       />
@@ -161,7 +184,7 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
           type="file"
           accept={ACCEPTED_IMAGE_TYPES.join(',')}
           className="sr-only"
-          aria-label="Attach a photo"
+          aria-label={t('messages.attachPhoto')}
           onChange={(event) => {
             if (event.target.files) {
               const problems = photo.add(event.target.files);
@@ -176,10 +199,24 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
           onClick={() => fileRef.current?.click()}
           disabled={photo.items.length > 0}
         >
-          Photo
+          {t('onboarding.photo')}
         </button>
+        {/* A voice note travels alone, so recording is unavailable while a photo is attached. */}
+        {voice && voice.allowedTypes.length > 0 ? (
+          <VoiceNoteRecorder
+            conversationId={conversationId}
+            allowedTypes={voice.allowedTypes}
+            maxSeconds={voice.maxSeconds}
+            maxBytes={voice.maxBytes}
+            disabled={photo.items.length > 0 || isPending}
+            onSent={() => {
+              router.refresh();
+              inputRef.current?.focus();
+            }}
+          />
+        ) : null}
         <p id="message-hint" className="text-2xs text-text-subtle">
-          Enter to send, Shift+Enter for a new line.
+          {t('messages.enterHint')}
         </p>
 
         {/*
@@ -189,7 +226,7 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
         */}
         {body.length > 3600 ? (
           <p aria-live="polite" className="text-2xs text-text-muted">
-            {4000 - body.length} left
+            {t('messages.charsLeft', { count: 4000 - body.length })}
           </p>
         ) : null}
 
@@ -198,13 +235,13 @@ export function MessageComposer({ conversationId }: { conversationId: string }) 
           disabled={isPending || uploading || photo.failed || (body.trim() === '' && !attached)}
           className="nx-btn-primary ms-auto px-16"
         >
-          {isPending ? 'Sending…' : uploading ? 'Uploading…' : 'Send'}
+          {isPending ? t('common.sending') : uploading ? t('composer.uploading') : t('common.send')}
         </button>
       </div>
 
       {error ? (
         <p id="message-error" role="alert" className="text-xs text-danger">
-          {error} Your message is still here — try sending it again.
+          {error} {t('messages.sendFailedHint')}
         </p>
       ) : null}
     </form>

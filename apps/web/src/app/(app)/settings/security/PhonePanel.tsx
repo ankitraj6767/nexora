@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react';
 import { confirmPhone, removePhone, requestPhone } from './security-actions';
 import { useStepUp, type Factors } from './useStepUp';
+import { useT } from '@/i18n/client';
 
 export interface PhoneStatus {
   available: boolean;
@@ -25,6 +26,7 @@ type Mode = 'idle' | 'add' | 'remove';
  * number is free.
  */
 export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: Factors }) {
+  const t = useT();
   const [mode, setMode] = useState<Mode>('idle');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
@@ -39,8 +41,8 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
   const needsPassword = status.confirmWith === 'password';
   const hint =
     status.allowedPrefixes.length > 0
-      ? `Include the country code (${status.allowedPrefixes.join(', ')}).`
-      : 'Include the country code, like +91.';
+      ? t('security.phone.hintPrefixes', { prefixes: status.allowedPrefixes.join(', ') })
+      : t('security.phone.hintDefault');
 
   const reset = () => {
     setMode('idle');
@@ -57,12 +59,12 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
     startTransition(async () => {
       const result = await guard(() => requestPhone(phone, needsPassword ? password : undefined));
       if (!result.ok) {
-        setError(result.error ?? 'We could not send a code to that number.');
+        setError(result.error ?? t('security.phone.sendError'));
         return;
       }
       setSent(true);
       setChangeId(result.changeId ?? null);
-      setNotice(result.notice ?? 'If that number can be used, a code is on its way to it.');
+      setNotice(result.notice ?? t('security.phone.sentDefault'));
     });
   };
 
@@ -73,17 +75,13 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
         confirmPhone(changeId, phone, code, needsPassword ? password : undefined),
       );
       if (!result.ok) {
-        setError(result.error ?? 'That code did not work.');
+        setError(result.error ?? t('security.codeDidNotWork'));
         return;
       }
       const ended = result.otherSessionsEnded ?? 0;
       reset();
       setNotice(
-        `Number saved. You can now sign in with a text message.${
-          ended > 0
-            ? ` ${ended} other ${ended === 1 ? 'device was' : 'devices were'} signed out.`
-            : ''
-        }`,
+        ended > 0 ? t('security.phone.savedEnded', { count: ended }) : t('security.phone.saved'),
       );
     });
   };
@@ -93,11 +91,11 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
     startTransition(async () => {
       const result = await guard(() => removePhone(needsPassword ? password : undefined));
       if (!result.ok) {
-        setError(result.error ?? 'We could not remove your number.');
+        setError(result.error ?? t('security.phone.removeError'));
         return;
       }
       reset();
-      setNotice('Number removed. It can no longer be used to sign in.');
+      setNotice(t('security.phone.removed'));
     });
   };
 
@@ -105,11 +103,9 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
     return (
       <section aria-labelledby="phone-heading" className="nx-card p-16">
         <h2 id="phone-heading" className="text-base font-semibold">
-          Phone number
+          {t('auth.phoneRegister.number')}
         </h2>
-        <p className="mt-4 text-xs text-text-muted">
-          Text messages are not enabled on this server, so a phone number cannot be added.
-        </p>
+        <p className="mt-4 text-xs text-text-muted">{t('security.phone.unavailable')}</p>
       </section>
     );
   }
@@ -117,7 +113,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
   const passwordField = needsPassword ? (
     <div>
       <label htmlFor="phone-password" className="nx-label">
-        Current password
+        {t('security.currentPassword')}
       </label>
       <input
         id="phone-password"
@@ -140,15 +136,12 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
   return (
     <section aria-labelledby="phone-heading" className="nx-card p-16">
       <h2 id="phone-heading" className="text-base font-semibold">
-        Phone number
+        {t('auth.phoneRegister.number')}
       </h2>
-      <p className="mt-4 text-xs text-text-muted">
-        Lets you sign in with a code sent by text message. If you have an authenticator app or a
-        passkey, you will still be asked for it.
-      </p>
+      <p className="mt-4 text-xs text-text-muted">{t('security.phone.lead')}</p>
       {status.number ? (
         <p className="mt-8 text-sm text-text">
-          <span className="sr-only">Current number: </span>
+          <span className="sr-only">{t('security.phone.currentNumber')}</span>
           <span data-testid="phone-number">{status.number}</span>
         </p>
       ) : null}
@@ -169,7 +162,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
                 setNotice(null);
               }}
             >
-              {status.number ? 'Change number' : 'Add a phone number'}
+              {status.number ? t('security.phone.change') : t('security.phone.add')}
             </button>
             {status.number ? (
               <button
@@ -180,7 +173,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
                   setNotice(null);
                 }}
               >
-                Remove
+                {t('common.remove')}
               </button>
             ) : null}
           </div>
@@ -191,7 +184,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
         <div className="mt-12 space-y-12">
           <div>
             <label htmlFor="phone-number" className="nx-label">
-              {status.number ? 'New phone number' : 'Phone number'}
+              {status.number ? t('security.phone.newNumber') : t('auth.phoneRegister.number')}
             </label>
             <input
               id="phone-number"
@@ -206,7 +199,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
               className="nx-input"
             />
             <p id="phone-hint" className="mt-4 text-xs text-text-subtle">
-              {hint} Standard message rates may apply.
+              {hint} {t('security.phone.rates')}
             </p>
           </div>
           {passwordField}
@@ -220,7 +213,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
               ) : null}
               <div>
                 <label htmlFor="phone-code" className="nx-label">
-                  Code sent to the number
+                  {t('security.phone.codeLabel')}
                 </label>
                 <input
                   id="phone-code"
@@ -240,7 +233,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
 
           <div className="flex gap-8">
             <button type="button" className="nx-btn-secondary" disabled={pending} onClick={reset}>
-              Cancel
+              {t('common.cancel')}
             </button>
             {sent ? (
               <button
@@ -249,7 +242,9 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
                 onClick={confirm}
                 disabled={pending || code.trim().length !== 6}
               >
-                <span aria-live="polite">{pending ? 'Confirming…' : 'Confirm number'}</span>
+                <span aria-live="polite">
+                  {pending ? t('security.confirming') : t('security.phone.confirm')}
+                </span>
               </button>
             ) : (
               <button
@@ -258,7 +253,9 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
                 onClick={send}
                 disabled={pending || phone.trim().length < 8 || (needsPassword && !password)}
               >
-                <span aria-live="polite">{pending ? 'Sending…' : 'Send code'}</span>
+                <span aria-live="polite">
+                  {pending ? t('common.sending') : t('security.sendCode')}
+                </span>
               </button>
             )}
           </div>
@@ -268,15 +265,14 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
       {mode === 'remove' ? (
         <div className="mt-12 space-y-12">
           <p className="text-sm text-text">
-            Remove the number ending in {status.lastDigits}? You will no longer be able to sign in
-            with a text message.
+            {t('security.phone.confirmRemove', { digits: status.lastDigits ?? '' })}
           </p>
           {passwordField}
           {prompt}
           {errorLine}
           <div className="flex gap-8">
             <button type="button" className="nx-btn-secondary" disabled={pending} onClick={reset}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -284,7 +280,9 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
               onClick={remove}
               disabled={pending || (needsPassword && !password)}
             >
-              <span aria-live="polite">{pending ? 'Removing…' : 'Remove number'}</span>
+              <span aria-live="polite">
+                {pending ? t('security.phone.removing') : t('security.phone.removeNumber')}
+              </span>
             </button>
           </div>
         </div>

@@ -3,15 +3,17 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
-import type { PostView, ProfileView, RelationshipResponse } from '@/lib/types';
+import type { Page, PostView, ProfileView, RelationshipResponse } from '@/lib/types';
 import { absoluteTime, compactCount, relativeTime } from '@/lib/format';
 import { getViewer } from '@/lib/viewer';
 import { NOINDEX, absoluteUrl, describe, profileIndexable, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
+import type { MessageKey } from '@/i18n/translate';
 import { JsonLd } from '@/app/JsonLd';
 import { Avatar } from '@/app/(app)/Avatar';
 import { PostCard } from '@/app/(app)/PostCard';
 import { ProfileActions } from './ProfileActions';
+import { TrackProfileViewed } from '@/app/_analytics/TrackEvent';
 import { reportReasons } from '@/app/(app)/report-actions';
 
 /**
@@ -34,12 +36,55 @@ import { reportReasons } from '@/app/(app)/report-actions';
 
 const PAGE_SIZE = 20;
 
+/**
+ * The profile's tabs. Posts is the author timeline (a bare array, paged by `before`); Media and Tagged are
+ * `GET /posts/by/{id}/media` and `GET /posts/tagged/{id}`, which return a cursor `Page` — so each tab pages by
+ * its own envelope rather than one pretending to be the other.
+ */
+const PROFILE_TABS = [
+  { key: 'posts', label: 'profile.tabPosts' },
+  { key: 'media', label: 'profile.tabMedia' },
+  { key: 'tagged', label: 'profile.tabTagged' },
+] as const satisfies readonly { key: string; label: MessageKey }[];
+type ProfileTab = (typeof PROFILE_TABS)[number]['key'];
+
+/**
+ * One tab's posts, as a `Page` whatever the endpoint's envelope, or null when the read failed.
+ *
+ * Belt and braces for the anonymous render: only PUBLIC posts are ever drawn for a stranger, even if the API were
+ * to return something else.
+ */
+async function loadTab(
+  tab: ProfileTab,
+  userId: string,
+  { before, cursor, anonymous }: { before?: string; cursor?: string; anonymous: boolean },
+): Promise<Page<PostView> | null> {
+  try {
+    let page: Page<PostView>;
+    if (tab === 'posts') {
+      const query = `limit=${PAGE_SIZE}${before ? `&before=${encodeURIComponent(before)}` : ''}`;
+      page = { items: await api<PostView[]>(`/api/v1/posts/by/${userId}?${query}`, { anonymous }) };
+    } else {
+      const query = `limit=${PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      page =
+        tab === 'media'
+          ? await api<Page<PostView>>(`/api/v1/posts/by/${userId}/media?${query}`, { anonymous })
+          : await api<Page<PostView>>(`/api/v1/posts/tagged/${userId}?${query}`, { anonymous });
+    }
+    return anonymous
+      ? { ...page, items: page.items.filter((post) => post.audience === 'PUBLIC') }
+      : page;
+  } catch {
+    return null;
+  }
+}
+
 export async function generateMetadata({
   params,
 }: {
   params: Promise<{ handle: string }>;
 }): Promise<Metadata> {
-  const { handle } = await params;
+  const [{ handle }, t] = await Promise.all([params, getT()]);
 
   /*
    * Metadata is built from an *anonymous* read, always — never from the viewer's own session.
@@ -63,7 +108,9 @@ export async function generateMetadata({
         ? await api<ProfileView>(`/api/v1/users/${encodeURIComponent(handle)}`).catch(() => null)
         : null;
     return {
-      title: seen?.displayName ? `${seen.displayName} (@${seen.handle ?? handle})` : 'Profile',
+      title: seen?.displayName
+        ? `${seen.displayName} (@${seen.handle ?? handle})`
+        : t('nav.profile'),
       robots: NOINDEX,
     };
   }
@@ -74,7 +121,9 @@ export async function generateMetadata({
     title: publicProfile.displayName
       ? `${publicProfile.displayName} (@${canonicalHandle})`
       : `@${canonicalHandle}`,
-    description: describe(publicProfile.bio) ?? `${name} on ${brand.name}`,
+    description:
+      describe(publicProfile.bio) ??
+      t('profile.publicPage.metaDescription', { name, brand: brand.name }),
     path: `/u/${canonicalHandle}`,
     type: 'profile',
     indexable: profileIndexable(publicProfile),
@@ -86,10 +135,12 @@ export default async function ProfilePage({
   searchParams,
 }: {
   params: Promise<{ handle: string }>;
-  searchParams: Promise<{ before?: string }>;
+  searchParams: Promise<{ before?: string; tab?: string; cursor?: string }>;
 }) {
   const { handle } = await params;
-  const { before } = await searchParams;
+  const { before, tab: requestedTab, cursor } = await searchParams;
+  const tab: ProfileTab =
+    PROFILE_TABS.find((candidate) => candidate.key === requestedTab)?.key ?? 'posts';
   const [viewer, t] = await Promise.all([getViewer(), getT()]);
   // Anybody without a live session reads with no credentials at all, so an anonymous render can only ever
   // contain what the API gives a stranger. A lapsed cookie would otherwise turn every read into a 401.
@@ -130,16 +181,7 @@ export default async function ProfilePage({
     isSelf || anonymous
       ? Promise.resolve(null)
       : api<RelationshipResponse>(`/api/v1/graph/relationship/${userId}`).catch(() => null),
-    api<PostView[]>(
-      `/api/v1/posts/by/${userId}?limit=${PAGE_SIZE}${
-        before ? `&before=${encodeURIComponent(before)}` : ''
-      }`,
-      { anonymous },
-    )
-      // Belt and braces for the anonymous render: only PUBLIC posts are ever drawn for a stranger, even if the
-      // API were to return something else.
-      .then((posts) => (anonymous ? posts.filter((post) => post.audience === 'PUBLIC') : posts))
-      .catch(() => null),
+    loadTab(tab, userId, { before, cursor, anonymous }),
     isSelf || anonymous ? Promise.resolve([]) : reportReasons(),
   ]);
 
@@ -169,14 +211,26 @@ export default async function ProfilePage({
    * timeline. Inferring from `length === PAGE_SIZE` can therefore stop one page early. It cannot
    * produce a duplicate or a wrong post, which is the failure mode that would matter.
    */
-  const posts = timeline ?? [];
-  const olderCursor = posts.length === PAGE_SIZE ? posts[posts.length - 1]?.createdAt : undefined;
+  const posts = timeline?.items ?? [];
+  const olderHref =
+    tab === 'posts'
+      ? posts.length === PAGE_SIZE && posts[posts.length - 1]
+        ? `/u/${handle}?before=${encodeURIComponent(posts[posts.length - 1]?.createdAt ?? '')}`
+        : undefined
+      : timeline?.nextCursor
+        ? `/u/${handle}?tab=${tab}&cursor=${encodeURIComponent(timeline.nextCursor)}`
+        : undefined;
+  const paged = tab === 'posts' ? Boolean(before) : Boolean(cursor);
 
   const detailRows = [
-    profile.pronouns ? { label: 'Pronouns', value: profile.pronouns } : null,
-    profile.locationText ? { label: 'Location', value: profile.locationText } : null,
-    profile.workplace ? { label: 'Work', value: profile.workplace } : null,
-    profile.education ? { label: 'Education', value: profile.education } : null,
+    profile.pronouns ? { label: t('profile.publicPage.pronouns'), value: profile.pronouns } : null,
+    profile.locationText
+      ? { label: t('profile.publicPage.location'), value: profile.locationText }
+      : null,
+    profile.workplace ? { label: t('profile.publicPage.work'), value: profile.workplace } : null,
+    profile.education
+      ? { label: t('profile.publicPage.education'), value: profile.education }
+      : null,
   ].filter((row): row is { label: string; value: string } => row !== null);
 
   const coverRenditions = profile.cover?.status === 'READY' ? (profile.cover.renditions ?? []) : [];
@@ -207,6 +261,7 @@ export default async function ProfilePage({
   return (
     <div className="space-y-16">
       {structured ? <JsonLd data={structured} /> : null}
+      {anonymous ? null : <TrackProfileViewed targetUserId={userId} isOwn={isSelf} />}
       <header className="nx-card overflow-hidden">
         {/*
           The cover as a background image (decorative, so no alt), or a flat tinted band when there is none
@@ -235,7 +290,7 @@ export default async function ProfilePage({
               </Link>
             ) : isSelf ? (
               <Link href="/settings/profile" className="nx-btn-secondary">
-                Edit profile
+                {t('profile.publicPage.edit')}
               </Link>
             ) : (
               <ProfileActions
@@ -268,11 +323,11 @@ export default async function ProfilePage({
                 // A real flag from the server, not a decoration. `title` plus an sr-only label so the
                 // badge is not a mystery glyph to a screen reader.
                 <span
-                  title="Verified account"
+                  title={t('common.verified')}
                   className="rounded-full bg-accent px-8 py-2 text-2xs font-semibold text-text-on-accent"
                 >
                   <span aria-hidden="true">✓</span>
-                  <span className="sr-only">Verified account</span>
+                  <span className="sr-only">{t('common.verified')}</span>
                 </span>
               ) : null}
             </h1>
@@ -329,7 +384,7 @@ export default async function ProfilePage({
                     {compactCount(profile.followerCount)}
                   </span>{' '}
                   <span className="text-text-muted">
-                    {profile.followerCount === 1 ? 'follower' : 'followers'}
+                    {t('profile.publicPage.followers', { count: profile.followerCount })}
                   </span>
                 </Link>
               </li>
@@ -344,7 +399,7 @@ export default async function ProfilePage({
                   <span className="font-semibold text-text">
                     {compactCount(profile.followingCount)}
                   </span>{' '}
-                  <span className="text-text-muted">following</span>
+                  <span className="text-text-muted">{t('profile.publicPage.following')}</span>
                 </Link>
               </li>
             ) : null}
@@ -359,7 +414,7 @@ export default async function ProfilePage({
                     {compactCount(profile.friendCount)}
                   </span>{' '}
                   <span className="text-text-muted">
-                    {profile.friendCount === 1 ? 'friend' : 'friends'}
+                    {t('profile.publicPage.friends', { count: profile.friendCount })}
                   </span>
                 </Link>
               </li>
@@ -367,7 +422,7 @@ export default async function ProfilePage({
 
             {profile.joinedAt ? (
               <li className="text-text-muted">
-                Joined{' '}
+                {t('profile.publicPage.joined')}{' '}
                 <time dateTime={profile.joinedAt} title={absoluteTime(profile.joinedAt)}>
                   {relativeTime(profile.joinedAt)}
                 </time>
@@ -377,30 +432,73 @@ export default async function ProfilePage({
         </div>
       </header>
 
+      <nav aria-label={t('profile.tabsLabel')} className="flex gap-4 border-b border-border">
+        {PROFILE_TABS.map((candidate) => {
+          const active = candidate.key === tab;
+          return (
+            <Link
+              key={candidate.key}
+              href={
+                candidate.key === 'posts' ? `/u/${handle}` : `/u/${handle}?tab=${candidate.key}`
+              }
+              aria-current={active ? 'page' : undefined}
+              className={`nx-focusable -mb-1 flex min-h-tap items-center rounded-t-md border-b-2 px-16 text-sm font-medium transition-colors duration-fast ${
+                active
+                  ? 'border-accent text-text'
+                  : 'border-transparent text-text-muted hover:text-text'
+              }`}
+            >
+              {t(candidate.label)}
+            </Link>
+          );
+        })}
+      </nav>
+
       <section aria-labelledby="profile-posts">
         <h2 id="profile-posts" className="sr-only">
-          Posts
+          {t(PROFILE_TABS.find((candidate) => candidate.key === tab)?.label ?? 'profile.tabPosts')}
         </h2>
 
         {timeline === null ? (
           <div role="alert" className="nx-card p-24 text-center">
-            <p className="text-base text-text">We could not load these posts.</p>
-            <Link href={`/u/${handle}`} className="nx-btn-secondary mt-16">
-              Try again
+            <p className="text-base text-text">{t('profile.loadError')}</p>
+            <Link
+              href={tab === 'posts' ? `/u/${handle}` : `/u/${handle}?tab=${tab}`}
+              className="nx-btn-secondary mt-16"
+            >
+              {t('common.retry')}
             </Link>
           </div>
         ) : null}
 
         {timeline !== null && posts.length === 0 ? (
           <div className="nx-card p-32 text-center">
-            <h3 className="text-lg">{isSelf ? 'You have not posted yet' : 'Nothing to show'}</h3>
-            <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-              {isSelf
-                ? 'Anything you post will appear here, including posts only you can see.'
-                : // Careful wording: an empty timeline here can mean "has not posted" or "has posted
-                  // nothing this viewer may see", and the page genuinely cannot tell which.
-                  `There are no posts from @${handle} that you can see.`}
-            </p>
+            {tab === 'posts' ? (
+              <>
+                <h3 className="text-lg">
+                  {isSelf ? t('profile.publicPage.emptySelf') : t('profile.publicPage.emptyOther')}
+                </h3>
+                <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
+                  {isSelf
+                    ? t('profile.publicPage.emptySelfBody')
+                    : // Careful wording: an empty timeline here can mean "has not posted" or "has posted
+                      // nothing this viewer may see", and the page genuinely cannot tell which.
+                      t('profile.publicPage.emptyOtherBody', { handle })}
+                </p>
+              </>
+            ) : (
+              <>
+                <h3 className="text-lg">
+                  {tab === 'media' ? t('profile.emptyMedia') : t('profile.emptyTagged')}
+                </h3>
+                <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
+                  {/* The same care as the timeline: empty may mean "none you can see". */}
+                  {tab === 'media'
+                    ? t('profile.emptyMediaBody', { handle })
+                    : t('profile.emptyTaggedBody', { handle })}
+                </p>
+              </>
+            )}
           </div>
         ) : null}
 
@@ -414,18 +512,15 @@ export default async function ProfilePage({
               ))}
             </ul>
 
-            {olderCursor ? (
+            {olderHref ? (
               <div className="flex justify-center py-24">
-                <Link
-                  href={`/u/${handle}?before=${encodeURIComponent(olderCursor)}`}
-                  className="nx-btn-secondary"
-                >
-                  Show older posts
+                <Link href={olderHref} className="nx-btn-secondary">
+                  {t('common.showOlder')}
                 </Link>
               </div>
             ) : (
               <p className="py-24 text-center text-sm text-text-muted">
-                {before ? 'That is the end.' : null}
+                {paged ? t('common.endOfList') : null}
               </p>
             )}
           </>

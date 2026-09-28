@@ -10,6 +10,8 @@ resources:
   - api.yaml
   - realtime.yaml
   - workers.yaml
+  # The one-off Flyway Job; applied and waited for before the Deployments (see the file).
+  - migrate.yaml
   - web.yaml
   - admin.yaml
   - creator-studio.yaml

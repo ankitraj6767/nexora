@@ -73,6 +73,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: l10n.settingsAccount,
             children: [
               _Row(
+                icon: Icons.alternate_email,
+                label: l10n.handleTitle,
+                subtitle: me?.handle != null ? '@${me!.handle}' : null,
+                route: '/settings/username',
+              ),
+              _Row(
+                icon: Icons.interests_outlined,
+                label: l10n.interestsTitle,
+                subtitle: l10n.interestsRowSubtitle,
+                route: '/settings/interests',
+              ),
+              _Row(
+                icon: Icons.person_add_alt_1_outlined,
+                label: l10n.invitesTitle,
+                subtitle: l10n.invitesRowSubtitle,
+                route: '/settings/invites',
+              ),
+              _Row(
+                icon: Icons.schedule,
+                label: l10n.scheduledPostsTitle,
+                subtitle: l10n.scheduledPostsRowSubtitle,
+                route: '/posts/scheduled',
+              ),
+              _Row(
                 icon: Icons.lock_outline,
                 label: l10n.settingsPrivacy,
                 subtitle: l10n.settingsHubPrivacySubtitle,
@@ -94,6 +118,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 icon: Icons.notifications_none,
                 label: l10n.settingsNotifications,
                 route: '/settings/notifications',
+              ),
+              _Row(
+                icon: Icons.volume_off_outlined,
+                label: l10n.mutedWordsTitle,
+                subtitle: l10n.mutedWordsRowSubtitle,
+                route: '/settings/muted-words',
+              ),
+              _Row(
+                icon: Icons.shield_outlined,
+                label: l10n.interactionLimitsTitle,
+                subtitle: l10n.interactionLimitsRowSubtitle,
+                route: '/settings/interaction-limits',
               ),
               _Row(
                 icon: Icons.block,
@@ -121,6 +157,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: l10n.settingsAccessibility,
                 subtitle: l10n.settingsHubAccessibilitySubtitle,
                 route: '/settings/accessibility',
+              ),
+              _Row(
+                icon: Icons.data_saver_on_outlined,
+                label: l10n.dataSaverTitle,
+                subtitle: l10n.dataSaverHubSubtitle,
+                route: '/settings/data-saver',
               ),
             ],
           ),

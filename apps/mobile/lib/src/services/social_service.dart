@@ -1,6 +1,9 @@
 import '../core/api_client.dart';
 import '../core/api_exception.dart';
 import '../core/local_store.dart';
+import '../models/handle.dart';
+import '../models/interest.dart';
+import '../models/safety.dart';
 import '../models/settings.dart';
 import '../models/user_summary.dart';
 
@@ -10,7 +13,8 @@ import '../models/user_summary.dart';
 /// user's ability to pick the mild option:
 ///
 ///  - **mute** — you stop seeing them; they cannot tell.
-///  - **restrict** — their comments on your posts become visible only to them.
+///  - **restrict** — their new comments on your posts wait for your approval but look posted to them; they
+///    are not told.
 ///  - **block** — bidirectional erasure. Each is a `404` to the other, and it *destroys the follow
 ///    edges in both directions*. Unblocking does not restore them; unblocking is not undo.
 ///  - **unfriend** — ends a mutual friendship, leaving any follow relationship alone.
@@ -29,14 +33,20 @@ class SocialService {
   Future<void> unfollow(String targetId) =>
       _api.delete('/api/v1/graph/follows/${Uri.encodeComponent(targetId)}');
 
-  Future<List<UserSummary>> followers(String targetId, {String? cursor, int limit = 30}) =>
-      _people('/api/v1/graph/followers/${Uri.encodeComponent(targetId)}', cursor, limit);
+  /// An account's followers, newest edge first. [targetId] is a user id — the graph routes take nothing
+  /// else. A private list is `403 FOLLOWERS_LIST_PRIVATE`, never an empty array. Pass the last row's
+  /// [GraphMember.cursor] as [after] for the next page; an empty page is the end, a short one is not.
+  Future<List<GraphMember>> followers(String targetId, {GraphCursor? after, int limit = 30}) =>
+      _members('/api/v1/graph/followers/${Uri.encodeComponent(targetId)}', after, limit);
 
-  Future<List<UserSummary>> following(String targetId, {String? cursor, int limit = 30}) =>
-      _people('/api/v1/graph/following/${Uri.encodeComponent(targetId)}', cursor, limit);
+  /// The accounts [targetId] follows. Same paging as [followers]; `403 FOLLOWING_LIST_PRIVATE` when hidden.
+  Future<List<GraphMember>> following(String targetId, {GraphCursor? after, int limit = 30}) =>
+      _members('/api/v1/graph/following/${Uri.encodeComponent(targetId)}', after, limit);
 
-  Future<List<UserSummary>> friends(String targetId, {String? cursor, int limit = 30}) =>
-      _people('/api/v1/graph/friends/${Uri.encodeComponent(targetId)}', cursor, limit);
+  /// [targetId]'s friends. Rows are `{userId, since}` only — no names — so a caller hydrates them through
+  /// `ProfileService.summaries`. `403 FRIENDS_LIST_PRIVATE` when hidden.
+  Future<List<GraphMember>> friends(String targetId, {GraphCursor? after, int limit = 30}) =>
+      _members('/api/v1/graph/friends/${Uri.encodeComponent(targetId)}', after, limit);
 
   /// Follower, following and friend counts for one account, subject to that account's privacy.
   ///
@@ -128,11 +138,73 @@ class SocialService {
   Future<void> unmute(String targetId) =>
       _api.delete('/api/v1/graph/mutes/${Uri.encodeComponent(targetId)}');
 
+  /// Restricts an account: their new comments on the caller's posts are held for review (and read as published
+  /// to them), their messages go to requests, and they stop seeing the caller's presence. Idempotent.
+  ///
+  /// There is no read of this state — `RelationshipResponse` omits it on purpose, because an API that reported
+  /// a restriction would turn a de-escalation tool into a notification — so a UI offers restrict and
+  /// unrestrict as two explicit actions rather than a toggle.
   Future<void> restrict(String targetId) =>
       _api.post('/api/v1/graph/restrictions/${Uri.encodeComponent(targetId)}');
 
+  /// Lifts a restriction. Idempotent: lifting one that was never set is a no-op.
   Future<void> unrestrict(String targetId) =>
       _api.delete('/api/v1/graph/restrictions/${Uri.encodeComponent(targetId)}');
+
+  // ---------------------------------------------------------- muted keywords
+
+  /// The caller's muted words, phrases and hashtags, newest first.
+  Future<List<MutedKeyword>> mutedKeywords() async {
+    final json = await _api.get('/api/v1/graph/muted-keywords');
+    return _array(json).map(MutedKeyword.fromJson).toList(growable: false);
+  }
+
+  /// Mutes [keyword] (a word, phrase or `#hashtag`); re-muting replaces its scope and expiry. [days] null is
+  /// open-ended. Refused with `VALIDATION_FAILED` on field `keyword` — `REQUIRED`, `TOO_LONG` or `TOO_MANY`
+  /// (the per-account cap) — which the caller shows.
+  Future<MutedKeyword> muteKeyword(String keyword, {MuteScope scope = MuteScope.all, int? days}) async {
+    final json = await _api.post('/api/v1/graph/muted-keywords', body: {
+      'keyword': keyword,
+      'scope': scope.wire,
+      'days': ?days,
+    });
+    return MutedKeyword.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Unmutes a keyword. A query parameter, because a phrase or hashtag is awkward in a path.
+  Future<void> unmuteKeyword(String keyword) =>
+      _api.delete('/api/v1/graph/muted-keywords', query: {'keyword': keyword});
+
+  // ------------------------------------------------------- interaction limits
+
+  Future<InteractionLimits> interactionLimits() async {
+    final json = await _api.get('/api/v1/users/me/interaction-limits');
+    return json is Map<String, dynamic> ? InteractionLimits.fromJson(json) : InteractionLimits.off;
+  }
+
+  /// Turns limits on or replaces them; the duration runs from now. [surfaces] must not be empty — the server
+  /// reads an empty list as "all three", which is not what somebody who unticked everything meant.
+  Future<InteractionLimits> setInteractionLimits({
+    required int durationDays,
+    required Set<InteractionSurface> surfaces,
+    required bool nonFollowers,
+    required bool recentFollowers,
+  }) async {
+    assert(surfaces.isNotEmpty, 'an empty surface list means all three server-side');
+    final json = await _api.put('/api/v1/users/me/interaction-limits', body: {
+      'durationDays': durationDays,
+      'surfaces': [
+        for (final surface in InteractionSurface.values)
+          if (surfaces.contains(surface)) surface.wire,
+      ],
+      'nonFollowers': nonFollowers,
+      'recentFollowers': recentFollowers,
+    });
+    return InteractionLimits.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Turns limits off now. Idempotent.
+  Future<void> clearInteractionLimits() => _api.delete('/api/v1/users/me/interaction-limits');
 
   /// Blocks an account. Destructive to the follow graph in both directions and **not reversible by
   /// unblocking**, so any UI calling this must confirm first and say so.
@@ -149,9 +221,9 @@ class SocialService {
 
   // ---------------------------------------------------------------- internals
 
-  Future<List<UserSummary>> _people(String path, String? cursor, int limit) async {
-    final json = await _api.get(path, query: {'limit': limit, 'cursor': cursor});
-    return _array(json).map(UserSummary.fromJson).toList(growable: false);
+  Future<List<GraphMember>> _members(String path, GraphCursor? after, int limit) async {
+    final json = await _api.get(path, query: {'limit': limit, ...?after?.toQuery()});
+    return _array(json).map(GraphMember.fromJson).toList(growable: false);
   }
 
   Future<int> _count(String path) async {
@@ -221,10 +293,21 @@ class ProfileService {
     }
   }
 
-  /// Writes the caller's own profile. [avatarMediaId] is an asset uploaded through the media pipeline;
-  /// the server checks it is the caller's own image before adopting it.
+  /// Writes the caller's own profile: `PATCH /users/me/profile`.
+  ///
+  /// An absent field is left alone and an empty string clears it. [avatarMediaId] / [coverMediaId] are
+  /// assets the caller uploaded through the media pipeline; the server checks they are the caller's own
+  /// images and not attached elsewhere, and refuses with `UNAVAILABLE` otherwise. [clearAvatar] /
+  /// [clearCover] remove the image and win over an id sent alongside, so the two are never combined here.
+  /// [displayName] is stripped and checked by the server (non-blank, at most `displayNameMaxChars` code
+  /// points, no invisible or bidi-control characters), refusing on field `displayName` with `BLANK`,
+  /// `TOO_LONG` or `INVALID_CHARACTERS`; there is no clearing it. The handle has its own route ([changeHandle]).
   Future<Map<String, dynamic>> updateOwn({
+    String? displayName,
     String? avatarMediaId,
+    String? coverMediaId,
+    bool clearAvatar = false,
+    bool clearCover = false,
     String? bio,
     String? pronouns,
     String? locationText,
@@ -233,7 +316,9 @@ class ProfileService {
     String? education,
   }) async {
     final json = await _api.patch('/api/v1/users/me/profile', body: {
-      'avatarMediaId': ?avatarMediaId,
+      if (clearAvatar) 'clearAvatar': true else 'avatarMediaId': ?avatarMediaId,
+      if (clearCover) 'clearCover': true else 'coverMediaId': ?coverMediaId,
+      'displayName': ?displayName,
       'bio': ?bio,
       'pronouns': ?pronouns,
       'locationText': ?locationText,
@@ -242,6 +327,50 @@ class ProfileService {
       'education': ?education,
     });
     return json as Map<String, dynamic>;
+  }
+
+  // --------------------------------------------------------------- interests
+
+  /// The topics an account may choose, in display order. Anonymous-readable and static.
+  Future<List<InterestTopic>> interestVocabulary() async {
+    final json = await _api.get('/api/v1/interests');
+    final list = (json is List ? json : const [])
+        .whereType<Map<String, dynamic>>()
+        .map(InterestTopic.fromJson)
+        .where((topic) => topic.key.isNotEmpty)
+        .toList()
+      ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+    return list;
+  }
+
+  /// The caller's own interests. Visible to nobody else.
+  Future<MyInterests> myInterests() async {
+    final json = await _api.get('/api/v1/users/me/interests');
+    return MyInterests.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Replaces the caller's interests with exactly [keys]. An empty set clears them; an unknown key refuses the
+  /// whole request (`UNKNOWN_INTEREST`), and more than the cap is `TOO_MANY`.
+  Future<MyInterests> replaceInterests(Iterable<String> keys) async {
+    final json = await _api.put('/api/v1/users/me/interests', body: {'keys': keys.toList()});
+    return MyInterests.fromJson(json as Map<String, dynamic>);
+  }
+
+  // ------------------------------------------------------------------ handle
+
+  /// Whether the signed-in account could change to [handle]. Rate limited (30/hour), so callers debounce.
+  Future<HandleAvailability> handleAvailability(String handle) async {
+    final json = await _api.get('/api/v1/users/handles/${Uri.encodeComponent(handle)}/availability');
+    return HandleAvailability.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Changes the signed-in account's handle: `PATCH /users/me/handle`.
+  ///
+  /// Registration's rules plus a cooldown between changes (`422 CONTACT_CHANGE_TOO_SOON`) and a 30-day hold
+  /// on the handle left behind. Audited, and the account receives a security alert.
+  Future<HandleChanged> changeHandle(String handle) async {
+    final json = await _api.patch('/api/v1/users/me/handle', body: {'handle': handle});
+    return HandleChanged.fromJson(json as Map<String, dynamic>);
   }
 
   /// Resolves up to 100 user ids to display names in one call.

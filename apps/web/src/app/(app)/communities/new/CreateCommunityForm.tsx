@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react';
 import type { CommunityVisibility } from '@/lib/types';
 import { visibilityExplanation, visibilityLabel } from '@/lib/communities';
+import { useT } from '@/i18n/client';
 import { createCommunity } from '../community-actions';
 
 const VISIBILITIES: CommunityVisibility[] = ['PUBLIC', 'RESTRICTED', 'PRIVATE'];
@@ -24,6 +25,7 @@ const VISIBILITIES: CommunityVisibility[] = ['PUBLIC', 'RESTRICTED', 'PRIVATE'];
  * the community will not actually have.
  */
 export function CreateCommunityForm() {
+  const t = useT();
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -57,7 +59,7 @@ export function CreateCommunityForm() {
             approvalRequired: effectiveApproval,
             memberInviteEnabled,
           });
-          setError(result.error ?? 'We could not create that community.');
+          setError(result.error ?? t('communities.new.error'));
         });
       }}
       className="space-y-16"
@@ -65,7 +67,7 @@ export function CreateCommunityForm() {
       <div className="nx-card space-y-16 p-16">
         <div>
           <label htmlFor="new-name" className="nx-label">
-            Name
+            {t('communityManage.settings.name')}
           </label>
           <input
             id="new-name"
@@ -73,14 +75,14 @@ export function CreateCommunityForm() {
             onChange={(event) => setName(event.target.value)}
             maxLength={120}
             required
-            placeholder="Bengaluru Cyclists"
+            placeholder={t('communities.new.namePlaceholder')}
             className="nx-input"
           />
         </div>
 
         <div>
           <label htmlFor="new-slug" className="nx-label">
-            Address
+            {t('communityManage.address')}
           </label>
           <div className="flex items-center gap-4">
             <span aria-hidden="true" className="text-sm text-text-subtle">
@@ -103,14 +105,13 @@ export function CreateCommunityForm() {
             />
           </div>
           <p id="slug-hint" className="mt-4 text-2xs text-text-subtle">
-            Lower-case letters, numbers, hyphens and underscores. This is permanent — it appears in
-            every link to the community and cannot be changed later.
+            {t('communities.new.slugHint')}
           </p>
         </div>
 
         <div>
           <label htmlFor="new-description" className="nx-label">
-            Description (optional)
+            {t('communities.new.description')}
           </label>
           <textarea
             id="new-description"
@@ -122,27 +123,27 @@ export function CreateCommunityForm() {
             className="nx-input resize-none"
           />
           <p id="new-description-hint" className="mt-4 text-2xs text-text-subtle">
-            Anybody who can find the community can read this, members or not.
+            {t('communities.new.descriptionHint')}
           </p>
         </div>
 
         <div>
           <label htmlFor="new-category" className="nx-label">
-            Category (optional)
+            {t('communities.new.category')}
           </label>
           <input
             id="new-category"
             value={category}
             onChange={(event) => setCategory(event.target.value)}
             maxLength={48}
-            placeholder="Cycling"
+            placeholder={t('communities.new.categoryPlaceholder')}
             className="nx-input"
           />
         </div>
       </div>
 
       <fieldset className="nx-card space-y-8 p-16">
-        <legend className="nx-label">Who can see it</legend>
+        <legend className="nx-label">{t('communities.new.visibilityLegend')}</legend>
         {VISIBILITIES.map((option) => (
           <label
             key={option}
@@ -176,11 +177,11 @@ export function CreateCommunityForm() {
             className="nx-focusable mt-2 size-16 shrink-0 rounded-sm accent-accent"
           />
           <span>
-            <span className="block text-sm font-medium text-text">Review join requests</span>
+            <span className="block text-sm font-medium text-text">
+              {t('communityManage.settings.reviewRequests')}
+            </span>
             <span className="block text-2xs text-text-muted">
-              {approvalForced
-                ? 'A private community always reviews requests, so this stays on.'
-                : 'People ask to join and you decide. With this off, anybody can join immediately.'}
+              {approvalForced ? t('communities.new.reviewForced') : t('communities.new.reviewHelp')}
             </span>
           </span>
         </label>
@@ -193,9 +194,11 @@ export function CreateCommunityForm() {
             className="nx-focusable mt-2 size-16 shrink-0 rounded-sm accent-accent"
           />
           <span>
-            <span className="block text-sm font-medium text-text">Members can invite people</span>
+            <span className="block text-sm font-medium text-text">
+              {t('communityManage.settings.memberInvites')}
+            </span>
             <span className="block text-2xs text-text-muted">
-              With this off, only you and your moderators can invite.
+              {t('communities.new.memberInvitesHelp')}
             </span>
           </span>
         </label>
@@ -207,9 +210,9 @@ export function CreateCommunityForm() {
           disabled={isPending || name.trim() === '' || slug.trim() === ''}
           className="nx-btn-primary"
         >
-          {isPending ? 'Creating…' : 'Create community'}
+          {isPending ? t('communities.new.creating') : t('communities.new.submit')}
         </button>
-        <p className="text-2xs text-text-subtle">You will be its owner.</p>
+        <p className="text-2xs text-text-subtle">{t('communities.new.ownerNote')}</p>
       </div>
 
       {error ? (

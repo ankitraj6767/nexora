@@ -2,10 +2,14 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { ProfileView } from '@/lib/types';
+import { getMetaConfig } from '@/lib/meta';
+import { getT } from '@/i18n/server';
 import { ProfileForm } from './ProfileForm';
 import { ProfileImages } from './ProfileImages';
 
-export const metadata: Metadata = { title: 'Edit profile' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('settings.profilePage.title') };
+}
 
 /**
  * Edit your own profile.
@@ -16,7 +20,11 @@ export const metadata: Metadata = { title: 'Edit profile' };
  * would then erase it.
  */
 export default async function EditProfilePage() {
-  const me = await api<ProfileView>('/api/v1/users/me');
+  const [me, t, meta] = await Promise.all([
+    api<ProfileView>('/api/v1/users/me'),
+    getT(),
+    getMetaConfig(),
+  ]);
 
   return (
     <div className="space-y-16">
@@ -25,9 +33,10 @@ export default async function EditProfilePage() {
           href="/settings"
           className="nx-focusable rounded-sm text-sm text-text-muted hover:underline"
         >
-          <span aria-hidden="true">← </span>Settings
+          <span aria-hidden="true">← </span>
+          {t('settings.back')}
         </Link>
-        <h1 className="mt-4 text-xl">Edit profile</h1>
+        <h1 className="mt-4 text-xl">{t('settings.profilePage.title')}</h1>
       </div>
 
       <ProfileImages
@@ -39,6 +48,7 @@ export default async function EditProfilePage() {
       <ProfileForm
         handle={me.handle ?? ''}
         displayName={me.displayName ?? ''}
+        {...(meta?.displayNameMaxChars ? { displayNameMax: meta.displayNameMaxChars } : {})}
         bio={me.bio ?? ''}
         pronouns={me.pronouns ?? ''}
         locationText={me.locationText ?? ''}
@@ -46,6 +56,16 @@ export default async function EditProfilePage() {
         workplace={me.workplace ?? ''}
         education={me.education ?? ''}
       />
+
+      <section aria-labelledby="profile-interests" className="nx-card p-16">
+        <h2 id="profile-interests" className="text-base font-semibold text-text">
+          {t('settings.interests')}
+        </h2>
+        <p className="mt-4 text-sm text-text-muted">{t('settings.interestsDesc')}</p>
+        <Link href="/settings/interests" className="nx-btn-secondary mt-12">
+          {t('interests.edit')}
+        </Link>
+      </section>
     </div>
   );
 }

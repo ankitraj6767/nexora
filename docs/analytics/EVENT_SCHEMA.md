@@ -264,6 +264,34 @@ ConsentState.resolve(region)
 `MINOR_UNDER_13` accounts: nothing beyond `N`. `MINOR_13_17`: `N` plus a restricted `R` subset with
 no personalisation feature computation (`PRIVACY_MODEL.md` §10.1).
 
+### 4.1 The `MINOR_13_17` `R` subset
+
+The subset is declared per event on `AnalyticsEventName` (`MinorEligibility.MINOR_13_17_ELIGIBLE`) and
+enforced by `EventIngestService` for a `MINOR_13_17` account **even when it has consented**: any other `R`
+event is dropped and tallied as `minor_ineligible`. The default for a new event is _not eligible_, so adding
+an event to the registry never widens what is collected from minors.
+
+The rule that decides membership: an event is eligible only if it describes whether the product worked for the
+account — its sessions, its own uploads, its own setup and settings — and never what content or which people it
+looked at, engaged with, searched for or watched. Those are the personalisation inputs `PRIVACY_MODEL.md` §10.1
+forbids computing for a minor, so every feed, impression, content-engagement, graph, story/video, messaging,
+notification-engagement, search and community event is excluded. `AnalyticsEventRegistryTest` asserts that the
+list below and the enum agree.
+
+<!-- BEGIN MINOR_13_17 R SUBSET -->
+
+- Session health: `app_backgrounded`, `session_started`, `session_ended`
+- Own account setup: `onboarding_step_viewed`, `onboarding_step_completed`, `onboarding_step_skipped`,
+  `onboarding_completed`, `handle_suggestion_accepted`
+- Own uploads (reliability): `media_upload_started`, `media_upload_progress`, `media_upload_completed`,
+  `media_upload_failed`, `media_upload_cancelled`, `media_upload_retried`, `media_processing_wait`
+- Own settings: `notification_category_disabled`
+
+<!-- END MINOR_13_17 R SUBSET -->
+
+`PRIVACY_MODEL.md` §10.1 summarises the minor data limit as "product analytics limited to strictly-necessary";
+this subset is the only exception to that summary and is limited to the reliability and setup events above.
+
 ## 5. Delivery from the client
 
 | Concern          | Behaviour                                                                                                                                     |
@@ -285,21 +313,21 @@ external report all read the same table and cannot disagree.
 yet implemented; they are listed so the intended derivation is fixed, not so the table can be read as a
 description of what the dashboard shows.
 
-| Metric                          | Derivation                                                                                                                     | Status                                     |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------ |
-| DAU / WAU / MAU                 | Distinct `actorKey` with any `N`-bucket event                                                                                  | **Built**                                  |
-| Activation                      | `registration_completed` → `onboarding_completed` → ≥3 connection events → ≥1 `post_created`\|`comment_created`, within 7 days | Not built — needs a multi-step funnel join |
-| D1/D7/D30 retention             | Cohort by `registration_completed` date                                                                                        | **Built** (`analytics_cohort`)             |
-| Meaningful interactions per DAU | `comment_created` + `message_sent` + `friend_request_accepted` + `community_post_created`                                      | **Built**                                  |
-| Feed-composition share          | `feed_impression.sources[]` where source ∈ {`FOLLOW`, `FRIEND`} ÷ total                                                        | Not built — needs a JSONB array unnest     |
-| Post success rate               | `post_created` ÷ `composer_opened`                                                                                             | **Built**                                  |
-| Hide rate                       | (`post_hidden` + `post_not_interested`) per 1 000 `post_impression`                                                            | **Built**                                  |
-| Report rate                     | `report_submitted` per 1 000 `post_impression`                                                                                 | **Built**                                  |
-| Block rate                      | `user_blocked` per 100 DAU                                                                                                     | **Built**                                  |
-| Notification CTR                | `notification_opened` ÷ `notification_received`, by category                                                                   | **Built** (dimensioned by category)        |
-| Notification disable rate       | `notification_category_disabled` per 1 000 `notification_received`                                                             | **Built** — counter-metric                 |
-| Video watch time                | `video_*` progress events, weighted                                                                                            | Not built — the weighting is undecided     |
-| Upload success rate             | `media_upload_completed` ÷ `media_upload_started`                                                                              | **Built**                                  |
+| Metric                          | Derivation                                                                                                                     | Status                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| DAU / WAU / MAU                 | Distinct `actorKey` with any `N`-bucket event                                                                                  | **Built**                                                       |
+| Activation                      | `registration_completed` → `onboarding_completed` → ≥3 connection events → ≥1 `post_created`\|`comment_created`, within 7 days | Not built — needs a multi-step funnel join                      |
+| D1/D7/D30 retention             | Cohort by `registration_completed` date                                                                                        | **Built** (`analytics_cohort`)                                  |
+| Meaningful interactions per DAU | `comment_created` + `message_sent` + `friend_request_accepted` + `community_post_created`                                      | **Built**                                                       |
+| Feed-composition share          | `feed_impression.sources[]` unnested: per source ÷ all items; `all` = `FOLLOW`+`FRIEND` (the ≥70 % floor)                      | **Built** (`feed_composition_share`, dimensioned by source)     |
+| Post success rate               | `post_created` ÷ `composer_opened`                                                                                             | **Built**                                                       |
+| Hide rate                       | (`post_hidden` + `post_not_interested`) per 1 000 `post_impression`                                                            | **Built**                                                       |
+| Report rate                     | `report_submitted` per 1 000 `post_impression`                                                                                 | **Built**                                                       |
+| Block rate                      | `user_blocked` per 100 DAU                                                                                                     | **Built**                                                       |
+| Notification CTR                | `notification_opened` ÷ `notification_received`, by category                                                                   | **Built** (dimensioned by category)                             |
+| Notification disable rate       | `notification_category_disabled` per 1 000 `notification_received`                                                             | **Built** — counter-metric                                      |
+| Video watch time                | per (session, `itemId`): max `watchedMs` of `video_*` progress, capped 10 min; ×0.5 when `video_started.autoplay`; ÷ viewers   | **Built** (`weighted_video_watch_minutes_per_viewer`) — context |
+| Upload success rate             | `media_upload_completed` ÷ `media_upload_started`                                                                              | **Built**                                                       |
 
 The worker recomputes a **trailing 3 days** on every run rather than only yesterday, because events
 arrive late by design: a client queues offline for up to 24 hours and the server accepts a `occurredAt`

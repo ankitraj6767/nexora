@@ -15,7 +15,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -62,9 +61,9 @@ public class AnalyticsEventStore {
 
     private static final String INSERT = """
             INSERT INTO analytics_event
-                (id, name, schema_version, occurred_at, received_at, actor_key,
+                (id, name, schema_version, occurred_at, received_at, actor_key, salt_version,
                  anonymous_id, session_id, correlation_id, context, properties)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)
             ON CONFLICT (id, occurred_at) DO NOTHING
             """;
 
@@ -117,15 +116,16 @@ public class AnalyticsEventStore {
                 } else {
                     ps.setBytes(6, row.actorKey());
                 }
-                ps.setString(7, row.anonymousId());
+                ps.setShort(7, (short) row.saltVersion());
+                ps.setString(8, row.anonymousId());
                 if (row.sessionId() == null) {
-                    ps.setNull(8, java.sql.Types.OTHER);
+                    ps.setNull(9, java.sql.Types.OTHER);
                 } else {
-                    ps.setObject(8, row.sessionId());
+                    ps.setObject(9, row.sessionId());
                 }
-                ps.setString(9, row.correlationId());
-                ps.setString(10, toJson(row.context()));
-                ps.setString(11, row.properties() == null ? null : toJson(row.properties()));
+                ps.setString(10, row.correlationId());
+                ps.setString(11, toJson(row.context()));
+                ps.setString(12, row.properties() == null ? null : toJson(row.properties()));
             }
 
             @Override
@@ -189,9 +189,9 @@ public class AnalyticsEventStore {
      * Deletes every event for an actor.
      *
      * <p>The erasure path. Note what makes this possible at all: {@code actor_key} is derived, so an
-     * erasure can find a person's analytics rows without the table ever holding their user id. Note also
-     * what makes it fragile — if the salt is ever rotated, the key derived today will not match rows
-     * written before, and this will silently delete nothing.
+     * erasure can find a person's analytics rows without the table ever holding their user id. The salt is
+     * versioned (V1051), so the caller passes the key under every configured version — see
+     * {@link #deleteByActorKeys}.
      *
      * @return rows removed
      */
@@ -204,57 +204,32 @@ public class AnalyticsEventStore {
     }
 
     /**
-     * Drops partitions older than the retention window.
+     * Deletes every event keyed by any of these (version, key) pairs.
      *
-     * <p>A partition drop rather than a delete: 13 months of a high-volume table is not something to
-     * remove a row at a time, and {@code DROP TABLE} on a partition reclaims the space immediately
-     * instead of leaving it to a vacuum that may never catch up.
-     *
-     * @param before months starting before this date are dropped
-     * @return the partitions dropped
+     * <p>Matched on the pair rather than the key alone: two versions cannot produce the same key in practice, but
+     * the version is what says which salt a row was keyed with, and matching on it keeps the delete exactly as wide
+     * as the keys the caller derived.
      */
     @Transactional
-    public List<String> dropPartitionsBefore(LocalDate before) {
-        LocalDate cutoff = before.withDayOfMonth(1);
-        List<String> partitions = jdbc.queryForList("""
-                        SELECT c.relname
-                          FROM pg_class c
-                          JOIN pg_inherits i ON i.inhrelid = c.oid
-                          JOIN pg_class p ON p.oid = i.inhparent
-                         WHERE p.relname = 'analytics_event'
-                         ORDER BY c.relname
-                        """, String.class);
-
-        List<String> dropped = new ArrayList<>();
-        for (String partition : partitions) {
-            // Name shape is analytics_event_pYYYYMM, set by nexora_ensure_month_partition.
-            int marker = partition.lastIndexOf("_p");
-            if (marker < 0 || partition.length() - marker != 8) {
+    public int deleteByActorKeys(List<VersionedKey> keys) {
+        int removed = 0;
+        for (VersionedKey key : keys) {
+            if (key.key() == null || key.key().length == 0) {
                 continue;
             }
-            String yearMonth = partition.substring(marker + 2);
-            LocalDate month;
-            try {
-                month = LocalDate.of(
-                        Integer.parseInt(yearMonth.substring(0, 4)),
-                        Integer.parseInt(yearMonth.substring(4, 6)),
-                        1);
-            } catch (NumberFormatException | java.time.DateTimeException e) {
-                continue;
-            }
-            if (month.isBefore(cutoff)) {
-                // The identifier is reconstructed from a validated YYYYMM rather than interpolated from
-                // the queried string, so nothing attacker-influenced reaches DDL. Partition names come
-                // from pg_class here, but a DROP built by string concatenation is worth making
-                // structurally safe regardless of today's input.
-                String safeName = "analytics_event_p%04d%02d".formatted(month.getYear(),
-                        month.getMonthValue());
-                jdbc.execute("DROP TABLE IF EXISTS " + safeName);
-                dropped.add(safeName);
-            }
+            removed += jdbc.update("DELETE FROM analytics_event WHERE actor_key = ? AND salt_version = ?",
+                    key.key(), (short) key.version());
         }
-        return dropped;
+        return removed;
     }
+
+    /** An actor key and the salt version it was derived under. */
+    public record VersionedKey(int version, byte[] key) {
+    }
+
+    // Expired monthly partitions are dropped by platform PartitionRetentionWorker (13 months for
+    // analytics_event) through nexora_drop_month_partition (V1050). The application role owns no table, so a
+    // direct DROP TABLE here would fail; the unused dropPartitionsBefore that issued one has been removed.
 
     /** Whether any event exists in a window. Used by the rollup to skip empty days cheaply. */
     @Transactional(readOnly = true)
@@ -269,6 +244,7 @@ public class AnalyticsEventStore {
      * One row to be written.
      *
      * @param actorKey     the derived pseudonym, or null for an anonymous event
+     * @param saltVersion  the analytics salt version {@code actorKey} was derived under (V1051)
      * @param anonymousId  device-scoped id, present for anonymous events
      */
     public record Row(
@@ -278,12 +254,21 @@ public class AnalyticsEventStore {
             Instant occurredAt,
             Instant receivedAt,
             byte[] actorKey,
+            int saltVersion,
             String anonymousId,
             UUID sessionId,
             String correlationId,
             Map<String, Object> context,
             Map<String, Object> properties
     ) {
+
+        /** A row keyed under the legacy salt (version 1), the shape before V1051. */
+        public Row(UUID id, String name, int schemaVersion, Instant occurredAt, Instant receivedAt,
+                   byte[] actorKey, String anonymousId, UUID sessionId, String correlationId,
+                   Map<String, Object> context, Map<String, Object> properties) {
+            this(id, name, schemaVersion, occurredAt, receivedAt, actorKey, 1, anonymousId, sessionId,
+                    correlationId, context, properties);
+        }
     }
 
     /** Truncates an instant to the start of its UTC day. Shared with the rollup worker. */

@@ -7,6 +7,7 @@ import { compactCount, relativeTime } from '@/lib/format';
 import { Avatar } from '../Avatar';
 import { recordWatch, type WatchEvent } from '../shortvideo-actions';
 import { VideoPlayer } from '../VideoPlayer';
+import { useT } from '@/i18n/client';
 
 /**
  * One short video in the reels surface.
@@ -29,6 +30,7 @@ const MARKS: [number, WatchEvent][] = [
 ];
 
 export function ReelCard({ video }: { video: ShortVideoView }) {
+  const t = useT();
   const ref = useRef<HTMLElement>(null);
   const seen = useRef(false);
 
@@ -70,6 +72,7 @@ export function ReelCard({ video }: { video: ShortVideoView }) {
         autoPlay
         muted
         loop
+        analyticsItemId={video.id}
         onPlay={() => report('START')}
         onProgress={(fraction) => {
           for (const [mark, event] of MARKS) {
@@ -79,7 +82,7 @@ export function ReelCard({ video }: { video: ShortVideoView }) {
           }
         }}
       />
-      <span className="sr-only">{seconds} seconds</span>
+      <span className="sr-only">{t('reels.seconds', { count: seconds })}</span>
 
       <div className="p-16">
         <div className="flex items-center gap-8">
@@ -111,14 +114,15 @@ export function ReelCard({ video }: { video: ShortVideoView }) {
 
         <div className="mt-12 flex items-center gap-16 border-t border-border pt-8 text-xs text-text-muted">
           <span>
-            <span className="font-semibold text-text">{compactCount(video.viewCount)}</span> views
+            <span className="font-semibold text-text">{compactCount(video.viewCount)}</span>{' '}
+            {t('reels.views')}
           </span>
           <span>
             <span className="font-semibold text-text">{compactCount(video.reactionCount)}</span>{' '}
-            reactions
+            {t('reels.reactions')}
           </span>
           <Link href={`/p/${video.postId}`} className="nx-btn-ghost ms-auto px-12">
-            Open
+            {t('reels.open')}
           </Link>
         </div>
       </div>

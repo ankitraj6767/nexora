@@ -5,6 +5,7 @@ import Link from 'next/link';
 import type { PostView } from '@/lib/types';
 import { relativeTime, absoluteTime, audienceText } from '@/lib/format';
 import { postByline, bylineInitial } from '@/lib/byline';
+import { postContextLine } from '@/lib/feelings';
 import { useLocale } from '@/i18n/client';
 import { PostBody } from './PostBody';
 import { PostMedia } from './PostMedia';
@@ -12,6 +13,7 @@ import { feedSignal } from './actions';
 import { PostActions } from '../_post/PostActions';
 import { PollCard } from '../_post/PollCard';
 import { SharedPostCard } from '../_post/SharedPostCard';
+import { LinkPreviewCard } from '../_post/LinkPreviewCard';
 
 /**
  * One post in a list — the feed, a profile, a community, a tag page, saved posts.
@@ -35,6 +37,7 @@ export function PostCard({ post, interactive = true }: { post: PostView; interac
   const [dismissed, setDismissed] = useState(false);
 
   const byline = postByline(post);
+  const contextLine = postContextLine(t, post);
 
   function hide() {
     setError(null);
@@ -141,13 +144,24 @@ export function PostCard({ post, interactive = true }: { post: PostView; interac
       </header>
 
       <PostBody body={post.body} entities={post.entities} linkTags={interactive} />
-      {post.poll ? <PollCard poll={post.poll} /> : null}
+      {post.poll ? <PollCard poll={post.poll} postId={post.id} interactive={interactive} /> : null}
       <PostMedia media={post.media} />
+      {post.linkPreview ? <LinkPreviewCard preview={post.linkPreview} /> : null}
       {post.originalPost ? <SharedPostCard shared={post.originalPost} /> : null}
 
-      {post.locationName || post.feeling ? (
+      {contextLine ? <p className="mt-8 text-xs text-text-muted">{contextLine}</p> : null}
+
+      {/*
+        Only ever true for the author (or a moderator): without it, a held community post is
+        indistinguishable from a lost one.
+      */}
+      {post.pendingApproval ? (
+        <p className="mt-8 text-xs text-warning">{t('post.pendingApproval')}</p>
+      ) : null}
+
+      {post.state === 'SCHEDULED' && post.scheduledFor ? (
         <p className="mt-8 text-xs text-text-muted">
-          {[post.feeling, post.locationName].filter(Boolean).join(' · ')}
+          {t('scheduled.publishesAt', { time: absoluteTime(post.scheduledFor, formatLocale) })}
         </p>
       ) : null}
 

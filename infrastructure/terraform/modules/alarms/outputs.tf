@@ -18,3 +18,13 @@ output "alarm_names" {
     [for a in aws_cloudwatch_metric_alarm.ecs_running_below_desired : a.alarm_name],
   )
 }
+
+output "backup_alarm_names" {
+  description = "The backup no-success alarms and EventBridge rules (backup.tf), empty when backup_monitoring is null."
+  value = concat(
+    [for alarm in aws_cloudwatch_metric_alarm.backup_no_success : alarm.alarm_name],
+    aws_cloudwatch_metric_alarm.backup_copy_no_success[*].alarm_name,
+    aws_cloudwatch_event_rule.backup_job_failed[*].name,
+    aws_cloudwatch_event_rule.backup_vault_changed[*].name,
+  )
+}

@@ -87,6 +87,7 @@ public class EventIngestService {
     private final TelemetryConsent consent;
     private final PropertyDenyList denyList;
     private final ActorKeyDeriver actorKeys;
+    private final ActorKeyLinker actorKeyLinker;
     private final RateLimiter rateLimiter;
     private final Clock clock;
     private final ObjectProvider<MeterRegistry> meters;
@@ -95,6 +96,7 @@ public class EventIngestService {
                               TelemetryConsent consent,
                               PropertyDenyList denyList,
                               ActorKeyDeriver actorKeys,
+                              ActorKeyLinker actorKeyLinker,
                               RateLimiter rateLimiter,
                               Clock clock,
                               ObjectProvider<MeterRegistry> meters) {
@@ -102,6 +104,7 @@ public class EventIngestService {
         this.consent = consent;
         this.denyList = denyList;
         this.actorKeys = actorKeys;
+        this.actorKeyLinker = actorKeyLinker;
         this.rateLimiter = rateLimiter;
         this.clock = clock;
         this.meters = meters;
@@ -129,11 +132,20 @@ public class EventIngestService {
         boolean restricted =
                 verdict.reason() == TelemetryConsent.Reason.DENIED_RESTRICTED_PROCESSING;
 
+        // From the principal, which derives the band from the birth date at load time. Consent alone treats a
+        // consenting 13-17 account like an adult for the consent-gated bucket; the per-event flag is what narrows it.
+        boolean minor13To17 = actorId != null
+                && principal.ageBand() == NexoraPrincipal.AgeBand.MINOR_13_17;
+
         Map<String, Integer> dropped = new LinkedHashMap<>();
         List<IngestResult.Rejection> rejections = new ArrayList<>();
         List<AnalyticsEventStore.Row> rows = new ArrayList<>(events.size());
 
-        byte[] actorKey = actorId == null ? null : actorKeys.deriveFor(actorId);
+        // Keyed under the active salt version, which the row records. The anonymous case still records the active
+        // version so the column is never a lie about what would have keyed it.
+        ActorKeyDeriver.ActorKey derived = actorId == null ? null : actorKeys.derive(actorId);
+        byte[] actorKey = derived == null ? null : derived.key();
+        int saltVersion = derived == null ? actorKeys.activeVersion() : derived.version();
 
         for (EventEnvelope envelope : events) {
             Optional<AnalyticsEventName> resolved =
@@ -169,6 +181,14 @@ public class EventIngestService {
                 continue;
             }
 
+            if (minor13To17 && !name.collectableFromMinor13To17()) {
+                // A hard limit, checked before consent the way ConsentRule checks its hard limits first: a
+                // MINOR_13_17 account contributes N plus the declared subset only (EVENT_SCHEMA.md §4), and consent
+                // does not widen that. Distinct from the consent tallies so the drop is attributable.
+                count(dropped, "minor_ineligible");
+                continue;
+            }
+
             if (name.requiresConsent()) {
                 if (!verdict.permitted()) {
                     // Tagged with the verdict's own reason, so the tally distinguishes "nobody has been
@@ -189,6 +209,7 @@ public class EventIngestService {
                     envelope.occurredAt(),
                     now,
                     actorKey,
+                    saltVersion,
                     envelope.anonymousId(),
                     envelope.sessionId(),
                     // Falls back to this request's id when the client did not supply one, so an event can
@@ -200,6 +221,11 @@ public class EventIngestService {
                     envelope.propertiesOrEmpty().isEmpty() ? null : envelope.propertiesOrEmpty()));
         }
 
+        if (!rows.isEmpty() && actorId != null) {
+            // During a salt transition window, link this account's older keys to the active one before any
+            // active-version row lands, so no rollup ever sees the person under two keys. A no-op otherwise.
+            actorKeyLinker.ensureLinked(actorId);
+        }
         int inserted = rows.isEmpty() ? 0 : store.append(rows);
         int duplicates = rows.size() - inserted;
 

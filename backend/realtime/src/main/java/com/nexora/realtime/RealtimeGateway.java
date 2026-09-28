@@ -557,8 +557,11 @@ public class RealtimeGateway extends TextWebSocketHandler {
     private void publishPresence(UUID userId, boolean online) {
         /*
          * Published to the subject's own presence channel. Subscription to it is authorised per viewer by
-         * ChannelSubscriptionGuard against the subject's privacy settings, so the fan-out itself carries no
-         * privacy decision — the decision was made when the subscription was granted.
+         * ChannelSubscriptionGuard against the subject's privacy settings, so the notice itself carries no
+         * privacy decision. One decision is re-made at delivery: a subscription granted before the subject
+         * restricted the viewer receives nothing further (RealtimeRestrictionFilter, applied by
+         * RealtimeSubscriber). A later change to SHOW_ONLINE_STATUS is not re-evaluated there yet — the
+         * catalogued PrivacySettingsChanged consumer is what would do that.
          *
          * lastSeenAt is deliberately absent from an offline notice. SHOW_LAST_ACTIVE is a separate setting
          * from SHOW_ONLINE_STATUS and defaults to NO_ONE, so including a timestamp here would leak the

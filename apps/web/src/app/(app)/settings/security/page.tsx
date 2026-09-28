@@ -8,8 +8,12 @@ import { EmailPanel } from './EmailPanel';
 import { PhonePanel, type PhoneStatus } from './PhonePanel';
 import { ConnectedAccountsPanel, type ConnectedAccountsStatus } from './ConnectedAccountsPanel';
 import { oauthErrorMessage } from '@/lib/oauth';
+import { webauthnAvailable } from '@/lib/capabilities';
+import { getT } from '@/i18n/server';
 
-export const metadata: Metadata = { title: 'Security' };
+export async function generateMetadata(): Promise<Metadata> {
+  return { title: (await getT())('settings.security') };
+}
 
 interface MfaStatus {
   totpEnrolled: boolean;
@@ -32,27 +36,30 @@ export default async function SecuritySettingsPage({
   searchParams: Promise<{ connected?: string; oauth?: string }>;
 }) {
   const { connected: justConnected, oauth } = await searchParams;
+  const t = await getT();
   let status: MfaStatus | null = null;
   let passkeys: PasskeyView[] = [];
   let phone: PhoneStatus | null = null;
   let connectedAccounts: ConnectedAccountsStatus | null = null;
   let error: string | null = null;
+  // Two answers to one question — `/auth/mfa` and `/meta/config` derive it identically — and both must say yes
+  // before a passkey control is drawn.
+  const passkeysCapable = await webauthnAvailable();
 
   try {
     status = await api<MfaStatus>('/api/v1/auth/mfa');
-    if (status.webauthnAvailable) {
+    if (status.webauthnAvailable && passkeysCapable) {
       passkeys = await api<PasskeyView[]>('/api/v1/auth/webauthn/credentials');
     }
     phone = await api<PhoneStatus>('/api/v1/auth/contact/phone');
     connectedAccounts = await api<ConnectedAccountsStatus>('/api/v1/auth/oauth');
   } catch (caught) {
-    error =
-      caught instanceof ApiError ? caught.message : 'We could not load your security settings.';
+    error = caught instanceof ApiError ? caught.message : t('security.loadError');
   }
 
   const factors = {
     code: Boolean(status?.totpEnrolled) || (status?.recoveryCodesRemaining ?? 0) > 0,
-    passkey: Boolean(status?.webauthnAvailable) && passkeys.length > 0,
+    passkey: Boolean(status?.webauthnAvailable) && passkeysCapable && passkeys.length > 0,
   };
 
   return (
@@ -62,18 +69,17 @@ export default async function SecuritySettingsPage({
           href="/settings"
           className="nx-focusable rounded-sm text-sm text-text-muted hover:underline"
         >
-          <span aria-hidden="true">← </span>Settings
+          <span aria-hidden="true">← </span>
+          {t('settings.back')}
         </Link>
-        <h1 className="mt-4 text-xl">Security</h1>
+        <h1 className="mt-4 text-xl">{t('settings.security')}</h1>
       </div>
 
       {error || !status ? (
         <div role="alert" className="nx-card p-24">
-          <p className="text-sm text-text">
-            {error ?? 'We could not load your security settings.'}
-          </p>
+          <p className="text-sm text-text">{error ?? t('security.loadError')}</p>
           <Link href="/settings/security" className="nx-btn-secondary mt-16">
-            Try again
+            {t('common.retry')}
           </Link>
         </div>
       ) : (
@@ -83,9 +89,11 @@ export default async function SecuritySettingsPage({
             className="nx-card nx-focusable flex items-center justify-between gap-16 p-16 hover:bg-surface-hover"
           >
             <span>
-              <span className="block text-sm font-semibold text-text">Where you’re signed in</span>
+              <span className="block text-sm font-semibold text-text">
+                {t('security.sessions.title')}
+              </span>
               <span className="mt-2 block text-xs text-text-muted">
-                Devices with access to your account, and recent sign-ins.
+                {t('security.sessionsLinkDesc')}
               </span>
             </span>
             <span aria-hidden="true" className="text-text-subtle">
@@ -99,14 +107,12 @@ export default async function SecuritySettingsPage({
             recoveryCodesRemaining={status.recoveryCodesRemaining}
             factors={factors}
           />
-          {status.webauthnAvailable ? (
+          {status.webauthnAvailable && passkeysCapable ? (
             <PasskeysPanel passkeys={passkeys} factors={factors} />
           ) : (
             <section className="nx-card p-16">
-              <h2 className="text-base font-semibold">Passkeys</h2>
-              <p className="mt-4 text-xs text-text-muted">
-                Passkeys are not enabled on this server yet.
-              </p>
+              <h2 className="text-base font-semibold">{t('security.passkeys.heading')}</h2>
+              <p className="mt-4 text-xs text-text-muted">{t('security.passkeysUnavailable')}</p>
             </section>
           )}
           <EmailPanel factors={factors} />
@@ -117,7 +123,9 @@ export default async function SecuritySettingsPage({
               factors={factors}
               notice={
                 justConnected === 'google' || justConnected === 'apple'
-                  ? `${justConnected === 'google' ? 'Google' : 'Apple'} is connected. You can now use it to sign in.`
+                  ? t('security.connected.justConnected', {
+                      provider: justConnected === 'google' ? 'Google' : 'Apple',
+                    })
                   : oauthErrorMessage(oauth)
               }
             />

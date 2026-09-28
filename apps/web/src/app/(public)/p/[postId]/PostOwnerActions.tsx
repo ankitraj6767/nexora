@@ -1,30 +1,52 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useId, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import type { FeelingOption } from '@/lib/types';
+import { feelingLabelKey } from '@/lib/feelings';
+import { useT } from '@/i18n/client';
+import { Dialog } from '@/app/_ui/Dialog';
+import { editPost } from '@/app/_post/post-actions';
 import { deletePost } from './comment-actions';
 
 /**
- * Delete, for the post's own author.
+ * Edit and delete, for the post's own author.
  *
- * <h2>Two steps, and not optimistic</h2>
+ * <h2>Delete: two steps, and not optimistic</h2>
  * Brief §81 forbids optimistic updates for anything consequential, and §44 asks for a confirmation on
  * destructive actions. Deleting a post is irreversible — there is no undo endpoint and no trash — so the
  * button asks first and only navigates once the server has agreed.
  *
- * The confirmation is inline rather than a `window.confirm`: the native dialog is unstyleable, reads
- * badly to screen readers in some browsers, and cannot say what is actually about to happen.
+ * <h2>Edit: a dialog, and only the fields that changed</h2>
+ * `PATCH /posts/{postId}` takes the body, a location name and a feeling, each optional, and refuses a request
+ * that changes nothing. The dialog sends only what the author touched, clearing a location or feeling with the
+ * server's explicit `clear…` flags rather than an empty string. Mentions and hashtags are re-extracted by the
+ * server from the new text, so nothing here tries to preserve spans.
  *
- * <h2>Why edit is not here</h2>
- * `PATCH /api/v1/posts/{postId}` exists and works. An edit control is deliberately left out for now
- * because editing needs the "readers must see this was edited" treatment to be complete: `editedAt` is
- * already rendered on this page and in the feed, so the display half is done, but an editor also needs
- * to preserve the entity spans the server re-extracts on write, and shipping a box that silently
- * reflows mentions is worse than shipping no box. Tracked in TODO.md.
+ * The edit window (24 hours by default) is the server's to enforce: past it the server answers `GONE` with its
+ * own message, which the dialog shows as-is. Readers see "edited" on the post and in the feed afterwards.
  */
-export function PostOwnerActions({ postId }: { postId: string }) {
+export function PostOwnerActions({
+  postId,
+  body,
+  locationName,
+  feeling,
+  feelings,
+  editable = true,
+}: {
+  postId: string;
+  body: string;
+  locationName?: string;
+  feeling?: string;
+  /** `GET /meta/feelings`, for the picker. Empty when unavailable — the picker is then omitted. */
+  feelings: FeelingOption[];
+  /** False for a plain repost, which has no words of its own. */
+  editable?: boolean;
+}) {
+  const t = useT();
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -36,7 +58,7 @@ export function PostOwnerActions({ postId }: { postId: string }) {
         // Confirmed by the server before leaving. The post is gone, so this route now 404s.
         router.push('/feed');
       } else {
-        setError(result.error ?? 'We could not delete that post.');
+        setError(result.error ?? t('post.errors.deleteFailed'));
         setConfirming(false);
       }
     });
@@ -46,7 +68,7 @@ export function PostOwnerActions({ postId }: { postId: string }) {
     return (
       <div className="flex flex-col items-end gap-4">
         <p aria-live="polite" className="text-xs text-text">
-          Delete this post? This cannot be undone.
+          {t('post.deleteConfirm')}
         </p>
         <div className="flex items-center gap-4">
           <button
@@ -55,7 +77,7 @@ export function PostOwnerActions({ postId }: { postId: string }) {
             disabled={isPending}
             className="nx-btn-secondary px-12 text-xs"
           >
-            Keep it
+            {t('post.deleteKeep')}
           </button>
           <button
             type="button"
@@ -63,7 +85,7 @@ export function PostOwnerActions({ postId }: { postId: string }) {
             disabled={isPending}
             className="nx-btn-danger px-12 text-xs"
           >
-            <span aria-live="polite">{isPending ? 'Deleting…' : 'Delete'}</span>
+            <span aria-live="polite">{isPending ? t('post.deleting') : t('post.delete')}</span>
           </button>
         </div>
         {error ? (
@@ -77,18 +99,212 @@ export function PostOwnerActions({ postId }: { postId: string }) {
 
   return (
     <div className="flex flex-col items-end gap-4">
-      <button
-        type="button"
-        onClick={() => setConfirming(true)}
-        className="nx-btn-ghost px-12 text-xs text-danger hover:text-danger"
-      >
-        Delete
-      </button>
+      <div className="flex items-center gap-4">
+        {editable ? (
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="nx-btn-ghost px-12 text-xs"
+          >
+            {t('editPost.open')}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => setConfirming(true)}
+          className="nx-btn-ghost px-12 text-xs text-danger hover:text-danger"
+        >
+          {t('post.delete')}
+        </button>
+      </div>
       {error ? (
         <p role="alert" className="text-xs text-danger">
           {error}
         </p>
       ) : null}
+      {editable ? (
+        <EditPostDialog
+          open={editing}
+          onClose={() => setEditing(false)}
+          postId={postId}
+          body={body}
+          locationName={locationName}
+          feeling={feeling}
+          feelings={feelings}
+          onSaved={() => {
+            setEditing(false);
+            router.refresh();
+          }}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function EditPostDialog({
+  open,
+  onClose,
+  postId,
+  body,
+  locationName,
+  feeling,
+  feelings,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  postId: string;
+  body: string;
+  locationName?: string;
+  feeling?: string;
+  feelings: FeelingOption[];
+  onSaved: () => void;
+}) {
+  const t = useT();
+  const id = useId();
+  const [text, setText] = useState(body);
+  const [place, setPlace] = useState(locationName ?? '');
+  const [mood, setMood] = useState(feeling ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  const length = Array.from(text).length;
+  const over = length > 5000;
+  const bodyChanged = text.trim() !== body.trim();
+  const placeChanged = place.trim() !== (locationName ?? '').trim();
+  const moodChanged = mood !== (feeling ?? '');
+  const changed = bodyChanged || placeChanged || moodChanged;
+
+  function close() {
+    // Reopening starts from the post as it stands, not from an abandoned draft.
+    setText(body);
+    setPlace(locationName ?? '');
+    setMood(feeling ?? '');
+    setError(null);
+    onClose();
+  }
+
+  function save() {
+    if (!changed || over || isPending) {
+      return;
+    }
+    setError(null);
+    startTransition(async () => {
+      const result = await editPost(postId, {
+        ...(bodyChanged ? { body: text } : {}),
+        ...(placeChanged
+          ? place.trim() === ''
+            ? { clearLocation: true }
+            : { location: { name: place } }
+          : {}),
+        ...(moodChanged ? (mood === '' ? { clearFeeling: true } : { feeling: mood }) : {}),
+      });
+      if (result.ok) {
+        onSaved();
+      } else {
+        // The text stays. A refusal — the window has passed, a rate limit — must not cost the edit.
+        setError(result.error ?? t('editPost.failed'));
+      }
+    });
+  }
+
+  // A feeling the post already carries stays selectable even if this build has no label for it.
+  const currentUnknown = feeling && !feelings.some((option) => option.key === feeling);
+
+  return (
+    <Dialog open={open} onClose={close} title={t('editPost.title')} size="lg">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          save();
+        }}
+        className="space-y-12"
+      >
+        <div>
+          <label htmlFor={`${id}-body`} className="nx-label">
+            {t('editPost.body')}
+          </label>
+          <textarea
+            id={`${id}-body`}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            rows={5}
+            className="nx-input resize-y"
+            aria-describedby={`${id}-hint`}
+          />
+          {length >= 4000 ? (
+            <p
+              aria-live="polite"
+              className={`mt-4 text-xs ${over ? 'text-danger' : 'text-text-muted'}`}
+            >
+              {5000 - length}
+            </p>
+          ) : null}
+        </div>
+
+        <div>
+          <label htmlFor={`${id}-place`} className="nx-label">
+            {t('composer.location')}
+          </label>
+          <input
+            id={`${id}-place`}
+            type="text"
+            value={place}
+            onChange={(event) => setPlace(event.target.value)}
+            maxLength={160}
+            placeholder={t('composer.locationPlaceholder')}
+            className="nx-input"
+          />
+        </div>
+
+        {feelings.length > 0 || feeling ? (
+          <div>
+            <label htmlFor={`${id}-feeling`} className="nx-label">
+              {t('composer.feeling')}
+            </label>
+            <select
+              id={`${id}-feeling`}
+              value={mood}
+              onChange={(event) => setMood(event.target.value)}
+              className="nx-input"
+            >
+              <option value="">{t('composer.noFeeling')}</option>
+              {currentUnknown ? <option value={feeling}>{feeling}</option> : null}
+              {feelings.map((option) => {
+                const label = feelingLabelKey(option.key);
+                return (
+                  <option key={option.key} value={option.key}>
+                    {option.emoji} {label ? t(label) : option.key}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        ) : null}
+
+        <p id={`${id}-hint`} className="text-xs text-text-muted">
+          {t('editPost.hint')}
+        </p>
+
+        {error ? (
+          <p role="alert" className="text-sm text-danger">
+            {error}
+          </p>
+        ) : null}
+
+        <div className="flex items-center justify-end gap-8">
+          <button type="button" onClick={close} disabled={isPending} className="nx-btn-ghost px-12">
+            {t('common.cancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={!changed || over || isPending}
+            className="nx-btn-primary px-20"
+          >
+            <span aria-live="polite">{isPending ? t('common.saving') : t('common.save')}</span>
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

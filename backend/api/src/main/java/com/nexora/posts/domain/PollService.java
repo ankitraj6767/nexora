@@ -263,7 +263,7 @@ public class PollService {
         log.debug("Poll {} vote by {}: {} option(s) (previously {})",
                 pollId, voter.userId(), chosen.size(), previous.size());
 
-        return viewOf(poll, voter.userId(), now, true);
+        return viewOf(reloaded(pollId), voter.userId(), now, true);
     }
 
     /**
@@ -297,7 +297,7 @@ public class PollService {
             }
             polls.adjustTotalVotes(pollId, -1);
         }
-        return viewOf(poll, voter.userId(), now, false);
+        return viewOf(reloaded(pollId), voter.userId(), now, false);
     }
 
     // ------------------------------------------------------------------ hydration
@@ -349,6 +349,20 @@ public class PollService {
                     now));
         }
         return Map.copyOf(byPost);
+    }
+
+    /**
+     * The poll as stored now, for the response of a write that has just moved its counters.
+     *
+     * <p>The counters are moved by native {@code UPDATE}s so concurrent voters cannot lose each other's
+     * increments, which means the entity loaded under the lock still carries the old {@code total_votes}.
+     * Answering from it made a first vote report {@code totalVotes: 0} while the database said 1 — found by the
+     * end-to-end suite, invisible to a mock. The updates clear the persistence context, so this read goes to the
+     * database; the row lock taken by {@code findByIdForUpdate} is a database lock and survives the clear.
+     */
+    private PollEntity reloaded(UUID pollId) {
+        return polls.findById(pollId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POLL_NOT_FOUND));
     }
 
     /**

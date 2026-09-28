@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/generated/app_localizations.dart';
 import '../models/media.dart';
+import '../services/services.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
 /// A post's attachments.
@@ -211,7 +212,9 @@ class _MediaTile extends StatelessWidget {
     // Sized for the widest phone rather than measured per tile: LayoutBuilder here would rebuild the
     // whole grid on every scroll frame, and the rendition ladder is coarse enough that a per-pixel
     // choice buys nothing.
-    final rendition = asset.renditionFor(targetWidth: 1080);
+    // Data saver asks for the 480 px rendition instead.
+    final saveData = NexoraScope.of(context).dataSaver.active;
+    final rendition = asset.renditionFor(targetWidth: MediaAsset.imageWidth(saveData: saveData));
     final url = rendition?.url;
     if (url == null) {
       return Container(color: colors.surfaceSunken);

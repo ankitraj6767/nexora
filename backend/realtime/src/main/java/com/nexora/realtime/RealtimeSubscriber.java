@@ -22,6 +22,8 @@ import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -61,6 +63,7 @@ public class RealtimeSubscriber implements MessageListener {
     private final Frames frames;
     private final MessageService messages;
     private final ObjectMapper json;
+    private final RealtimeRestrictionFilter restrictions;
     private final Counter received;
     private final Counter delivered;
     private final Counter suppressed;
@@ -69,11 +72,13 @@ public class RealtimeSubscriber implements MessageListener {
                               Frames frames,
                               MessageService messages,
                               ObjectMapper json,
+                              RealtimeRestrictionFilter restrictions,
                               MeterRegistry meters) {
         this.registry = registry;
         this.frames = frames;
         this.messages = messages;
         this.json = json;
+        this.restrictions = restrictions;
         this.received = Counter.builder("nexora.realtime.notice.received").register(meters);
         this.delivered = Counter.builder("nexora.realtime.frame.outbound").register(meters);
         this.suppressed = Counter.builder("nexora.realtime.frame.suppressed")
@@ -116,9 +121,11 @@ public class RealtimeSubscriber implements MessageListener {
             return;
         }
 
+        // One restriction verdict per viewer per notice, shared across that viewer's sockets on this pod.
+        Map<UUID, Boolean> restrictionVerdicts = new HashMap<>();
         for (RealtimeConnection connection : subscribers) {
             try {
-                deliver(connection, notice);
+                deliver(connection, notice, restrictionVerdicts);
             } catch (RuntimeException e) {
                 // One failing subscriber must not deny the notice to the rest.
                 log.debug("Delivery to session {} failed: {}", connection.id(), e.toString());
@@ -126,7 +133,8 @@ public class RealtimeSubscriber implements MessageListener {
         }
     }
 
-    private void deliver(RealtimeConnection connection, RealtimeNotice notice) {
+    private void deliver(RealtimeConnection connection, RealtimeNotice notice,
+                         Map<UUID, Boolean> restrictionVerdicts) {
         NexoraPrincipal actor = connection.principal();
         if (actor == null || !connection.isOpen()) {
             return;
@@ -148,6 +156,16 @@ public class RealtimeSubscriber implements MessageListener {
          */
         if (notice.actorId() != null && notice.actorId().equals(actor.userId())
                 && ("TYPING".equals(notice.type()) || "RECEIPT".equals(notice.type()))) {
+            return;
+        }
+
+        /*
+         * The second filter: a read receipt or a presence transition is withheld from a viewer the signal's owner
+         * restricts, matching what the HTTP read paths return. Checked here, per delivery, because the
+         * subscription may predate the restriction — see RealtimeRestrictionFilter.
+         */
+        if (restrictions.withholds(notice, actor.userId(), restrictionVerdicts)) {
+            suppressed.increment();
             return;
         }
 

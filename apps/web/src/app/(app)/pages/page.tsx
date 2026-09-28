@@ -3,9 +3,12 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import { compactCount } from '@/lib/format';
 import type { Page, PageView } from '@/lib/types';
+import { getT } from '@/i18n/server';
 import { Avatar } from '../Avatar';
-
-export const metadata: Metadata = { title: 'Pages' };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getT();
+  return { title: t('nav.pages') };
+}
 
 /**
  * Discover pages, or search them.
@@ -20,6 +23,7 @@ export default async function PagesDiscoverPage({
   searchParams: Promise<{ q?: string; cursor?: string }>;
 }) {
   const { q, cursor } = await searchParams;
+  const t = await getT();
 
   let pages: PageView[] = [];
   let nextCursor: string | null | undefined;
@@ -37,20 +41,18 @@ export default async function PagesDiscoverPage({
       nextCursor = page.nextCursor;
     }
   } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : 'We could not load pages.';
+    error = caught instanceof ApiError ? caught.message : t('pages.loadError');
   }
 
   return (
     <div className="space-y-16">
       <header className="flex flex-wrap items-center justify-between gap-12">
         <div>
-          <h1 className="text-xl">Pages</h1>
-          <p className="mt-4 text-sm text-text-muted">
-            Businesses, creators, brands and public figures.
-          </p>
+          <h1 className="text-xl">{t('nav.pages')}</h1>
+          <p className="mt-4 text-sm text-text-muted">{t('pages.lead')}</p>
         </div>
         <Link href="/pages/new" className="nx-btn-primary">
-          Create page
+          {t('pages.createPage')}
         </Link>
       </header>
 
@@ -60,12 +62,12 @@ export default async function PagesDiscoverPage({
           type="search"
           name="q"
           defaultValue={q ?? ''}
-          placeholder="Search pages"
-          aria-label="Search pages"
+          placeholder={t('pages.searchPages')}
+          aria-label={t('pages.searchPages')}
           className="nx-input"
         />
         <button type="submit" className="nx-btn-secondary">
-          Search
+          {t('common.search')}
         </button>
       </form>
 
@@ -77,11 +79,9 @@ export default async function PagesDiscoverPage({
 
       {!error && pages.length === 0 ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg">{q ? 'No pages match that' : 'No pages yet'}</h2>
+          <h2 className="text-lg">{q ? t('pages.noMatch') : t('pages.noneYet')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-            {q
-              ? 'Try a different search, or create a page of your own.'
-              : 'Be the first — create a page for your business, brand or work.'}
+            {q ? t('pages.noMatchBody') : t('pages.noneYetBody')}
           </p>
         </div>
       ) : null}
@@ -99,14 +99,21 @@ export default async function PagesDiscoverPage({
                   <p className="flex items-center gap-6 truncate text-sm font-semibold text-text">
                     {page.name}
                     {page.verified ? (
-                      <span className="text-accent" title="Verified" aria-label="Verified">
+                      <span
+                        className="text-accent"
+                        title={t('pages.verified')}
+                        aria-label={t('pages.verified')}
+                      >
                         ✓
                       </span>
                     ) : null}
                   </p>
                   <p className="truncate text-xs text-text-muted">
-                    {page.category} · {compactCount(page.followerCount)} followers
-                    {page.viewerFollows ? ' · Following' : ''}
+                    {t('pages.followersLine', {
+                      category: page.category,
+                      count: compactCount(page.followerCount),
+                    })}
+                    {page.viewerFollows ? ` · ${t('pages.following')}` : ''}
                   </p>
                 </div>
               </Link>
@@ -121,7 +128,7 @@ export default async function PagesDiscoverPage({
             href={`/pages?cursor=${encodeURIComponent(nextCursor)}`}
             className="nx-btn-secondary"
           >
-            Show more
+            {t('pages.showMore')}
           </Link>
         </div>
       ) : null}

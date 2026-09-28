@@ -88,6 +88,38 @@ docker exec nexora-postgres psql -U nexora -d nexora -c "select 1"   # the conta
 psql -h localhost -p 5432 -U nexora -d nexora -c "select 1"          # what your app will reach
 ```
 
+## Database roles
+
+Two logins, as in production (`docs/operations/DATABASE_ACCESS.md` §2):
+
+| Login        | Password                | Used by                                     | Can                                                           |
+| ------------ | ----------------------- | ------------------------------------------- | ------------------------------------------------------------- |
+| `nexora`     | `nexora_local_only`     | Flyway (`NEXORA_DB_MIGRATION_USER`), psql   | everything — it owns the schema                               |
+| `nexora_api` | `nexora_api_local_only` | the API pool (`SPRING_DATASOURCE_USERNAME`) | DML via `nexora_app`; `INSERT`/`SELECT` only on the audit log |
+
+A **fresh** volume gets `nexora_api` from `infrastructure/docker/postgres/initdb` automatically.
+An **existing** volume (anything created before this change) needs it once — the container keeps
+running, no data is touched, and it is safe to repeat:
+
+```bash
+infrastructure/docker/postgres/ensure-app-role.sh
+# with dev-up's container name and defaults; override NEXORA_POSTGRES_CONTAINER if yours differs
+```
+
+Then start the API with the split (the grants arrive with migration V1050, which Flyway applies as
+`nexora` on that boot):
+
+```bash
+SPRING_DATASOURCE_USERNAME=nexora_api SPRING_DATASOURCE_PASSWORD=nexora_api_local_only \
+NEXORA_DB_MIGRATION_USER=nexora NEXORA_DB_MIGRATION_PASSWORD=nexora_local_only \
+  scripts/run-api.sh
+```
+
+Nothing is required: with none of these set the API connects as `nexora` for both, exactly as
+before, and logs `Database login 'nexora' owns … the grant layer … is NOT in force`. To check which
+you are running, `curl -s localhost:8080/actuator/prometheus | grep nexora_db_app_role_privileged`
+(`0` = split in force).
+
 ## Ports
 
 | Service        | Port      | Notes                                                                                                    |

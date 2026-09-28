@@ -11,6 +11,7 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
+import '../home/post_extras.dart';
 
 /// Universal search across people, posts, hashtags, communities, pages and events.
 ///
@@ -88,6 +89,7 @@ class _SearchScreenState extends State<SearchScreen> {
       _error = null;
     });
     final services = NexoraScope.of(context);
+    final clock = Stopwatch()..start();
     try {
       final response = await services.discovery.search(query, limit: 30);
       if (!mounted) return;
@@ -95,7 +97,13 @@ class _SearchScreenState extends State<SearchScreen> {
         _response = response;
         _searching = false;
       });
-      services.analytics.record('search_performed', properties: {'resultCount': response.results.length});
+      // The query's length, never the query.
+      services.analytics.record('search_performed', properties: {
+        'queryLength': query.runes.length,
+        'type': 'ALL',
+        'resultCount': response.results.length,
+        'latencyMs': clock.elapsedMilliseconds,
+      });
       // Refreshed after a search so the recent list reflects what the server recorded rather than what
       // this device typed — they can differ, since the server does not log every keystroke.
       _loadSuggestions();
@@ -108,16 +116,21 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  void _open(SearchResult result) {
-    NexoraScope.of(context).analytics.record('search_result_opened', properties: {'kind': result.kind});
+  void _open(SearchResult result, int position) {
+    // Only an opaque id: a hashtag result's id can be the tag itself.
+    final opaque = RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(result.id);
+    NexoraScope.of(context).analytics.record('search_result_opened', properties: {
+      'resultType': result.kind,
+      'position': position,
+      'resultId': opaque ? result.id : null,
+    });
     switch (result.kind) {
       case 'USER':
         context.push('/u/${result.handle ?? result.id}');
       case 'POST':
         context.push('/p/${result.id}');
       case 'HASHTAG':
-        _query.text = result.title;
-        _search(result.title);
+        context.push(hashtagRoute(result.title));
       case 'COMMUNITY':
         context.push('/c/${result.id}');
       case 'PAGE':
@@ -199,7 +212,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                 itemCount: _filtered.length,
                                 itemBuilder: (context, index) {
                                   final result = _filtered[index];
-                                  return _ResultRow(result: result, onTap: () => _open(result));
+                                  return _ResultRow(result: result, onTap: () => _open(result, index));
                                 },
                               ),
           ),
@@ -312,10 +325,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 l10n.searchPeoplePosting(term.volume, compactCount(term.volume)),
                 style: TextStyle(color: colors.textSubtle, fontSize: 11),
               ),
-              onTap: () {
-                _query.text = '#${term.term}';
-                _search('#${term.term}');
-              },
+              onTap: () => context.push(hashtagRoute(term.term)),
             ),
         ],
         const SizedBox(height: Space.x24),

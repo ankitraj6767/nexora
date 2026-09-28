@@ -136,6 +136,15 @@ public class FeedService {
     /** Authors' computed account risk, for the spam term. */
     private final org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
             riskScores;
+    /** Which weight set ranks a viewer's home feed — the personalised-ranking experiment's bucketing. */
+    private final RankingVariantSelector variants;
+    /** Per-variant served pages, impressions and negative signals, for the experiment's guardrail. */
+    private final FeedExperimentRecorder experiment;
+    /** Smoothed reply-outcome rates per relationship × source bucket, for the conversation term. */
+    private final FeedConversationModel conversations;
+    /** The viewer's keyword mutes, applied to HOME, FOLLOWING and FRIENDS (posts owns the matching). */
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.posts.api.MutedKeywordFilter>
+            mutedKeywords;
 
     public FeedService(TimelineEntryRepository timeline,
                        PullAuthorRepository pullAuthors,
@@ -156,8 +165,17 @@ public class FeedService {
                        com.nexora.moderation.api.ReachLimits reachLimits,
                        com.nexora.communities.api.CommunityAccess communities,
                        org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
-                               riskScores) {
+                               riskScores,
+                       RankingVariantSelector variants,
+                       FeedExperimentRecorder experiment,
+                       FeedConversationModel conversations,
+                       org.springframework.beans.factory.ObjectProvider<com.nexora.posts.api.MutedKeywordFilter>
+                               mutedKeywords) {
+        this.conversations = conversations;
+        this.mutedKeywords = mutedKeywords;
         this.riskScores = riskScores;
+        this.variants = variants;
+        this.experiment = experiment;
         this.postCandidates = postCandidates;
         this.hashtagFollows = hashtagFollows;
         this.interests = interests;
@@ -441,10 +459,63 @@ public class FeedService {
             return Page.empty(FeedKind.HOME);
         }
 
-        List<UUID> ranked = rank(viewer, candidates.values());
-        List<PostView> hydrated = hydration.hydrate(viewer, ranked.subList(0, Math.min(ranked.size(), limit)));
+        RankingVariant variant = variants.variantFor(viewer);
+        Ranked ranked = rankWithFallback(viewer, candidates.values(), variant);
+        List<PostView> hydrated = hydration.hydrate(viewer,
+                withoutMutedKeywords(viewerId, ranked.postIds(), limit));
 
-        return page(FeedKind.HOME, hydrated, candidates);
+        Page built = page(FeedKind.HOME, hydrated, candidates);
+        if (ranked.variant() != null) {
+            experiment.pageServed(ranked.variant(), hydrated.size());
+        }
+        // The version reports what actually ordered the page: the treatment's weight set, control's, or 0 when both
+        // failed and the page is chronological — so a fallback is visible to the client and to metrics.
+        int version = ranked.variant() == null ? 0 : ranker.weightsVersion(ranked.variant());
+        return new Page(built.kind(), built.items(), built.nextCursor(), built.followedSharePercent(), version);
+    }
+
+    /** What ordered a page: the variant whose weights ranked it, or null for the chronological last resort. */
+    private record Ranked(List<UUID> postIds, RankingVariant variant) {
+    }
+
+    /**
+     * Ranks with the viewer's variant, degrading instead of failing (brief §50).
+     *
+     * <p>TREATMENT that throws is retried as CONTROL — the heuristic ranker every viewer had before the experiment —
+     * and CONTROL that throws falls back to newest first over the same candidates, which were already filtered for
+     * hides. A home feed is never an error because a ranking input (interest, risk, labels) was unavailable. Every
+     * fallback is counted ({@code nexora.feed.ranking.fallback}) and logged.
+     *
+     * <p>A page that fell back from TREATMENT is recorded as CONTROL: it was ranked by control's weights, and
+     * attributing it to TREATMENT would charge the experiment for impressions it did not produce.
+     */
+    private Ranked rankWithFallback(NexoraPrincipal viewer, java.util.Collection<Cand> candidates,
+                                    RankingVariant variant) {
+        if (variant == RankingVariant.TREATMENT) {
+            try {
+                return new Ranked(rank(viewer, candidates, RankingVariant.TREATMENT), RankingVariant.TREATMENT);
+            } catch (RuntimeException e) {
+                log.warn("Personalised ranking failed for a home page; falling back to control: {}", e.toString());
+                experiment.fallback(RankingVariant.TREATMENT, RankingVariant.CONTROL.name());
+            }
+        }
+        try {
+            return new Ranked(rank(viewer, candidates, RankingVariant.CONTROL), RankingVariant.CONTROL);
+        } catch (RuntimeException e) {
+            log.error("Home feed ranking failed; serving the candidates newest first", e);
+            experiment.fallback(RankingVariant.CONTROL, "CHRONOLOGICAL");
+            return new Ranked(chronologicalOrder(candidates), null);
+        }
+    }
+
+    /** Newest first with the id as tie-break, the same order the timeline index serves. */
+    private static List<UUID> chronologicalOrder(java.util.Collection<Cand> candidates) {
+        List<Cand> ordered = new ArrayList<>(candidates);
+        ordered.sort((a, b) -> {
+            int byTime = b.createdAt().compareTo(a.createdAt());
+            return byTime != 0 ? byTime : b.postId().compareTo(a.postId());
+        });
+        return ordered.stream().map(Cand::postId).toList();
     }
 
     /**
@@ -454,7 +525,7 @@ public class FeedService {
      * candidate. Per-candidate loading is the N+1 that makes a feed page slow in a way that only shows up with
      * real follow graphs, and {@code QueryCountAssertion} is meant to fail the build over it.
      */
-    private List<UUID> rank(NexoraPrincipal viewer, java.util.Collection<Cand> candidates) {
+    private List<UUID> rank(NexoraPrincipal viewer, java.util.Collection<Cand> candidates, RankingVariant variant) {
         UUID viewerId = viewer.userId();
 
         Set<UUID> authorIds = new LinkedHashSet<>();
@@ -513,6 +584,10 @@ public class FeedService {
         Map<UUID, Double> authorRisk = authorRisk(authorIds);
         Set<UUID> suspiciousLinks = suspiciousLinks(postIds);
 
+        // The conversation term: one in-memory snapshot for the page (refreshed at most every ten minutes), then a
+        // map lookup per candidate. An unavailable model is the empty snapshot, which scores zero.
+        FeedConversationModel.Snapshot conversation = conversations.current();
+
         Instant now = clock.instant();
         Map<UUID, Integer> perAuthorInPage = new HashMap<>();
 
@@ -546,9 +621,11 @@ public class FeedService {
                     safetyOf(labels.get(candidate.postId()), reachLimited.contains(candidate.postId())),
                     interest.getOrDefault(candidate.postId(), 0.0),
                     FeedRanker.spamOf(authorRisk.getOrDefault(candidate.authorId(), 0.0),
-                            suspiciousLinks.contains(candidate.postId())));
+                            suspiciousLinks.contains(candidate.postId())),
+                    conversation.feature(relationships.get(candidate.authorId()),
+                            candidate.source() == null ? null : candidate.source().name()));
 
-            scored.add(new Scored(candidate.postId(), ranker.score(input, now), candidate.createdAt()));
+            scored.add(new Scored(candidate.postId(), ranker.score(input, now, variant), candidate.createdAt()));
             perAuthorInPage.merge(candidate.authorId(), 1, Integer::sum);
         }
 
@@ -632,8 +709,59 @@ public class FeedService {
             ordered.putIfAbsent(entry.getPostId(), Cand.of(entry));
         }
 
-        List<UUID> ids = ordered.keySet().stream().limit(limit).toList();
-        return page(kind, hydration.hydrate(viewer, ids), ordered);
+        List<UUID> ids = withoutMutedKeywords(viewerId, List.copyOf(ordered.keySet()), limit);
+        Page built = page(kind, hydration.hydrate(viewer, ids), ordered);
+        if (built.items().isEmpty() && !ordered.isEmpty() && entries.size() >= limit * OVERFETCH_FACTOR) {
+            // Every candidate in this window was keyword-muted or withheld: page on from the window's oldest
+            // candidate rather than ending the feed while older posts remain.
+            Instant oldest = entries.get(entries.size() - 1).getPostCreatedAt();
+            return new Page(kind, List.of(), oldest, built.followedSharePercent(), built.rankingVersion());
+        }
+        return built;
+    }
+
+    /**
+     * The first {@code limit} ids, in order, that are not keyword-muted for this viewer.
+     *
+     * <h2>Bounded, and read-time</h2>
+     * Only the first {@link com.nexora.posts.api.MutedKeywordFilter#MAX_POSTS_PER_CALL} ids are examined — one call,
+     * one keyword read, one projection read for the window, whatever the candidate set — and ids past the window are
+     * not served from this page. A feed page is at most {@code pageSizeMax} (100), so the window always covers a full
+     * page plus the over-fetch that absorbs muted posts. Nothing is written: a mute changes what this viewer is shown
+     * on the next read, and unmuting brings the posts back at once.
+     *
+     * <h2>Not a visibility decision</h2>
+     * This only removes ids; hydration still applies the full privacy gate to what is left, so a keyword mute can
+     * never make something visible and is never used in place of the gate.
+     *
+     * <p>Fails open, with a warning: a mute-list outage shows a muted post, which the viewer can hide, rather than
+     * failing their feed.
+     */
+    private List<UUID> withoutMutedKeywords(UUID viewerId, List<UUID> orderedIds, int limit) {
+        if (orderedIds.isEmpty()) {
+            return List.of();
+        }
+        int window = Math.min(orderedIds.size(), com.nexora.posts.api.MutedKeywordFilter.MAX_POSTS_PER_CALL);
+        List<UUID> examined = orderedIds.subList(0, window);
+        com.nexora.posts.api.MutedKeywordFilter filter = mutedKeywords.getIfAvailable();
+        Set<UUID> muted = Set.of();
+        if (filter != null) {
+            try {
+                muted = filter.mutedAmong(viewerId, examined);
+            } catch (RuntimeException e) {
+                log.warn("Keyword mutes unavailable for a feed page; serving it unfiltered: {}", e.toString());
+            }
+        }
+        List<UUID> kept = new ArrayList<>(Math.min(limit, window));
+        for (UUID id : examined) {
+            if (kept.size() >= limit) {
+                break;
+            }
+            if (!muted.contains(id)) {
+                kept.add(id);
+            }
+        }
+        return kept;
     }
 
     // ------------------------------------------------------------------ impressions
@@ -692,6 +820,10 @@ public class FeedService {
 
         int recorded = seenMarkers.record(viewerId, unique, clock.instant());
         log.debug("{} reported {} impression(s), {} new", viewerId, unique.length, recorded);
+        // Only new markers: a re-report is not a new impression here any more than in the post's count.
+        if (recorded > 0 && variants.experimentEnabled()) {
+            experiment.impressions(variants.variantFor(actor), recorded);
+        }
         return recorded;
     }
 
@@ -750,6 +882,11 @@ public class FeedService {
         negativeSignals.save(new NegativeSignalEntity(
                 Uuid7.generate(), viewerId, signal, postId, resolvedAuthor, null,
                 feedKind == null ? null : feedKind.name(), clock.instant()));
+        // Attributed to the viewer's variant, whatever surface it came from: the bucketing is per account, so the
+        // dilution from non-home surfaces is the same in both arms and the comparison stays fair.
+        if (variants.experimentEnabled()) {
+            experiment.negativeSignal(variants.variantFor(actor), signal);
+        }
 
         // Hiding an author is acted on immediately rather than only at the next read, so the feed visibly
         // responds to the tap.

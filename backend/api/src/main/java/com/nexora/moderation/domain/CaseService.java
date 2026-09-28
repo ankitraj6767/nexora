@@ -276,6 +276,30 @@ public class CaseService {
         }
     }
 
+    /** The queues whose allowed roles are narrower than the default reviewer set. */
+    private static final Set<String> RESTRICTED_QUEUES =
+            Set.of("SEV_CRITICAL", "MINOR_SAFETY", "IP_LEGAL", "QUALITY_SAMPLE", "LEGAL_ORDERS");
+
+    /**
+     * The restricted queues this reviewer may <em>not</em> read, for the staff list and lookup surfaces.
+     *
+     * <p>A deny set rather than an allow set, because those surfaces are also reachable by roles that read reports
+     * without working a queue (a {@code SUPPORT} agent holds {@code reports:report:read:any}). What they must not
+     * see is the specialist queues' contents — a minor-safety or legal-order case — and that is exactly this set.
+     * Always carries a sentinel, for the same empty-{@code ANY} reason as {@link #excludedReasonsFor}.
+     */
+    static Set<String> queuesDeniedTo(NexoraPrincipal reviewer) {
+        Set<String> denied = new java.util.HashSet<>();
+        denied.add("__NONE__");
+        for (String queue : RESTRICTED_QUEUES) {
+            Set<Role> allowed = allowedRolesFor(queue);
+            if (reviewer.roles().stream().noneMatch(allowed::contains)) {
+                denied.add(queue);
+            }
+        }
+        return denied;
+    }
+
     /** Mirrors {@code moderation_queue.allowed_roles} from the seed. */
     private static Set<Role> allowedRolesFor(String queueName) {
         return switch (queueName) {
@@ -292,7 +316,7 @@ public class CaseService {
      * <p>Always returns at least one element, because an empty {@code NOT IN ()} is a syntax error in SQL and
      * produces a failing query rather than an unfiltered one. The sentinel is a value no reason can equal.
      */
-    private Set<String> excludedReasonsFor(NexoraPrincipal reviewer) {
+    Set<String> excludedReasonsFor(NexoraPrincipal reviewer) {
         Set<String> opted = optOuts.activeCategoriesFor(reviewer.userId(), clock.instant());
         if (opted.isEmpty()) {
             return Set.of("__NONE__");
@@ -302,7 +326,7 @@ public class CaseService {
         return withSentinel;
     }
 
-    private CaseSummary summarise(CaseEntity moderationCase) {
+    CaseSummary summarise(CaseEntity moderationCase) {
         Instant now = clock.instant();
         return new CaseSummary(
                 moderationCase.getId(),

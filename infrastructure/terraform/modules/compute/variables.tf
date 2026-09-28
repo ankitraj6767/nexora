@@ -223,7 +223,18 @@ variable "certificate_arn" {
 
 variable "database_secret_arn" {
   type        = string
-  description = "From the data module."
+  description = "From the data module. The master (owner) credentials and the JDBC URL."
+}
+
+variable "database_app_secret_arn" {
+  description = <<-EOT
+    From the data module's database_app_secret_arn: the non-owner application login. When set, the
+    services connect as it and Flyway uses the master through NEXORA_DB_MIGRATION_USER/PASSWORD. Null
+    (the default) keeps the master for both. Set it only after the role exists in the database
+    (docs/operations/DATABASE_ACCESS.md §2.3) — before that, every task fails to start on login.
+  EOT
+  type        = string
+  default     = null
 }
 
 variable "cache_secret_arn" {
@@ -331,4 +342,45 @@ variable "waf_ip_rate_limit" {
 variable "tags" {
   type    = map(string)
   default = {}
+}
+
+variable "audit_archive" {
+  description = <<-EOT
+    The off-account audit archive (modules/audit_archive), or null to leave nexora.audit.archive disabled.
+    bucket/bucket_arn/region/kms_key_arn/prefix come from that module's outputs; verify_against_archive also grants
+    GetObject/Decrypt so the verifier can cross-check the ledger against the archive (the archive's
+    reader_role_arns must then include this task role).
+  EOT
+  type = object({
+    bucket                 = string
+    bucket_arn             = string
+    region                 = string
+    kms_key_arn            = string
+    prefix                 = optional(string, "audit-seals/v1")
+    verify_against_archive = optional(bool, false)
+  })
+  default = null
+}
+
+variable "migrate_task_enabled" {
+  description = <<-EOT
+    Run Flyway as a one-off ECS task per deploy instead of inside every service
+    (docs/operations/DATABASE_ACCESS.md §2.5). When true: a `<prefix>-migrate` task definition is
+    created (workers image, --nexora.migrate-only, the master credential), and api/realtime/workers get
+    NEXORA_FLYWAY_ENABLED=false and no NEXORA_DB_MIGRATION_* at all — only the application login.
+    The deploy workflow must then run the task before updating services (vars.MIGRATE_TASK_ENABLED).
+    Requires use_dedicated_database_role for the services to stop holding the master entirely.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "migrate_cpu" {
+  type    = number
+  default = 512
+}
+
+variable "migrate_memory" {
+  type    = number
+  default = 1024
 }

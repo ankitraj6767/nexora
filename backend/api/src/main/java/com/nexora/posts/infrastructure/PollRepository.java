@@ -49,7 +49,7 @@ public interface PollRepository extends JpaRepository<PollEntity, UUID> {
      * single-choice polls, because the multiple-choice path deliberately does not — and a read-modify-write
      * there would lose concurrent votes.
      */
-    @Modifying
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query(value = """
             UPDATE posts_poll
                SET total_votes = GREATEST(0, total_votes + :delta)

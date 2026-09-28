@@ -6,6 +6,7 @@ import { absoluteTime, relativeTime } from '@/lib/format';
 import { createCredential, describeWebauthnError, webauthnSupported } from '@/lib/webauthn-client';
 import { beginPasskeyEnrolment, finishPasskeyEnrolment, removePasskey } from './security-actions';
 import { useStepUp, type Factors } from './useStepUp';
+import { useT } from '@/i18n/client';
 
 export interface PasskeyView {
   id: string;
@@ -28,6 +29,7 @@ export function PasskeysPanel({
   passkeys: PasskeyView[];
   factors: Factors;
 }) {
+  const t = useT();
   const router = useRouter();
   const [label, setLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -39,13 +41,13 @@ export function PasskeysPanel({
     setError(null);
     setNotice(null);
     if (!webauthnSupported()) {
-      setError('This browser does not support passkeys.');
+      setError(t('security.noPasskeySupport'));
       return;
     }
     startTransition(async () => {
       const begun = await beginPasskeyEnrolment();
       if (!begun.ok || !begun.options) {
-        setError(begun.error ?? 'We could not start adding a passkey.');
+        setError(begun.error ?? t('security.passkeys.startError'));
         return;
       }
       let response: string;
@@ -57,11 +59,11 @@ export function PasskeysPanel({
       }
       const saved = await finishPasskeyEnrolment(response, label);
       if (!saved.ok) {
-        setError(saved.error ?? 'That passkey could not be saved.');
+        setError(saved.error ?? t('security.passkeys.saveError'));
         return;
       }
       setLabel('');
-      setNotice('Passkey added. You can use it the next time you sign in.');
+      setNotice(t('security.passkeys.added'));
       router.refresh();
     });
   };
@@ -72,10 +74,10 @@ export function PasskeysPanel({
     startTransition(async () => {
       const result = await guard(() => removePasskey(id));
       if (!result.ok) {
-        setError(result.error ?? 'We could not remove that passkey.');
+        setError(result.error ?? t('security.passkeys.removeError'));
         return;
       }
-      setNotice('Passkey removed.');
+      setNotice(t('security.passkeys.removed'));
       router.refresh();
     });
   };
@@ -83,12 +85,9 @@ export function PasskeysPanel({
   return (
     <section aria-labelledby="passkeys-heading" className="nx-card p-16">
       <h2 id="passkeys-heading" className="text-base font-semibold">
-        Passkeys
+        {t('security.passkeys.heading')}
       </h2>
-      <p className="mt-4 text-xs text-text-muted">
-        Sign in with your fingerprint, face or device PIN. A passkey cannot be phished or reused on
-        another site.
-      </p>
+      <p className="mt-4 text-xs text-text-muted">{t('security.passkeys.lead')}</p>
 
       {passkeys.length > 0 ? (
         <ul className="mt-12 divide-y divide-border rounded-md border border-border">
@@ -96,14 +95,14 @@ export function PasskeysPanel({
             <li key={passkey.id} className="flex items-center justify-between gap-8 p-12">
               <span className="min-w-0">
                 <span className="block truncate text-sm text-text">
-                  {passkey.label ?? 'Passkey'}
+                  {passkey.label ?? t('security.passkeys.fallbackName')}
                 </span>
                 <span className="block text-xs text-text-muted">
-                  Added{' '}
+                  {t('security.passkeys.addedAt')}{' '}
                   <time dateTime={passkey.createdAt} title={absoluteTime(passkey.createdAt)}>
                     {relativeTime(passkey.createdAt)}
                   </time>
-                  {passkey.backedUp ? ' · synced' : ''}
+                  {passkey.backedUp ? ` · ${t('security.passkeys.synced')}` : ''}
                 </span>
               </span>
               <button
@@ -111,9 +110,13 @@ export function PasskeysPanel({
                 className="nx-btn-ghost shrink-0 text-danger"
                 onClick={() => remove(passkey.id)}
                 disabled={pending}
-                aria-label={`Remove ${passkey.label ?? 'passkey'}`}
+                aria-label={
+                  passkey.label
+                    ? t('security.passkeys.removeNamed', { name: passkey.label })
+                    : t('security.passkeys.removeUnnamed')
+                }
               >
-                Remove
+                {t('common.remove')}
               </button>
             </li>
           ))}
@@ -124,19 +127,22 @@ export function PasskeysPanel({
       <div className="mt-12 flex items-end gap-8">
         <div className="min-w-0 flex-1">
           <label htmlFor="passkey-label" className="nx-label">
-            Name <span className="font-normal text-text-muted">(optional)</span>
+            {t('auth.name')}{' '}
+            <span className="font-normal text-text-muted">{t('security.passkeys.optional')}</span>
           </label>
           <input
             id="passkey-label"
             value={label}
             onChange={(event) => setLabel(event.target.value)}
             maxLength={120}
-            placeholder="e.g. Work laptop"
+            placeholder={t('security.passkeys.placeholder')}
             className="nx-input"
           />
         </div>
         <button type="button" className="nx-btn-secondary" onClick={add} disabled={pending}>
-          <span aria-live="polite">{pending ? 'Waiting…' : 'Add a passkey'}</span>
+          <span aria-live="polite">
+            {pending ? t('security.passkeys.waiting') : t('security.passkeys.add')}
+          </span>
         </button>
       </div>
 

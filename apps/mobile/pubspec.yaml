@@ -73,6 +73,26 @@ dependencies:
   share_plus: 12.0.2
   connectivity_plus: 7.3.1
 
+  #   record                 — voice notes in messages. Records AAC-in-MP4 (.m4a), which the media
+  #                            pipeline accepts as `audio/mp4` (AttachmentLimits.allowedAudioTypes). Pinned
+  #                            exactly: its platform interface has broken between minors before.
+  #   just_audio             — plays a voice note from its signed ORIGINAL rendition URL.
+  #   path_provider          — somewhere to write the recording before it is streamed to storage. Already
+  #                            in the graph through cached_network_image; declared because it is now
+  #                            imported directly.
+  #   passkeys               — the platform passkey sheet (Credential Manager / ASAuthorization) for
+  #                            enrolment against /auth/webauthn/registration. Only offered behind a
+  #                            capability check; see README → Passkeys for the native setup it needs.
+  record: 7.1.1
+  just_audio: 0.10.6
+  path_provider: 2.1.6
+  passkeys: 2.23.1
+  #   file_picker            — choosing a WebVTT (.vtt) caption file for one's own video. image_picker
+  #                            only reaches the photo library, and a subtitle file lives in Files / Drive.
+  #                            Pinned exactly at 11.0.3: 12.x and later need win32 ^6, which the pinned
+  #                            share_plus 12.0.2 (win32 ^5) cannot share a graph with.
+  file_picker: 11.0.3
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

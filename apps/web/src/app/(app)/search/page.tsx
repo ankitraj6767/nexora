@@ -17,6 +17,8 @@ import type { MessageKey, Translator } from '@/i18n/translate';
 import { Avatar } from '../Avatar';
 import { SearchBox } from './SearchBox';
 import { ClearHistory } from './ClearHistory';
+import { SearchResultClicks, TrackEvent } from '@/app/_analytics/TrackEvent';
+import { isUuid } from '@/lib/analytics/catalogue';
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
@@ -213,6 +215,20 @@ export default async function SearchPage({
 
       <SearchBox initialQuery={query} tab={active.key} />
 
+      {outcome ? (
+        // The query's length and the result count, never the query.
+        <TrackEvent
+          name="search_performed"
+          properties={{
+            queryLength: Array.from(query).length,
+            type: active.key.toUpperCase(),
+            resultCount:
+              outcome.kind === 'hits' ? outcome.results.results.length : outcome.items.length,
+          }}
+          onceKey={`${active.key}:${query}`}
+        />
+      ) : null}
+
       <nav
         aria-label={t('search.filters')}
         className="flex gap-4 overflow-x-auto border-b border-border"
@@ -260,57 +276,79 @@ export default async function SearchPage({
       ) : null}
 
       {outcome?.kind === 'hits' && outcome.results.results.length > 0 ? (
-        <ul className="nx-card divide-y divide-border">
-          {outcome.results.results.map((hit) => (
-            <li key={`${hit.type}-${hit.id}`}>
-              <SearchRow
-                hit={hit}
-                t={t}
-                locale={locale}
-                community={outcome.communities.get(hit.id)}
-              />
-            </li>
-          ))}
-        </ul>
+        <SearchResultClicks>
+          <ul className="nx-card divide-y divide-border">
+            {outcome.results.results.map((hit, position) => (
+              <li
+                key={`${hit.type}-${hit.id}`}
+                // Only an opaque id: a hashtag hit's id can be the tag itself, which is user content.
+                data-track-id={isUuid(hit.id) ? hit.id : ''}
+                data-track-type={hit.type}
+                data-track-position={position}
+              >
+                <SearchRow
+                  hit={hit}
+                  t={t}
+                  locale={locale}
+                  community={outcome.communities.get(hit.id)}
+                />
+              </li>
+            ))}
+          </ul>
+        </SearchResultClicks>
       ) : null}
 
       {outcome?.kind === 'communities' && outcome.items.length > 0 ? (
-        <ul className="nx-card divide-y divide-border">
-          {outcome.items.map((community) => (
-            <li key={community.id}>
-              <CommunityRow community={community} />
-            </li>
-          ))}
-        </ul>
+        <SearchResultClicks>
+          <ul className="nx-card divide-y divide-border">
+            {outcome.items.map((community, position) => (
+              <li
+                key={community.id}
+                data-track-id={community.id}
+                data-track-type="COMMUNITY"
+                data-track-position={position}
+              >
+                <CommunityRow community={community} />
+              </li>
+            ))}
+          </ul>
+        </SearchResultClicks>
       ) : null}
 
       {outcome?.kind === 'pages' && outcome.items.length > 0 ? (
-        <ul className="nx-card divide-y divide-border">
-          {outcome.items.map((page) => (
-            <li key={page.id}>
-              <Link
-                href={`/pages/${page.id}`}
-                className="nx-focusable flex items-center gap-12 p-12 hover:bg-surface-hover"
+        <SearchResultClicks>
+          <ul className="nx-card divide-y divide-border">
+            {outcome.items.map((page, position) => (
+              <li
+                key={page.id}
+                data-track-id={page.id}
+                data-track-type="PAGE"
+                data-track-position={position}
               >
-                <Avatar displayName={page.name} size="md" />
-                <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-6 text-sm font-semibold text-text">
-                    <span className="truncate">{page.name}</span>
-                    {page.verified ? (
-                      <span className="text-accent" title={t('common.verifiedPage')}>
-                        <span aria-hidden="true">✓</span>
-                        <span className="sr-only">{t('common.verifiedPage')}</span>
-                      </span>
-                    ) : null}
-                  </p>
-                  <p className="truncate text-xs text-text-muted">
-                    {page.category} · {t('common.followers', { count: page.followerCount })}
-                  </p>
-                </div>
-              </Link>
-            </li>
-          ))}
-        </ul>
+                <Link
+                  href={`/pages/${page.id}`}
+                  className="nx-focusable flex items-center gap-12 p-12 hover:bg-surface-hover"
+                >
+                  <Avatar displayName={page.name} size="md" />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-6 text-sm font-semibold text-text">
+                      <span className="truncate">{page.name}</span>
+                      {page.verified ? (
+                        <span className="text-accent" title={t('common.verifiedPage')}>
+                          <span aria-hidden="true">✓</span>
+                          <span className="sr-only">{t('common.verifiedPage')}</span>
+                        </span>
+                      ) : null}
+                    </p>
+                    <p className="truncate text-xs text-text-muted">
+                      {page.category} · {t('common.followers', { count: page.followerCount })}
+                    </p>
+                  </div>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </SearchResultClicks>
       ) : null}
 
       {outcome?.kind === 'hits' && outcome.results.hasMore ? (
@@ -355,7 +393,7 @@ function SearchRow({
   community: CommunityView | undefined;
 }) {
   if (hit.type === 'USER') {
-    const name = hit.title ?? hit.handle ?? 'Account';
+    const name = hit.title ?? hit.handle ?? t('search.account');
     return (
       <Link
         href={`/u/${hit.handle}`}
@@ -407,7 +445,7 @@ function SearchRow({
   if (hit.type === 'POST') {
     return (
       <Link href={`/p/${hit.id}`} className="nx-focusable block p-12 hover:bg-surface-hover">
-        <p className="line-clamp-3 text-sm text-text">{hit.snippet ?? '(no preview)'}</p>
+        <p className="line-clamp-3 text-sm text-text">{hit.snippet ?? t('search.noPreview')}</p>
         <p className="mt-4 text-xs text-text-muted">{t('search.postLabel')}</p>
       </Link>
     );

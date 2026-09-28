@@ -1,7 +1,9 @@
 package com.nexora.messaging.domain;
 
 import com.nexora.messaging.api.MessageAccess;
+import com.nexora.messaging.api.MessagingEvents;
 import com.nexora.messaging.infrastructure.ConversationReportRepository;
+import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.messaging.infrastructure.ConversationRepository;
 import com.nexora.messaging.infrastructure.MessageRepository;
 import com.nexora.messaging.infrastructure.ParticipantRepository;
@@ -37,17 +39,21 @@ public class MessageAccessImpl implements MessageAccess {
     private final ParticipantRepository participants;
     private final ConversationRepository conversations;
     private final ConversationReportRepository reports;
+    /** Platform, not a module: adds no edge that could close the cycle the class comment describes. */
+    private final DomainEventPublisher events;
     private final Clock clock;
 
     public MessageAccessImpl(MessageRepository messages,
                              ParticipantRepository participants,
                              ConversationRepository conversations,
                              ConversationReportRepository reports,
+                             DomainEventPublisher events,
                              Clock clock) {
         this.messages = messages;
         this.participants = participants;
         this.conversations = conversations;
         this.reports = reports;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -111,6 +117,12 @@ public class MessageAccessImpl implements MessageAccess {
                 firstMessageAt,
                 clock.instant());
         reports.save(report);
+
+        // Only for a newly opened window (the existing-window branch above returns first). Bounds and ids only:
+        // the reason and the reporter's free-text detail stay on the report row.
+        events.publish(new MessagingEvents.ConversationReported(
+                null, report.getId(), report.getConversationId(), reporter.userId(), messageId,
+                report.getEvidenceFrom(), report.getEvidenceTo(), report.getCreatedAt()));
 
         log.info("Evidence window {} opened on conversation {} by reporter {}: {} .. {} capped at {}",
                 report.getId(), facts.conversationId(), reporter.userId(),

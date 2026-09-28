@@ -181,7 +181,12 @@ class ApiSurfaceArchTest {
                 // A two-person role-grant request. Creating it grants nothing: a second, different approver must
                 // approve, and the grant ceiling is applied to both people (ApprovalService).
                 "RoleGrantApprovalRequest.role",
-                "requesting a two-person-approved staff role grant");
+                "requesting a two-person-approved staff role grant",
+                // A staff invitation. Creating it grants nothing: the invitee must accept with a verified matching
+                // email and the role's factor, the inviter's ceiling is re-checked at acceptance, and two-person
+                // roles still go through approval (StaffAccountService). Gated by admin:staff:create, step-up.
+                "InvitationRequest.role",
+                "inviting an email address to a staff role, granted only on the invitee's own acceptance");
 
         @Test
         @DisplayName("no *Request type carries a field that would grant privilege")

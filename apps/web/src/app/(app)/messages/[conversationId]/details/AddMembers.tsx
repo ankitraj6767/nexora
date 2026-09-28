@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { useT } from '@/i18n/client';
 import { addMembers } from '../../messaging-actions';
 import { Avatar } from '../../../Avatar';
 
@@ -32,6 +33,7 @@ export function AddMembers({
   conversationId: string;
   candidates: Candidate[];
 }) {
+  const t = useT();
   const [selected, setSelected] = useState<string[]>([]);
   const [outcome, setOutcome] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +62,7 @@ export function AddMembers({
       const result = await addMembers(conversationId, selected);
 
       if (!result.ok) {
-        setError(result.error ?? 'We could not add anybody to that group.');
+        setError(result.error ?? t('messages.addFailed'));
         return;
       }
 
@@ -69,10 +71,8 @@ export function AddMembers({
 
       setOutcome(
         omitted === 0
-          ? `Added ${added === 1 ? '1 person' : `${added} people`}.`
-          : `Added ${added === 1 ? '1 person' : `${added} people`}. ${
-              omitted === 1 ? '1 person could not be added' : `${omitted} people could not be added`
-            } — their settings control who can add them to a group.`,
+          ? t('messages.addedCount', { count: added })
+          : `${t('messages.addedCount', { count: added })} ${t('messages.addOmitted', { count: omitted })}`,
       );
       setSelected([]);
       router.refresh();
@@ -80,11 +80,7 @@ export function AddMembers({
   }
 
   if (candidates.length === 0) {
-    return (
-      <p className="text-xs text-text-muted">
-        Nobody new here — everybody found is already in this group, or no accounts matched.
-      </p>
-    );
+    return <p className="text-xs text-text-muted">{t('messages.addNobody')}</p>;
   }
 
   return (
@@ -122,10 +118,10 @@ export function AddMembers({
           className="nx-btn-primary"
         >
           {isPending
-            ? 'Adding…'
+            ? t('messages.adding')
             : selected.length === 0
-              ? 'Add to group'
-              : `Add ${selected.length === 1 ? '1 person' : `${selected.length} people`}`}
+              ? t('messages.addToGroup')
+              : t('messages.addCount', { count: selected.length })}
         </button>
       </div>
 

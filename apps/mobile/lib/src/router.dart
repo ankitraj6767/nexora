@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import 'features/auth/forgot_password_screen.dart';
+import 'features/auth/join_screen.dart';
 import 'features/auth/login_screen.dart';
 import 'features/auth/oauth_signup_screen.dart';
 import 'features/auth/phone_sign_in_screen.dart';
@@ -26,6 +27,7 @@ import 'features/home/home_shell.dart';
 import 'features/home/post_detail_screen.dart';
 import 'features/media/media_viewer_screen.dart';
 import 'features/home/saved_screen.dart';
+import 'features/home/scheduled_posts_screen.dart';
 import 'features/messages/conversation_screen.dart';
 import 'features/messages/group_details_screen.dart';
 import 'features/messages/message_requests_screen.dart';
@@ -39,18 +41,25 @@ import 'features/pages/page_insights_screen.dart';
 import 'features/pages/page_roles_screen.dart';
 import 'features/pages/pages_screen.dart';
 import 'features/profile/edit_profile_screen.dart';
+import 'features/profile/handle_editor.dart';
+import 'features/profile/interests.dart';
 import 'features/profile/people_list_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/profile/requests_screen.dart';
 import 'features/reels/reel_create_screen.dart';
 import 'features/reels/reels_screen.dart';
+import 'features/search/hashtag_screen.dart';
 import 'features/search/search_screen.dart';
 import 'features/settings/about_screen.dart';
 import 'features/settings/account_data_screen.dart';
 import 'features/settings/accessibility_screen.dart';
 import 'features/settings/appearance_screen.dart';
 import 'features/settings/blocked_screen.dart';
+import 'features/settings/data_saver_screen.dart';
 import 'features/settings/delete_account_screen.dart';
+import 'features/settings/interaction_limits_screen.dart';
+import 'features/settings/invites_screen.dart';
+import 'features/settings/muted_words_screen.dart';
 import 'features/settings/notification_settings_screen.dart';
 import 'features/settings/privacy_settings_screen.dart';
 import 'features/settings/security_screen.dart';
@@ -99,6 +108,9 @@ GoRouter buildRouter(Services services) {
           location.startsWith('/forgot-password') ||
           location.startsWith('/reset-password') ||
           location.startsWith('/oauth/');
+      // An invite link's landing page. Open to both states: signed out it leads to registration, signed in
+      // it says the link is for new accounts and offers the inviter's profile.
+      final isJoin = location.startsWith('/join/');
 
       switch (status) {
         case AuthStatus.unknown:
@@ -111,7 +123,7 @@ GoRouter buildRouter(Services services) {
           // The pre-auth welcome screen first, rather than dropping straight onto a sign-in form: a
           // first-time visitor has not decided to sign in yet, and a returning one is a tap away from it.
           // Anyone already inside the auth flow — a reset link, a verify link — stays where they are.
-          return isAuthRoute ? null : '/welcome';
+          return isAuthRoute || isJoin ? null : '/welcome';
         case AuthStatus.signedIn:
           if (isAuthRoute || location == '/splash' || location == '/unreachable') {
             return '/feed';
@@ -131,7 +143,17 @@ GoRouter buildRouter(Services services) {
         path: '/oauth/signup',
         builder: (context, state) => OAuthSignupScreen(signup: state.extra as OAuthSignup?),
       ),
-      GoRoute(path: '/register', builder: (context, state) => const RegisterScreen()),
+      GoRoute(
+        path: '/register',
+        // `?invite=` from the join screen. In the query rather than `extra` so it survives a process
+        // restart mid-form; the token is already in the link that opened the app.
+        builder: (context, state) =>
+            RegisterScreen(inviteToken: state.uri.queryParameters['invite']),
+      ),
+      GoRoute(
+        path: '/join/:token',
+        builder: (context, state) => JoinScreen(token: state.pathParameters['token']!),
+      ),
       GoRoute(
         path: '/verify',
         builder: (context, state) => VerifyScreen(email: state.uri.queryParameters['email']),
@@ -139,8 +161,12 @@ GoRouter buildRouter(Services services) {
       GoRoute(path: '/forgot-password', builder: (context, state) => const ForgotPasswordScreen()),
       GoRoute(
         path: '/reset-password',
-        builder: (context, state) =>
-            ResetPasswordScreen(token: state.uri.queryParameters['token']),
+        // `?token=` from the reset email's deep link; `?phone=` from the forgot-password screen after a
+        // reset code was texted, so the number is not typed twice.
+        builder: (context, state) => ResetPasswordScreen(
+          token: state.uri.queryParameters['token'],
+          phone: state.uri.queryParameters['phone'],
+        ),
       ),
 
       // ------------------------------------------------------------ onboarding
@@ -205,6 +231,8 @@ GoRouter buildRouter(Services services) {
         builder: (context, state) => PostDetailScreen(postId: state.pathParameters['postId']!),
       ),
       GoRoute(path: '/saved', builder: (context, state) => const SavedScreen()),
+      // The author's own queue of scheduled posts.
+      GoRoute(path: '/posts/scheduled', builder: (context, state) => const ScheduledPostsScreen()),
 
       // --------------------------------------------------------------- profiles
       GoRoute(
@@ -241,6 +269,10 @@ GoRouter buildRouter(Services services) {
       GoRoute(
         path: '/search',
         builder: (context, state) => SearchScreen(initialQuery: state.uri.queryParameters['q']),
+      ),
+      GoRoute(
+        path: '/tags/:tag',
+        builder: (context, state) => HashtagScreen(tag: state.pathParameters['tag']!),
       ),
 
       // --------------------------------------------------------------- messaging
@@ -349,10 +381,19 @@ GoRouter buildRouter(Services services) {
           ),
           GoRoute(path: 'appearance', builder: (context, state) => const AppearanceScreen()),
           GoRoute(path: 'accessibility', builder: (context, state) => const AccessibilityScreen()),
+          GoRoute(path: 'data-saver', builder: (context, state) => const DataSaverScreen()),
           GoRoute(path: 'blocked', builder: (context, state) => const BlockedScreen()),
+          GoRoute(path: 'muted-words', builder: (context, state) => const MutedWordsScreen()),
+          GoRoute(
+            path: 'interaction-limits',
+            builder: (context, state) => const InteractionLimitsScreen(),
+          ),
+          GoRoute(path: 'invites', builder: (context, state) => const InvitesScreen()),
           GoRoute(path: 'data', builder: (context, state) => const AccountDataScreen()),
           GoRoute(path: 'delete', builder: (context, state) => const DeleteAccountScreen()),
           GoRoute(path: 'about', builder: (context, state) => const AboutScreen()),
+          GoRoute(path: 'interests', builder: (context, state) => const InterestsScreen()),
+          GoRoute(path: 'username', builder: (context, state) => const HandleScreen()),
         ],
       ),
     ],

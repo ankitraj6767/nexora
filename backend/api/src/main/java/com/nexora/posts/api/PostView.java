@@ -108,8 +108,32 @@ public record PostView(
          */
         String state,
         /* When a SCHEDULED post will publish; null for every other state. */
-        Instant scheduledFor
+        Instant scheduledFor,
+        /*
+         * A card for the post's first http(s) link, or null (absent) when there is no link, the page has not been
+         * fetched yet, or it could not or may not be — see LinkPreview. Additive; filled in asynchronously after
+         * publication, so a post read straight after creating it has none yet.
+         */
+        LinkPreview linkPreview
 ) {
+
+    /**
+     * What the linked page says about itself, as fetched once by the server.
+     *
+     * <p>Every text field is <b>plain text</b> from a third party, already entity-decoded and stripped of control
+     * and bidi characters. Render it as text, exactly like {@code body}; a client that interprets it as markup has
+     * given the linked site a way to inject into our UI.
+     *
+     * @param url         the link as the author posted it (normalised). Never the page's self-declared canonical or
+     *                    {@code og:url}, so a card cannot claim to be somewhere other than where it goes
+     * @param title       {@code og:title}, falling back to the page's {@code <title>}; may be null
+     * @param description {@code og:description} or the meta description; may be null
+     * @param imageUrl    {@code og:image}, https only, on the site's own host. Load it from there — the server does
+     *                    not proxy or re-host it, and it may be gone by the time it is loaded
+     * @param siteName    {@code og:site_name}; may be null, in which case show the url's host
+     */
+    public record LinkPreview(String url, String title, String description, String imageUrl, String siteName) {
+    }
 
     /**
      * A post's location.

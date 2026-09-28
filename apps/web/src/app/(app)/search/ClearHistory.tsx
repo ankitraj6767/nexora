@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { useT } from '@/i18n/client';
 import { clearSearchHistory } from './search-actions';
 
 /**
@@ -15,6 +16,7 @@ import { clearSearchHistory } from './search-actions';
  * Confirmed before acting, because it is irreversible and the list it destroys is the only copy.
  */
 export function ClearHistory() {
+  const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -26,7 +28,7 @@ export function ClearHistory() {
       if (result.ok) {
         setConfirming(false);
       } else {
-        setError(result.error ?? 'We could not clear your history.');
+        setError(result.error ?? t('search.clearFailed'));
       }
     });
   }
@@ -35,7 +37,7 @@ export function ClearHistory() {
     return (
       <div className="flex flex-col items-end gap-4">
         <p aria-live="polite" className="text-xs text-text">
-          Clear your search history? This cannot be undone.
+          {t('search.clearConfirm')}
         </p>
         <div className="flex items-center gap-4">
           <button
@@ -44,7 +46,7 @@ export function ClearHistory() {
             disabled={isPending}
             className="nx-btn-ghost px-12 text-xs"
           >
-            Keep it
+            {t('search.keepIt')}
           </button>
           <button
             type="button"
@@ -52,7 +54,7 @@ export function ClearHistory() {
             disabled={isPending}
             className="nx-btn-danger px-12 text-xs"
           >
-            <span aria-live="polite">{isPending ? 'Clearing…' : 'Clear'}</span>
+            <span aria-live="polite">{isPending ? t('search.clearing') : t('search.clear')}</span>
           </button>
         </div>
         {error ? (
@@ -70,7 +72,7 @@ export function ClearHistory() {
       onClick={() => setConfirming(true)}
       className="nx-btn-ghost px-12 text-xs"
     >
-      Clear history
+      {t('search.clearHistory')}
     </button>
   );
 }

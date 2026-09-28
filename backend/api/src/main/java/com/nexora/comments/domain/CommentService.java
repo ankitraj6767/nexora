@@ -105,6 +105,10 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      */
     private final com.nexora.socialgraph.api.SocialGraph socialGraph;
     private final com.nexora.platform.pagination.SignedCursor cursors;
+    /** The post author's temporary interaction limits: a limited commenter's comment is held silently. */
+    private final com.nexora.socialgraph.api.InteractionLimits interactionLimits;
+    /** The viewer's muted keywords, which collapse matching comments in the threads they read. */
+    private final com.nexora.socialgraph.api.MutedKeywords mutedKeywords;
 
     public CommentService(CommentRepository comments,
                           CommentControlRepository controls,
@@ -120,7 +124,11 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                           com.nexora.platform.config.EffectiveLimits effectiveLimits,
                           com.nexora.socialgraph.api.SocialGraph socialGraph,
                           com.nexora.platform.pagination.SignedCursor cursors,
-                          com.nexora.platform.security.LinkGuard linkGuard) {
+                          com.nexora.platform.security.LinkGuard linkGuard,
+                          com.nexora.socialgraph.api.InteractionLimits interactionLimits,
+                          com.nexora.socialgraph.api.MutedKeywords mutedKeywords) {
+        this.interactionLimits = interactionLimits;
+        this.mutedKeywords = mutedKeywords;
         this.linkGuard = linkGuard;
         this.socialGraph = socialGraph;
         this.cursors = cursors;
@@ -206,16 +214,22 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
             }
         }
 
-        // A comment held for review is stored, shown to its author, and labelled.
-        CommentEntity.State state = !isPostAuthor && shouldHold(control, relationship, text)
-                ? CommentEntity.State.HELD
-                : CommentEntity.State.PUBLISHED;
+        // A comment held for review is stored and shown to its author — labelled when the post author's controls
+        // held it, and silently (rendered as published) when a restriction or an interaction limit did.
+        CommentEntity.HeldReason held = isPostAuthor
+                ? null
+                : holdReason(post, actor.userId(), control, relationship, text);
+        CommentEntity.State state = held == null ? CommentEntity.State.PUBLISHED : CommentEntity.State.HELD;
 
         CommentEntity comment = parent == null
-                ? CommentEntity.topLevel(Uuid7.generate(), postId, actor.userId(), text, state, now)
-                : CommentEntity.reply(Uuid7.generate(), parent, actor.userId(), text, state, now);
+                ? CommentEntity.topLevel(Uuid7.generate(), postId, actor.userId(), text, held, now)
+                : CommentEntity.reply(Uuid7.generate(), parent, actor.userId(), text, held, now);
 
         comments.save(comment);
+        if (held == CommentEntity.HeldReason.CONTROLS) {
+            events.publish(new com.nexora.comments.api.CommentEvents.CommentHeldForReview(
+                    Uuid7.generate(), comment.getId(), postId, post.authorId(), actor.userId(), now));
+        }
 
         // Counters move only for published comments. A held comment that is never approved must not have
         // inflated the post's count in the meantime.
@@ -260,12 +274,19 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      */
     @Transactional(readOnly = true)
     public List<CommentView> thread(NexoraPrincipal viewer, UUID postId, Instant after, int limit) {
+        return thread(viewer, postId, after, limit, false);
+    }
+
+    /** As {@link #thread(NexoraPrincipal, UUID, Instant, int)}, optionally revealing muted-keyword bodies. */
+    @Transactional(readOnly = true)
+    public List<CommentView> thread(NexoraPrincipal viewer, UUID postId, Instant after, int limit,
+                                    boolean showMuted) {
         PostAccess.PostFacts post = postAccess.resolveForActor(viewer, postId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         consumeThreadBudget(viewer);
 
         int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
-        return render(viewer, post, comments.findTopLevel(postId, after, Limit.of(capped)));
+        return render(viewer, post, comments.findTopLevel(postId, after, Limit.of(capped)), showMuted);
     }
 
     /**
@@ -301,6 +322,18 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     @Transactional(readOnly = true)
     public ThreadPage thread(NexoraPrincipal viewer, UUID postId, com.nexora.comments.api.CommentSort sort,
                              String cursor, int limit) {
+        return thread(viewer, postId, sort, cursor, limit, false);
+    }
+
+    /**
+     * As {@link #thread(NexoraPrincipal, UUID, com.nexora.comments.api.CommentSort, String, int)}.
+     *
+     * @param showMuted include the bodies of comments collapsed by the viewer's muted keywords (still flagged
+     *                  {@code collapsed}), for a client's "show anyway"
+     */
+    @Transactional(readOnly = true)
+    public ThreadPage thread(NexoraPrincipal viewer, UUID postId, com.nexora.comments.api.CommentSort sort,
+                             String cursor, int limit, boolean showMuted) {
         PostAccess.PostFacts post = postAccess.resolveForActor(viewer, postId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         consumeThreadBudget(viewer);
@@ -359,7 +392,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
 
         String next = nextKey == null ? null : cursors.encode(new com.nexora.platform.pagination.Cursor(
                 nextKey, nextId, viewerId, THREAD_ENDPOINT, filter, clock.instant()));
-        return new ThreadPage(render(viewer, post, roots), next);
+        return new ThreadPage(render(viewer, post, roots, showMuted), next);
     }
 
     /**
@@ -461,7 +494,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      * slow on exactly the posts where it matters most.
      */
     private List<CommentView> render(NexoraPrincipal viewer, PostAccess.PostFacts post,
-                                     List<CommentEntity> fetchedRoots) {
+                                     List<CommentEntity> fetchedRoots, boolean showMuted) {
         UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
 
         List<CommentEntity> candidateRoots = fetchedRoots.stream()
@@ -539,14 +572,21 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         Map<UUID, String> ownReactions =
                 reactions.ownReactionsAmong(viewerId, ReactionTarget.COMMENT, commentIds);
 
+        // The viewer's muted keywords, compiled once for the page. Collapsing rather than dropping: a muted root
+        // keeps its replies, each of which is judged on its own words, and the thread's shape stays honest.
+        com.nexora.socialgraph.api.MutedKeywordMatcher muted = viewerId == null
+                ? com.nexora.socialgraph.api.MutedKeywordMatcher.NONE
+                : mutedKeywords.matcherFor(viewerId, com.nexora.socialgraph.api.MutedKeywords.Surface.CONTENT);
+        Projection projection = new Projection(ownReactions, muted, showMuted);
+
         List<CommentView> views = new ArrayList<>(roots.size());
         for (CommentEntity root : roots) {
             List<CommentView> replies = repliesByRoot.getOrDefault(root.getId(), List.of()).stream()
                     .map(reply -> viewOf(viewer, reply, post.authorId(),
-                            authors.get(reply.getAuthorId()), List.of(), ownReactions))
+                            authors.get(reply.getAuthorId()), List.of(), projection))
                     .toList();
             views.add(viewOf(viewer, root, post.authorId(),
-                    authors.get(root.getAuthorId()), replies, ownReactions));
+                    authors.get(root.getAuthorId()), replies, projection));
         }
         return List.copyOf(views);
     }
@@ -728,10 +768,18 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
 
         // Re-screened, and skipped for an author editing a comment on their own post — the same exemption
         // create() makes, for the same reason: nobody is held by their own settings in their own thread.
-        if (wasPublished && !isPostAuthor && shouldHold(control, relationship, text)) {
-            comment.hold();
+        CommentEntity.HeldReason reheld = wasPublished && !isPostAuthor
+                ? holdReason(post, actor.userId(), control, relationship, text)
+                : null;
+        if (reheld != null) {
+            comment.hold(reheld);
             postAccess.adjustCommentCount(comment.getPostId(), -1);
-            log.info("Comment {} edited by {} and re-held for review", commentId, actor.userId());
+            if (reheld == CommentEntity.HeldReason.CONTROLS) {
+                events.publish(new com.nexora.comments.api.CommentEvents.CommentHeldForReview(
+                        Uuid7.generate(), comment.getId(), comment.getPostId(), post.authorId(),
+                        actor.userId(), now));
+            }
+            log.info("Comment {} edited by {} and re-held ({})", commentId, actor.userId(), reheld);
         } else {
             log.info("Comment {} edited by {}", commentId, actor.userId());
         }
@@ -842,8 +890,12 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         }
 
         boolean wasPublished = comment.isPublished();
-        comment.softDelete(clock.instant());
+        Instant deletedAt = clock.instant();
+        comment.softDelete(deletedAt);
         comments.save(comment);
+        events.publish(new com.nexora.comments.api.CommentEvents.CommentDeleted(
+                Uuid7.generate(), comment.getId(), comment.getPostId(), comment.getAuthorId(), actor.userId(),
+                wasPublished, deletedAt));
 
         if (wasPublished) {
             postAccess.adjustCommentCount(comment.getPostId(), -1);
@@ -922,6 +974,27 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         return !trusted.satisfiedBy(relationship);
     }
 
+    /**
+     * Whether, and why, a non-author's comment is held.
+     *
+     * <p>In order: the post author restricts the commenter; the post author's interaction limits cover them; the
+     * post author's own hold-for-review and keyword controls. The first two are silent holds — see
+     * {@link CommentEntity.HeldReason} — and win over the third, so a restricted commenter's comment never shows
+     * them a "pending review" label that their unrestricted friends would not see.
+     */
+    private CommentEntity.HeldReason holdReason(PostAccess.PostFacts post, UUID commenterId,
+                                                CommentControlEntity control, Relationship relationship,
+                                                String body) {
+        if (relationship.targetRestrictsViewer()) {
+            return CommentEntity.HeldReason.RESTRICTED;
+        }
+        if (interactionLimits.limits(post.authorId(), commenterId,
+                com.nexora.socialgraph.api.InteractionLimits.Surface.COMMENTS)) {
+            return CommentEntity.HeldReason.LIMITED;
+        }
+        return shouldHold(control, relationship, body) ? CommentEntity.HeldReason.CONTROLS : null;
+    }
+
     private CommentControlEntity controlsFor(UUID userId) {
         return controls.findById(userId).orElseGet(() -> CommentControlEntity.defaults(userId));
     }
@@ -936,14 +1009,30 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
 
     private CommentView viewOf(NexoraPrincipal viewer, CommentEntity comment, UUID postAuthorId,
                                AccountDirectory.Account cachedAuthor, List<CommentView> replies) {
-        return viewOf(viewer, comment, postAuthorId, cachedAuthor, replies, Map.of());
+        return viewOf(viewer, comment, postAuthorId, cachedAuthor, replies, Projection.PLAIN);
+    }
+
+    /**
+     * Per-page projection inputs.
+     *
+     * @param muted     the viewer's content-surface keyword matcher
+     * @param showMuted whether collapsed comments keep their body
+     */
+    private record Projection(Map<UUID, String> ownReactions,
+                              com.nexora.socialgraph.api.MutedKeywordMatcher muted, boolean showMuted) {
+        static final Projection PLAIN =
+                new Projection(Map.of(), com.nexora.socialgraph.api.MutedKeywordMatcher.NONE, false);
     }
 
     private CommentView viewOf(NexoraPrincipal viewer, CommentEntity comment, UUID postAuthorId,
                                AccountDirectory.Account cachedAuthor, List<CommentView> replies,
-                               Map<UUID, String> ownReactions) {
+                               Projection projection) {
+        Map<UUID, String> ownReactions = projection.ownReactions();
         UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
         boolean own = viewerId != null && viewerId.equals(comment.getAuthorId());
+        // A silent hold reads as published to its own author: see CommentEntity.HeldReason.
+        boolean silentToViewer = own && comment.isSilentlyHeld();
+        boolean collapsed = !own && projection.muted().matches(comment.getBody());
 
         AccountDirectory.Account author = cachedAuthor != null
                 ? cachedAuthor
@@ -959,19 +1048,20 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                 author == null ? null : author.displayName(),
                 comment.getParentCommentId(),
                 comment.getDepth(),
-                comment.getBody(),
+                collapsed && !projection.showMuted() ? null : comment.getBody(),
                 comment.getReactionCount(),
                 comment.getReplyCount(),
                 ownReactions.get(comment.getId()),
-                comment.getState().name(),
-                own && comment.getState() == CommentEntity.State.HELD,
+                silentToViewer ? CommentEntity.State.PUBLISHED.name() : comment.getState().name(),
+                own && comment.getState() == CommentEntity.State.HELD && !silentToViewer,
                 comment.getPinnedAt() != null,
                 viewerId != null && comment.getDepth() < maxDepth,
                 own,
                 viewerId != null && viewerId.equals(postAuthorId),
                 comment.getEditedAt(),
                 comment.getCreatedAt(),
-                replies);
+                replies,
+                collapsed);
     }
 
     /**

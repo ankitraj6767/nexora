@@ -2,6 +2,9 @@
 
 import { useActionState, useEffect, useId, useRef, useState } from 'react';
 import { useFormStatus } from 'react-dom';
+import Link from 'next/link';
+import type { FeelingOption } from '@/lib/types';
+import { ComposerExtras } from './composer/ComposerExtras';
 import { createPost, type ActionResult } from './actions';
 import { AttachmentTray } from './AttachmentTray';
 import { useAttachments } from './useAttachments';
@@ -12,6 +15,8 @@ import { PollEditor } from './composer/PollEditor';
 import { CustomAudiencePicker } from './composer/CustomAudiencePicker';
 import { useTokenAutocomplete } from './composer/useTokenAutocomplete';
 import { SuggestionList, optionId } from '../_ui/SuggestionList';
+import { useAnalytics } from '../_analytics/AnalyticsProvider';
+import type { AnalyticsEventProperties } from '@/lib/analytics/catalogue';
 
 /**
  * The post composer: text with @mention and #hashtag suggestions, up to ten photos with descriptions (or one
@@ -30,8 +35,10 @@ import { SuggestionList, optionId } from '../_ui/SuggestionList';
  * "Add a poll" is disabled while photos are attached and "Add photos" while a poll is open, each with the
  * reason in its description rather than a refusal after pressing Post.
  *
- * <h2>Not here yet</h2>
- * Location and feeling — the API is gaining them now and they will land with it rather than ahead of it.
+ * <h2>Location, feeling and scheduling</h2>
+ * Optional extras in `composer/ComposerExtras`, each posted with the form. A scheduled post is not in anybody's
+ * feed until it publishes, so success says where to find it (`/scheduled`) instead of leaving the author to
+ * wonder where it went.
  */
 const MAX_CHARS = 5000;
 /** Mirrors `nexora.limits.media-per-post-max`. */
@@ -42,13 +49,27 @@ const DRAFT_KEY = 'nx_composer_draft';
 
 const AUDIENCES = ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE', 'CUSTOM'] as const;
 
-function PostButton({ disabled, waiting }: { disabled: boolean; waiting: boolean }) {
+function PostButton({
+  disabled,
+  waiting,
+  scheduling,
+}: {
+  disabled: boolean;
+  waiting: boolean;
+  scheduling: boolean;
+}) {
   const t = useT();
   const { pending } = useFormStatus();
   return (
     <button type="submit" className="nx-btn-primary px-20" disabled={pending || disabled}>
       <span aria-live="polite">
-        {pending ? t('composer.posting') : waiting ? t('composer.uploading') : t('composer.post')}
+        {pending
+          ? t('composer.posting')
+          : waiting
+            ? t('composer.uploading')
+            : scheduling
+              ? t('composer.schedulePost')
+              : t('composer.post')}
       </span>
     </button>
   );
@@ -57,10 +78,16 @@ function PostButton({ disabled, waiting }: { disabled: boolean; waiting: boolean
 export function Composer({
   allowVideo = false,
   pollOptionsMax = 4,
+  feelings = [],
+  canSchedule = true,
 }: {
   allowVideo?: boolean;
   /** `MetaConfig.pollOptionsMax` — the server's configured ceiling. */
   pollOptionsMax?: number;
+  /** `GET /meta/feelings`. Empty hides the feeling picker. */
+  feelings?: FeelingOption[];
+  /** `ProfileView.canSchedulePosts` from `/users/me`. False hides the Schedule option. */
+  canSchedule?: boolean;
 }) {
   const t = useT();
   const [state, formAction] = useActionState<ActionResult, FormData>(createPost, { ok: true });
@@ -71,6 +98,7 @@ export function Composer({
   const [customOpen, setCustomOpen] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollKey, setPollKey] = useState(0);
+  const [scheduling, setScheduling] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -79,6 +107,9 @@ export function Composer({
   const firstRender = useRef(true);
   const listId = useId();
   const autocomplete = useTokenAutocomplete(textRef, text, setText);
+  const { track } = useAnalytics();
+  // What was submitted, for `post_created` once the action reports success: the shape of the post, never its text.
+  const submitted = useRef<AnalyticsEventProperties['post_created'] | null>(null);
 
   // Restore a draft once, after mount (sessionStorage does not exist during the server render).
   useEffect(() => {
@@ -112,16 +143,22 @@ export function Composer({
     // `ok` alone: a post that published with a warning (a description not saved) has still published, and
     // keeping the composer full would invite posting it twice.
     if (state.ok) {
+      // A scheduled post has not been created yet; it is recorded when it publishes, which is not in this tab.
+      if (submitted.current && state.code !== 'SCHEDULED') {
+        track('post_created', submitted.current);
+      }
+      submitted.current = null;
       setText('');
       setPickerErrors([]);
       clear();
       setPollOpen(false);
+      // Also remounts the extras (location, feeling, schedule), which share the key.
       setPollKey((key) => key + 1);
       formRef.current?.reset();
       setAudience('FOLLOWERS');
       setCustom([]);
     }
-  }, [state, clear]);
+  }, [state, clear, track]);
 
   const remaining = MAX_CHARS - Array.from(text).length;
   const over = remaining < 0;
@@ -130,7 +167,25 @@ export function Composer({
   const hasContent = text.trim() !== '' || attachments.ready.length > 0 || pollOpen;
 
   return (
-    <form ref={formRef} action={formAction} className="nx-card p-16">
+    <form
+      ref={formRef}
+      action={formAction}
+      onSubmit={() => {
+        submitted.current = {
+          audience,
+          mediaCount: attachments.ready.length,
+          bodyLength: Array.from(text.trim()).length,
+          kind: pollOpen
+            ? 'POLL'
+            : attachments.items.some((item) => item.video)
+              ? 'VIDEO'
+              : attachments.ready.length > 0
+                ? 'IMAGE'
+                : 'TEXT',
+        };
+      }}
+      className="nx-card p-16"
+    >
       <label htmlFor="composer-body" className="sr-only">
         {t('composer.label')}
       </label>
@@ -221,9 +276,26 @@ export function Composer({
         </ul>
       ) : null}
 
+      <ComposerExtras
+        key={`extras-${pollKey}`}
+        feelings={feelings}
+        pollOpen={pollOpen}
+        canSchedule={canSchedule}
+        onSchedulingChange={setScheduling}
+      />
+
       {state.error ? (
         <p role="alert" className="mt-8 text-sm text-danger">
           {state.error}
+        </p>
+      ) : null}
+
+      {state.ok && state.code === 'SCHEDULED' ? (
+        <p aria-live="polite" className="mt-8 text-sm text-text-muted">
+          {t('composer.scheduled')}{' '}
+          <Link href="/scheduled" className="nx-focusable rounded-sm text-accent-text underline">
+            {t('scheduled.title')}
+          </Link>
         </p>
       ) : null}
 
@@ -316,6 +388,7 @@ export function Composer({
           <PostButton
             disabled={!hasContent || over || attachments.busy || attachments.failed}
             waiting={attachments.busy}
+            scheduling={scheduling}
           />
         </div>
       </div>

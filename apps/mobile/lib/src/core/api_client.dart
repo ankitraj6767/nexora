@@ -244,6 +244,43 @@ class NexoraApiClient {
     _setReachable(true);
   }
 
+  // ------------------------------------------------------------------ signed reads
+
+  /// Reads a small text body — a WebVTT caption track — from a signed URL the API handed out.
+  ///
+  /// Like the uploads, not routed through [_send]: the URL is absolute and carries its own `exp`/`sig`,
+  /// the endpoint is anonymous by design (a `<track>` element or an HLS player cannot send a bearer token),
+  /// and a 401/403 here means the signature expired — which re-fetching the asset view fixes and a token
+  /// refresh does not. So no Authorization header is sent: a session token has no business travelling to
+  /// a URL that may sit behind a CDN. Decoded as UTF-8, which is what the server serves tracks as.
+  Future<String> fetchSignedText(
+    String url, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    final Uri uri;
+    try {
+      uri = Uri.parse(url);
+    } on FormatException {
+      throw ApiException(status: 0, code: 'BAD_URL', message: 'That file link is not valid.');
+    }
+    late http.Response response;
+    try {
+      response = await _http.get(uri, headers: _clientHeaders).timeout(timeout);
+    } catch (_) {
+      _setReachable(false);
+      throw ApiException.network();
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiException(
+        status: response.statusCode,
+        code: 'SIGNED_READ_FAILED',
+        message: 'That file could not be loaded. Try again.',
+      );
+    }
+    _setReachable(true);
+    return utf8.decode(response.bodyBytes, allowMalformed: true);
+  }
+
   // ------------------------------------------------------------------ internals
 
   Future<dynamic> _send(

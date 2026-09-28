@@ -83,3 +83,8 @@ output "kms_key_arn" {
   description = "The environment's customer-managed key."
   value       = aws_kms_key.main.arn
 }
+
+output "migrate_task" {
+  description = "Family and network configuration of the one-off migrate task; null unless migrate_task_enabled."
+  value       = module.compute.migrate_task
+}

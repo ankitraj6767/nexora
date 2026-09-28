@@ -37,15 +37,50 @@ const NAVIGATION: NavItem[] = [
   { href: '/queues', label: 'Moderation queues', permission: 'moderation:queue:read' },
   { href: '/escalations', label: 'Escalations', permission: 'moderation:case:read' },
   { href: '/appeals', label: 'Appeals', permission: 'appeals:appeal:read:any' },
+  { href: '/reports', label: 'Reports', permission: 'reports:report:read:any' },
+  {
+    href: '/content',
+    label: 'Content lookup',
+    permission: 'posts:post:read:case (opening a case: moderation:case:create)',
+  },
+  {
+    href: '/moderation-history',
+    label: 'Moderation history',
+    permission: 'moderation:case:read (audit-trail actions: audit:log:search)',
+  },
   { href: '/users', label: 'Accounts', permission: 'admin:user:search' },
-  { href: '/staff', label: 'Staff & roles', permission: 'admin:staff:read' },
+  {
+    href: '/staff',
+    label: 'Staff & roles',
+    permission: 'admin:staff:read (inviting: admin:staff:create, disabling: admin:staff:disable)',
+  },
+  {
+    href: '/approvals',
+    label: 'Approvals',
+    permission: 'admin:approval:grant, admin:role:grant or admin:user:state:write',
+  },
+  {
+    href: '/data-requests',
+    label: 'Data requests',
+    permission: 'admin:data-request:execute',
+  },
+  {
+    href: '/transparency-reports',
+    label: 'Transparency reports',
+    permission: 'admin:transparency-report:write',
+  },
+  { href: '/security', label: 'Security review', permission: 'security:alert:read' },
   { href: '/audit', label: 'Audit trail', permission: 'audit:log:search' },
-  /*
-   * Operations. Only the screens that exist: dead-letter queue, security signals, announcements and
-   * runtime configuration have no routes yet, and a nav entry that leads to "coming soon" is a fake
-   * button with a URL.
-   */
+  // Operations.
+  {
+    href: '/announcements',
+    label: 'Announcements',
+    permission: 'admin:announcement:write',
+  },
   { href: '/flags', label: 'Feature flags', permission: 'flags:read' },
+  { href: '/feed-experiments', label: 'Feed experiments', permission: 'flags:read' },
+  { href: '/config', label: 'Runtime config', permission: 'config:read' },
+  { href: '/dead-letters', label: 'Dead-letter queue', permission: 'admin:dead-letter:read' },
   {
     href: '/page-verifications',
     label: 'Page verification',
@@ -144,7 +179,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
         </main>
       </div>
 
-      {/* Below md the rail collapses to a horizontal strip rather than a drawer: nine destinations
+      {/* Below md the rail collapses to a horizontal strip rather than a drawer: sixteen destinations
           behind an icon hides the whole information architecture, and this is a tool people navigate
           constantly. */}
       <nav

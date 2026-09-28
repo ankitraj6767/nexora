@@ -1,9 +1,11 @@
 package com.nexora.messaging.domain;
 
+import com.nexora.messaging.api.MessagingEvents;
 import com.nexora.messaging.infrastructure.MessageRepository;
 import com.nexora.messaging.infrastructure.ParticipantRepository;
 import com.nexora.messaging.infrastructure.ReceiptStore;
 import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.privacy.api.PrivacyDecisionService;
@@ -41,13 +43,20 @@ public class ReceiptService {
     private final ConversationMembership membership;
     private final PrivacyDecisionService privacy;
     private final Clock clock;
+    /** Restrictions: a reader who restricts the other side of a direct conversation shares no receipt with them. */
+    private final com.nexora.socialgraph.api.SocialGraph socialGraph;
+    private final DomainEventPublisher events;
 
     public ReceiptService(ReceiptStore receipts,
                           ParticipantRepository participants,
                           MessageRepository messages,
                           ConversationMembership membership,
                           PrivacyDecisionService privacy,
-                          Clock clock) {
+                          Clock clock,
+                          com.nexora.socialgraph.api.SocialGraph socialGraph,
+                          DomainEventPublisher events) {
+        this.socialGraph = socialGraph;
+        this.events = events;
         this.receipts = receipts;
         this.participants = participants;
         this.messages = messages;
@@ -69,7 +78,8 @@ public class ReceiptService {
      */
     @Transactional
     public int markRead(NexoraPrincipal actor, UUID conversationId, UUID throughMessageId) {
-        ParticipantEntity self = membership.require(actor, conversationId);
+        ConversationMembership.Resolved resolved = membership.requireWithConversation(actor, conversationId);
+        ParticipantEntity self = resolved.participant();
 
         MessageEntity through = messages.findInConversation(conversationId, throughMessageId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.MESSAGE_NOT_FOUND));
@@ -87,9 +97,36 @@ public class ReceiptService {
             return 0;
         }
 
+        // A restricted account does not see the restrictor's read receipts. In a direct conversation the only other
+        // reader is the restricted one, so the receipt is not written at all — exactly what "receipts off" does, which
+        // is also all they can observe. (It is never back-filled on unrestrict, the same as turning the setting on.)
+        // In a group the receipt is written for everyone else and withheld from the restricted member at read time
+        // by ConversationProjector.visibleReaders.
+        if (resolved.conversation().isDirect()) {
+            boolean restrictsOther = participants.findActiveMembers(conversationId).stream()
+                    .map(ParticipantEntity::getUserId)
+                    .filter(id -> !id.equals(actor.userId()))
+                    .anyMatch(other -> socialGraph.restricts(actor.userId(), other));
+            if (restrictsOther) {
+                log.debug("Read marker advanced for {} without receipts: they restrict the other participant",
+                        actor.userId());
+                return 0;
+            }
+        }
+
         // Bounded by the message's timestamp rather than by `now`, so a client reporting an older message does not
         // mark everything newer as read too.
-        return receipts.markReadThrough(conversationId, actor.userId(), through.getCreatedAt());
+        int written = receipts.markReadThrough(conversationId, actor.userId(), through.getCreatedAt());
+
+        // Only when something was actually shared: both early returns above publish nothing, because the event is
+        // a durable record of the disclosure they withhold. A re-read of an already-read page writes nothing and
+        // is not an event either.
+        if (written > 0) {
+            events.publish(new MessagingEvents.MessageRead(
+                    null, through.getId(), conversationId, actor.userId(), written,
+                    resolved.conversation().isGroup(), readAt, readAt));
+        }
+        return written;
     }
 
     /**
@@ -105,7 +142,13 @@ public class ReceiptService {
         membership.require(actor, conversationId);
         messages.findInConversation(conversationId, messageId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.MESSAGE_NOT_FOUND));
-        receipts.record(conversationId, messageId, actor.userId(), ReceiptStore.delivered(),
-                clock.instant());
+        Instant now = clock.instant();
+        int recorded = receipts.record(conversationId, messageId, actor.userId(), ReceiptStore.delivered(), now);
+        // First delivery only. Every device acks every message, so publishing per ack would turn each message into
+        // one outbox row per device per recipient; the receipt's monotonic guard already knows which ack was first.
+        if (recorded > 0) {
+            events.publish(new MessagingEvents.MessageDelivered(
+                    null, messageId, conversationId, actor.userId(), now, now));
+        }
     }
 }
