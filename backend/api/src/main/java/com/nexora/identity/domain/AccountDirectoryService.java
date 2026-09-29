@@ -69,6 +69,13 @@ public class AccountDirectoryService implements AccountDirectory {
     private final NexoraProperties.Limits baseLimits;
     /** Account lifecycle events (IdentityEvents), through the outbox in the same transaction as the change. */
     private final com.nexora.platform.event.DomainEventPublisher events;
+    /**
+     * The profile hot cache's store, for the keys this module's writes make stale: {@code prof:<userId>} (handle,
+     * display name, state) and {@code handle:<handle>}. Evicted directly rather than through {@code profiles}, which
+     * identity may not depend on; the key shapes are {@code CacheNamespace}'s contract. Null only for the legacy
+     * constructor, where nothing is evicted.
+     */
+    private final com.nexora.platform.cache.CachePort cache;
 
     public AccountDirectoryService(UserRepository users,
                                    EmailRepository emails,
@@ -86,6 +93,29 @@ public class AccountDirectoryService implements AccountDirectory {
                                    org.springframework.beans.factory.ObjectProvider<
                                            com.nexora.platform.config.EffectiveLimits> effectiveLimits,
                                    com.nexora.platform.event.DomainEventPublisher events) {
+        this(users, emails, roles, reservedHandles, signupAttempts, contactChanges, phones, principalLoader, clock,
+                properties, handleHistory, handlePolicy, signupClusters, effectiveLimits, events, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AccountDirectoryService(UserRepository users,
+                                   EmailRepository emails,
+                                   UserRoleRepository roles,
+                                   ReservedHandleRepository reservedHandles,
+                                   SignupAttemptRepository signupAttempts,
+                                   com.nexora.identity.infrastructure.ContactChangeRepository contactChanges,
+                                   com.nexora.identity.infrastructure.PhoneRepository phones,
+                                   PrincipalLoader principalLoader,
+                                   Clock clock,
+                                   NexoraProperties properties,
+                                   com.nexora.identity.infrastructure.HandleHistoryStore handleHistory,
+                                   com.nexora.identity.api.HandlePolicy handlePolicy,
+                                   SignupClusterDetector signupClusters,
+                                   org.springframework.beans.factory.ObjectProvider<
+                                           com.nexora.platform.config.EffectiveLimits> effectiveLimits,
+                                   com.nexora.platform.event.DomainEventPublisher events,
+                                   com.nexora.platform.cache.CachePort cache) {
+        this.cache = cache;
         this.events = events;
         this.effectiveLimits = effectiveLimits;
         this.baseLimits = properties.limits();
@@ -320,6 +350,8 @@ public class AccountDirectoryService implements AccountDirectory {
         if (before != user.getState()) {
             events.publish(new com.nexora.identity.api.IdentityEvents.UserStateChanged(Uuid7.generate(), userId,
                     before, user.getState(), now));
+            // Every UserStateChanged is published here or in transitionState, and both evict the projection.
+            evictProfile(userId);
         }
 
         // The account just moved PENDING_VERIFICATION -> ACTIVE, which changes what it may do.
@@ -481,6 +513,12 @@ public class AccountDirectoryService implements AccountDirectory {
 
     @Override
     @Transactional(readOnly = true)
+    public boolean hasVerifiedEmail(UUID userId) {
+        return emails.hasVerifiedEmail(userId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public boolean isPhoneTakenByVerifiedAccount(com.nexora.identity.api.PhoneNumber phone) {
         return phones.findVerifiedByNormalized(phone.e164()).isPresent();
     }
@@ -591,6 +629,8 @@ public class AccountDirectoryService implements AccountDirectory {
         // The account's abilities just changed. Without this the old state stays authoritative for up to the
         // principal cache TTL, which for a deactivation is 30 seconds of a deactivated account still posting.
         principalLoader.invalidate(userId);
+        // The cached profile projection carries the state. Loud: a state change that cannot evict is refused.
+        evictProfile(userId);
 
         log.info("Account {} moved {} -> {} ({})", userId, current, newState, reason);
     }
@@ -683,6 +723,48 @@ public class AccountDirectoryService implements AccountDirectory {
         return users.findAllByIdIn(userIds).stream()
                 .map(AccountDirectoryService::toAccount)
                 .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<Account> findActiveByHandlePrefix(String prefix, int limit) {
+        String normalised = HandleNormaliser.normalise(prefix);
+        if (normalised == null || normalised.isEmpty() || limit <= 0) {
+            return List.of();
+        }
+        String pattern = normalised.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+        return users.findActiveByHandleLike(pattern, org.springframework.data.domain.Limit.of(limit)).stream()
+                .map(AccountDirectoryService::toAccount)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, String> professionalKinds(java.util.Collection<UUID> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<UUID, String> kinds = new java.util.HashMap<>();
+        // The declared account type first, then the live grants over it: a grant is what unlocks the tooling, so it
+        // is the stronger fact, and BUSINESS is applied last so it wins over CREATOR for an account holding both.
+        for (UserEntity user : users.findAllByIdIn(userIds)) {
+            String type = user.getAccountType();
+            if ("CREATOR".equals(type)) {
+                kinds.put(user.getId(), "CREATOR");
+            } else if ("BUSINESS".equals(type) || "ORGANIZATION".equals(type)) {
+                kinds.put(user.getId(), "BUSINESS");
+            }
+        }
+        List<UserRoleEntity> grants = roles.findActiveGrants(userIds,
+                List.of(com.nexora.platform.security.Role.CREATOR, com.nexora.platform.security.Role.BUSINESS),
+                clock.instant());
+        grants.stream()
+                .filter(grant -> grant.getRole() == com.nexora.platform.security.Role.CREATOR)
+                .forEach(grant -> kinds.putIfAbsent(grant.getUserId(), "CREATOR"));
+        grants.stream()
+                .filter(grant -> grant.getRole() == com.nexora.platform.security.Role.BUSINESS)
+                .forEach(grant -> kinds.put(grant.getUserId(), "BUSINESS"));
+        return java.util.Map.copyOf(kinds);
     }
 
     /**
@@ -811,6 +893,10 @@ public class AccountDirectoryService implements AccountDirectory {
         // The principal carries no handle today, but every mutating method here invalidates it, and a later field
         // that did carry it would otherwise be served stale for the cache TTL.
         principalLoader.invalidate(userId);
+        // Both handles, not just the new one: the old key would otherwise keep resolving to this account for the
+        // HANDLE_TO_ID TTL. Loud — an unreachable cache fails the change rather than leave either entry live.
+        evictHandles(previous, handle);
+        evictProfile(userId);
         log.info("Account {} changed handle", userId);
         return new HandleChange(toAccount(user), previous, now.plus(handlePolicy.changeCooldown()));
     }
@@ -831,8 +917,35 @@ public class AccountDirectoryService implements AccountDirectory {
         users.save(user);
         // The principal carries no display name today; invalidated anyway for the reason changeHandle gives.
         principalLoader.invalidate(userId);
+        evictProfile(userId);
         log.info("Account {} changed display name", userId);
         return toAccount(user);
+    }
+
+    // ------------------------------------------------------------------ profile cache
+
+    /**
+     * Drops the account's cached profile projection ({@code prof:<userId>}), now and after the transaction.
+     *
+     * @throws com.nexora.platform.cache.CachePort.CacheEvictionFailedException when the cache cannot confirm it;
+     *         left to fail the write, as {@code CachePort} requires
+     */
+    private void evictProfile(UUID userId) {
+        com.nexora.platform.cache.TransactionalEviction.evict(cache,
+                com.nexora.platform.cache.CacheNamespace.PROFILE, com.nexora.platform.cache.CacheKey.of(userId));
+    }
+
+    /** Drops {@code handle:<handle>} for each handle, normalised as it is stored. Blank or unkeyable ones are skipped. */
+    private void evictHandles(String... handles) {
+        List<com.nexora.platform.cache.CacheKey> keys = new java.util.ArrayList<>(handles.length);
+        for (String raw : handles) {
+            String handle = HandleNormaliser.normalise(raw);
+            if (handle != null && !handle.isBlank() && handle.indexOf(':') < 0 && handle.length() <= 128) {
+                keys.add(com.nexora.platform.cache.CacheKey.of(handle));
+            }
+        }
+        com.nexora.platform.cache.TransactionalEviction.evict(cache,
+                com.nexora.platform.cache.CacheNamespace.HANDLE_TO_ID, keys);
     }
 
     @Override

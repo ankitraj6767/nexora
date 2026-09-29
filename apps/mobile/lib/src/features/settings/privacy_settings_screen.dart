@@ -1,17 +1,33 @@
 import 'package:flutter/material.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../util/l10n_format.dart';
 import '../../widgets/states.dart';
 
 /// Privacy settings, rendered from the **server's** catalogue.
 ///
-/// Keys, allowed values and defaults all come from `GET /privacy/settings`. Nothing is hardcoded, and that
-/// is not laziness — a hardcoded client list either offers a control the server does not honour or hides
-/// one it does, and both are worse than a generic renderer.
+/// Keys, values and defaults come from `GET /privacy/settings`; each setting is drawn by its `kind`, exactly
+/// as the web's `PrivacyForm` does:
+///
+///  - `BOOLEAN` — a switch (`true` / `false` on the wire).
+///  - `LEVEL` — a picker over `PrivacyLevel`, most open to most closed (`EVERYONE` … `NO_ONE`).
+///  - `AUDIENCE` — a picker over `Audience` without `CUSTOM`, which is meaningless as a default.
+///
+/// A setting's allowed values are the server's own list when it sends one (`allowedValues`), and the kind's
+/// domain otherwise — which is what the server accepts today for every setting. An unrecognised kind is shown
+/// read-only rather than as a control that would send values the server rejects.
+///
+/// **Only the changed key is sent.** Every key in a `PATCH /privacy/settings` becomes permanently explicit
+/// server-side and stops following product defaults, so each change is one PATCH carrying one key — never the
+/// whole form.
+///
+/// **Minor locks.** A 13–17 account cannot change the settings in [PrivacySetting.minorLockedKeys] (the server
+/// answers `MINOR_LOCKED`); they are shown with the reason instead of a control.
 ///
 /// **No optimistic updates here, deliberately.** Everywhere else in this app a safe action flips locally
 /// and reconciles; a privacy control must not, because the server may floor a change (a minor's account
@@ -76,11 +92,13 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
       if (resulting != null && resulting.value != value) {
         showMessage(
           context,
-          l10n.privacyScreenFloored(PrivacySettingsScreenLabels.value(l10n, resulting.value)),
+          l10n.privacyScreenFloored(PrivacySettingsScreenLabels.value(l10n, resulting)),
         );
       }
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (!mounted) return;
+      final minorLocked = error is ApiException && error.fieldCode(setting.key) == 'MINOR_LOCKED';
+      showMessage(context, minorLocked ? l10n.privacyScreenMinorLocked : describeError(error), isError: true);
     } finally {
       if (mounted) setState(() => _saving.remove(setting.key));
     }
@@ -97,7 +115,7 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
           ? const LoadingState()
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
-              : settings == null
+              : settings == null || settings.settings.isEmpty
                   ? EmptyStateView(
                       title: l10n.privacyScreenUnavailableTitle,
                       message: l10n.privacyScreenUnavailableBody,
@@ -117,10 +135,17 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
                               title: _groupLabel(l10n, group.key),
                               children: [
                                 for (final setting in group.value)
-                                  _SettingRow(
-                                    setting: setting,
-                                    busy: _saving.contains(setting.key),
-                                    onChanged: (value) => _change(setting, value),
+                                  // Its own transparent Material, so the row's ink shows above the section's
+                                  // painted background rather than under it.
+                                  Material(
+                                    type: MaterialType.transparency,
+                                    child: PrivacySettingRow(
+                                      key: ValueKey('privacy-${setting.key}'),
+                                      setting: setting,
+                                      locked: setting.lockedFor(minor: settings.minor),
+                                      busy: _saving.contains(setting.key),
+                                      onChanged: (value) => _change(setting, value),
+                                    ),
                                   ),
                               ],
                             ),
@@ -133,143 +158,186 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
 
   static String _groupLabel(L10n l10n, String group) => switch (group) {
         'profile' => l10n.navProfile,
-        'posts' => l10n.profilePosts,
         'graph' => l10n.privacyScreenGroupGraph,
+        'content' => l10n.privacyScreenGroupContent,
         'messaging' => l10n.navMessages,
-        'tagging' => l10n.privacyScreenGroupTagging,
-        'discovery' => l10n.privacyScreenGroupDiscovery,
-        'presence' => l10n.privacyScreenGroupPresence,
         'events' => l10n.eventsTitle,
-        'comments' => l10n.postCommentsTitle,
+        'presence' => l10n.privacyScreenGroupPresence,
+        'discovery' => l10n.privacyScreenGroupDiscovery,
+        'data' => l10n.privacyScreenGroupData,
+        'general' => l10n.privacyScreenGroupGeneral,
         _ => group.isEmpty
             ? l10n.privacyScreenGroupGeneral
-            : '${group[0].toUpperCase()}${group.substring(1)}',
+            : '${group[0].toUpperCase()}${group.substring(1).replaceAll('_', ' ')}',
       };
-
 }
 
-class _SettingRow extends StatelessWidget {
-  const _SettingRow({required this.setting, required this.busy, required this.onChanged});
+/// One setting: a switch, a picker, or — when locked for this account or of a kind this app does not know —
+/// its current value with the reason.
+class PrivacySettingRow extends StatelessWidget {
+  const PrivacySettingRow({
+    super.key,
+    required this.setting,
+    required this.busy,
+    required this.onChanged,
+    this.locked = false,
+  });
 
   final PrivacySetting setting;
   final bool busy;
+
+  /// Forced for this account (a minor's [PrivacySetting.minorLockedKeys]); shown with the reason, not editable.
+  final bool locked;
   final void Function(String value) onChanged;
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final label = _label(l10n, setting.key);
+    final label = PrivacySettingsScreenLabels.setting(l10n, setting.key);
     final options = setting.options;
+    final current = PrivacySettingsScreenLabels.value(l10n, setting);
+    final defaultNote = setting.isDefault
+        ? Text(l10n.privacyScreenDefault, style: TextStyle(color: colors.textSubtle, fontSize: 11))
+        : null;
 
     if (busy) {
       return ListTile(
-        title: Text(label),
-        trailing: const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+        title: Text(label, style: const TextStyle(fontSize: 14)),
+        trailing: SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(strokeWidth: 2, semanticsLabel: l10n.privacyScreenSaving),
+        ),
       );
     }
 
-    // A boolean renders as a switch, everything else as a picker. Driven by the server's `kind` rather
-    // than by guessing from the current value, which would flip a control's type when a value changed.
-    if (setting.kind == 'BOOLEAN') {
+    if (locked || options.isEmpty) {
+      // Read-only: the value, and — when it is a rule rather than an unknown kind — why it cannot change.
+      return MergeSemantics(
+        child: ListTile(
+          title: Text(label, style: const TextStyle(fontSize: 14)),
+          subtitle: locked
+              ? Text(l10n.privacyScreenMinorLocked, style: TextStyle(color: colors.textSubtle, fontSize: 11))
+              : null,
+          trailing: Text(current, style: TextStyle(color: colors.textMuted, fontSize: 13)),
+        ),
+      );
+    }
+
+    // Driven by the server's `kind` rather than guessed from the current value, which would flip a control's
+    // type when a value changed.
+    if (setting.isBoolean) {
       return SwitchListTile(
-        value: setting.value == 'YES',
-        onChanged: (value) => onChanged(value ? 'YES' : 'NO'),
+        value: setting.isOn,
+        onChanged: (value) => onChanged(value ? 'true' : 'false'),
         title: Text(label, style: const TextStyle(fontSize: 14)),
-        subtitle: setting.isDefault
-            ? Text(l10n.privacyScreenDefault, style: TextStyle(color: colors.textSubtle, fontSize: 11))
-            : null,
+        subtitle: defaultNote,
       );
     }
 
-    if (options.isEmpty) {
-      // An unknown kind is shown read-only rather than rendered as a broken control. The server may add
-      // a value domain before this app knows about it.
-      return ListTile(
-        title: Text(label, style: const TextStyle(fontSize: 14)),
-        subtitle: Text(
-          l10n.privacyScreenManagedOnWeb,
-          style: TextStyle(color: colors.textSubtle, fontSize: 11),
-        ),
-        trailing: Text(
-          PrivacySettingsScreenLabels.value(l10n, setting.value),
-          style: TextStyle(color: colors.textMuted, fontSize: 13),
-        ),
-      );
-    }
+    // A value the server holds but this list does not (a server newer than the app) is kept as its own entry
+    // rather than silently replaced: otherwise the picker would show the first option and a tap elsewhere
+    // would read as though the setting were already that.
+    final entries = [
+      if (!options.contains(setting.value) && setting.value.isNotEmpty) setting.value,
+      ...options,
+    ];
 
     return ListTile(
       title: Text(label, style: const TextStyle(fontSize: 14)),
-      subtitle: setting.isDefault
-          ? Text(l10n.privacyScreenDefault, style: TextStyle(color: colors.textSubtle, fontSize: 11))
-          : null,
-      trailing: DropdownButton<String>(
-        value: options.contains(setting.value) ? setting.value : null,
-        hint: Text(PrivacySettingsScreenLabels.value(l10n, setting.value)),
-        underline: const SizedBox.shrink(),
-        isDense: true,
-        style: TextStyle(fontSize: 13, color: colors.text),
-        items: [
-          for (final option in options)
-            DropdownMenuItem(
-              value: option,
-              child: Text(PrivacySettingsScreenLabels.value(l10n, option)),
-            ),
-        ],
-        onChanged: (value) {
-          if (value != null) onChanged(value);
-        },
+      subtitle: defaultNote,
+      trailing: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: DropdownButton<String>(
+          key: ValueKey('privacy-picker-${setting.key}'),
+          value: setting.value.isEmpty ? null : setting.value,
+          hint: Text(current),
+          underline: const SizedBox.shrink(),
+          style: TextStyle(fontSize: 13, color: colors.text),
+          items: [
+            for (final option in entries)
+              DropdownMenuItem(
+                value: option,
+                child: Text(PrivacySettingsScreenLabels.optionLabel(l10n, setting.kind, option)),
+              ),
+          ],
+          onChanged: (value) {
+            if (value != null) onChanged(value);
+          },
+        ),
       ),
     );
   }
-
-  /// Human copy for a dotted setting key.
-  ///
-  /// Falls back to a de-dotted, sentence-cased version of the key. An unrecognised setting is therefore
-  /// still usable rather than hidden — the server owns the catalogue, so this list will always lag it.
-  static String _label(L10n l10n, String key) => switch (key) {
-        'privacy.profile.visibility' => l10n.privacyScreenProfileVisibility,
-        'privacy.profile.searchability' => l10n.privacyScreenProfileSearchability,
-        'privacy.profile.birthday_visibility' => l10n.privacyScreenBirthdayVisibility,
-        'privacy.profile.indexable' => l10n.privacyScreenIndexable,
-        'privacy.posts.default_audience' => l10n.privacyScreenDefaultAudience,
-        'privacy.posts.max_audience' => l10n.privacyScreenMaxAudience,
-        'privacy.graph.who_can_follow' => l10n.privacyScreenWhoCanFollow,
-        'privacy.graph.follow_approval' => l10n.privacyScreenFollowApproval,
-        'privacy.graph.who_can_friend' => l10n.privacyScreenWhoCanFriend,
-        'privacy.graph.friends_visibility' => l10n.privacyScreenFriendsVisibility,
-        'privacy.graph.following_visibility' => l10n.privacyScreenFollowingVisibility,
-        'privacy.messaging.who_can_message' => l10n.privacyScreenWhoCanMessage,
-        'privacy.messaging.read_receipts' => l10n.privacyScreenReadReceipts,
-        'privacy.messaging.typing_indicators' => l10n.privacyScreenTypingIndicators,
-        'privacy.tagging.who_can_tag' => l10n.privacyScreenWhoCanTag,
-        'privacy.tagging.who_can_mention' => l10n.privacyScreenWhoCanMention,
-        'privacy.tagging.tag_review' => l10n.privacyScreenTagReview,
-        'privacy.comments.who_can_comment' => l10n.privacyScreenWhoCanComment,
-        'privacy.discovery.find_by_email' => l10n.privacyScreenFindByEmail,
-        'privacy.discovery.find_by_phone' => l10n.privacyScreenFindByPhone,
-        'privacy.discovery.suggest_account' => l10n.privacyScreenSuggestAccount,
-        'privacy.presence.show_online_status' => l10n.privacyScreenShowOnline,
-        'privacy.presence.show_last_active' => l10n.privacyScreenShowLastActive,
-        'privacy.events.who_can_invite' => l10n.privacyScreenWhoCanInvite,
-        _ => PrivacySettingsScreenLabels.fromKey(key),
-      };
 }
 
-/// Label helpers, extracted so both the row and the screen share one fallback.
+/// Label helpers, shared by the row and the screen.
 class PrivacySettingsScreenLabels {
   const PrivacySettingsScreenLabels._();
 
-  static String value(L10n l10n, String raw) => switch (raw) {
+  /// The current value of [setting], in words.
+  static String value(L10n l10n, PrivacySetting setting) => optionLabel(l10n, setting.kind, setting.value);
+
+  /// One value of a setting of [kind], in words. Unknown values are shown as sent rather than hidden.
+  static String optionLabel(L10n l10n, String kind, String raw) {
+    if (kind == 'AUDIENCE') return audienceLabelOf(l10n, raw);
+    if (kind == 'BOOLEAN') {
+      return raw == 'true' || raw == 'YES' ? l10n.privacyScreenValueOn : l10n.privacyScreenValueOff;
+    }
+    return level(l10n, raw);
+  }
+
+  /// A `PrivacyLevel`, in words — every one of the six has copy in every locale.
+  static String level(L10n l10n, String raw) => switch (raw) {
         'EVERYONE' => l10n.privacyScreenValueEveryone,
-        'FOLLOWERS' => l10n.profileFollowers,
-        'FRIENDS' => l10n.profileFriends,
+        'FOLLOWERS' => l10n.privacyScreenValueFollowers,
+        'FRIENDS_OF_FRIENDS' => l10n.privacyScreenValueFriendsOfFriends,
+        'FRIENDS' => l10n.privacyScreenValueFriends,
         'CLOSE_FRIENDS' => l10n.privacyScreenValueCloseFriends,
         'NO_ONE' => l10n.privacyScreenValueNoOne,
-        'ONLY_ME' => l10n.privacyScreenValueOnlyMe,
-        'YES' => l10n.privacyScreenValueOn,
-        'NO' => l10n.privacyScreenValueOff,
         _ => raw,
+      };
+
+  /// Human copy for a server setting key (`PrivacySetting`'s catalogue, the same keys the web's form labels).
+  ///
+  /// Falls back to a de-dotted, sentence-cased version of the key. An unrecognised setting is therefore
+  /// still usable rather than hidden — the server owns the catalogue, so this list will always lag it.
+  static String setting(L10n l10n, String key) => switch (key) {
+        'privacy.profile.visibility' => l10n.privacyScreenProfileVisibility,
+        'privacy.profile.searchability' => l10n.privacyScreenProfileSearchability,
+        'privacy.profile.suggest_to_others' => l10n.privacyScreenSuggestAccount,
+        'privacy.profile.bio_visibility' => l10n.privacyScreenBioVisibility,
+        'privacy.profile.location_visibility' => l10n.privacyScreenLocationVisibility,
+        'privacy.profile.work_education_visibility' => l10n.privacyScreenWorkEducationVisibility,
+        'privacy.profile.communities_visibility' => l10n.privacyScreenCommunitiesVisibility,
+        'privacy.profile.birthday_visibility' => l10n.privacyScreenBirthdayVisibility,
+        'privacy.graph.friends_list_visibility' => l10n.privacyScreenFriendsVisibility,
+        'privacy.graph.following_list_visibility' => l10n.privacyScreenFollowingVisibility,
+        'privacy.graph.followers_list_visibility' => l10n.privacyScreenFollowersVisibility,
+        'privacy.graph.follow_approval_required' => l10n.privacyScreenFollowApproval,
+        'privacy.graph.who_can_send_friend_request' => l10n.privacyScreenWhoCanFriend,
+        'privacy.content.default_post_audience' => l10n.privacyScreenDefaultAudience,
+        'privacy.content.post_visibility_ceiling' => l10n.privacyScreenMaxAudience,
+        'privacy.content.who_can_comment' => l10n.privacyScreenWhoCanComment,
+        'privacy.content.who_can_share' => l10n.privacyScreenWhoCanShare,
+        'privacy.content.who_can_tag' => l10n.privacyScreenWhoCanTag,
+        'privacy.content.tag_review_required' => l10n.privacyScreenTagReview,
+        'privacy.content.who_can_mention' => l10n.privacyScreenWhoCanMention,
+        'privacy.messaging.who_can_message' => l10n.privacyScreenWhoCanMessage,
+        'privacy.messaging.who_can_add_to_group' => l10n.privacyScreenWhoCanAddToGroup,
+        'privacy.messaging.read_receipts' => l10n.privacyScreenReadReceipts,
+        'privacy.messaging.typing_indicators' => l10n.privacyScreenTypingIndicators,
+        'privacy.events.who_can_invite' => l10n.privacyScreenWhoCanInvite,
+        'privacy.presence.show_online_status' => l10n.privacyScreenShowOnline,
+        'privacy.presence.show_last_active' => l10n.privacyScreenShowLastActive,
+        'privacy.search_engine_indexing' => l10n.privacyScreenIndexable,
+        'privacy.discovery.by_email' => l10n.privacyScreenFindByEmail,
+        'privacy.discovery.by_phone' => l10n.privacyScreenFindByPhone,
+        'privacy.discovery.contact_sync' => l10n.privacyScreenContactSync,
+        'privacy.data.personalised_recommendations' => l10n.privacyScreenPersonalisedRecommendations,
+        'privacy.data.analytics_telemetry' => l10n.privacyScreenAnalyticsTelemetry,
+        'privacy.data.sensitive_content_filter' => l10n.privacyScreenSensitiveContentFilter,
+        _ => fromKey(key),
       };
 
   static String fromKey(String key) {

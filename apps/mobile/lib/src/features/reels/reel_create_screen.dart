@@ -11,6 +11,7 @@ import '../../theme/tokens.dart';
 import '../../util/video_pick.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
+import '../../theme/brand.dart';
 
 /// Posts a reel: one vertical clip of up to three minutes, with a caption.
 ///
@@ -218,7 +219,7 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
                 RadioListTile<String>(
                   value: 'PUBLIC',
                   title: Text(l10n.communitySettingsVisibilityPublic),
-                  subtitle: Text(l10n.reelCreatePublicBody),
+                  subtitle: Text(l10n.reelCreatePublicBody(Brand.name)),
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                 ),

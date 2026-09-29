@@ -45,19 +45,88 @@ public class PostVisibility {
     private final CustomAudienceMemberRepository customAudience;
     private final com.nexora.moderation.api.ContentSafety contentSafety;
     private final com.nexora.communities.api.CommunityAccess communities;
+    private final com.nexora.events.api.EventDiscussionAccess eventDiscussions;
 
+    /**
+     * Without the event stage — for callers (tests) that predate event discussions. Every event post is withheld,
+     * which is the fail-closed direction.
+     */
     public PostVisibility(PrivacyDecisionService privacy,
                           VisibilityEvaluator evaluator,
                           AccountDirectory accounts,
                           CustomAudienceMemberRepository customAudience,
                           com.nexora.moderation.api.ContentSafety contentSafety,
                           com.nexora.communities.api.CommunityAccess communities) {
+        this(privacy, evaluator, accounts, customAudience, contentSafety, communities,
+                (eventId, viewer) -> com.nexora.events.api.EventDiscussionStanding.HIDDEN);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PostVisibility(PrivacyDecisionService privacy,
+                          VisibilityEvaluator evaluator,
+                          AccountDirectory accounts,
+                          CustomAudienceMemberRepository customAudience,
+                          com.nexora.moderation.api.ContentSafety contentSafety,
+                          com.nexora.communities.api.CommunityAccess communities,
+                          com.nexora.events.api.EventDiscussionAccess eventDiscussions) {
         this.privacy = privacy;
         this.evaluator = evaluator;
         this.accounts = accounts;
         this.customAudience = customAudience;
         this.contentSafety = contentSafety;
         this.communities = communities;
+        this.eventDiscussions = eventDiscussions;
+    }
+
+    /**
+     * This viewer's standing in an event's discussion thread — the event half of the container gate for a post
+     * with an {@code event_id}. Exposed so the write paths ask the same question the read gate does.
+     */
+    @Transactional(readOnly = true)
+    public com.nexora.events.api.EventDiscussionStanding eventStanding(UUID eventId, NexoraPrincipal viewer) {
+        return eventDiscussions.standing(eventId, viewer);
+    }
+
+    /**
+     * The container gate for one post, including the event stage that {@link #communityGateFor} cannot answer
+     * from an id alone (an event's visibility needs the viewer's relationship to its host, so it needs the
+     * principal). For a post outside an event this is exactly {@link #communityGateFor}.
+     */
+    public com.nexora.privacy.api.CommunityGate containerGateFor(PostEntity post, NexoraPrincipal viewer) {
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        com.nexora.privacy.api.CommunityGate gate = communityGateFor(post, viewerId);
+        if (post.getEventId() == null || post.isArchived() || post.isScheduled()) {
+            return gate;
+        }
+        return eventDiscussions.standing(post.getEventId(), viewer).canRead()
+                ? com.nexora.privacy.api.CommunityGate.READABLE
+                : com.nexora.privacy.api.CommunityGate.WITHHELD;
+    }
+
+    /**
+     * {@link #communityGatesFor(java.util.Collection, UUID)} plus the event stage, batched per event: a page touches
+     * a handful of distinct events at most, so the cost is bounded by the number of events rather than posts.
+     */
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, com.nexora.privacy.api.CommunityGate> containerGatesFor(
+            java.util.Collection<PostEntity> posts, NexoraPrincipal viewer) {
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        java.util.Map<UUID, com.nexora.privacy.api.CommunityGate> gates = communityGatesFor(posts, viewerId);
+        if (posts == null || posts.isEmpty()) {
+            return gates;
+        }
+        java.util.Map<UUID, Boolean> readable = new java.util.HashMap<>();
+        for (PostEntity post : posts) {
+            if (post.getEventId() == null || post.isArchived() || post.isScheduled()) {
+                continue;
+            }
+            boolean canRead = readable.computeIfAbsent(post.getEventId(),
+                    id -> eventDiscussions.standing(id, viewer).canRead());
+            gates.put(post.getId(), canRead
+                    ? com.nexora.privacy.api.CommunityGate.READABLE
+                    : com.nexora.privacy.api.CommunityGate.WITHHELD);
+        }
+        return gates;
     }
 
     /** Decides whether this viewer may see this post. */
@@ -75,7 +144,7 @@ public class PostVisibility {
 
         return evaluator.evaluateContent(viewer, author, relationship, settings,
                 post.getAudience(), customMember, post.isDeleted(),
-                labelFor(post.getId(), viewer), communityGateFor(post, viewerId),
+                labelFor(post.getId(), viewer), containerGateFor(post, viewer),
                 ErrorCode.POST_NOT_FOUND);
     }
 
@@ -101,11 +170,23 @@ public class PostVisibility {
      * ticket rather than a test failure.
      */
     public com.nexora.privacy.api.CommunityGate communityGateFor(PostEntity post, UUID viewerId) {
+        if (post.isArchived()) {
+            // Archived by its author (V1060): hidden from everybody else without being deleted. Same stage and the
+            // same reasoning as a scheduled post below — the author short-circuit runs first, so the author still
+            // reads it (the archive list, unarchive), and nobody else learns it exists.
+            return com.nexora.privacy.api.CommunityGate.WITHHELD;
+        }
         if (post.isScheduled()) {
             // Not published yet. Withheld from everybody through the same stage that withholds a held community
             // post, and for the same reason: the evaluator's author short-circuit runs first, so the author reads
             // their own scheduled post and nobody else learns it exists. Checked before the community lookup so
             // no stage below can re-admit it.
+            return com.nexora.privacy.api.CommunityGate.WITHHELD;
+        }
+        if (post.getEventId() != null) {
+            // An event discussion post (V1062). Its container is the event, whose visibility needs the viewer's
+            // principal rather than an id — containerGateFor answers it. Failing closed here means a caller that
+            // reaches this overload directly can never make an event post readable by its audience alone.
             return com.nexora.privacy.api.CommunityGate.WITHHELD;
         }
         UUID communityId = post.getCommunityId();
@@ -158,8 +239,13 @@ public class PostVisibility {
         java.util.Map<UUID, Boolean> moderates = new java.util.HashMap<>();
 
         for (PostEntity post : posts) {
-            if (post.isScheduled()) {
-                // See communityGateFor: a scheduled post is unpublished, and only its author may read it.
+            if (post.isArchived() || post.isScheduled()) {
+                // See communityGateFor: an archived or scheduled post is readable by its author alone.
+                gates.put(post.getId(), com.nexora.privacy.api.CommunityGate.WITHHELD);
+                continue;
+            }
+            if (post.getEventId() != null) {
+                // Fail closed; containerGatesFor overlays the real event decision. See communityGateFor.
                 gates.put(post.getId(), com.nexora.privacy.api.CommunityGate.WITHHELD);
                 continue;
             }

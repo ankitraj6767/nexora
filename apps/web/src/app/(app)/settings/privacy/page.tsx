@@ -79,7 +79,7 @@ export default async function PrivacySettingsPage() {
             <p className="nx-card p-16 text-sm text-text-muted">{t('privacySettings.minor')}</p>
           ) : null}
 
-          <PrivacyForm settings={settings.settings} />
+          <PrivacyForm settings={settings.settings} minor={settings.minor} />
         </>
       ) : null}
     </div>

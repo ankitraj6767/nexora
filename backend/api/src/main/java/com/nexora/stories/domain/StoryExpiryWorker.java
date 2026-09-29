@@ -4,6 +4,7 @@ import com.nexora.media.api.MediaAccess;
 import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.stories.api.StoryEvents;
+import com.nexora.stories.infrastructure.StoryHighlightItemRepository;
 import com.nexora.stories.infrastructure.StoryRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -70,6 +71,7 @@ public class StoryExpiryWorker {
     private static final Duration COLD_START_WINDOW = Duration.ofMinutes(5);
 
     private final StoryRepository stories;
+    private final StoryHighlightItemRepository highlightItems;
     private final MediaAccess media;
     private final DomainEventPublisher events;
     /**
@@ -94,11 +96,13 @@ public class StoryExpiryWorker {
     private volatile Instant watermark;
 
     public StoryExpiryWorker(StoryRepository stories,
+                             StoryHighlightItemRepository highlightItems,
                              MediaAccess media,
                              DomainEventPublisher events,
                              PlatformTransactionManager transactions,
                              Clock clock) {
         this.stories = stories;
+        this.highlightItems = highlightItems;
         this.media = media;
         this.events = events;
         this.passTransaction = new TransactionTemplate(transactions);
@@ -180,8 +184,13 @@ public class StoryExpiryWorker {
         if (archivable.isEmpty()) {
             return;
         }
+        // A highlighted story is still being shown on its author's profile, so its media stays claimed. It is
+        // flagged archived like any other; StoryHighlightService releases the asset when the story leaves its
+        // last highlight.
+        java.util.Set<UUID> highlighted = new java.util.HashSet<>(highlightItems.findHighlightedAmong(
+                archivable.stream().map(StoryEntity::getId).toList()));
         for (StoryEntity story : archivable) {
-            if (story.getMediaAssetId() != null) {
+            if (story.getMediaAssetId() != null && !highlighted.contains(story.getId())) {
                 media.detachAll(MediaAccess.AttachmentTarget.STORY, story.getId());
             }
             story.archive(now);

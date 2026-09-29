@@ -12,6 +12,40 @@
 
 name: nexora
 
+# Shared environment for the opt-in `apps` profile (bottom of this file). The repo-root
+# .env is read first (env_file, optional); these override only what has to differ
+# inside the compose network — hostnames instead of localhost, and the settings that
+# make the three JVM deployables behave like their Kubernetes counterparts.
+x-nexora-backend-env: &nexora-backend-env
+  SPRING_PROFILES_ACTIVE: local
+  TZ: UTC
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-nexora}
+  # The non-owner login from postgres/initdb (DATABASE_ACCESS.md §2). An existing
+  # volume needs postgres/ensure-app-role.sh once (LOCAL_SETUP.md, "Database roles").
+  SPRING_DATASOURCE_USERNAME: nexora_api
+  SPRING_DATASOURCE_PASSWORD: nexora_api_local_only
+  # Migrations run once in the migrate service, as in a deployment.
+  NEXORA_FLYWAY_ENABLED: 'false'
+  REDIS_HOST: redis
+  REDIS_PORT: '6379'
+  NEXORA_S3_ENDPOINT: http://minio:9000
+  NEXORA_S3_ACCESS_KEY: ${AWS_ACCESS_KEY_ID:-nexora_minio}
+  NEXORA_S3_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY:-nexora_minio_local_only}
+  SMTP_HOST: mailpit
+  SMTP_PORT: '1025'
+  NEXORA_CLAMAV_HOST: clamav
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  # Same value on the API and the web tiers, or every browser user shares one
+  # rate-limit bucket (.env.example, "Web BFF → API trust").
+  NEXORA_EDGE_BFF_SHARED_SECRET: ${NEXORA_EDGE_BFF_SHARED_SECRET:-nexora_edge_bff_secret_local_only}
+
+x-nexora-web-env: &nexora-web-env
+  NEXORA_API_URL: http://api:8080
+  # Served over plain HTTP locally; unset means Secure everywhere else.
+  NEXORA_COOKIE_SECURE: 'false'
+  NEXORA_CLIENT_IP_HOPS: '1'
+  NEXORA_EDGE_BFF_SHARED_SECRET: ${NEXORA_EDGE_BFF_SHARED_SECRET:-nexora_edge_bff_secret_local_only}
+
 services:
   # ---------------------------------------------------------------------------
   # PostgreSQL 16 - the source of truth
@@ -85,12 +119,13 @@ services:
   #
   # The workers image with --nexora.migrate-only: applies database/migrations
   # (baked into the image) as the schema OWNER and exits 0/1. It is the only
-  # service here that is given the owner credential. This file runs no backend
-  # service — the api and workers run on the host (scripts/run-api.sh), where
-  # NEXORA_FLYWAY_ENABLED defaults to true — so nothing depends_on it; a
-  # containerised api would declare
+  # service here that is given the owner credential. By default this file runs no
+  # backend service — the api and workers run on the host (scripts/run-api.sh),
+  # where NEXORA_FLYWAY_ENABLED defaults to true. The opt-in `apps` profile runs
+  # them in containers; those declare
   #   depends_on: { migrate: { condition: service_completed_successfully } }
-  # and run with NEXORA_FLYWAY_ENABLED=false and only the nexora_api login.
+  # and run with NEXORA_FLYWAY_ENABLED=false and only the nexora_api login, which
+  # is why this service is also in the `apps` profile.
   # ---------------------------------------------------------------------------
   migrate:
     build:
@@ -98,7 +133,7 @@ services:
       dockerfile: infrastructure/docker/Dockerfile.workers
     image: nexora/workers:dev
     container_name: nexora-migrate
-    profiles: ['migrate']
+    profiles: ['migrate', 'apps']
     restart: 'no'
     command: ['--nexora.migrate-only']
     depends_on:
@@ -300,6 +335,188 @@ services:
       - ./grafana/dashboards:/etc/grafana/dashboards:ro
     depends_on:
       - prometheus
+
+  # ===========================================================================
+  # Opt-in `apps` profile: the six deployables in containers, built from the same
+  # Dockerfiles as CI and the deploy pipeline. Plain `docker compose up` starts
+  # none of this.
+  #
+  #   docker compose -f infrastructure/docker/docker-compose.yml --profile apps up -d --build
+  #
+  # Order: postgres/redis/minio healthy -> migrate completes -> api, realtime,
+  # workers start -> backend-ready turns healthy -> web, admin, creator-studio.
+  # Host ports match the host-run defaults (LOCAL_SETUP.md, "Ports"), so the two
+  # ways of running cannot both be up at once. Workers' actuator is published on
+  # 8082 because that is where prometheus.yml scrapes it.
+  # ===========================================================================
+  api:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.api
+    image: nexora/api:dev
+    container_name: nexora-api
+    profiles: ['apps']
+    restart: unless-stopped
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      <<: *nexora-backend-env
+      SPRING_APPLICATION_NAME: api
+      NEXORA_OUTBOX_DRAIN_ENABLED: 'false'
+      NEXORA_MEDIA_PROCESSING_ENABLED: 'false'
+    ports:
+      - '8080:8080'
+    depends_on: &nexora-backend-depends
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
+    # No healthcheck here: the image is distroless (no shell, no curl), so compose
+    # cannot probe it from inside. backend-ready below probes it over the network.
+
+  realtime:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.realtime
+    image: nexora/realtime:dev
+    container_name: nexora-realtime
+    profiles: ['apps']
+    restart: unless-stopped
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      <<: *nexora-backend-env
+      SPRING_APPLICATION_NAME: realtime
+      SERVER_PORT: '8081'
+      NEXORA_OUTBOX_DRAIN_ENABLED: 'false'
+      NEXORA_MEDIA_PROCESSING_ENABLED: 'false'
+      NEXORA_BOOTSTRAP_ADMIN_ENABLED: 'false'
+    ports:
+      - '8081:8081'
+    depends_on: *nexora-backend-depends
+
+  workers:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.workers
+    image: nexora/workers:dev
+    container_name: nexora-workers
+    profiles: ['apps']
+    restart: unless-stopped
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      <<: *nexora-backend-env
+      SPRING_APPLICATION_NAME: workers
+      SERVER_PORT: '8090'
+      # The only deployable where these are true (kubernetes/base/workers.yaml).
+      NEXORA_OUTBOX_DRAIN_ENABLED: 'true'
+      NEXORA_MEDIA_PROCESSING_ENABLED: 'true'
+      NEXORA_BOOTSTRAP_ADMIN_ENABLED: 'false'
+    ports:
+      - '8082:8090'
+    depends_on: *nexora-backend-depends
+
+  # Readiness gate for the JVM services. Their images have no shell to run a
+  # healthcheck with, so this small container probes their readiness endpoints
+  # (PostgreSQL + Redis) over the compose network, and the web tiers depend on it.
+  # redis:7.4-alpine is reused only for its busybox wget — no extra image to pull.
+  backend-ready:
+    image: redis:7.4-alpine
+    container_name: nexora-backend-ready
+    profiles: ['apps']
+    restart: unless-stopped
+    entrypoint: ['tail', '-f', '/dev/null']
+    depends_on:
+      api:
+        condition: service_started
+      realtime:
+        condition: service_started
+      workers:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://api:8080/actuator/health/readiness &&
+          wget -q -O /dev/null http://realtime:8081/actuator/health/readiness &&
+          wget -q -O /dev/null http://workers:8090/actuator/health/readiness
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
+  web:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.next
+      args:
+        APP: web
+        NEXT_PUBLIC_SITE_URL: http://localhost:3000
+    image: nexora/web:dev
+    container_name: nexora-web
+    profiles: ['apps']
+    restart: unless-stopped
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      <<: *nexora-web-env
+      NEXORA_REALTIME_URL: ws://realtime:8081/ws
+      NEXORA_WEB_ORIGIN: http://localhost:3000
+    ports:
+      - '3000:3000'
+    depends_on: &nexora-web-depends
+      backend-ready:
+        condition: service_healthy
+    # Healthcheck: the image's own HEALTHCHECK (next-healthcheck.mjs).
+
+  admin:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.next
+      args:
+        APP: admin
+    image: nexora/admin:dev
+    container_name: nexora-admin
+    profiles: ['apps']
+    restart: unless-stopped
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      <<: *nexora-web-env
+    ports:
+      - '3200:3000'
+    depends_on: *nexora-web-depends
+
+  creator-studio:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.next
+      args:
+        APP: creator-studio
+    image: nexora/creator-studio:dev
+    container_name: nexora-creator-studio
+    profiles: ['apps']
+    restart: unless-stopped
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      <<: *nexora-web-env
+    ports:
+      - '3300:3000'
+    depends_on: *nexora-web-depends
 
 volumes:
   clamav-db:

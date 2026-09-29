@@ -9,15 +9,23 @@ import {
   type UploadHandle,
 } from '@/lib/upload-client';
 import { useT } from '@/i18n/client';
-import { completeUpload, discardMedia, requestUploadTicket } from './media-actions';
+import { completeUpload, discardMedia, importGif, requestUploadTicket } from './media-actions';
 
 export type AttachmentState = 'uploading' | 'finishing' | 'done' | 'failed';
 
 export interface Attachment {
   localId: string;
-  file: File;
-  /** An object URL for the preview. Local only — never sent anywhere. */
+  /** The chosen file. Absent for a GIF picked from the search provider, which the server fetches itself. */
+  file?: File;
+  /**
+   * An object URL for the preview — local only, never sent anywhere — or, for a provider GIF, the provider's own
+   * preview URL (already on screen in the picker).
+   */
   preview: string;
+  /** A GIF chosen from the search provider: imported server-side by id rather than uploaded. */
+  providerId?: string;
+  /** An animated GIF, labelled as such in the tray. */
+  gif?: boolean;
   state: AttachmentState;
   progress: number;
   assetId?: string;
@@ -34,9 +42,13 @@ export interface Attachment {
  * is usually already in storage. Nothing is lost on a failed upload — the file stays in the tray with a retry,
  * and the words in the composer are untouched.
  */
-export function useAttachments(max: number, options: { allowVideo?: boolean } = {}) {
+export function useAttachments(
+  max: number,
+  options: { allowVideo?: boolean; allowGif?: boolean } = {},
+) {
   const t = useT();
   const allowVideo = options.allowVideo ?? false;
+  const allowGif = options.allowGif ?? false;
   const [items, setItems] = useState<Attachment[]>([]);
   const handles = useRef(new Map<string, UploadHandle>());
   const itemsRef = useRef(items);
@@ -95,6 +107,20 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
     [patch, t],
   );
 
+  /** Imports a provider GIF by id. No bytes pass through the browser; the API fetches it from the provider. */
+  const runImport = useCallback(
+    async (localId: string, providerId: string) => {
+      patch(localId, { state: 'finishing', progress: 0, error: undefined, assetId: undefined });
+      const imported = await importGif(providerId);
+      if (!imported.ok || !imported.media) {
+        patch(localId, { state: 'failed', error: imported.error ?? t('attachments.uploadFailed') });
+        return;
+      }
+      patch(localId, { state: 'done', progress: 1, assetId: imported.media.id });
+    },
+    [patch, t],
+  );
+
   /** Adds files, refusing what cannot work before spending any bandwidth on it. */
   const add = useCallback(
     (files: FileList | File[]): string[] => {
@@ -110,7 +136,7 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
       }
       const accepted: Attachment[] = [];
       for (const file of chosen.slice(0, Math.max(0, room))) {
-        const problem = precheck(file, allowVideo);
+        const problem = precheck(file, allowVideo, allowGif);
         if (problem) {
           problems.push(problem);
           continue;
@@ -137,17 +163,47 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
           progress: 0,
           alt: '',
           video,
+          gif: file.type === 'image/gif',
         });
       }
       if (accepted.length > 0) {
         setItems((current) => [...current, ...accepted]);
         for (const item of accepted) {
-          void run(item.localId, item.file);
+          void run(item.localId, fileOf(item));
         }
       }
       return problems;
     },
-    [max, run, allowVideo, t],
+    [max, run, allowVideo, allowGif, t],
+  );
+
+  /** Adds a GIF chosen in the provider picker. Same room and video rules as a file. */
+  const addProviderGif = useCallback(
+    (gif: { id: string; previewUrl: string; title?: string | null }): string | null => {
+      if (itemsRef.current.length >= max) {
+        return t('attachments.tooMany', { count: max });
+      }
+      if (itemsRef.current.some((item) => item.video)) {
+        return t('attachments.removeVideo', {
+          name: gif.title?.trim() ? gif.title : t('gifPicker.untitled'),
+        });
+      }
+      const item: Attachment = {
+        localId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        preview: gif.previewUrl,
+        providerId: gif.id,
+        state: 'finishing',
+        progress: 0,
+        // The provider's description is a reasonable starting point; the author can change it before posting.
+        alt: (gif.title ?? '').slice(0, 1000),
+        video: false,
+        gif: true,
+      };
+      setItems((current) => [...current, item]);
+      void runImport(item.localId, gif.id);
+      return null;
+    },
+    [max, runImport, t],
   );
 
   const remove = useCallback((localId: string) => {
@@ -155,7 +211,9 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
     handles.current.get(localId)?.abort();
     handles.current.delete(localId);
     if (item) {
-      URL.revokeObjectURL(item.preview);
+      if (item.file) {
+        URL.revokeObjectURL(item.preview);
+      }
       if (item.assetId) {
         // Best effort: an orphaned upload expires from the uploads bucket on its own lifecycle anyway.
         void discardMedia(item.assetId);
@@ -167,11 +225,13 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
   const retry = useCallback(
     (localId: string) => {
       const item = itemsRef.current.find((candidate) => candidate.localId === localId);
-      if (item) {
+      if (item?.providerId) {
+        void runImport(localId, item.providerId);
+      } else if (item?.file) {
         void run(localId, item.file);
       }
     },
-    [run],
+    [run, runImport],
   );
 
   const move = useCallback((localId: string, delta: -1 | 1) => {
@@ -195,7 +255,9 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
   /** Forgets everything after a successful post, without deleting the now-attached assets. */
   const clear = useCallback(() => {
     for (const item of itemsRef.current) {
-      URL.revokeObjectURL(item.preview);
+      if (item.file) {
+        URL.revokeObjectURL(item.preview);
+      }
     }
     setItems([]);
   }, []);
@@ -213,5 +275,13 @@ export function useAttachments(max: number, options: { allowVideo?: boolean } = 
   const failed = items.some((item) => item.state === 'failed');
   const ready = items.filter((item) => item.state === 'done' && item.assetId);
 
-  return { items, add, remove, retry, move, setAlt, clear, busy, failed, ready };
+  return { items, add, addProviderGif, remove, retry, move, setAlt, clear, busy, failed, ready };
+}
+
+/** The file of an attachment just built from one — always present there. */
+function fileOf(item: Attachment): File {
+  if (!item.file) {
+    throw new Error('attachment without a file');
+  }
+  return item.file;
 }

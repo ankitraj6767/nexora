@@ -37,6 +37,15 @@ public class ModerationQueryStore {
     /** The case statuses that count as "open" for lookups and idempotency. */
     public static final List<String> OPEN_STATUSES = List.of("OPEN", "IN_REVIEW", "REOPENED");
 
+    /**
+     * Claim order, as {@code CaseRepository.claimNext} and {@code peekQueue} spell it in JPQL and
+     * {@code moderation_case_claim_rank_idx} (V1076) indexes it: escalation rank first ({@code IMMEDIATE} = 0),
+     * then priority, SLA deadline, age, and the id tiebreak. Never {@code escalation_flag DESC}: the flag is text and
+     * {@code 'NONE' > 'IMMEDIATE'}.
+     */
+    static final String CLAIM_ORDER =
+            "c.escalation_rank ASC, c.priority_score DESC, c.sla_deadline ASC, c.created_at ASC, c.id ASC";
+
     private final JdbcTemplate jdbc;
 
     public ModerationQueryStore(JdbcTemplate jdbc) {
@@ -75,11 +84,62 @@ public class ModerationQueryStore {
         args.add(queue);
         args.add(excludedReasons.toArray(String[]::new));
         appendFilter(sql, args, filter);
-        sql.append(" ORDER BY c.escalation_flag DESC, c.priority_score DESC, c.sla_deadline ASC, c.created_at ASC,"
-                + " c.id ASC OFFSET ? LIMIT ?");
+        sql.append(" ORDER BY ").append(CLAIM_ORDER).append(" OFFSET ? LIMIT ?");
         args.add(Math.max(0, offset));
         args.add(fetch);
         return jdbc.queryForList(sql.toString(), UUID.class, args.toArray());
+    }
+
+    /**
+     * One queue's claimable cases in claim order, filtered and keyset-paged.
+     *
+     * <p>The order is exactly {@code CaseRepository.peekQueue}'s and {@code claimNext}'s — {@link #CLAIM_ORDER} — so
+     * what a peek shows first is what a claim would hand over. Mixed directions are paged with one row comparison
+     * over ascending equivalents: the generated {@code escalation_rank} ({@code IMMEDIATE} 0, {@code NONE} 1; V1076),
+     * the negated score, and the rest as stored. Each row carries its own keys at the database's precision, as
+     * {@link #cases} does.
+     *
+     * <p>Unlike {@link #queuePage}, which carries an offset, a keyset page is stable while colleagues claim from the
+     * queue: a claimed case disappears without shifting everything behind it by one.
+     */
+    public List<QueueKeyed> queueCases(String queue, Collection<String> excludedReasons, QueueCriteria criteria,
+                                       QueueKeyed after, int fetch) {
+        StringBuilder sql = new StringBuilder("SELECT c.id, c.escalation_rank, c.priority_score, c.sla_deadline,"
+                + " c.created_at FROM moderation_case c WHERE c.queue_name = ?"
+                + " AND c.status IN ('OPEN', 'REOPENED') AND NOT (c.reason = ANY (?))");
+        List<Object> args = new ArrayList<>();
+        args.add(queue);
+        args.add(excludedReasons.toArray(String[]::new));
+        if (criteria != null) {
+            appendFilter(sql, args, new CaseFilter(null, criteria.reason(), null, criteria.minSeverity(),
+                    criteria.targetType(), null, criteria.overdue() ? Boolean.TRUE : null,
+                    criteria.escalated() ? Boolean.TRUE : null));
+            if (criteria.country() != null) {
+                sql.append(" AND c.subject_country = ?");
+                args.add(criteria.country());
+            }
+            if (criteria.language() != null) {
+                sql.append(" AND c.subject_language = ?");
+                args.add(criteria.language());
+            }
+        }
+        if (after != null) {
+            sql.append(" AND (c.escalation_rank, -c.priority_score, c.sla_deadline, c.created_at, c.id)"
+                    + " > (?, ?, ?, ?, ?)");
+            args.add(after.escalationRank());
+            args.add(-after.priorityScore());
+            args.add(Timestamp.from(after.slaDeadline()));
+            args.add(Timestamp.from(after.createdAt()));
+            args.add(after.id());
+        }
+        sql.append(" ORDER BY ").append(CLAIM_ORDER).append(" LIMIT ?");
+        args.add(fetch);
+        return jdbc.query(sql.toString(), (rs, i) -> new QueueKeyed(
+                rs.getObject("id", UUID.class),
+                rs.getInt("escalation_rank"),
+                rs.getInt("priority_score"),
+                rs.getTimestamp("sla_deadline").toInstant(),
+                rs.getTimestamp("created_at").toInstant()), args.toArray());
     }
 
     /** Which of these cases a reviewer escalated (an ESCALATION note exists). */
@@ -171,6 +231,10 @@ public class ModerationQueryStore {
         if (f.targetType() != null) {
             sql.append(" AND r.target_type = ?");
             args.add(f.targetType());
+        }
+        if (f.subjectUserId() != null) {
+            sql.append(" AND r.target_user_id = ?");
+            args.add(f.subjectUserId());
         }
         appendKeyset(sql, args, "r", cursorAt, cursorId);
         sql.append(" ORDER BY r.created_at DESC, r.id DESC LIMIT ?");
@@ -273,6 +337,31 @@ public class ModerationQueryStore {
                 caseId, limit);
     }
 
+    /**
+     * One case's notes oldest first, keyset-paged on {@code (created_at, id)} ({@code V1066}'s index).
+     *
+     * <p>Oldest first because notes are read as a conversation: the note that says "checked with the reporter,
+     * see below" must come before the one it points at.
+     */
+    public List<NoteRow> notesPage(UUID caseId, Instant afterAt, UUID afterId, int fetch) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT id, author_id, kind, body, from_queue, to_queue, created_at
+                  FROM moderation_case_note WHERE case_id = ?
+                """);
+        List<Object> args = new ArrayList<>();
+        args.add(caseId);
+        if (afterAt != null && afterId != null) {
+            sql.append(" AND (created_at, id) > (?, ?)");
+            args.add(Timestamp.from(afterAt));
+            args.add(afterId);
+        }
+        sql.append(" ORDER BY created_at, id LIMIT ?");
+        args.add(fetch);
+        return jdbc.query(sql.toString(), (rs, i) -> new NoteRow(rs.getObject(1, UUID.class),
+                rs.getObject(2, UUID.class), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6),
+                rs.getTimestamp(7).toInstant()), args.toArray());
+    }
+
     // ------------------------------------------------------------------ plumbing
 
     private static void appendKeyset(StringBuilder sql, List<Object> args, String alias, Instant cursorAt,
@@ -311,10 +400,32 @@ public class ModerationQueryStore {
     }
 
     /**
-     * @param withdrawn  true for withdrawn reports only, false for live reports only, null for both
-     * @param caseStatus the linked case's status, or null
+     * @param withdrawn     true for withdrawn reports only, false for live reports only, null for both
+     * @param caseStatus    the linked case's status, or null
+     * @param subjectUserId reports against this account ({@code target_user_id}), or null
      */
-    public record ReportFilter(Boolean withdrawn, String caseStatus, String reason, String targetType) {
+    public record ReportFilter(Boolean withdrawn, String caseStatus, String reason, String targetType,
+                               UUID subjectUserId) {
+
+        /** The shape before the subject filter. */
+        public ReportFilter(Boolean withdrawn, String caseStatus, String reason, String targetType) {
+            this(withdrawn, caseStatus, reason, targetType, null);
+        }
+    }
+
+    /**
+     * The queue peek's filters, already validated ({@code QueueFilter}).
+     *
+     * @param country  ISO-3166 alpha-2, compared with {@code subject_country}
+     * @param language primary language subtag, compared with {@code subject_language}
+     */
+    public record QueueCriteria(Integer minSeverity, String reason, String targetType, String country,
+                                String language, boolean overdue, boolean escalated) {
+    }
+
+    /** A queue row with the claim-order keys the next page's predicate compares against. */
+    public record QueueKeyed(UUID id, int escalationRank, int priorityScore, Instant slaDeadline,
+                             Instant createdAt) {
     }
 
     public record DecisionFilter(UUID caseId, UUID subjectUserId, UUID decidedBy, String action, Instant since,

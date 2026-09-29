@@ -1,11 +1,61 @@
 import '../core/api_client.dart';
+import '../core/local_store.dart';
 import '../models/notification.dart';
+import '../models/user_summary.dart';
 
 /// Notifications. The list endpoint returns a bare array, newest first.
 class NotificationService {
-  NotificationService(this._api);
+  NotificationService(this._api, [this._store]);
 
   final NexoraApiClient _api;
+
+  /// Where the first page of the ALL tab is kept for offline display. Optional for unit tests.
+  final LocalStore? _store;
+
+  List<dynamic>? _lastFirstPage;
+
+  /// The first page of the ALL tab as last fetched, with the accounts it names, or null when nothing was
+  /// cached. Read only when the list cannot be fetched.
+  Future<({List<AppNotification> items, Map<String, UserSummary> actors})?> cached() async {
+    final snapshot = await _store?.readCachedNotifications();
+    if (snapshot == null) return null;
+    final items = <AppNotification>[];
+    for (final row in (snapshot['items'] as List<dynamic>? ?? const []).whereType<Map<String, dynamic>>()) {
+      try {
+        items.add(AppNotification.fromJson(row));
+      } catch (_) {
+        // A row that no longer parses is skipped; the rest are still worth showing.
+      }
+    }
+    Map<String, UserSummary> actors;
+    try {
+      actors = UserSummary.indexById(snapshot['actors']);
+    } catch (_) {
+      actors = const {};
+    }
+    return (items: items, actors: actors);
+  }
+
+  /// Stores the ALL tab's first page (from the last [list]) together with its hydrated [actors], so the
+  /// offline copy shows names rather than "Someone".
+  Future<void> remember(Map<String, UserSummary> actors) async {
+    final page = _lastFirstPage;
+    final store = _store;
+    if (page == null || store == null) return;
+    await store.writeCachedNotifications({
+      'items': page,
+      'actors': [
+        for (final actor in actors.values)
+          {
+            'userId': actor.userId,
+            'handle': ?actor.handle,
+            'displayName': ?actor.displayName,
+            'avatarMediaId': ?actor.avatarMediaId,
+            'verified': actor.verified,
+          },
+      ],
+    });
+  }
 
   /// [tab] filters server-side: `ALL`, `MENTIONS`, `REQUESTS`, `SECURITY`.
   ///
@@ -25,6 +75,7 @@ class NotificationService {
     final items = json is List
         ? json
         : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+    if (before == null && (tab == null || tab == 'ALL')) _lastFirstPage = items;
     return items
         .whereType<Map<String, dynamic>>()
         .map(AppNotification.fromJson)
@@ -42,6 +93,18 @@ class NotificationService {
       // Non-fatal.
     }
     return 0;
+  }
+
+  /// How many distinct people a grouped row stands for — `GET /notifications/groups/{groupId}`'s `actorCount`,
+  /// for "Priya and 4 others". Null on any failure: a row falls back to naming only its latest actor.
+  Future<int?> groupActorCount(String groupId) async {
+    try {
+      final json = await _api.get('/api/v1/notifications/groups/${Uri.encodeComponent(groupId)}');
+      if (json is Map<String, dynamic>) return (json['actorCount'] as num?)?.toInt();
+    } catch (_) {
+      // Decoration, never worth failing the list over.
+    }
+    return null;
   }
 
   Future<void> markRead(String id) async {

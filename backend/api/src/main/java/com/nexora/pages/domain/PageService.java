@@ -357,14 +357,40 @@ public class PageService implements PageAccess {
             }
             page.categorise(category);
         }
+        // Contact details and links are rendered to every visitor as tappable targets, so each is shape-checked
+        // before it is stored. See PageContactRules for why each rule exists.
         if (command.contactEmail() != null) {
-            page.setContactEmail(trimToNull(command.contactEmail()));
+            String email = trimToNull(command.contactEmail());
+            if (email != null && !PageContactRules.isValidEmail(email)) {
+                throw NexoraException.validation("contactEmail", "INVALID",
+                        "Enter an email address like name@example.com.");
+            }
+            page.setContactEmail(email);
         }
         if (command.contactPhone() != null) {
-            page.setContactPhone(trimToNull(command.contactPhone()));
+            String phone = trimToNull(command.contactPhone());
+            if (phone != null && !PageContactRules.isValidPhone(phone)) {
+                throw NexoraException.validation("contactPhone", "INVALID",
+                        "Enter a phone number with its country code, like +91 98765 43210.");
+            }
+            page.setContactPhone(phone);
+        }
+        if (command.contactAddress() != null) {
+            String address = trimToNull(command.contactAddress());
+            if (address != null && address.length() > PageContactRules.ADDRESS_MAX) {
+                throw NexoraException.validation("contactAddress", "TOO_LONG",
+                        "An address is at most %d characters.".formatted(PageContactRules.ADDRESS_MAX));
+            }
+            page.setContactAddress(address);
         }
         if (command.websiteUrl() != null) {
-            page.setWebsiteUrl(trimToNull(command.websiteUrl()));
+            String website = trimToNull(command.websiteUrl());
+            if (website != null) {
+                website = PageContactRules.websiteUrl(website).orElseThrow(() ->
+                        NexoraException.validation("websiteUrl", "INVALID_URL",
+                                "Enter the full address, starting with https://."));
+            }
+            page.setWebsiteUrl(website);
         }
         if (command.avatarMediaId() != null) {
             page.setAvatarMediaId(command.avatarMediaId());
@@ -403,6 +429,12 @@ public class PageService implements PageAccess {
         if (cta.needsUrl() && url == null) {
             throw NexoraException.validation("ctaUrl", "REQUIRED",
                     "That button needs a link, or nobody can use it.");
+        }
+        if (cta.needsUrl()) {
+            // https only: a call-to-action carries the page's name and badge onto wherever it points.
+            url = PageContactRules.ctaUrl(url).orElseThrow(() ->
+                    NexoraException.validation("ctaUrl", "INVALID_URL",
+                            "Button links must be a full https:// address."));
         }
         if (cta == PageEntity.CallToAction.CALL && page.getContactPhone() == null) {
             throw NexoraException.validation("ctaType", "NEEDS_CONTACT_PHONE",
@@ -920,8 +952,16 @@ public class PageService implements PageAccess {
             String ctaType,
             String ctaUrl,
             UUID avatarMediaId,
-            UUID coverMediaId
+            UUID coverMediaId,
+            String contactAddress
     ) {
+        /** The shape before the contact address (V1064): address left alone. */
+        public UpdateCommand(String name, String description, String category, String contactEmail,
+                             String contactPhone, String websiteUrl, String ctaType, String ctaUrl,
+                             UUID avatarMediaId, UUID coverMediaId) {
+            this(name, description, category, contactEmail, contactPhone, websiteUrl, ctaType, ctaUrl,
+                    avatarMediaId, coverMediaId, null);
+        }
     }
 
     /**

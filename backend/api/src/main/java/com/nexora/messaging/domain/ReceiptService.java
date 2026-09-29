@@ -46,6 +46,8 @@ public class ReceiptService {
     /** Restrictions: a reader who restricts the other side of a direct conversation shares no receipt with them. */
     private final com.nexora.socialgraph.api.SocialGraph socialGraph;
     private final DomainEventPublisher events;
+    /** The global unread badge cache; null means uncached (legacy constructor). */
+    private final com.nexora.platform.cache.CachePort cache;
 
     public ReceiptService(ReceiptStore receipts,
                           ParticipantRepository participants,
@@ -55,6 +57,20 @@ public class ReceiptService {
                           Clock clock,
                           com.nexora.socialgraph.api.SocialGraph socialGraph,
                           DomainEventPublisher events) {
+        this(receipts, participants, messages, membership, privacy, clock, socialGraph, events, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ReceiptService(ReceiptStore receipts,
+                          ParticipantRepository participants,
+                          MessageRepository messages,
+                          ConversationMembership membership,
+                          PrivacyDecisionService privacy,
+                          Clock clock,
+                          com.nexora.socialgraph.api.SocialGraph socialGraph,
+                          DomainEventPublisher events,
+                          com.nexora.platform.cache.CachePort cache) {
+        this.cache = cache;
         this.socialGraph = socialGraph;
         this.events = events;
         this.receipts = receipts;
@@ -89,6 +105,10 @@ public class ReceiptService {
         // Always advance the caller's own marker. See the class comment: this is their state, not a disclosure.
         self.markRead(through.getId(), readAt);
         participants.save(self);
+        // The marker moved, so the caller's badge may have dropped. Quiet: the TTL bounds a lost eviction, and a
+        // Redis blip must not turn opening a conversation into an error. REST and the realtime gateway both land here.
+        com.nexora.platform.cache.UnreadCounts.evictQuietly(cache,
+                com.nexora.platform.cache.UnreadCounts.CONVERSATIONS, java.util.List.of(actor.userId()));
 
         boolean sharesReceipts = privacy.settingsOf(actor.userId())
                 .flag(PrivacySetting.READ_RECEIPTS);

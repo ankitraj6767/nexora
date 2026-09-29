@@ -128,6 +128,30 @@ public interface MediaAssetRepository extends JpaRepository<MediaAssetEntity, UU
                                             @Param("before") Instant before,
                                             Limit limit);
 
+    /**
+     * The owner's media library ({@code GET /media/mine}), newest first, first page. Keyset on
+     * {@code (createdAt, id)} so two uploads in one instant cannot repeat or vanish across a page boundary; served by
+     * {@code media_asset_owner_keyset_idx} (V1071). Caption tracks are excluded: they are managed through their
+     * video, never on their own.
+     */
+    @Query("""
+            SELECT a FROM MediaAssetEntity a
+            WHERE a.ownerId = :ownerId AND a.deletedAt IS NULL AND a.kind <> 'CAPTION'
+            ORDER BY a.createdAt DESC, a.id DESC
+            """)
+    List<MediaAssetEntity> findLibraryFirstPage(@Param("ownerId") UUID ownerId, Limit limit);
+
+    @Query("""
+            SELECT a FROM MediaAssetEntity a
+            WHERE a.ownerId = :ownerId AND a.deletedAt IS NULL AND a.kind <> 'CAPTION'
+              AND (a.createdAt < :createdAt OR (a.createdAt = :createdAt AND a.id < :id))
+            ORDER BY a.createdAt DESC, a.id DESC
+            """)
+    List<MediaAssetEntity> findLibraryAfter(@Param("ownerId") UUID ownerId,
+                                            @Param("createdAt") Instant createdAt,
+                                            @Param("id") UUID id,
+                                            Limit limit);
+
     /** Dispatches on the cursor so callers do not repeat the branch. */
     default List<MediaAssetEntity> findOwnedBy(UUID ownerId, Instant before, Limit limit) {
         return before == null

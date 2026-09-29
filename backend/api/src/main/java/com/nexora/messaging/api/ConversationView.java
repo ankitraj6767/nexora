@@ -25,6 +25,14 @@ import java.util.UUID;
  * @param request      set when this conversation is a pending or declined first contact. Null for an ordinary
  *                     conversation. A client uses it to route the row to the requests surface instead of the
  *                     inbox
+ * @param readOnly     a direct conversation whose two participants have a block between them, in either
+ *                     direction. History stays readable to each side (it is their own record) and nothing can be
+ *                     sent — {@code MessageService.send} refuses with {@code MESSAGE_NOT_PERMITTED} regardless of
+ *                     this flag, which only lets a client replace the composer with a notice instead of offering an
+ *                     input that always fails. Deliberately not "blocked": the same value is shown to the blocked
+ *                     side, and telling them who blocked whom is not this field's job. Computed at read time in one
+ *                     batched query per page; always false for a group, where a block hides the other member's
+ *                     messages rather than closing the conversation. Additive (false for old clients)
  */
 public record ConversationView(
         UUID id,
@@ -40,7 +48,8 @@ public record ConversationView(
         String ownRole,
         RequestState request,
         Instant lastMessageAt,
-        Instant createdAt
+        Instant createdAt,
+        boolean readOnly
 ) {
 
     /** Above this the count stops being exact. See the class comment. */

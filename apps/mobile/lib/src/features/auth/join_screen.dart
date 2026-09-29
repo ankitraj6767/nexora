@@ -10,6 +10,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
+import '../../theme/brand.dart';
 
 /// Where an invite link lands: `/join/:token`, the same path the web client serves, so a shared
 /// `https://…/join/{token}` opens here when the app handles the link.
@@ -145,7 +146,7 @@ class _JoinScreenState extends State<JoinScreen> {
               ),
               const SizedBox(height: Space.x16),
               Text(
-                l10n.joinInvitedBy(name),
+                l10n.joinInvitedBy(name, Brand.name),
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.titleLarge,
               ),
@@ -163,7 +164,7 @@ class _JoinScreenState extends State<JoinScreen> {
                     textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: Space.x8),
                 Text(
-                  l10n.joinSignedInBody(name),
+                  l10n.joinSignedInBody(name, Brand.name),
                   textAlign: TextAlign.center,
                   style: TextStyle(color: colors.textMuted),
                 ),

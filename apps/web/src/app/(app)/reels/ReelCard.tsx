@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { ReelComments } from './ReelComments';
 import type { ShortVideoView } from '@/lib/types';
 import { compactCount, relativeTime } from '@/lib/format';
 import { Avatar } from '../Avatar';
@@ -15,7 +16,8 @@ import { useT } from '@/i18n/client';
  * <h2>Playback</h2>
  * Muted, looping, and playing only while mostly on screen (the reels convention); sound is one tap on the
  * controls. The stream is the server's HLS ladder, attached when the card first becomes visible. Comments and
- * reactions live on the companion post, which "Open" leads to.
+ * reactions live on the companion post: the Comments button opens them in a panel over the player
+ * (`ReelComments`), and "Open" leads to the post itself.
  *
  * <h2>The telemetry is real</h2>
  * An `IMPRESSION` is recorded once, the first time the card actually enters the viewport, via an
@@ -29,10 +31,11 @@ const MARKS: [number, WatchEvent][] = [
   [0.98, 'COMPLETE'],
 ];
 
-export function ReelCard({ video }: { video: ShortVideoView }) {
+export function ReelCard({ video, viewerId }: { video: ShortVideoView; viewerId?: string }) {
   const t = useT();
   const ref = useRef<HTMLElement>(null);
   const seen = useRef(false);
+  const [commentsOpen, setCommentsOpen] = useState(false);
 
   useEffect(() => {
     const element = ref.current;
@@ -121,11 +124,32 @@ export function ReelCard({ video }: { video: ShortVideoView }) {
             <span className="font-semibold text-text">{compactCount(video.reactionCount)}</span>{' '}
             {t('reels.reactions')}
           </span>
-          <Link href={`/p/${video.postId}`} className="nx-btn-ghost ms-auto px-12">
+          <button
+            type="button"
+            onClick={() => setCommentsOpen(true)}
+            className="nx-btn-ghost px-12"
+            aria-haspopup="dialog"
+          >
+            {t('reels.commentsButton', { n: compactCount(video.commentCount) })}
+          </button>
+          {viewerId && viewerId === video.authorId ? (
+            <Link href={`/reels/${video.id}/edit`} className="nx-btn-ghost ms-auto px-12">
+              {t('reels.edit')}
+            </Link>
+          ) : null}
+          <Link
+            href={`/p/${video.postId}`}
+            className={`nx-btn-ghost px-12 ${viewerId && viewerId === video.authorId ? '' : 'ms-auto'}`}
+          >
             {t('reels.open')}
           </Link>
         </div>
       </div>
+      <ReelComments
+        postId={video.postId}
+        open={commentsOpen}
+        onClose={() => setCommentsOpen(false)}
+      />
     </article>
   );
 }

@@ -48,6 +48,10 @@ public interface ProfileDirectory {
      * @param bio         may be null. Indexed because a bio is written to be read; a person who does not
      *                    want theirs matched can leave it empty
      * @param popularity  follower count, used only as a tie-breaker between equally relevant matches
+     * @param verified    {@code profiles_profile.is_verified}, for the people-search {@code verified} filter and
+     *                    the badge on a search row
+     * @param professionalKind {@code CREATOR}, {@code BUSINESS}, or null for a personal account — see
+     *                    {@code AccountDirectory#professionalKinds}. Drives creator search
      */
     record Indexable(
             UUID userId,
@@ -56,7 +60,9 @@ public interface ProfileDirectory {
             String bio,
             String language,
             long popularity,
-            Instant joinedAt
+            Instant joinedAt,
+            boolean verified,
+            String professionalKind
     ) {
         /** Never prints the bio: it is user content and this can reach a log line. */
         @Override

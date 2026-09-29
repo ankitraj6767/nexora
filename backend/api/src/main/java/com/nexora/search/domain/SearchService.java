@@ -22,6 +22,8 @@ import com.nexora.socialgraph.api.Relationship;
 import com.nexora.socialgraph.api.SocialGraph;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.nexora.platform.pagination.Cursor;
+import com.nexora.platform.pagination.SignedCursor;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -107,6 +109,20 @@ public class SearchService {
     private final RateLimiter rateLimiter;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
+    private final SignedCursor cursors;
+    /** Fed by every index query; read by {@code /meta/status}. Null only for the legacy constructor. */
+    private final SearchHealth health;
+    /** The trending cache ({@code CacheNamespace.TRENDING}); null means uncached. */
+    private final com.nexora.platform.cache.CachePort cache;
+    /** Suggest's index read and its fallback each get one of these; null runs them inline (legacy constructor). */
+    private final org.springframework.transaction.support.TransactionTemplate readOnlyTransaction;
+
+    /** Cursor endpoint ids. A post-search cursor cannot continue a video search, and vice versa. */
+    static final String ENDPOINT_POSTS = "search.posts";
+    static final String ENDPOINT_VIDEOS = "search.videos";
+
+    /** The keyset's "no previous row" id on a first page. Never compared: {@code :first} short-circuits. */
+    private static final String NO_ID = "00000000-0000-0000-0000-000000000000";
 
     public SearchService(SearchDocumentRepository documents,
                          RecentQueryRepository recentQueries,
@@ -119,7 +135,37 @@ public class SearchService {
                          com.nexora.moderation.api.ContentSafety contentSafety,
                          RateLimiter rateLimiter,
                          Clock clock,
-                         NexoraProperties properties) {
+                         NexoraProperties properties,
+                         SignedCursor cursors) {
+        this(documents, recentQueries, queryLog, trending, privacy, evaluator, accounts, socialGraph, contentSafety,
+                rateLimiter, clock, properties, cursors, null, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SearchService(SearchDocumentRepository documents,
+                         RecentQueryRepository recentQueries,
+                         QueryLogRepository queryLog,
+                         TrendingRepository trending,
+                         PrivacyDecisionService privacy,
+                         VisibilityEvaluator evaluator,
+                         AccountDirectory accounts,
+                         SocialGraph socialGraph,
+                         com.nexora.moderation.api.ContentSafety contentSafety,
+                         RateLimiter rateLimiter,
+                         Clock clock,
+                         NexoraProperties properties,
+                         SignedCursor cursors,
+                         SearchHealth health,
+                         com.nexora.platform.cache.CachePort cache,
+                         org.springframework.transaction.PlatformTransactionManager transactions) {
+        this.health = health;
+        this.cache = cache;
+        if (transactions == null) {
+            this.readOnlyTransaction = null;
+        } else {
+            this.readOnlyTransaction = new org.springframework.transaction.support.TransactionTemplate(transactions);
+            this.readOnlyTransaction.setReadOnly(true);
+        }
         this.documents = documents;
         this.recentQueries = recentQueries;
         this.queryLog = queryLog;
@@ -132,6 +178,7 @@ public class SearchService {
         this.rateLimiter = rateLimiter;
         this.clock = clock;
         this.limits = properties.limits();
+        this.cursors = cursors;
     }
 
     // ------------------------------------------------------------------ people
@@ -144,25 +191,51 @@ public class SearchService {
      */
     @Transactional
     public SearchResults searchUsers(NexoraPrincipal viewer, String rawQuery, int limit) {
+        return searchUsers(viewer, rawQuery, limit, SearchFilters.PeopleFilters.defaults());
+    }
+
+    /**
+     * Searches people, optionally only verified profiles and/or only creator or business accounts.
+     *
+     * <p>The filters narrow the candidate set index-side ({@code verified}, {@code account_kind}); the profile
+     * gate and {@code PROFILE_SEARCHABILITY} then run on every survivor exactly as for an unfiltered search. So
+     * creator search is people search with a narrower candidate set, not a second discovery surface with its own
+     * rules — an account that has opted out of being found is absent from both.
+     *
+     * <h2>Typo fallback</h2>
+     * When the primary query (word match, handle prefix, handle similarity) yields no candidates, the display name
+     * is tried by trigram similarity as well. Only then: see {@link SearchDocumentRepository#searchUsersFuzzy}.
+     */
+    @Transactional
+    public SearchResults searchUsers(NexoraPrincipal viewer, String rawQuery, int limit,
+                                     SearchFilters.PeopleFilters filters) {
         String term = normalise(rawQuery);
         int pageSize = cappedPageSize(limit);
         long startedAt = System.nanoTime();
 
         consumeBudget(viewer);
 
-        List<SearchDocumentEntity> candidates = documents.searchUsers(
+        List<SearchDocumentEntity> candidates = index(() -> documents.searchUsers(
                 term,
                 likePrefix(term),
                 // The viewer is excluded from their own people-search results. Somebody searching for a
                 // person is not looking for themselves, and their own account is otherwise the top hit for
                 // their own name.
                 viewerIdOrNull(viewer),
-                pageSize * CANDIDATE_MULTIPLIER);
+                filters.verifiedOnly(),
+                filters.kind().name(),
+                pageSize * CANDIDATE_MULTIPLIER));
+        if (candidates.isEmpty() && com.nexora.platform.text.LinearScanner.codePointLength(term) >= 3) {
+            candidates = index(() -> documents.searchUsersFuzzy(term, viewerIdOrNull(viewer),
+                    filters.verifiedOnly(), filters.kind().name(), pageSize * CANDIDATE_MULTIPLIER));
+        }
 
         List<SearchResults.Hit> hits = gateUsers(viewer, candidates, pageSize + 1, term);
         SearchResults results = page(hits, pageSize);
 
-        recordQuery(viewer, term, "USERS", results.results().size(), startedAt);
+        recordQuery(viewer, term,
+                filters.kind() == SearchFilters.PeopleFilters.Kind.ANY ? "USERS" : "CREATORS",
+                results.results().size(), startedAt);
         return results;
     }
 
@@ -175,18 +248,122 @@ public class SearchService {
      *
      * <p>Not recorded in the recent-search list. An autocomplete fires on every keystroke, so recording it
      * would fill somebody's history with every prefix of every word they typed.
+     *
+     * <h2>Degraded fallback</h2>
+     * When the {@code search_document} query fails with an infrastructure error, the same prefix is matched
+     * against handles in identity instead ({@link AccountDirectory#findActiveByHandlePrefix}), and every row is
+     * gated exactly as an index hit is — profile gate, blocks, searchability. The response is marked
+     * {@code degraded}: no snippet, no verified badge, and handle order rather than popularity, because those come
+     * from the index. {@code RUNBOOKS.md} RB-33.
+     *
+     * <p>Not {@code @Transactional}: the index read and the fallback each run in their own read-only transaction.
+     * A failed statement aborts a PostgreSQL transaction, so a fallback inside the same one could not run.
      */
-    @Transactional(readOnly = true)
     public SearchResults suggestUsers(NexoraPrincipal viewer, String rawQuery, int limit) {
         String term = normalise(rawQuery);
         int pageSize = Math.min(cappedPageSize(limit), 10);
 
         consumeBudget(viewer);
 
-        List<SearchDocumentEntity> candidates = documents.suggestHandles(
-                likePrefix(term), viewerIdOrNull(viewer), pageSize * CANDIDATE_MULTIPLIER);
+        try {
+            return readOnly(() -> {
+                List<SearchDocumentEntity> candidates = index(() -> documents.suggestHandles(
+                        likePrefix(term), viewerIdOrNull(viewer), pageSize * CANDIDATE_MULTIPLIER));
+                return page(gateUsers(viewer, candidates, pageSize + 1, term), pageSize);
+            });
+        } catch (RuntimeException e) {
+            if (!SearchHealth.isInfrastructureFailure(e)) {
+                throw e;
+            }
+            log.warn("Handle suggest index query failed ({}); falling back to identity handle prefix",
+                    e.getClass().getSimpleName());
+            return readOnly(() -> suggestFromHandles(viewer, term, pageSize));
+        }
+    }
 
-        return page(gateUsers(viewer, candidates, pageSize + 1, term), pageSize);
+    /**
+     * The fallback half of {@link #suggestUsers}: identity's handle-prefix candidates through the same gates.
+     * Throws if identity is failing too, which {@code ProblemMapper} answers with {@code SEARCH_UNAVAILABLE}.
+     */
+    private SearchResults suggestFromHandles(NexoraPrincipal viewer, String term, int pageSize) {
+        UUID viewerId = viewerIdOrNullUuid(viewer);
+        List<AccountDirectory.Account> candidates = accounts
+                .findActiveByHandlePrefix(term, pageSize * CANDIDATE_MULTIPLIER).stream()
+                .filter(account -> viewerId == null || !viewerId.equals(account.userId()))
+                .toList();
+        if (candidates.isEmpty()) {
+            return SearchResults.degraded(List.of(), false);
+        }
+        Set<UUID> userIds = candidates.stream()
+                .map(AccountDirectory.Account::userId)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        Map<UUID, PrivacySettings> settings = privacy.settingsOf(userIds);
+        Map<UUID, Relationship> relationships = socialGraph.relationships(viewerId, userIds);
+
+        List<SearchResults.Hit> hits = new ArrayList<>(pageSize + 1);
+        for (AccountDirectory.Account account : candidates) {
+            if (hits.size() > pageSize) {
+                break;
+            }
+            UUID userId = account.userId();
+            PrivacySettings userSettings = settings.getOrDefault(userId, PrivacySettings.failClosed(userId));
+            Relationship relationship = relationships.get(userId);
+            if (!findable(viewer, account, relationship, userSettings)) {
+                continue;
+            }
+            hits.add(new SearchResults.Hit(
+                    SearchDocumentEntity.EntityType.USER.name(),
+                    userId,
+                    account.handle(),
+                    account.displayName(),
+                    null,
+                    List.of(term),
+                    false,
+                    0L,
+                    null,
+                    null));
+        }
+        boolean hasMore = hits.size() > pageSize;
+        return SearchResults.degraded(hasMore ? hits.subList(0, pageSize) : hits, hasMore);
+    }
+
+    /**
+     * The two per-candidate people gates, shared by index hits and the degraded fallback: the profile gate
+     * (blocks, private profiles, account state) and then searchability, a second and different question.
+     */
+    private boolean findable(NexoraPrincipal viewer, AccountDirectory.Account account, Relationship relationship,
+                             PrivacySettings settings) {
+        if (evaluator.evaluateProfile(viewer, account, relationship, settings).isDenied()) {
+            return false;
+        }
+        PrivacyLevel searchability = settings.level(PrivacySetting.PROFILE_SEARCHABILITY);
+        boolean isSelf = relationship != null && relationship.self();
+        return isSelf || searchability.satisfiedBy(relationship);
+    }
+
+    /** Runs {@code work} in a read-only transaction of its own; inline when built without a transaction manager. */
+    private <T> T readOnly(java.util.function.Supplier<T> work) {
+        return readOnlyTransaction == null ? work.get() : readOnlyTransaction.execute(status -> work.get());
+    }
+
+    /**
+     * Runs a search-index query and reports its outcome to {@link SearchHealth}, which is what
+     * {@code /meta/status} reads. Only infrastructure failures count against search; anything else propagates
+     * unrecorded.
+     */
+    private <T> T index(java.util.function.Supplier<T> query) {
+        try {
+            T result = query.get();
+            if (health != null) {
+                health.recordSuccess();
+            }
+            return result;
+        } catch (RuntimeException e) {
+            if (health != null && SearchHealth.isInfrastructureFailure(e)) {
+                health.recordFailure();
+            }
+            throw e;
+        }
     }
 
     // ------------------------------------------------------------------ posts
@@ -200,20 +377,113 @@ public class SearchService {
      */
     @Transactional
     public SearchResults searchPosts(NexoraPrincipal viewer, String rawQuery, int limit) {
+        return searchPosts(viewer, rawQuery, limit, null, SearchFilters.PostFilters.defaults());
+    }
+
+    /**
+     * Searches posts with filters, a sort and a cursor.
+     *
+     * <p>The filters ({@code since}, {@code until}, {@code hasMedia}) narrow the index query; the content gate
+     * then runs on every candidate exactly as for an unfiltered search. The cursor is bound to the viewer, this
+     * endpoint and the normalised query plus every filter ({@link SearchFilters.PostFilters#filterHash}), so
+     * changing any of them restarts rather than continues.
+     *
+     * @throws NexoraException {@code INVALID_CURSOR} for a cursor issued to another viewer, endpoint, query or
+     *         filter set, or one that has expired
+     */
+    @Transactional
+    public SearchResults searchPosts(NexoraPrincipal viewer, String rawQuery, int limit, String cursor,
+                                     SearchFilters.PostFilters filters) {
+        return searchPostDocuments(viewer, rawQuery, limit, cursor, filters, ENDPOINT_POSTS, "POSTS");
+    }
+
+    /**
+     * Searches videos: short videos and posts carrying a video.
+     *
+     * <p>A short video is a post — its companion {@code posts_post} row holds the caption as its body and the
+     * audience the item mirrors — so this is post search restricted to {@code media_kind} {@code VIDEO} or
+     * {@code SHORT_VIDEO}. The same gate, the same audience pre-filter and the same exclusion of community and
+     * private posts apply; a short video cannot be findable here and hidden on its own surface, because both read
+     * the one post. Hits are {@code POST} hits with {@code mediaKind} set, keyed by the post id.
+     */
+    @Transactional
+    public SearchResults searchVideos(NexoraPrincipal viewer, String rawQuery, int limit, String cursor,
+                                      SearchFilters.PostFilters filters) {
+        if (filters.media() != SearchFilters.Media.VIDEO) {
+            throw new IllegalArgumentException("Video search needs the VIDEO media filter");
+        }
+        return searchPostDocuments(viewer, rawQuery, limit, cursor, filters, ENDPOINT_VIDEOS, "VIDEOS");
+    }
+
+    private SearchResults searchPostDocuments(NexoraPrincipal viewer, String rawQuery, int limit, String cursor,
+                                              SearchFilters.PostFilters filters, String endpoint,
+                                              String searchType) {
         String term = normalise(rawQuery);
         int pageSize = cappedPageSize(limit);
         long startedAt = System.nanoTime();
+        UUID viewerId = viewerIdOrNullUuid(viewer);
+        String filterHash = filters.filterHash(term);
+
+        // Decoded before the budget is spent, so a stale link fails fast without costing a search.
+        java.util.Optional<Cursor> after = cursors.decode(cursor, viewerId, endpoint, filterHash);
 
         consumeBudget(viewer);
 
-        List<SearchDocumentEntity> candidates = documents.searchPosts(
-                term, viewerIdOrNull(viewer), pageSize * CANDIDATE_MULTIPLIER);
+        int requested = pageSize * CANDIDATE_MULTIPLIER;
+        List<SearchDocumentEntity> candidates = postCandidates(term, viewerIdOrNull(viewer), filters,
+                after.orElse(null), requested);
 
         List<SearchResults.Hit> hits = gatePosts(viewer, candidates, pageSize + 1, term);
-        SearchResults results = page(hits, pageSize);
+        SearchPaging.Window window = SearchPaging.window(candidates, hits, pageSize, requested);
 
-        recordQuery(viewer, term, "POSTS", results.results().size(), startedAt);
+        String nextCursor = null;
+        if (window.hasMore()) {
+            nextCursor = encodePostCursor(term, window.cursorAt(), filters.sort(), viewerId, endpoint, filterHash);
+        }
+        SearchResults results = SearchResults.of(window.page(), nextCursor != null, nextCursor);
+
+        // Only the first page is history: paging through results is not a new search.
+        if (after.isEmpty()) {
+            recordQuery(viewer, term, searchType, results.results().size(), startedAt);
+        }
         return results;
+    }
+
+    private List<SearchDocumentEntity> postCandidates(String term, String excludeOwner,
+                                                      SearchFilters.PostFilters filters, Cursor after,
+                                                      int requested) {
+        boolean first = after == null;
+        String afterId = first ? NO_ID : after.lastId().toString();
+        return index(() -> switch (filters.sort()) {
+            case RELEVANT -> documents.searchPostsByRelevance(term, excludeOwner,
+                    filters.sinceOrFloor(), filters.untilOrCeiling(), filters.media().name(),
+                    first, first ? 0d : after.sortKeyAsDouble(), afterId, requested);
+            case RECENT -> documents.searchPostsByRecency(term, excludeOwner,
+                    filters.sinceOrFloor(), filters.untilOrCeiling(), filters.media().name(),
+                    first, first ? SearchFilters.PostFilters.FLOOR : after.sortKeyAsInstant(), afterId,
+                    requested);
+        });
+    }
+
+    /**
+     * The keyset position after {@code at}. For relevance that is the document's rank for this query, read back
+     * by primary key; a document removed from the index in the meantime ends the results rather than guessing a
+     * position.
+     */
+    private String encodePostCursor(String term, SearchDocumentEntity at, SearchFilters.Sort sort,
+                                    UUID viewerId, String endpoint, String filterHash) {
+        if (at == null) {
+            return null;
+        }
+        Instant now = clock.instant();
+        return switch (sort) {
+            case RECENT -> cursors.encode(Cursor.ofInstant(at.getCreatedAt(), at.getEntityId(),
+                    viewerId, endpoint, filterHash, now));
+            case RELEVANT -> documents.postRank(term, at.getEntityId())
+                    .map(rank -> cursors.encode(Cursor.ofScore(rank, at.getEntityId(),
+                            viewerId, endpoint, filterHash, now)))
+                    .orElse(null);
+        };
     }
 
     // ------------------------------------------------------------------ hashtags
@@ -233,16 +503,15 @@ public class SearchService {
 
         consumeBudget(viewer);
 
-        List<SearchResults.Hit> hits = documents.searchHashtags(likePrefix(term), pageSize + 1).stream()
-                .map(document -> new SearchResults.Hit(
-                        SearchDocumentEntity.EntityType.HASHTAG.name(),
-                        document.getEntityId(),
-                        null,
-                        document.getTitle(),
-                        null,
-                        List.of(term),
-                        false,
-                        (long) document.getPopularity()))
+        List<SearchDocumentEntity> rows = index(() -> documents.searchHashtags(likePrefix(term), pageSize + 1));
+        if (rows.isEmpty() && com.nexora.platform.text.LinearScanner.codePointLength(term) >= 3) {
+            // Typo tolerance: nothing starts with what was typed, so try what it looks like. Only as a fallback —
+            // a prefix match is what somebody mid-word expects, and mixing look-alikes into it would reorder
+            // the list under their cursor.
+            rows = index(() -> documents.searchHashtagsFuzzy(term, pageSize + 1));
+        }
+        List<SearchResults.Hit> hits = rows.stream()
+                .map(document -> hashtagHit(document, term))
                 .toList();
 
         return page(hits, pageSize);
@@ -276,18 +545,18 @@ public class SearchService {
 
         List<SearchResults.Hit> combined = new ArrayList<>(pageSize + 1);
         combined.addAll(gateUsers(viewer,
-                documents.searchUsers(term, likePrefix(term), viewerIdOrNull(viewer),
-                        perSection * CANDIDATE_MULTIPLIER),
+                index(() -> documents.searchUsers(term, likePrefix(term), viewerIdOrNull(viewer),
+                        false, SearchFilters.PeopleFilters.Kind.ANY.name(),
+                        perSection * CANDIDATE_MULTIPLIER)),
                 perSection, term));
-        combined.addAll(documents.searchHashtags(likePrefix(term.replace("#", "")), 3).stream()
-                .map(document -> new SearchResults.Hit(
-                        SearchDocumentEntity.EntityType.HASHTAG.name(),
-                        document.getEntityId(), null, document.getTitle(), null,
-                        List.of(term), false, (long) document.getPopularity()))
+        combined.addAll(index(() -> documents.searchHashtags(likePrefix(term.replace("#", "")), 3)).stream()
+                .map(document -> hashtagHit(document, term))
                 .toList());
+        SearchFilters.PostFilters unfiltered = SearchFilters.PostFilters.defaults();
         combined.addAll(gatePosts(viewer,
-                documents.searchPosts(term, viewerIdOrNull(viewer),
-                        perSection * CANDIDATE_MULTIPLIER),
+                index(() -> documents.searchPostsByRelevance(term, viewerIdOrNull(viewer),
+                        unfiltered.sinceOrFloor(), unfiltered.untilOrCeiling(), unfiltered.media().name(),
+                        true, 0d, NO_ID, perSection * CANDIDATE_MULTIPLIER)),
                 pageSize + 1 - combined.size(), term));
 
         SearchResults results = page(combined, pageSize);
@@ -323,10 +592,30 @@ public class SearchService {
      */
     @Transactional(readOnly = true)
     public Trending trending(String countryCode, int limit) {
-        List<TrendingEntity> rows = countryCode == null || countryCode.isBlank()
-                ? trending.findGlobal(Limit.of(cappedPageSize(limit)))
-                : trending.findForCountry(countryCode.toUpperCase(Locale.ROOT),
-                        Limit.of(cappedPageSize(limit)));
+        int pageSize = cappedPageSize(limit);
+        boolean global = countryCode == null || countryCode.isBlank();
+        String scope = global ? "GLOBAL" : countryCode.strip().toUpperCase(Locale.ROOT);
+        java.util.function.Supplier<Trending> load = () -> loadTrending(global ? null : scope, pageSize);
+        // Cached per (scope, page size) under trend:search:<scope>:<limit>, 10 min, evicted by TrendingWorker after
+        // each replacement. The value is aggregate terms with no per-viewer content, so one entry serves everyone.
+        // Only a two-letter country is ever a key: `country` is caller-supplied, and an arbitrary string must not
+        // become a key (or a key-shape error) — anything else is read uncached and finds no rows.
+        if (cache == null || !(global || TWO_LETTER_COUNTRY.matcher(scope).matches())) {
+            return load.get();
+        }
+        return cache.getOrLoad(com.nexora.platform.cache.CacheNamespace.TRENDING,
+                        com.nexora.platform.cache.CacheKey.of("search", scope, Integer.toString(pageSize)),
+                        Trending.class, () -> java.util.Optional.of(load.get()))
+                .orElseGet(load);
+    }
+
+    private static final java.util.regex.Pattern TWO_LETTER_COUNTRY = java.util.regex.Pattern.compile("^[A-Z]{2}$");
+
+    /** The trending read itself; {@code countryCode} is null for the global list. */
+    private Trending loadTrending(String countryCode, int pageSize) {
+        List<TrendingEntity> rows = index(() -> countryCode == null
+                ? trending.findGlobal(Limit.of(pageSize))
+                : trending.findForCountry(countryCode, Limit.of(pageSize)));
 
         return new Trending(
                 rows.stream()
@@ -382,17 +671,10 @@ public class SearchService {
                     settings.getOrDefault(userId, PrivacySettings.failClosed(userId));
             Relationship relationship = relationships.get(userId);
 
-            PrivacyDecision gate = evaluator.evaluateProfile(viewer, account, relationship, userSettings);
-            if (gate.isDenied()) {
-                continue;
-            }
-
-            // Then searchability, which is a *second and different* question from visibility. An account can
-            // be publicly viewable by anyone who has its link and still decline to be findable by name, and
-            // conflating the two would remove that choice.
-            PrivacyLevel searchability = userSettings.level(PrivacySetting.PROFILE_SEARCHABILITY);
-            boolean isSelf = relationship != null && relationship.self();
-            if (!isSelf && !searchability.satisfiedBy(relationship)) {
+            // The profile gate, then searchability, which is a *second and different* question from visibility.
+            // An account can be publicly viewable by anyone who has its link and still decline to be findable by
+            // name, and conflating the two would remove that choice. Shared with the degraded suggest fallback.
+            if (!findable(viewer, account, relationship, userSettings)) {
                 continue;
             }
 
@@ -407,8 +689,11 @@ public class SearchService {
                     // is no field-gate to apply here and none to forget.
                     document.getBody(),
                     List.of(term),
-                    false,
-                    (long) document.getPopularity()));
+                    // From the index (V1065), which the reconciliation loop keeps in step with the profile.
+                    document.isVerified(),
+                    (long) document.getPopularity(),
+                    null,
+                    document.getAccountKind()));
         }
         return hits;
     }
@@ -503,9 +788,26 @@ public class SearchService {
                     snippet(document.getBody()),
                     List.of(term),
                     false,
-                    (long) document.getPopularity()));
+                    (long) document.getPopularity(),
+                    document.getMediaKind(),
+                    null));
         }
         return hits;
+    }
+
+    /** A hashtag row. Ungated: see {@link #searchHashtags}. */
+    private static SearchResults.Hit hashtagHit(SearchDocumentEntity document, String term) {
+        return new SearchResults.Hit(
+                SearchDocumentEntity.EntityType.HASHTAG.name(),
+                document.getEntityId(),
+                null,
+                document.getTitle(),
+                null,
+                List.of(term),
+                false,
+                (long) document.getPopularity(),
+                null,
+                null);
     }
 
     // ------------------------------------------------------------------ internals

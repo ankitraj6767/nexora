@@ -45,8 +45,8 @@ name: CI
 #     - a negative authorization suite over every handler, through the real
 #       AuthorizationInterceptor (`negative-authorization`)
 #     - the web app's Vitest unit suite over src/lib (`frontend`). The browser
-#       suite's accessibility spec is keyboard/label/focus checks; axe is installed
-#       but not yet called by any spec
+#       suite runs keyboard/label/focus checks and an axe scan (e2e/a11y.spec.ts),
+#       then lab Core Web Vitals against the same production build (`e2e`)
 #
 #   ELSEWHERE
 #     - deployment: .github/workflows/deploy.yml, on push to main. It builds and
@@ -59,9 +59,18 @@ name: CI
 #       boots the real application against real PostgreSQL and Redis and drives it
 #       over HTTP, which is a stronger claim than a sliced context. A second, weaker
 #       harness for the same seam would cost build minutes and buy nothing.
-#     - E2E against staging: the browser suites here run against a locally booted
-#       API. deploy.yml smoke-tests staging after each rollout (readiness and web
-#       health) and nothing deeper yet, because no environment has been applied.
+#     - full E2E against staging: the browser suites here run against a locally
+#       booted API. deploy.yml smoke-tests staging after each rollout (readiness
+#       and web health) and, with vars.STAGING_E2E_ENABLED, runs the web suite's
+#       signed-out `@critical` subset against it (`staging-e2e`); the account-
+#       creating journeys need the API log and Redis, which staging does not expose.
+#
+#   ADDED WITH THEIR SUBJECTS
+#     - `alert-rules`: promtool check + unit tests over the Prometheus alert rules
+#     - `load-smoke`: k6 inspect over every load script and profile, then the smoke
+#       profile against a booted API and realtime gateway
+#     - `studio-e2e`: the Creator Studio browser suite, skipped by a probe step
+#       until apps/creator-studio/e2e exists
 #
 # Adding a job here before the thing it checks exists is how a pipeline starts
 # lying, so each is added with its subject.
@@ -1221,6 +1230,13 @@ jobs:
         if: steps.probe.outputs.found == 'true'
         run: bash scripts/verify-format.sh
 
+      - name: No hardcoded product name
+        # Brief §2: user-facing strings take the name from brand.ts / brand.dart or a {brand} /
+        # {productName} catalogue placeholder. Scans the web catalogues, the mobile ARB files and
+        # web/admin/studio/mobile source with comments stripped; header names are not branding.
+        if: steps.probe.outputs.found == 'true'
+        run: bash scripts/check-branding.sh
+
       - name: Typecheck
         if: steps.probe.outputs.found == 'true'
         run: pnpm typecheck
@@ -1249,6 +1265,14 @@ jobs:
         # workspace package resolves its dist/.
         if: steps.probe.outputs.found == 'true'
         run: pnpm --filter @nexora/web test
+      - name: Admin unit tests (Vitest)
+        # apps/admin/vitest.config.ts: the console's pure helpers in src/lib, same shape as web.
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm --filter @nexora/admin test
+      - name: Creator studio unit tests (Vitest)
+        # apps/creator-studio/vitest.config.ts: the studio's pure helpers in src/lib, same shape.
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm --filter @nexora/creator-studio test
 
   # --------------------------------------------------------------------------
   # Mobile. The Flutter client, analysed, unit-tested and built as a debug APK.
@@ -1634,12 +1658,24 @@ jobs:
         # pnpm start`, a production build rather than `next dev`, so the bundle under
         # test is the one that would ship.
         #
-        # Accessibility: e2e/accessibility.spec.ts runs here (skip link, labels, focus
-        # ring, headings). It does NOT run axe: @axe-core/playwright is a devDependency
-        # of apps/web, but no spec imports it and there is no e2e/a11y.spec.ts. An axe
-        # scan becomes part of this step when a spec calls AxeBuilder, and needs no
-        # extra step here when it does.
+        # Accessibility: e2e/accessibility.spec.ts (skip link, labels, focus ring,
+        # headings) and e2e/a11y.spec.ts (axe, WCAG 2.0/2.1 A and AA, failing on serious
+        # or critical findings) both run here, because testDir is ./e2e.
         run: pnpm --filter @nexora/web test:e2e
+
+      - name: Core Web Vitals (LCP, CLS, TBT, INP proxy)
+        # scripts/check-web-vitals.mjs against the production build the suite above just
+        # made, budgets from scripts/web-budgets.json#vitals. After the suite so the
+        # public-post page has a post to load (the suite creates public posts). Its own
+        # server on its own port, because Playwright stops the one it started.
+        run: |
+          set -euo pipefail
+          (cd apps/web && pnpm start --port 3110 > /tmp/web-vitals-server.log 2>&1 &)
+          for _ in $(seq 1 60); do
+            curl -fsS -o /dev/null http://localhost:3110/ && break
+            sleep 2
+          done
+          node scripts/check-web-vitals.mjs --base-url http://localhost:3110
 
       - name: Upload the Playwright report
         if: always()
@@ -1809,3 +1845,363 @@ jobs:
           name: admin-e2e-api-log
           path: /tmp/boot.log
           retention-days: 7
+
+  # --------------------------------------------------------------------------
+  # Creator Studio, in a real browser, against the real API. Mirrors admin-e2e,
+  # and is its own job for the same reasons: the suite grants product roles
+  # (CREATOR) through psql and clears the shared principal cache and rate limits,
+  # which would interfere with the other browser suites if interleaved.
+  #
+  # The suite lives in apps/creator-studio/e2e. Until that directory (and its
+  # playwright.config.ts) exists the probe step reports it and every later step is
+  # skipped, rather than the job failing on a suite nobody has written yet.
+  # --------------------------------------------------------------------------
+  studio-e2e:
+    name: Creator Studio end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: static
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nexora
+          POSTGRES_PASSWORD: nexora_ci_only
+          POSTGRES_DB: nexora
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexora -d nexora"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/nexora
+      SPRING_DATASOURCE_USERNAME: nexora
+      SPRING_DATASOURCE_PASSWORD: nexora_ci_only
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+      NEXORA_STORAGE_PROVIDER: local
+      NEXORA_STORAGE_LOCAL_PATH: /tmp/nexora-media
+
+      NEXORA_API_URL: http://localhost:8080
+      NEXORA_API_LOG: /tmp/boot.log
+
+      NEXORA_PG_HOST: localhost
+      NEXORA_PG_PORT: '5432'
+      NEXORA_PG_USER: nexora
+      NEXORA_PG_DB: nexora
+      NEXORA_PG_PASSWORD: nexora_ci_only
+      NEXORA_REDIS_HOST: localhost
+      NEXORA_REDIS_PORT: '6379'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe for the studio suite
+        id: probe
+        run: |
+          if [ -d apps/creator-studio/e2e ] && [ -f apps/creator-studio/playwright.config.ts ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::apps/creator-studio/e2e or its playwright.config.ts does not exist yet; skipping the studio browser suite"
+          fi
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        if: steps.probe.outputs.found == 'true'
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        if: steps.probe.outputs.found == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.probe.outputs.found == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install psql and redis-cli
+        if: steps.probe.outputs.found == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client redis-tools
+
+      - name: Install workspace dependencies
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build design tokens
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm build:packages
+
+      - name: Build backend
+        if: steps.probe.outputs.found == 'true'
+        run: |
+          cd backend
+          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+
+      - name: Start the API
+        if: steps.probe.outputs.found == 'true'
+        run: |
+          cd backend/api
+          nohup mvn -B --no-transfer-progress spring-boot:run > /tmp/boot.log 2>&1 &
+          echo "waiting for the API to become healthy"
+          for i in $(seq 1 90); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
+                    http://localhost:8080/actuator/health || true)"
+            if [ "$code" = "200" ]; then
+              echo "healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the API did not become healthy within 90s"
+          tail -120 /tmp/boot.log
+          exit 1
+
+      - name: Install Playwright browsers
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm --filter @nexora/creator-studio exec playwright install --with-deps chromium
+
+      - name: Run the Creator Studio suite
+        # The suite's playwright.config.ts owns how the studio is started (as the admin
+        # config does: a production build over plain HTTP with Secure cookies off).
+        if: steps.probe.outputs.found == 'true'
+        run: pnpm --filter @nexora/creator-studio test:e2e
+
+      - name: Upload the Playwright report
+        if: always() && steps.probe.outputs.found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-playwright-report
+          path: |
+            apps/creator-studio/playwright-report
+            apps/creator-studio/test-results
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload the application log
+        if: always() && steps.probe.outputs.found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-e2e-api-log
+          path: /tmp/boot.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # --------------------------------------------------------------------------
+  # Alert rules. `promtool check rules` catches a rule that does not parse or
+  # references a malformed expression; `promtool test rules` runs the unit tests in
+  # alerts.test.yml, which assert that each paging alert fires (and stays pending)
+  # on the series it is meant to. Same image and tag as the local stack's
+  # Prometheus, so CI validates the rules against the evaluator that runs them.
+  # --------------------------------------------------------------------------
+  alert-rules:
+    name: Alert rules (promtool)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      PROMETHEUS_IMAGE: prom/prometheus:v3.0.1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the alert rules
+        run: |
+          docker run --rm -v "$PWD/infrastructure/docker/prometheus":/rules:ro -w /rules \
+            --entrypoint promtool "$PROMETHEUS_IMAGE" check rules alerts.yml
+
+      - name: Run the alert rule unit tests
+        run: |
+          docker run --rm -v "$PWD/infrastructure/docker/prometheus":/rules:ro -w /rules \
+            --entrypoint promtool "$PROMETHEUS_IMAGE" test rules alerts.test.yml
+
+  # --------------------------------------------------------------------------
+  # Load-test scripts. Two claims, kept separate:
+  #
+  #   1. every script parses and every profile resolves to valid k6 options
+  #      (`k6 inspect`, no API needed), so a broken scenario is caught on the PR
+  #      that breaks it rather than on the day somebody books a load test;
+  #   2. the smoke profile runs end to end against the API and realtime gateway
+  #      booted the way `verify` boots them, and its thresholds hold.
+  #
+  # Claim 2 is a smoke test of the scripts and the request shapes, not a capacity
+  # statement: a shared CI runner with a cold JVM measures nothing about a
+  # deployment (tests/load/README.md). Results are uploaded, not recorded in
+  # docs/operations/load-results.
+  # --------------------------------------------------------------------------
+  load-smoke:
+    name: Load scripts (k6 inspect + smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: static
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nexora
+          POSTGRES_PASSWORD: nexora_ci_only
+          POSTGRES_DB: nexora
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexora -d nexora"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      # Same tag the scripts are developed against (tests/load/README.md).
+      K6_IMAGE: grafana/k6:2.3.0
+
+      NEXORA_PG_HOST: localhost
+      NEXORA_PG_PORT: '5432'
+      NEXORA_PG_USER: nexora
+      NEXORA_PG_DB: nexora
+      NEXORA_PG_PASSWORD: nexora_ci_only
+      NEXORA_REDIS_HOST: localhost
+      NEXORA_REDIS_PORT: '6379'
+
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/nexora
+      SPRING_DATASOURCE_USERNAME: nexora
+      SPRING_DATASOURCE_PASSWORD: nexora_ci_only
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+      NEXORA_STORAGE_PROVIDER: local
+      NEXORA_STORAGE_LOCAL_PATH: /tmp/nexora-media
+
+      LOAD_BASE_URL: http://localhost:8080
+      LOAD_APP_LOG: /tmp/boot.log
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect every script and profile
+        # `inspect` does not read the shell environment, hence -e (README, "Running").
+        working-directory: tests/load
+        run: |
+          run_inspect() {
+            docker run --rm -v "$PWD":/load:ro -w /load "$K6_IMAGE" inspect "$@" >/dev/null
+          }
+          for script in nexora.js scenarios/*.js; do
+            echo "k6 inspect $script (smoke)"
+            run_inspect -e LOAD_PROFILE=smoke "$script"
+          done
+          for profile in s1 s2 s3; do
+            echo "k6 inspect nexora.js ($profile)"
+            run_inspect -e LOAD_PROFILE="$profile" nexora.js
+          done
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - name: Install psql and redis-cli
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client redis-tools
+
+      - name: Build
+        run: |
+          cd backend
+          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+
+      - name: Start the API
+        run: |
+          cd backend/api
+          nohup mvn -B --no-transfer-progress spring-boot:run > /tmp/boot.log 2>&1 &
+          echo "waiting for the API to become healthy"
+          for i in $(seq 1 90); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
+                    http://localhost:8080/actuator/health || true)"
+            if [ "$code" = "200" ]; then
+              echo "healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the API did not become healthy within 90s"
+          tail -120 /tmp/boot.log
+          exit 1
+
+      - name: Start the realtime gateway
+        # The realtime scenario needs /ws. Started after the API so Flyway has already
+        # migrated; the gateway's bootstrap admin is off as in scripts/run-realtime.sh.
+        env:
+          SERVER_PORT: '8081'
+          NEXORA_BOOTSTRAP_ADMIN_ENABLED: 'false'
+        run: |
+          cd backend
+          nohup mvn -B --no-transfer-progress -pl realtime spring-boot:run > /tmp/realtime.log 2>&1 &
+          echo "waiting for the realtime gateway to become healthy"
+          for i in $(seq 1 90); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
+                    http://localhost:8081/actuator/health || true)"
+            if [ "$code" = "200" ]; then
+              echo "healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the realtime gateway did not become healthy within 90s"
+          tail -120 /tmp/realtime.log
+          exit 1
+
+      - name: Provision load-test accounts
+        # One account per VU: the smoke profile plans 5 HTTP VUs and 1 socket.
+        run: bash tests/load/provision-accounts.sh 8
+
+      - name: Run the smoke profile
+        run: |
+          mkdir -p tests/load/results
+          docker run --rm --network host --user "$(id -u):$(id -g)" \
+            -v "$PWD/tests/load":/load -w /load \
+            -e K6_BASE_URL=http://localhost:8080 \
+            -e LOAD_WS_URL=ws://localhost:8081/ws \
+            -e LOAD_PROFILE=smoke \
+            -e LOAD_ENV=ci \
+            "$K6_IMAGE" run --summary-export results/ci-smoke.json nexora.js
+
+      - name: Upload the k6 summary and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-smoke
+          path: |
+            tests/load/results/ci-smoke.json
+            /tmp/boot.log
+            /tmp/realtime.log
+          retention-days: 7
+          if-no-files-found: ignore

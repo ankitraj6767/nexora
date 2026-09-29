@@ -117,6 +117,17 @@ public class FeedExperimentRecorder {
         }
     }
 
+    /**
+     * Discover's recommended-posts pipeline failed and the page was served from the velocity window instead. Counted
+     * as {@code nexora.feed.discover.fallback} so a pipeline that is failing on every page is visible, not silent.
+     */
+    public void discoverFallback() {
+        MeterRegistry registry = meters.getIfAvailable();
+        if (registry != null) {
+            registry.counter("nexora.feed.discover.fallback").increment();
+        }
+    }
+
     /** A ranking fallback happened; counted so an operator can see the treatment path failing. */
     public void fallback(RankingVariant from, String to) {
         MeterRegistry registry = meters.getIfAvailable();

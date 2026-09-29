@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { apiOrForbidden } from '@/lib/api';
+import { read } from '@/lib/read';
 import { exactCount, timestamp, humanise, accountStatePill } from '@/lib/format';
 import {
   readCohorts,
@@ -15,12 +16,14 @@ import type {
   DashboardOverview,
   DashboardSeries,
   DashboardSeriesMetric,
+  IncidentSeverity,
+  IncidentSummary,
   MetricPoint,
   MetricResponse,
   MetricSource,
   QueueSummary,
 } from '@/lib/types';
-import { Panel, NoAccess, Empty, ErrorState, Stat } from './Panel';
+import { Panel, NoAccess, Empty, ErrorState, ReadFailure, Stat } from './Panel';
 import { SeriesChart } from './SeriesChart';
 
 export const metadata: Metadata = { title: 'Overview' };
@@ -35,8 +38,8 @@ export const metadata: Metadata = { title: 'Overview' };
  *
  * <h2>The caveats are rendered, not hidden in a tooltip</h2>
  * The server returns a `caveats` array saying what each figure does and does not measure — that
- * "active" means an authenticated request rather than engagement, and that content and moderation
- * volumes are absent because no rollup worker writes them. Those go on the page. A number on a
+ * "active" means an authenticated request rather than engagement, and whether the account figures came
+ * from the account-state rollup or were computed live (and why). Those go on the page. A number on a
  * dashboard acquires authority it has not earned the moment somebody quotes it in a meeting, and the
  * only reliable place to prevent that is next to the number.
  *
@@ -51,10 +54,12 @@ export const metadata: Metadata = { title: 'Overview' };
  * rates) and the server has no parameter to omit them. They are shown in the same panel, directly under
  * the engagement figures they contradict.
  *
- * <h2>What the overview still cannot show</h2>
- * Posts per day, messages per day and reports per day: `MetricKey` has no such series, and the
- * dashboard's own caveats say content and messaging volumes are unmeasured. The open-case count below is
- * the queue depth summed, which is a live figure rather than a daily one.
+ * <h2>Content and messaging volume</h2>
+ * Posts, comments, short videos, messages, follows, friendships, reports and moderation decisions per day
+ * are dashboard series counted by the owning modules from their own tables — counts only, never content,
+ * and complete whatever anybody's analytics consent. The per-active-account ratios divide by DAU and so
+ * carry the same 25-account refusal as DAU. The open-case count below is the queue depth summed, which is a
+ * live figure rather than a daily one; open incidents come from the incident log (`admin:incident:read`).
  */
 const METRIC_WINDOW_DAYS = 30;
 
@@ -115,6 +120,7 @@ const TRENDS: readonly { key: DashboardSeriesMetric; label: string; unit?: strin
   { key: 'dau', label: 'Daily active (DAU)' },
   { key: 'wau', label: 'Weekly active (WAU)' },
   { key: 'mau', label: 'Monthly active (MAU)' },
+  { key: 'dau_mau_ratio', label: 'DAU ÷ MAU', unit: 'share of the month’s audience (0–1)' },
   { key: 'new_registrations', label: 'New registrations', unit: 'accounts' },
   { key: 'report_rate_per_1k', label: 'Report rate', unit: 'per 1k impressions' },
 ];
@@ -162,6 +168,24 @@ const TREND_GROUPS: readonly {
     ],
   },
   {
+    title: 'Content and messaging volume',
+    description:
+      'Daily counts from the owning tables — counts only, never content. Per-active-account ratios divide by DAU and are withheld on days under 25 active accounts.',
+    metrics: [
+      { key: 'posts_created', label: 'Posts', unit: 'per day' },
+      { key: 'comments_created', label: 'Comments', unit: 'per day' },
+      { key: 'short_videos_created', label: 'Short videos', unit: 'per day' },
+      { key: 'messages_sent', label: 'Messages sent', unit: 'per day' },
+      { key: 'follows_created', label: 'New follows', unit: 'per day' },
+      { key: 'friendships_created', label: 'New friendships', unit: 'per day' },
+      { key: 'reports_filed', label: 'Reports filed', unit: 'per day' },
+      { key: 'moderation_decisions', label: 'Moderation decisions', unit: 'per day' },
+      { key: 'posts_per_dau', label: 'Posts per active account', unit: 'posts ÷ DAU' },
+      { key: 'comments_per_dau', label: 'Comments per active account', unit: 'comments ÷ DAU' },
+      { key: 'messages_per_dau', label: 'Messages per active account', unit: 'messages ÷ DAU' },
+    ],
+  },
+  {
     title: 'Time and watch minutes',
     description:
       'Context, never a goal: read these beside the hide, report and block rates, never alone.',
@@ -206,23 +230,35 @@ export default async function OverviewPage() {
   const retentionRead = cohortsRead.then((result) =>
     result.status === 'forbidden' ? null : Promise.all(RETENTION.map(trend)),
   );
-  const [overview, queues, cohorts, audience, engagement, health, ctr, trends, retention, groups] =
-    await Promise.all([
-      apiOrForbidden<DashboardOverview>('/api/v1/admin/dashboard'),
-      apiOrForbidden<QueueSummary[]>('/api/v1/moderation/queues'),
-      cohortsRead,
-      Promise.all(AUDIENCE.map(labelled)),
-      Promise.all(ENGAGEMENT.map(labelled)),
-      Promise.all(HEALTH.map(labelled)),
-      readMetric(NOTIFICATION_CTR, range),
-      Promise.all(TRENDS.map(trend)),
-      retentionRead,
-      Promise.all(
-        TREND_GROUPS.map((group) =>
-          Promise.all(group.metrics.map(trend)).then((metrics) => ({ ...group, metrics })),
-        ),
+  const [
+    overview,
+    queues,
+    cohorts,
+    audience,
+    engagement,
+    health,
+    ctr,
+    trends,
+    retention,
+    groups,
+    incidents,
+  ] = await Promise.all([
+    apiOrForbidden<DashboardOverview>('/api/v1/admin/dashboard'),
+    apiOrForbidden<QueueSummary[]>('/api/v1/moderation/queues'),
+    cohortsRead,
+    Promise.all(AUDIENCE.map(labelled)),
+    Promise.all(ENGAGEMENT.map(labelled)),
+    Promise.all(HEALTH.map(labelled)),
+    readMetric(NOTIFICATION_CTR, range),
+    Promise.all(TRENDS.map(trend)),
+    retentionRead,
+    Promise.all(
+      TREND_GROUPS.map((group) =>
+        Promise.all(group.metrics.map(trend)).then((metrics) => ({ ...group, metrics })),
       ),
-    ]);
+    ),
+    read<IncidentSummary>('/api/v1/admin/incidents/summary'),
+  ]);
   // The same caveat arrives on every series from one source, so they are collected and shown once.
   const trendCaveats = [
     ...new Set(
@@ -336,6 +372,38 @@ export default async function OverviewPage() {
                 </ul>
               </div>
             ) : null}
+          </div>
+        )}
+      </Panel>
+
+      <Panel
+        title="Incidents"
+        description="Unresolved incidents from the incident log, live."
+        action={
+          incidents.status === 'ok' ? (
+            <Link href="/incidents?status=UNRESOLVED" className="nx-btn-secondary">
+              Open incident log
+            </Link>
+          ) : null
+        }
+      >
+        {incidents.status !== 'ok' ? (
+          <ReadFailure result={incidents} permission="admin:incident:read" />
+        ) : (
+          <div className="grid gap-12 p-16 sm:grid-cols-2 lg:grid-cols-4">
+            <Stat label="Open" value={exactCount(incidents.data.open)} hint="user impact ongoing" />
+            <Stat
+              label="Mitigated"
+              value={exactCount(incidents.data.mitigated)}
+              hint="impact stopped, not yet resolved"
+            />
+            {(['SEV1', 'SEV2'] as IncidentSeverity[]).map((severity) => (
+              <Stat
+                key={severity}
+                label={`${severity} unresolved`}
+                value={exactCount(incidents.data.bySeverity[severity] ?? 0)}
+              />
+            ))}
           </div>
         )}
       </Panel>

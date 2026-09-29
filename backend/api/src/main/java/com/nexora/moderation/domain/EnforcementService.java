@@ -252,6 +252,8 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
                     enforcement.getExpiresAt(),
                     enforcement.isAppealable(),
                     strikeId != null,
+                    moderationCase.getTargetType(),
+                    moderationCase.getTargetId(),
                     now));
         }
 
@@ -314,11 +316,17 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
             reachLimits.save(limit);
         }
 
+        // The lifted label's target rides on EnforcementReversed so search can re-index content it dropped on the
+        // removal. A case has one target, so the first lifted label is the target.
+        SafetyLabelEntity[] liftedTarget = new SafetyLabelEntity[1];
         labels.findByCase(decision.getCaseId()).stream()
                 .filter(SafetyLabelEntity::isActive)
                 .forEach(label -> {
                     label.lift(actorId, now);
                     labels.save(label);
+                    if (liftedTarget[0] == null) {
+                        liftedTarget[0] = label;
+                    }
                 });
 
         // The notice people most want, and the one whose absence wastes the whole appeal mechanism: an account
@@ -334,6 +342,8 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
                     decision.getId(),
                     decision.getAction().name(),
                     strikeExpunged,
+                    liftedTarget[0] == null ? null : liftedTarget[0].getContentType().name(),
+                    liftedTarget[0] == null ? null : liftedTarget[0].getContentId(),
                     now));
         }
 

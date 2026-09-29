@@ -24,9 +24,17 @@ import java.util.UUID;
 public class ProfileAccountErasure implements AccountErasure {
 
     private final TableEraser eraser;
+    /** The profile hot cache: the erased bio and avatar must not keep being served from it for the TTL. */
+    private final com.nexora.profiles.domain.ProfileCache cache;
 
     public ProfileAccountErasure(TableEraser eraser) {
+        this(eraser, com.nexora.profiles.domain.ProfileCache.uncached());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ProfileAccountErasure(TableEraser eraser, com.nexora.profiles.domain.ProfileCache cache) {
         this.eraser = eraser;
+        this.cache = cache;
     }
 
     @Override
@@ -52,6 +60,8 @@ public class ProfileAccountErasure implements AccountErasure {
         removed += eraser.eraseBy("profiles_badge", "user_id", userId);
         removed += eraser.eraseBy("profiles_interest", "user_id", userId);
         removed += eraser.eraseBy("profiles_profile", "user_id", userId);
+        // Loud: the saga retries a failed step, which is better than erased data outliving the erasure in Redis.
+        cache.evict(userId);
         return Result.of(removed);
     }
 }

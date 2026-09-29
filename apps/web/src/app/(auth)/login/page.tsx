@@ -7,6 +7,7 @@ import { signIn } from '../actions';
 import { signInCapabilities } from '@/lib/capabilities';
 import { oauthErrorMessage } from '@/lib/oauth';
 import { ProviderButtons } from '../ProviderButtons';
+import { PasskeyLogin } from './PasskeyLogin';
 import { getT } from '@/i18n/server';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -73,7 +74,9 @@ export default async function LoginPage({
             name="identifier"
             type="text"
             className="nx-input"
-            autoComplete="username"
+            // `webauthn` lets a browser with conditional UI offer saved passkeys in this field's autofill
+            // (PasskeyLogin starts that request). Only added when passkey sign-in works here.
+            autoComplete={capabilities.passkey ? 'username webauthn' : 'username'}
             // Autofocus on a single-purpose screen whose only task is this form. It would be wrong
             // on a content page, where it steals focus from the reading position.
             autoFocus
@@ -112,6 +115,8 @@ export default async function LoginPage({
       </AuthForm>
 
       <ProviderButtons google={capabilities.google} apple={capabilities.apple} />
+
+      {capabilities.passkey ? <PasskeyLogin /> : null}
 
       {phone ? (
         <Link href="/login/phone" className="nx-btn-secondary mt-8 w-full">

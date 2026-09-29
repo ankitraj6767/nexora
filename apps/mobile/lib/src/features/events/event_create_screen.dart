@@ -3,12 +3,18 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../l10n/generated/app_localizations.dart';
+import '../../models/event.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../util/format.dart';
 import '../../widgets/states.dart';
 
-/// Creates an event.
+/// Creates an event, or — given [existing] — edits one the viewer hosts or co-hosts.
+///
+/// In edit mode only what changed is sent: `PATCH /events/{id}` treats a missing field as "leave it", and the
+/// server only notifies attendees about a *material* change (time or venue). A venue change is sent whole with
+/// `relocate: true`, because relocating replaces the venue rather than merging into it.
 ///
 /// Times are entered in the device's local zone and sent as UTC, with the device zone reported alongside —
 /// so an attendee in another country sees the right local time rather than the host's numbers.
@@ -17,7 +23,18 @@ import '../../widgets/states.dart';
 /// because "where I will be at 8pm on Friday" is the most sensitive thing this product publishes, and
 /// asking for a precise pin on a phone would invite exactly that precision.
 class EventCreateScreen extends StatefulWidget {
-  const EventCreateScreen({super.key});
+  const EventCreateScreen({super.key, this.existing, this.communityId, this.communityName});
+
+  /// The event to edit, or null to create one.
+  final Event? existing;
+
+  /// Creating inside a community (`/events/new?community=<id>`, as the web links it): the event is created with
+  /// `COMMUNITY` visibility and this `communityId`, which the server requires together — it refuses either one
+  /// without the other, and refuses a non-member.
+  final String? communityId;
+
+  /// Shown so the host can see where the event is going. Display only; may be null on a deep link.
+  final String? communityName;
 
   @override
   State<EventCreateScreen> createState() => _EventCreateScreenState();
@@ -35,6 +52,25 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
   bool _online = false;
   String _visibility = 'PUBLIC';
   bool _saving = false;
+
+  bool get _editing => widget.existing != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.existing == null && widget.communityId != null) _visibility = 'COMMUNITY';
+    final event = widget.existing;
+    if (event != null) {
+      _title.text = event.title;
+      _description.text = event.description ?? '';
+      _location.text = event.locationName ?? '';
+      _onlineUrl.text = event.onlineUrl ?? '';
+      _startsAt = event.startsAt.toLocal();
+      _endsAt = event.endsAt?.toLocal();
+      _online = event.online;
+      _visibility = event.visibility;
+    }
+  }
 
   @override
   void dispose() {
@@ -77,6 +113,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
 
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (_editing) return _submitEdit();
     final l10n = L10n.of(context);
     setState(() => _saving = true);
     try {
@@ -86,6 +123,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
             endsAt: _endsAt,
             description: _description.text.trim().isEmpty ? null : _description.text.trim(),
             visibility: _visibility,
+            communityId: _editing ? null : widget.communityId,
             online: _online,
             onlineUrl: _online && _onlineUrl.text.trim().isNotEmpty
                 ? _onlineUrl.text.trim()
@@ -93,12 +131,58 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
             locationName: !_online && _location.text.trim().isNotEmpty
                 ? _location.text.trim()
                 : null,
-            // The device's own zone, so the server can render the host's intent for other viewers.
-            timezone: DateTime.now().timeZoneName,
+            // The device's offset at the start, so other viewers see the host's intent. See eventZoneOffset.
+            timezone: eventZoneOffset(_startsAt),
           );
       if (!mounted) return;
       context.pushReplacement('/e/${event.id}');
       showMessage(context, l10n.eventCreateCreated);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      showMessage(context, describeError(error), isError: true);
+    }
+  }
+
+  Future<void> _submitEdit() async {
+    final event = widget.existing!;
+    final l10n = L10n.of(context);
+    final title = _title.text.trim();
+    final description = _description.text.trim();
+    final location = _location.text.trim();
+    final onlineUrl = _onlineUrl.text.trim();
+    final changes = <String, Object?>{};
+    if (title != event.title) changes['title'] = title;
+    // An empty string clears the description server-side (trimmed to null); an absent key means "leave it".
+    if (description != (event.description ?? '').trim()) changes['description'] = description;
+    final startChanged = !_startsAt.isAtSameMomentAs(event.startsAt.toLocal());
+    final endChanged =
+        _endsAt?.millisecondsSinceEpoch != event.endsAt?.toLocal().millisecondsSinceEpoch;
+    if (startChanged || endChanged) {
+      // Rescheduling takes the pair together, so a moved start keeps (or clears) its end deliberately.
+      changes['startsAt'] = _startsAt.toUtc().toIso8601String();
+      changes['endsAt'] = _endsAt?.toUtc().toIso8601String();
+      changes['timezone'] = eventZoneOffset(_startsAt);
+    }
+    final venueChanged = _online != event.online ||
+        (_online ? onlineUrl != (event.onlineUrl ?? '') : location != (event.locationName ?? ''));
+    if (venueChanged) {
+      changes['relocate'] = true;
+      changes['online'] = _online;
+      if (_online && onlineUrl.isNotEmpty) changes['onlineUrl'] = onlineUrl;
+      if (!_online && location.isNotEmpty) changes['locationName'] = location;
+    }
+    if (_visibility != event.visibility) changes['visibility'] = _visibility;
+    if (changes.isEmpty) {
+      context.pop();
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final updated = await NexoraScope.of(context).events.update(event.id, changes);
+      if (!mounted) return;
+      showMessage(context, l10n.eventEditSaved);
+      context.pop(updated);
     } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -111,10 +195,15 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final locale = Localizations.localeOf(context).toLanguageTag();
+    // Visibility is editable only among the three this form offers. A COMMUNITY or PRIVATE event keeps its audience
+    // here, because changing it needs the container or guest list those modes depend on.
+    final inCommunity = !_editing && widget.communityId != null;
+    final visibilityEditable =
+        !inCommunity && (!_editing || const {'PUBLIC', 'FOLLOWERS', 'FRIENDS'}.contains(_visibility));
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(l10n.eventsCreate),
+        title: Text(_editing ? l10n.eventEditTitle : l10n.eventsCreate),
         actions: [
           Padding(
             padding: const EdgeInsets.all(Space.x8),
@@ -127,7 +216,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : Text(l10n.communityCreateSubmit),
+                  : Text(_editing ? l10n.eventEditSave : l10n.communityCreateSubmit),
             ),
           ),
         ],
@@ -219,6 +308,30 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
               ),
             ),
             const SizedBox(height: Space.x16),
+            if (inCommunity)
+              Container(
+                key: const Key('event-create-community'),
+                padding: const EdgeInsets.all(Space.x12),
+                decoration: BoxDecoration(
+                  color: colors.surfaceSunken,
+                  borderRadius: BorderRadius.circular(Radii.md),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.groups_outlined, size: 18, color: colors.textMuted),
+                    const SizedBox(width: Space.x8),
+                    Expanded(
+                      child: Text(
+                        widget.communityName == null || widget.communityName!.isEmpty
+                            ? l10n.eventCreateInCommunity
+                            : l10n.eventCreateInNamedCommunity(widget.communityName!),
+                        style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.4),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (visibilityEditable) ...[
             Text(
               l10n.communitySettingsVisibility,
               style: TextStyle(
@@ -253,6 +366,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
                 ],
               ),
             ),
+            ],
             const SizedBox(height: Space.x24),
             Text(
               l10n.eventCreateTimezoneNote(DateTime.now().timeZoneName),
@@ -267,4 +381,61 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
   /// Date and time in the viewer's locale, e.g. "31 Aug 2026, 8:00 PM".
   static String _format(DateTime when, String locale) =>
       DateFormat.yMMMd(locale).add_jm().format(when);
+}
+
+/// `/e/:id/edit` reached without the event in hand (a deep link, a restored route): fetches it, then shows the
+/// edit form. Someone who cannot manage it, or an event that is no longer scheduled, gets a notice rather than a
+/// form whose save would be refused.
+class EventEditLoader extends StatefulWidget {
+  const EventEditLoader({super.key, required this.eventId});
+
+  final String eventId;
+
+  @override
+  State<EventEditLoader> createState() => _EventEditLoaderState();
+}
+
+class _EventEditLoaderState extends State<EventEditLoader> {
+  Future<Event>? _event;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _event ??= NexoraScope.of(context).events.byId(widget.eventId);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return FutureBuilder<Event>(
+      future: _event,
+      builder: (context, snapshot) {
+        final event = snapshot.data;
+        if (snapshot.hasError) {
+          return Scaffold(
+            appBar: AppBar(title: Text(l10n.eventEditTitle)),
+            body: ErrorStateView(
+              error: snapshot.error!,
+              onRetry: () => setState(
+                  () => _event = NexoraScope.of(context).events.byId(widget.eventId)),
+            ),
+          );
+        }
+        if (event == null) {
+          return Scaffold(appBar: AppBar(title: Text(l10n.eventEditTitle)), body: const LoadingState());
+        }
+        if (!event.canManage || event.state != 'SCHEDULED') {
+          return Scaffold(
+            appBar: AppBar(title: Text(l10n.eventEditTitle)),
+            body: EmptyStateView(
+              title: l10n.eventDetailUnavailableTitle,
+              message: l10n.eventDetailUnavailableBody,
+              icon: Icons.event_busy_outlined,
+            ),
+          );
+        }
+        return EventCreateScreen(existing: event);
+      },
+    );
+  }
 }

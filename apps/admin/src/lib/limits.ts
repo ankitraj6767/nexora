@@ -41,6 +41,11 @@ export const TRUST_OVERRIDE_MAX_DAYS = 90;
 /** `ModerationConsoleController.OpenCaseRequest.note`: `@Size(min = 10, max = 1000)`. */
 export const CASE_NOTE_MIN = 10;
 export const CASE_NOTE_MAX = 1000;
+/** `ModerationCaseWorkController.NoteRequest.body` (`CaseNoteService.BODY_MIN`/`BODY_MAX`). */
+export const REVIEW_NOTE_MIN = 3;
+export const REVIEW_NOTE_MAX = 1000;
+/** `ModerationController.EscalateRequest.note`: `@Size(max = 500)`. Optional. */
+export const ESCALATION_NOTE_MAX = 500;
 
 /** `AdminStaffController.InvitationRequest.email`: `@Size(max = 254)`. */
 export const INVITATION_EMAIL_MAX = 254;
@@ -48,3 +53,7 @@ export const INVITATION_EMAIL_MAX = 254;
 export const INVITATION_TTL_DAYS = 7;
 /** `StaffInvitationController.AcceptRequest.token`: `@Size(max = 200)`. */
 export const INVITATION_TOKEN_MAX = 200;
+
+/** `IncidentService.TITLE_MAX` / `SUMMARY_MAX`, and the `admin_incident` columns (V1070). */
+export const INCIDENT_TITLE_MAX = 200;
+export const INCIDENT_SUMMARY_MAX = 4000;

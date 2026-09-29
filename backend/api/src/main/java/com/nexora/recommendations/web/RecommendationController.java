@@ -106,6 +106,31 @@ public class RecommendationController {
         return recommendations.forDomain(CurrentPrincipal.require(), RecommendationDomain.TOPICS, limit);
     }
 
+    /**
+     * Recommended public posts from accounts the viewer does not follow (brief §48), cursor-paged.
+     *
+     * <p>Candidates: authors the viewer's follows follow, hashtags the viewer follows or engaged with (their own
+     * reactions and comments on public posts), communities they are in, and globally engaging posts as the
+     * fallback — all public, from the last {@code nexora.recommendations.posts.lookback-days} days. Excludes the
+     * viewer's own and followed authors, blocked, muted and restricted authors, hidden or "not interested" posts
+     * and authors, dismissed posts, keyword-muted posts, reach-limited posts and any moderation label the viewer's
+     * sensitive-content setting (or age) does not admit; at most two posts per author per page. With
+     * {@code privacy.data.personalised_recommendations} off, only global candidates, ranked by velocity and content
+     * language ({@code personalised: false}). Heuristic: a weighted formula, no model.
+     *
+     * <p>{@code items[].candidateId} is a post id; hydrate through the posts routes — or read
+     * {@code GET /feed/discover}, which serves the same pipeline already hydrated. Pass {@code nextCursor} as
+     * {@code before}; null is the end. Dismiss with {@code POST /recommendations/POSTS/{postId}/dismiss}, which
+     * also records feed's {@code NOT_INTERESTED}.
+     */
+    @GetMapping("/posts")
+    @RequiresPermission(Permission.RECOMMENDATIONS_READ_OWN)
+    public RecommendationService.PostPage posts(
+            @RequestParam(name = "before", required = false) java.time.Instant before,
+            @RequestParam(name = "limit", required = false) Integer limit) {
+        return recommendations.posts(CurrentPrincipal.require(), before, limit);
+    }
+
     /** Short videos, from recent public uploads by accounts the viewer does not follow. */
     @GetMapping("/short-videos")
     @RequiresPermission(Permission.RECOMMENDATIONS_READ_OWN)

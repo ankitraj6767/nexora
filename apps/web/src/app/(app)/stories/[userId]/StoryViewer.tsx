@@ -9,6 +9,8 @@ import { VideoPlayer } from '../../VideoPlayer';
 import type { MediaView } from '@/lib/types';
 import { useLocale } from '@/i18n/client';
 import { StoryViewersDialog } from './StoryViewersDialog';
+import { StoryStickers } from './StoryStickers';
+import { StoryInteractions } from './StoryInteractions';
 import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
 import { useDataSaver } from '../../../_data-saver/DataSaverProvider';
 
@@ -45,7 +47,17 @@ function StoryPhoto({ media }: { media: MediaView }) {
  * populates the author's viewer list. Advancing past the last frame returns to the tray. Photo frames show
  * the photo; video frames play (the tap zones sit beside the player's controls, not over them).
  */
-export function StoryViewer({ frames }: { frames: StoryView[] }) {
+export function StoryViewer({
+  frames,
+  exitHref = '/stories',
+  heading,
+}: {
+  frames: StoryView[];
+  /** Where advancing past the last frame goes — the tray by default, the profile for a highlight. */
+  exitHref?: string;
+  /** Shown above the author's name, e.g. a highlight's title. */
+  heading?: string;
+}) {
   const router = useRouter();
   const { t } = useLocale();
   const [index, setIndex] = useState(0);
@@ -90,7 +102,7 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
     if (index + 1 < frames.length) {
       setIndex(index + 1);
     } else {
-      router.push('/stories');
+      router.push(exitHref);
     }
   }
 
@@ -111,6 +123,8 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
           />
         ))}
       </div>
+
+      {heading ? <h2 className="text-base font-semibold text-text">{heading}</h2> : null}
 
       <div className="flex items-center justify-between text-sm">
         <span className="font-semibold text-text">{frame.authorDisplayName}</span>
@@ -172,7 +186,18 @@ export function StoryViewer({ frames }: { frames: StoryView[] }) {
           aria-label={t('stories.nextStory')}
           className="absolute inset-y-0 end-0 w-2/3 focus-visible:shadow-focus"
         />
+
+        {/* After the tap zones and above them, so a mention or a poll answer is pressable. */}
+        <StoryStickers key={`stickers-${frame.id}`} storyId={frame.id} stickers={frame.stickers} />
       </div>
+
+      {/*
+        Reactions and replies, for somebody else's story that is still live. `viewCount` is only sent to the
+        author, so its absence is what says this frame is not the viewer's own.
+      */}
+      {frame.viewCount == null && new Date(frame.expiresAt).getTime() > Date.now() ? (
+        <StoryInteractions story={frame} />
+      ) : null}
 
       <div className="flex items-center justify-between">
         <button type="button" onClick={prev} disabled={index === 0} className="nx-btn-ghost px-12">

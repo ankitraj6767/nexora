@@ -142,6 +142,7 @@ public class PageProjector {
                 page.getCoverMediaId(),
                 contactVisible ? page.getContactEmail() : null,
                 contactVisible ? page.getContactPhone() : null,
+                contactVisible ? page.getContactAddress() : null,
                 page.getWebsiteUrl(),
                 page.getCtaType(),
                 page.getCtaUrl(),

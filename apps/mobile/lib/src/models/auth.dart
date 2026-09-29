@@ -12,6 +12,9 @@ class LoginResult {
     this.methods = const [],
     this.reactivated = false,
     this.signup,
+    this.deviceTicket,
+    this.deviceChannel,
+    this.deviceDestinationHint,
   });
 
   /// `AUTHENTICATED` | `MFA_REQUIRED`, and for a Google/Apple sign-in also `SIGNUP_REQUIRED`.
@@ -24,12 +27,27 @@ class LoginResult {
   /// Set only with `SIGNUP_REQUIRED`: a verified provider identity that has no account here yet.
   final OAuthSignup? signup;
 
+  /// Set only with `DEVICE_VERIFICATION_REQUIRED`: the password was right, the device is not recognised, and the
+  /// server sent a six-digit code to the account's verified contact. Redeemed with
+  /// `AuthService.verifyDevice`; single-use and bound to this device.
+  final String? deviceTicket;
+
+  /// `EMAIL` | `SMS`.
+  final String? deviceChannel;
+
+  /// Where the code went, masked by the server.
+  final String? deviceDestinationHint;
+
+  bool get needsDeviceVerification =>
+      status == 'DEVICE_VERIFICATION_REQUIRED' && (deviceTicket?.isNotEmpty ?? false);
+
   bool get needsMfa => status == 'MFA_REQUIRED';
   bool get needsSignup => status == 'SIGNUP_REQUIRED' && signup != null;
 
   factory LoginResult.fromJson(Map<String, dynamic> json) {
     final rawTokens = json['tokens'] as Map<String, dynamic>?;
     final rawMfa = json['mfa'] as Map<String, dynamic>?;
+    final rawDevice = json['deviceVerification'] as Map<String, dynamic>?;
     return LoginResult(
       status: json['status'] as String? ?? 'AUTHENTICATED',
       tokens: rawTokens == null ? null : _tokensFrom(rawTokens),
@@ -41,6 +59,9 @@ class LoginResult {
       signup: json['signup'] is Map<String, dynamic>
           ? OAuthSignup.fromJson(json['signup'] as Map<String, dynamic>)
           : null,
+      deviceTicket: rawDevice?['deviceTicket'] as String?,
+      deviceChannel: rawDevice?['channel'] as String?,
+      deviceDestinationHint: rawDevice?['destinationHint'] as String?,
     );
   }
 }

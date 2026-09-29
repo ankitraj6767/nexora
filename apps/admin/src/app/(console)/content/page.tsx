@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { deadlineLabel, humanise, severityPill, shortId, timestamp } from '@/lib/format';
+import { BROWSE_PARAMS, browseFromParams } from '@/lib/content-browse';
 import { callerPermissions } from '@/lib/permissions';
 import { param, queryOf, read } from '@/lib/read';
 import { isUuid } from '@/lib/validate';
 import {
+  CASE_TARGET_TYPES,
   LOOKUP_TARGET_TYPES,
   type CaseSummary,
   type LookupTargetType,
@@ -12,6 +14,7 @@ import {
   type ReasonOption,
 } from '@/lib/types';
 import { CursorPager, Empty, ErrorState, NoAccess, Panel, ReadFailure } from '../Panel';
+import { ContentBrowser } from './ContentBrowser';
 import { ContentLookup } from './ContentLookup';
 import { OpenCaseForm } from './OpenCaseForm';
 
@@ -29,7 +32,8 @@ function isLookupType(value: string | undefined): value is LookupTargetType {
 }
 
 /**
- * Content lookup: one piece of content or one account, outside any case.
+ * Content lookup: one piece of content or one account, outside any case — and, with no target chosen,
+ * the content browser (`ContentBrowser`, `GET /moderation/content/{type}`), whose rows link back here.
  *
  * <h2>Three independently-permissioned parts</h2>
  *   - The snapshot (`GET /moderation/content/{type}/{id}`, `posts:post:read:case` plus a justification
@@ -50,6 +54,10 @@ export default async function ContentPage({
   const targetType = rawType === 'USER' ? 'PROFILE' : rawType;
   const targetId = param(raw.targetId);
   const cursor = param(raw.cursor);
+  // The browser's tab and filters (never its reason or cursor); see `BROWSE_PARAMS`.
+  const browse = browseFromParams(
+    Object.fromEntries(Object.values(BROWSE_PARAMS).map((name) => [name, param(raw[name])])),
+  );
 
   const typeInvalid = targetType !== undefined && !isLookupType(targetType);
   const idInvalid = targetId !== undefined && !isUuid(targetId);
@@ -78,7 +86,7 @@ export default async function ContentPage({
       <h1 className="mb-16 text-xl">Content lookup</h1>
       <Panel
         title="Find content"
-        description="A post, comment, story, page, community or account by id. Messages are never readable here."
+        description="A post, comment, story, short video, media asset, page, community or account by id. Messages are never readable here."
       >
         <form method="GET" className="flex flex-wrap items-end gap-8 p-16">
           <div>
@@ -226,7 +234,11 @@ export default async function ContentPage({
             title="Open a case"
             description="Raise this target for review without a user report. Idempotent: an open case on the target is returned instead."
           >
-            {permissions === null ? (
+            {!(CASE_TARGET_TYPES as readonly string[]).includes(target.type) ? (
+              <Empty hint="Short videos and media assets are looked up here, but a case is opened on the post they belong to — which is also what users report.">
+                A case cannot be opened directly on a {humanise(target.type).toLowerCase()}.
+              </Empty>
+            ) : permissions === null ? (
               <Empty hint="Checking needs admin:user:read (your own role grants) and admin:permission:read (what each role confers).">
                 Could not determine whether your roles include moderation:case:create, so the form
                 is not offered.
@@ -254,9 +266,17 @@ export default async function ContentPage({
           </Panel>
         </>
       ) : (
-        <Empty hint="Report and case rows link here with the target filled in.">
-          Choose a type and paste an id to look something up.
-        </Empty>
+        <>
+          <Empty hint="Report and case rows link here with the target filled in.">
+            Choose a type and paste an id to look something up, or browse below.
+          </Empty>
+          <Panel
+            title="Browse content"
+            description="Posts, comments, short videos, stories, pages and groups, newest first, in every audience and state. Metadata only: open a row to read it."
+          >
+            <ContentBrowser initialType={browse.type} initialFilters={browse.filters} />
+          </Panel>
+        </>
       )}
     </>
   );

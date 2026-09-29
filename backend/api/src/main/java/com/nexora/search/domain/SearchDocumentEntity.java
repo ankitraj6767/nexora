@@ -109,6 +109,26 @@ public class SearchDocumentEntity {
     @Column(name = "source_event_id")
     private UUID sourceEventId;
 
+    /**
+     * {@code POST} only: {@code SHORT_VIDEO}, {@code VIDEO}, {@code IMAGE}, or null for a post without media (V1065).
+     *
+     * <p>A pre-filter for the Videos tab and the {@code hasMedia} filter. Like {@link #audience} it is never the
+     * decision about who may see the post — the content gate still runs on every candidate.
+     */
+    @Column(name = "media_kind", length = 16)
+    private String mediaKind;
+
+    /** {@code USER} only: the profile's verified flag at index time. A filter input, not the badge's source. */
+    @Column(name = "verified", nullable = false)
+    private boolean verified;
+
+    /**
+     * {@code USER} only: {@code CREATOR}, {@code BUSINESS}, or null for a personal account (V1065). A pre-filter
+     * for creator search; {@code PROFILE_SEARCHABILITY} is still applied per candidate at query time.
+     */
+    @Column(name = "account_kind", length = 16)
+    private String accountKind;
+
     protected SearchDocumentEntity() {
         // JPA
     }
@@ -191,6 +211,17 @@ public class SearchDocumentEntity {
         this.popularity = value;
     }
 
+    /** A post's media kind, re-derived on every index pass so a replayed event cannot leave a stale one. */
+    public void refreshMediaKind(String mediaKind) {
+        this.mediaKind = mediaKind;
+    }
+
+    /** A person's verified flag and professional kind, re-derived on every index pass. */
+    public void refreshProfileFacts(boolean verified, String accountKind) {
+        this.verified = verified;
+        this.accountKind = accountKind;
+    }
+
     // ------------------------------------------------------------------ accessors
 
     public EntityType getEntityType() {
@@ -239,6 +270,18 @@ public class SearchDocumentEntity {
 
     public Instant getIndexedAt() {
         return indexedAt;
+    }
+
+    public String getMediaKind() {
+        return mediaKind;
+    }
+
+    public boolean isVerified() {
+        return verified;
+    }
+
+    public String getAccountKind() {
+        return accountKind;
     }
 
     /** Never prints the body: it is user content and this can reach a log line. */

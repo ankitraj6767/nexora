@@ -47,7 +47,8 @@ public class ProfileDirectoryService implements ProfileDirectory {
     public Optional<Indexable> indexable(UUID userId) {
         return accounts.findById(userId)
                 .filter(ProfileDirectoryService::isFindableState)
-                .map(account -> toIndexable(account, profiles.findById(userId).orElse(null)));
+                .map(account -> toIndexable(account, profiles.findById(userId).orElse(null),
+                        accounts.professionalKinds(List.of(userId)).get(userId)));
     }
 
     @Override
@@ -64,6 +65,9 @@ public class ProfileDirectoryService implements ProfileDirectory {
         Map<UUID, ProfileEntity> bios = profiles.findAllById(
                         page.stream().map(AccountDirectory.Account::userId).toList()).stream()
                 .collect(java.util.stream.Collectors.toMap(ProfileEntity::getUserId, p -> p));
+        // Same reasoning for the creator/business kind: one batch for the page, not one lookup per account.
+        Map<UUID, String> kinds = accounts.professionalKinds(
+                page.stream().map(AccountDirectory.Account::userId).toList());
 
         List<Indexable> result = new ArrayList<>(page.size());
         for (AccountDirectory.Account account : page) {
@@ -73,12 +77,13 @@ public class ProfileDirectoryService implements ProfileDirectory {
             if (!isFindableState(account)) {
                 continue;
             }
-            result.add(toIndexable(account, bios.get(account.userId())));
+            result.add(toIndexable(account, bios.get(account.userId()), kinds.get(account.userId())));
         }
         return List.copyOf(result);
     }
 
-    private Indexable toIndexable(AccountDirectory.Account account, ProfileEntity profile) {
+    private Indexable toIndexable(AccountDirectory.Account account, ProfileEntity profile,
+                                  String professionalKind) {
         SocialGraph.Counts counts = socialGraph.counts(account.userId());
         return new Indexable(
                 account.userId(),
@@ -87,7 +92,9 @@ public class ProfileDirectoryService implements ProfileDirectory {
                 profile == null ? null : profile.getBio(),
                 account.locale(),
                 counts.followers(),
-                null);
+                null,
+                profile != null && profile.isVerified(),
+                professionalKind);
     }
 
     /**

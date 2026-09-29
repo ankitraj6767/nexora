@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { CASE_NOTE_MAX, CASE_NOTE_MIN, JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import {
+  CASE_TARGET_TYPES,
   LOOKUP_TARGET_TYPES,
   type ContentSnapshot,
   type LookupTargetType,
@@ -29,6 +30,8 @@ function isLookupType(value: string): value is LookupTargetType {
  */
 function readPermissionFor(type: LookupTargetType): string {
   switch (type) {
+    case 'MEDIA':
+      return 'posts:post:read:case and media:asset:read:case';
     case 'PAGE':
       return 'posts:post:read:case and pages:page:read';
     case 'COMMUNITY':
@@ -100,8 +103,11 @@ export async function openCase(
   note: string,
   severity: number | null,
 ): Promise<ActionResult & { opened?: StaffCaseOpened }> {
-  if (!isLookupType(targetType)) {
-    return { error: 'Choose a target type a case can be opened on.' };
+  if (!(CASE_TARGET_TYPES as readonly string[]).includes(targetType)) {
+    return {
+      error:
+        'Choose a target type a case can be opened on. Open a case on the post a video or an image belongs to.',
+    };
   }
   if (!isUuid(targetId)) {
     return { error: 'That is not a valid id. Target ids are UUIDs.' };

@@ -18,7 +18,7 @@
 export type ConsentBucket = 'N' | 'R';
 
 export type RegistrationMethod = 'email' | 'phone' | 'google' | 'apple';
-export type LoginMethod = 'password' | 'phone' | 'google' | 'apple';
+export type LoginMethod = 'password' | 'phone' | 'google' | 'apple' | 'passkey';
 export type ShareChannel = 'repost' | 'quote' | 'copy_link' | 'dm' | 'external';
 export type NotificationChannel = 'in_app' | 'push' | 'email';
 

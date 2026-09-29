@@ -11,6 +11,8 @@ export interface SignInCapabilities {
   phone: boolean;
   google: boolean;
   apple: boolean;
+  /** Passwordless "Sign in with a passkey" (`capabilities.passkeySignIn`). */
+  passkey: boolean;
 }
 
 export async function signInCapabilities(): Promise<SignInCapabilities> {
@@ -20,9 +22,10 @@ export async function signInCapabilities(): Promise<SignInCapabilities> {
       phone: Boolean(config.capabilities?.phoneSignIn),
       google: Boolean(config.capabilities?.googleSignIn),
       apple: Boolean(config.capabilities?.appleSignIn),
+      passkey: Boolean(config.capabilities?.passkeySignIn),
     };
   } catch {
-    return { phone: false, google: false, apple: false };
+    return { phone: false, google: false, apple: false, passkey: false };
   }
 }
 

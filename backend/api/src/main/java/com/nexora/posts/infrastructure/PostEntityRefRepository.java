@@ -68,9 +68,11 @@ public interface PostEntityRefRepository extends JpaRepository<PostEntityRef, UU
                AND e.hashtag IS NOT NULL
                AND h.blocked = false
                AND p.deleted_at IS NULL
+               AND p.archived_at IS NULL
                AND p.state = 'PUBLISHED'
                AND p.audience = 'PUBLIC'
                AND p.community_id IS NULL
+               AND p.event_id IS NULL
                AND p.created_at >= :from
                AND p.created_at < :to
              GROUP BY e.hashtag
@@ -97,9 +99,11 @@ public interface PostEntityRefRepository extends JpaRepository<PostEntityRef, UU
                AND e.hashtag IS NOT NULL
                AND h.blocked = false
                AND p.deleted_at IS NULL
+               AND p.archived_at IS NULL
                AND p.state = 'PUBLISHED'
                AND p.audience = 'PUBLIC'
                AND p.community_id IS NULL
+               AND p.event_id IS NULL
                AND p.created_at >= :from
                AND p.created_at < :to
                AND p.id NOT IN (:excluded)

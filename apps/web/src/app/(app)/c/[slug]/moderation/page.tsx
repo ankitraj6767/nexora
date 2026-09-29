@@ -16,6 +16,8 @@ import { Avatar } from '../../../Avatar';
 import { JoinRequestActions } from './JoinRequestActions';
 import { UnbanButton } from './UnbanButton';
 import { PostApprovalActions } from './PostApprovalActions';
+import { LogEntryText } from './LogEntryText';
+import { brand } from '@nexora/design-tokens';
 import { getT } from '@/i18n/server';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -45,15 +47,18 @@ export async function generateMetadata(): Promise<Metadata> {
  * Ids the viewer may not see are **omitted** from the hydration response rather than tombstoned, so a missing
  * entry means "not available to you" and is rendered as such rather than retried.
  */
+/** Log rows per page. A full page is the only "there may be more" signal the bare array gives. */
+const LOG_PAGE_SIZE = 25;
+
 export default async function ModerationPage({
   params,
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ cursor?: string }>;
+  searchParams: Promise<{ cursor?: string; before?: string; beforeId?: string }>;
 }) {
   const { slug } = await params;
-  const { cursor } = await searchParams;
+  const { cursor, before, beforeId } = await searchParams;
   const t = await getT();
 
   let community: CommunityView;
@@ -71,6 +76,21 @@ export default async function ModerationPage({
     queueQuery.set('cursor', cursor);
   }
 
+  /*
+   * The log is keyset-paged: the last row's `createdAt` and `id` together, newest first. Both are required —
+   * the server reads the first page when either is missing — so they travel as a pair in the URL.
+   */
+  const logQuery = new URLSearchParams({ limit: String(LOG_PAGE_SIZE) });
+  // A hand-edited or truncated URL would 400 on the server; it reads the first page instead.
+  const pagingLog =
+    !!before &&
+    !!beforeId &&
+    !Number.isNaN(Date.parse(before)) &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(beforeId);
+  if (pagingLog && before && beforeId) {
+    logQuery.set('before', before);
+    logQuery.set('beforeId', beforeId);
+  }
   let queue: Page<JoinRequestView> | null = null;
   let bans: CommunityBanView[] | null = null;
   let log: CommunityLogEntryView[] | null = null;
@@ -81,7 +101,9 @@ export default async function ModerationPage({
     [queue, bans, log, pendingPosts] = await Promise.all([
       api<Page<JoinRequestView>>(`/api/v1/communities/${community.id}/join-requests?${queueQuery}`),
       api<CommunityBanView[]>(`/api/v1/communities/${community.id}/bans?limit=25`),
-      api<CommunityLogEntryView[]>(`/api/v1/communities/${community.id}/moderation-log?limit=25`),
+      api<CommunityLogEntryView[]>(
+        `/api/v1/communities/${community.id}/moderation-log?${logQuery}`,
+      ),
       // Caught on its own rather than joining the shared catch below. The other three establish whether the
       // caller moderates this community at all; this one failing must not be read as "you are not a moderator"
       // and render the refusal panel over a working page.
@@ -104,7 +126,11 @@ export default async function ModerationPage({
   // One hydration pass for every bare id on the page, deduplicated by the helper.
   const people = await hydratePeople([
     ...(bans ?? []).flatMap((ban) => [ban.userId, ban.bannedBy]),
-    ...(log ?? []).flatMap((entry) => [entry.actorId, entry.targetId ?? '']),
+    // A POST target is a post id, not a person, so it is not sent for hydration.
+    ...(log ?? []).flatMap((entry) => [
+      entry.actorId,
+      entry.targetType === 'POST' ? '' : (entry.targetId ?? ''),
+    ]),
   ]);
 
   if (refused) {
@@ -415,7 +441,7 @@ export default async function ModerationPage({
           {t('communityModeration.log.title')}
         </h2>
 
-        {log && log.length === 0 ? (
+        {log && log.length === 0 && !pagingLog ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
             {t('communityModeration.log.empty')}
           </p>
@@ -424,27 +450,10 @@ export default async function ModerationPage({
         {log && log.length > 0 ? (
           <ul className="nx-card divide-y divide-border">
             {log.map((entry) => {
-              const actor = people.get(entry.actorId);
-              const target = entry.targetId ? people.get(entry.targetId) : undefined;
               return (
                 <li key={entry.id} className="p-12">
                   <p className="text-xs text-text">
-                    <span className="font-semibold">{personName(actor)}</span>{' '}
-                    {/*
-                      The raw action name is shown rather than mapped to prose. The enum is open — the server adds
-                      constants — and a lookup table that silently fell through to "did something" would hide new
-                      action types from the moderators who most need to see them. Lower-cased and de-underscored is
-                      as far as it is safe to go without inventing meaning.
-                    */}
-                    <span className="text-text-muted">
-                      {entry.action.toLowerCase().replace(/_/g, ' ')}
-                    </span>
-                    {target ? (
-                      <>
-                        {' '}
-                        <span className="font-semibold">{personName(target)}</span>
-                      </>
-                    ) : null}
+                    <LogEntryText entry={entry} people={people} />
                   </p>
                   <p className="mt-2 text-2xs text-text-subtle">
                     <time dateTime={entry.createdAt} title={absoluteTime(entry.createdAt)}>
@@ -458,7 +467,37 @@ export default async function ModerationPage({
           </ul>
         ) : null}
 
-        <p className="text-xs text-text-subtle">{t('communityModeration.log.footer')}</p>
+        {log && log.length >= LOG_PAGE_SIZE && log[log.length - 1] ? (
+          <div className="flex flex-wrap justify-center gap-8">
+            <Link
+              href={`/c/${community.slug}/moderation?${new URLSearchParams({
+                ...(cursor ? { cursor } : {}),
+                before: log[log.length - 1]?.createdAt ?? '',
+                beforeId: log[log.length - 1]?.id ?? '',
+              })}#log-heading`}
+              className="nx-btn-secondary"
+            >
+              {t('communityModeration.log.older')}
+            </Link>
+          </div>
+        ) : pagingLog && log ? (
+          <p className="text-center text-xs text-text-subtle">
+            {t('communityModeration.log.endOfLog')}
+          </p>
+        ) : null}
+        {pagingLog ? (
+          <div className="flex justify-center">
+            <Link
+              href={`/c/${community.slug}/moderation${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}#log-heading`}
+              className="nx-btn-ghost px-12 text-xs"
+            >
+              {t('communityModeration.log.newest')}
+            </Link>
+          </div>
+        ) : null}
+        <p className="text-xs text-text-subtle">
+          {t('communityModeration.log.footer', { brand: brand.name })}
+        </p>
       </section>
     </section>
   );

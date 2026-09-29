@@ -115,7 +115,7 @@ async function submitPassword(
   await page.goto('/login');
   await page.getByLabel('Email or username', { exact: true }).fill(account.email);
   await page.getByLabel('Password', { exact: true }).fill(password);
-  await page.getByRole('button', { name: /sign in/i }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 
 test.describe('account recovery', () => {

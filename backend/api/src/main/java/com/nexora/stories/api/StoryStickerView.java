@@ -17,12 +17,15 @@ import java.util.UUID;
  *                {@code POLL} carries {@code question} and {@code options}; a {@code LOCATION} carries
  *                {@code name}. Deliberately open rather than a sealed hierarchy, because a sticker set is a
  *                design surface that changes more often than a schema should
+ * @param poll    for a {@code POLL} sticker, the tally and the caller's own vote as this caller may see them
+ *                (see {@link StoryPollResults}); {@code null} for every other kind
  */
 public record StoryStickerView(
         UUID id,
         String kind,
         Map<String, Object> payload,
         double positionX,
-        double positionY
+        double positionY,
+        StoryPollResults poll
 ) {
 }

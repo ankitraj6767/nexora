@@ -71,8 +71,14 @@ class NexoraApiClient {
 
   // ------------------------------------------------------------------ verbs
 
-  Future<dynamic> get(String path, {Map<String, Object?>? query}) =>
-      _send('GET', _withQuery(path, query));
+  /// [onHeaders] receives a successful response's headers (lower-cased names) — for lists whose body must stay
+  /// a bare array and whose next-page cursor therefore travels in `X-Next-Cursor`, like the comment thread.
+  Future<dynamic> get(
+    String path, {
+    Map<String, Object?>? query,
+    void Function(Map<String, String> headers)? onHeaders,
+  }) =>
+      _send('GET', _withQuery(path, query), onHeaders: onHeaders);
 
   /// [idempotencyKey] is sent as `Idempotency-Key`.
   ///
@@ -97,8 +103,10 @@ class NexoraApiClient {
 
   Future<dynamic> put(String path, {Object? body}) => _send('PUT', path, body: body);
 
-  Future<dynamic> delete(String path, {Map<String, Object?>? query}) =>
-      _send('DELETE', _withQuery(path, query));
+  /// [body] is for the few deletes that carry one — a required reason, or moderator text that must not travel in
+  /// a query string (and so in access logs), e.g. `DELETE /communities/{id}/posts/{postId}`.
+  Future<dynamic> delete(String path, {Map<String, Object?>? query, Object? body}) =>
+      _send('DELETE', _withQuery(path, query), body: body);
 
   /// One cheap anonymous request whose only purpose is to update [onReachabilityChanged].
   ///
@@ -290,6 +298,7 @@ class NexoraApiClient {
     bool anonymous = false,
     bool retrying = false,
     String? idempotencyKey,
+    void Function(Map<String, String> headers)? onHeaders,
   }) async {
     final uri = Uri.parse('${Environment.apiBaseUrl}$path');
     final headers = <String, String>{..._clientHeaders};
@@ -334,11 +343,16 @@ class NexoraApiClient {
       // the original request may already have been executed.
       if (await _refresh()) {
         return _send(method, path,
-            body: body, anonymous: anonymous, retrying: true, idempotencyKey: idempotencyKey);
+            body: body,
+            anonymous: anonymous,
+            retrying: true,
+            idempotencyKey: idempotencyKey,
+            onHeaders: onHeaders);
       }
     }
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
+      onHeaders?.call(response.headers);
       if (response.statusCode == 204 || response.body.isEmpty) return null;
       return jsonDecode(utf8.decode(response.bodyBytes));
     }

@@ -16,7 +16,7 @@ import java.time.Instant;
  * <pre>
  *   engagement = reactions + 2 × comments + 3 × shares
  *   velocity   = log1p(engagement) / (ageHours + 2) ^ GRAVITY
- *   score      = velocity × (1 + INTEREST_BOOST × interest)
+ *   score      = velocity × (1 + INTEREST_BOOST × interest) × (1 + LANGUAGE_BOOST × readsLanguage)
  * </pre>
  *
  * <ul>
@@ -28,6 +28,13 @@ import java.time.Instant;
  *       engagement to stay near the top. The {@code +2} keeps a brand-new post from dividing by nearly zero.</li>
  *   <li>Interest multiplies rather than adds, so a matching tag lifts a post that is already moving and cannot
  *       float a post nobody is engaging with.</li>
+ *   <li>{@code readsLanguage} (version 2, V1073) is 1 when the post's language is one of the viewer's content
+ *       languages ({@code /users/me/preferences}), else 0. A <em>soft</em> preference, and deliberately so: it
+ *       multiplies like interest, so it reorders posts that are already moving and cannot float a still one; a post
+ *       in another language, or with no language recorded, keeps its full score and is never dropped; a viewer who
+ *       listed no languages gets version 1's order exactly. Matching is on the primary subtag, so {@code hi}
+ *       matches a post tagged {@code hi-IN}. Discover never shows a followed account's posts in the first place
+ *       (they are in the viewer's other feeds), so the preference cannot hide a follow either.</li>
  * </ul>
  *
  * <p>No safety term, because the caller does not rank anything that carries one: any moderation label and any
@@ -40,23 +47,53 @@ public final class DiscoverRanker {
      * Reported as the page's {@code rankingVersion}, so a metric shift on discover can be attributed to a change
      * here. Independent of the home feed's weight-set version, because this formula does not read those weights.
      */
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
 
     static final double GRAVITY = 1.5;
     static final double INTEREST_BOOST = 1.0;
+    /**
+     * Half the interest boost: a stated reading language is a strong hint about what somebody can read, but a post
+     * that is moving fast in another language is still worth discovering — the viewer may read more than they
+     * listed, and some posts are mostly pictures.
+     */
+    static final double LANGUAGE_BOOST = 0.5;
 
     private DiscoverRanker() {
     }
 
-    /** Higher ranks earlier. Deterministic for a fixed {@code now}. */
+    /** Higher ranks earlier. Deterministic for a fixed {@code now}. No language preference. */
     public static double score(int reactions, int comments, int shares, Instant createdAt, Instant now,
                                double interest) {
+        return score(reactions, comments, shares, createdAt, now, interest, false);
+    }
+
+    /**
+     * Higher ranks earlier. Deterministic for a fixed {@code now}.
+     *
+     * @param readsLanguage the post's language is one of the viewer's content languages
+     */
+    public static double score(int reactions, int comments, int shares, Instant createdAt, Instant now,
+                               double interest, boolean readsLanguage) {
         double engagement = Math.max(0, reactions) + 2.0 * Math.max(0, comments) + 3.0 * Math.max(0, shares);
         double ageHours = createdAt == null || now == null
                 ? 0
                 : Math.max(0, Duration.between(createdAt, now).toSeconds() / 3600.0);
         double velocity = Math.log1p(engagement) / Math.pow(ageHours + 2, GRAVITY);
         double boundedInterest = Double.isFinite(interest) ? Math.max(0, Math.min(1, interest)) : 0;
-        return velocity * (1 + INTEREST_BOOST * boundedInterest);
+        return velocity * (1 + INTEREST_BOOST * boundedInterest) * (readsLanguage ? 1 + LANGUAGE_BOOST : 1);
+    }
+
+    /**
+     * Whether a post's language is one the viewer reads: its primary subtag is in {@code viewerLanguages}. False for
+     * a post with no language, or a viewer with none listed.
+     *
+     * @param viewerLanguages ISO-639-1 primary subtags, lower case
+     */
+    public static boolean readsLanguage(String postLanguage, java.util.Set<String> viewerLanguages) {
+        if (viewerLanguages == null || viewerLanguages.isEmpty()) {
+            return false;
+        }
+        String primary = com.nexora.identity.api.ContentLanguages.primarySubtag(postLanguage);
+        return primary != null && viewerLanguages.contains(primary);
     }
 }

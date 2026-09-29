@@ -15,7 +15,9 @@ package com.nexora.notifications.api;
  * notifications that can never arrive.
  *
  * <p>{@code EVENT_INVITE}, {@code EVENT_REMINDER}, {@code PAGE_ACTIVITY} and {@code CREATOR_UPDATE} are present
- * because {@code events} and {@code pages} now publish the events behind them.
+ * because {@code events} and {@code pages} now publish the events behind them. {@code EVENT_DISCUSSION} was added
+ * by V1075, which widened the constraint, because the constraint did not permit it; {@code COMMUNITY_POST_REMOVED}
+ * likewise by V1078.
  */
 public enum NotificationCategory {
 
@@ -62,6 +64,18 @@ public enum NotificationCategory {
     COMMUNITY_JOIN_REQUEST,
 
     /**
+     * A community's moderators removed one of the recipient's published posts from the community.
+     *
+     * <p>Raised from {@code posts.api.PostEvents.PostRemovedByCommunity}, with <b>no actor</b> ({@code Notify.system}):
+     * the author is told the community's moderators removed it, never which one — naming the individual invites the
+     * retaliation a moderation team exists to absorb. The target is the post, which the author can still open (it
+     * reads "Removed by community moderators" with the reason). Discretionary, not critical: it is a community's
+     * decision about one post, not a platform enforcement against the account, which is {@link #ENFORCEMENT_NOTICE}.
+     * In-app and push on by default, email off. Permitted by V1078.
+     */
+    COMMUNITY_POST_REMOVED,
+
+    /**
      * A message in a conversation the recipient is part of.
      *
      * <p>Produced only for <b>deliverable</b> messages. A message sitting in a pending message request raises no
@@ -103,6 +117,17 @@ public enum NotificationCategory {
      * <p>Groupable on the event, so a reschedule followed by a reminder is one row rather than two.
      */
     EVENT_REMINDER,
+
+    /**
+     * Somebody wrote in the discussion thread of an event the recipient hosts or co-hosts.
+     *
+     * <p>Raised from {@code posts.api.PostEvents.EventDiscussionPosted}; the audience is the host and co-hosts,
+     * resolved by {@code posts} through {@code events.api.EventHosts} at write time, author excluded. The target is
+     * the <b>event</b>, not the entry, so a busy thread is one row — "Priya and 4 others posted in Board game
+     * night" — the same shape {@code MESSAGE} has for a conversation. Discretionary: in-app and push on by default,
+     * email off. Permitted by V1075.
+     */
+    EVENT_DISCUSSION,
 
     /**
      * Something happened on a page the recipient administers.
@@ -187,8 +212,8 @@ public enum NotificationCategory {
      * {@code messaging} passes the conversation id as the notification's target rather than the message id.
      */
     public boolean isGroupable() {
-        return this == REACTION || this == MESSAGE
-                || this == EVENT_REMINDER || this == PAGE_ACTIVITY || this == CREATOR_UPDATE;
+        return this == REACTION || this == MESSAGE || this == EVENT_REMINDER || this == EVENT_DISCUSSION
+                || this == PAGE_ACTIVITY || this == CREATOR_UPDATE;
     }
 
     /**

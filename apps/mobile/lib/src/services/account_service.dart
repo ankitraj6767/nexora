@@ -1,4 +1,5 @@
 import '../core/api_client.dart';
+import '../models/account_preferences.dart';
 import '../models/appeal.dart';
 import '../models/app_config.dart';
 import '../models/auth.dart';
@@ -233,6 +234,58 @@ class AccountService {
   }
 
   // ------------------------------------------------------------- account state
+
+  // ------------------------------------------------------- language and region
+
+  /// `GET /users/me/preferences`: the account's language and time zone, and its read-only country and
+  /// privacy region.
+  Future<AccountPreferences> preferences() async {
+    final json = await _api.get('/api/v1/users/me/preferences');
+    return AccountPreferences.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// `PATCH /users/me/preferences`. An absent field is left alone, so only what changed is sent.
+  ///
+  /// [contentLanguages] replaces the reading languages in the order given (an empty list clears them); the
+  /// server refuses a code outside `ContentLanguages.SUPPORTED` (`UNSUPPORTED`) or more than ten (`TOO_MANY`).
+  Future<AccountPreferences> updatePreferences({
+    String? locale,
+    String? timezone,
+    List<String>? contentLanguages,
+    bool? translateAutomatically,
+  }) async {
+    final json = await _api.patch('/api/v1/users/me/preferences', body: {
+      'locale': ?locale,
+      'timezone': ?timezone,
+      'contentLanguages': ?contentLanguages,
+      'translateAutomatically': ?translateAutomatically,
+    });
+    return AccountPreferences.fromJson(json as Map<String, dynamic>);
+  }
+
+  // ------------------------------------------------------------------- email
+
+  /// Starts moving the account to [newEmail] (`POST /auth/contact/email`, step-up gated). The current
+  /// address is always alerted; a code goes to the new one only if it is available, and the answer — a
+  /// change id and a notice — is the same either way.
+  Future<({String changeId, String? notice})> requestEmailChange(String newEmail) async {
+    final json = await _api.post('/api/v1/auth/contact/email', body: {'newEmail': newEmail});
+    final map = json as Map<String, dynamic>;
+    return (changeId: map['changeId'] as String? ?? '', notice: map['notice'] as String?);
+  }
+
+  /// Redeems the code sent to [newEmail]. Ends every other session; returns how many.
+  Future<int> confirmEmailChange({
+    required String changeId,
+    required String newEmail,
+    required String code,
+  }) async {
+    final json = await _api.post(
+      '/api/v1/auth/contact/email/${Uri.encodeComponent(changeId)}/confirm',
+      body: {'newEmail': newEmail, 'code': code.replaceAll(RegExp(r'\s'), '')},
+    );
+    return json is Map<String, dynamic> ? (json['otherSessionsEnded'] as num?)?.toInt() ?? 0 : 0;
+  }
 
   /// The account's standing, strikes and live restrictions.
   Future<AccountStatus> status() async {

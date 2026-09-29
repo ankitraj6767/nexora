@@ -3,12 +3,15 @@ package com.nexora.moderation.domain;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.moderation.infrastructure.CaseRepository;
 import com.nexora.moderation.infrastructure.DecisionRepository;
+import com.nexora.moderation.infrastructure.ModerationQueryStore;
 import com.nexora.moderation.infrastructure.ReportRepository;
 import com.nexora.moderation.infrastructure.StrikeRepository;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.platform.security.Role;
+import com.nexora.platform.security.audit.AuditRecorder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
@@ -19,7 +22,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -84,6 +89,8 @@ public class CaseService {
     private final StrikeRepository strikes;
     private final WellbeingOptOutRepositoryPort optOuts;
     private final AccountDirectory accounts;
+    private final ModerationQueryStore store;
+    private final AuditRecorder audit;
     private final Clock clock;
 
     public CaseService(CaseRepository cases,
@@ -92,6 +99,8 @@ public class CaseService {
                        StrikeRepository strikes,
                        WellbeingOptOutRepositoryPort optOuts,
                        AccountDirectory accounts,
+                       ModerationQueryStore store,
+                       AuditRecorder audit,
                        Clock clock) {
         this.cases = cases;
         this.reports = reports;
@@ -99,6 +108,8 @@ public class CaseService {
         this.strikes = strikes;
         this.optOuts = optOuts;
         this.accounts = accounts;
+        this.store = store;
+        this.audit = audit;
         this.clock = clock;
     }
 
@@ -178,6 +189,19 @@ public class CaseService {
     /** Re-reads a case the reviewer already holds, refreshing nothing. */
     @Transactional(readOnly = true)
     public CaseDetail read(NexoraPrincipal reviewer, UUID caseId) {
+        return detail(readable(reviewer, caseId), reviewer);
+    }
+
+    /**
+     * The case, if this reviewer may read it: the queue their roles admit and a category they have not opted out
+     * of. The one gate every per-case read goes through — the detail, its notes, its message context — so a
+     * surface added later cannot forget half of it.
+     *
+     * @throws NexoraException {@code CASE_NOT_FOUND} for an unknown case and for an opted-out category (the same
+     *         answer, so a link cannot be used to learn the case exists), {@code FORBIDDEN} for a queue the
+     *         reviewer's roles do not admit
+     */
+    CaseEntity readable(NexoraPrincipal reviewer, UUID caseId) {
         CaseEntity moderationCase = cases.findById(caseId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
         requireQueueAccess(reviewer, moderationCase.getQueueName());
@@ -187,8 +211,7 @@ public class CaseService {
         if (excludedReasonsFor(reviewer).contains(moderationCase.getReason().name())) {
             throw NexoraException.notFound(ErrorCode.CASE_NOT_FOUND);
         }
-
-        return detail(moderationCase, reviewer);
+        return moderationCase;
     }
 
     /**
@@ -212,10 +235,25 @@ public class CaseService {
      *
      * <p>Returns it to the queue rather than keeping it assigned. The point of escalating is to get different
      * eyes on it, and leaving it claimed by the person who escalated would mean it never reaches them.
+     *
+     * <p>Every escalation leaves an {@code ESCALATION} note on the case ({@code moderation_case_note}, append-only
+     * since V1066) with the queue it left and the queue it went to, so the next reviewer reads why it reached them
+     * in the case's notes panel and the "escalated" queue filter ({@link ModerationQueryStore#escalatedByReviewer})
+     * finds it. The body is the reviewer's note; an escalation without one records a plain statement of the move,
+     * because the column is {@code NOT NULL} with a non-blank CHECK and a missing note is still an escalation.
+     * Audited with the note's length, not its text, as {@link CaseNoteService#add} is.
+     *
+     * @throws NexoraException {@code VALIDATION_FAILED} on {@code note} past {@link CaseNoteService#BODY_MAX}
      */
     @Transactional
     public void escalate(NexoraPrincipal reviewer, UUID caseId, String note) {
+        String written = note == null ? "" : note.strip();
+        if (written.length() > CaseNoteService.BODY_MAX) {
+            throw NexoraException.validation("note", "TOO_LONG",
+                    "An escalation note can be at most " + CaseNoteService.BODY_MAX + " characters.");
+        }
         CaseEntity moderationCase = requireAssigned(reviewer, caseId);
+        String fromQueue = moderationCase.getQueueName();
 
         String target = switch (moderationCase.getQueueName()) {
             case "SEV_LOW", "SEV_STANDARD", "COMMUNITY_ESCALATION", "LOW_CREDIBILITY" -> "SEV_HIGH";
@@ -230,8 +268,41 @@ public class CaseService {
         moderationCase.escalate(target, minimumRole);
         cases.save(moderationCase);
 
-        log.info("Case {} escalated by {} to {} ({})", caseId, reviewer.userId(), target,
-                note == null ? "no note" : "with note");
+        Instant now = clock.instant();
+        UUID noteId = Uuid7.generate();
+        String body = escalationNoteBody(written, fromQueue, target);
+        store.insertNote(noteId, caseId, reviewer.userId(), NOTE_KIND_ESCALATION, body, fromQueue, target, now);
+
+        Map<String, Object> before = new LinkedHashMap<>();
+        before.put("queue", fromQueue);
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("queue", target);
+        after.put("minimumRole", minimumRole);
+        after.put("noteId", noteId.toString());
+        after.put("kind", NOTE_KIND_ESCALATION);
+        after.put("withNote", !written.isEmpty());
+        after.put("length", written.length());
+        audit.record(AuditRecorder.Entry.write(reviewer, "moderation.case.escalated", "MODERATION_CASE", caseId,
+                moderationCase.getSubjectUserId(), null, before, after));
+
+        log.info("Case {} escalated by {} from {} to {} ({})", caseId, reviewer.userId(), fromQueue, target,
+                written.isEmpty() ? "no note" : "with note");
+    }
+
+    /** {@code moderation_case_note.kind} for an escalation (V1036's CHECK: {@code ESCALATION} or {@code COMMENT}). */
+    static final String NOTE_KIND_ESCALATION = "ESCALATION";
+
+    /**
+     * The stored body of an escalation note: the reviewer's words, or — for an escalation without any — a plain
+     * record of the move, since the body may not be blank (V1066).
+     */
+    static String escalationNoteBody(String written, String fromQueue, String toQueue) {
+        if (written != null && !written.isBlank()) {
+            return written.strip();
+        }
+        return fromQueue.equals(toQueue)
+                ? "Escalated within " + fromQueue + " without a note."
+                : "Escalated from " + fromQueue + " to " + toQueue + " without a note.";
     }
 
     /** Cases this reviewer currently holds. */
@@ -266,7 +337,7 @@ public class CaseService {
      * whose minimum is {@code SENIOR_MODERATOR} must not admit an {@code ADMIN} who holds no enforcement
      * permission at all.
      */
-    private void requireQueueAccess(NexoraPrincipal reviewer, String queueName) {
+    void requireQueueAccess(NexoraPrincipal reviewer, String queueName) {
         Set<Role> allowed = allowedRolesFor(queueName);
         boolean permitted = reviewer.roles().stream().anyMatch(allowed::contains);
         if (!permitted) {

@@ -60,7 +60,22 @@ public record MessageView(
          * conversation and sender are deliberately not exposed, because they belong to a conversation this
          * reader may not be in.
          */
-        boolean forwarded
+        boolean forwarded,
+        /*
+         * For a STORY_REPLY, the story it answers; null otherwise. Only the id: messaging never reads the story,
+         * so whether it is still watchable is decided by the stories gate when a client opens it (it is always
+         * readable by its author, who is the other person in this conversation).
+         */
+        UUID storyId,
+        /*
+         * True when, in a GROUP conversation, the caller has blocked this message's sender (PRIVACY_MODEL.md §4.1:
+         * "Message from a blocked account — tap to view"). The client renders the bubble collapsed and reveals it on
+         * a tap; the body is still delivered, because the doc makes it viewable on request and both parties stay in the
+         * group with their history intact. One direction only — the blocked account sees the
+         * blocker's messages normally, and this is never true for them, so it cannot reveal who blocked whom. Always
+         * false in a direct conversation, which is read-only instead.
+         */
+        boolean fromBlockedAccount
 ) {
 
     public MessageView {
@@ -79,7 +94,7 @@ public record MessageView(
     public static MessageView tombstone(UUID id, UUID conversationId, UUID senderId, Instant sentAt) {
         return new MessageView(id, conversationId, senderId, null, null,
                 "TEXT", null, null, null, List.of(), 0, null, List.of(), null,
-                false, true, false, sentAt, List.of(), false);
+                false, true, false, sentAt, List.of(), false, null, false);
     }
 
     /** Never prints the body. */

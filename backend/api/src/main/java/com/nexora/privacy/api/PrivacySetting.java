@@ -35,6 +35,24 @@ public enum PrivacySetting {
     PROFILE_LOCATION_VISIBILITY("privacy.profile.location_visibility", Kind.LEVEL, PrivacyLevel.FOLLOWERS),
     PROFILE_WORK_EDUCATION_VISIBILITY("privacy.profile.work_education_visibility",
             Kind.LEVEL, PrivacyLevel.FOLLOWERS),
+    /**
+     * Who may see the Communities tab on this profile: the communities this account belongs to.
+     *
+     * <p>Separate from {@link #PROFILE_VISIBILITY} because membership is an affiliation, and an affiliation can
+     * say more than a profile does — a support group, a faith, a union. Even when allowed, a non-owner only ever
+     * sees {@code PUBLIC} communities, plus {@code RESTRICTED} ones they are also in; {@code PRIVATE} ones never.
+     */
+    PROFILE_COMMUNITIES_VISIBILITY("privacy.profile.communities_visibility", Kind.LEVEL, PrivacyLevel.EVERYONE),
+    /**
+     * Who may see this account's birthday — month and day, plus the year only when the owner also turned on
+     * {@code showBirthYear} on the profile (V1074).
+     *
+     * <p>{@code NO_ONE} by default for everybody: a date of birth is an identity-verification answer at banks and
+     * phone companies, so showing it is always an opt-in. For a minor it is not merely the default but the only value
+     * ({@link #minorForcedValue()}): the write is refused and the profile read withholds it regardless of the stored
+     * value, because a child's birthday on a public profile is a grooming opener.
+     */
+    PROFILE_BIRTHDAY_VISIBILITY("privacy.profile.birthday_visibility", Kind.LEVEL, PrivacyLevel.NO_ONE),
 
     // ---------------------------------------------------------------- graph lists
     FRIENDS_LIST_VISIBILITY("privacy.graph.friends_list_visibility", Kind.LEVEL, PrivacyLevel.FRIENDS),
@@ -164,7 +182,7 @@ public enum PrivacySetting {
         return switch (this) {
             case PROFILE_VISIBILITY, PROFILE_SEARCHABILITY -> PrivacyLevel.FRIENDS;
             case PROFILE_BIO_VISIBILITY, PROFILE_LOCATION_VISIBILITY,
-                 PROFILE_WORK_EDUCATION_VISIBILITY -> PrivacyLevel.FRIENDS;
+                 PROFILE_WORK_EDUCATION_VISIBILITY, PROFILE_COMMUNITIES_VISIBILITY -> PrivacyLevel.FRIENDS;
             case DEFAULT_POST_AUDIENCE -> Audience.FRIENDS;
             case POST_VISIBILITY_CEILING -> PrivacyLevel.FRIENDS;
             case WHO_CAN_COMMENT, WHO_CAN_SHARE, WHO_CAN_MENTION -> PrivacyLevel.FRIENDS;
@@ -177,6 +195,7 @@ public enum PrivacySetting {
             case WHO_CAN_TAG -> PrivacyLevel.FRIENDS;
             case FOLLOWING_LIST_VISIBILITY, FOLLOWERS_LIST_VISIBILITY -> PrivacyLevel.FRIENDS;
             case SHOW_ONLINE_STATUS -> PrivacyLevel.NO_ONE;
+            case PROFILE_BIRTHDAY_VISIBILITY -> PrivacyLevel.NO_ONE;
             case PROFILE_SUGGEST_TO_OTHERS -> Boolean.FALSE;
             case FOLLOW_APPROVAL_REQUIRED, TAG_REVIEW_REQUIRED -> Boolean.TRUE;
             // Personalisation off by default for minors: profiling a teenager to increase time spent
@@ -196,6 +215,17 @@ public enum PrivacySetting {
             case ANALYTICS_TELEMETRY -> Boolean.FALSE;
             default -> defaultValue;
         };
+    }
+
+    /**
+     * The only value a 13–17 account may hold for this setting, or null when a minor may choose like anybody else.
+     *
+     * <p>Distinct from {@link #defaultFor}: a default is a starting point a minor can loosen, and these are rules.
+     * {@code PrivacySettingsService.update} refuses any other value for a minor ({@code MINOR_LOCKED}), and the read
+     * that the setting gates enforces it again, so a value written before a rule existed still cannot leak.
+     */
+    public Object minorForcedValue() {
+        return this == PROFILE_BIRTHDAY_VISIBILITY ? PrivacyLevel.NO_ONE : null;
     }
 
     private static final Map<String, PrivacySetting> BY_KEY = Arrays.stream(values())

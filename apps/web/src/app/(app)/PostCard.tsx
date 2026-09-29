@@ -6,6 +6,7 @@ import type { PostView } from '@/lib/types';
 import { relativeTime, absoluteTime, audienceText } from '@/lib/format';
 import { postByline, bylineInitial } from '@/lib/byline';
 import { postContextLine } from '@/lib/feelings';
+import { removalReasonText } from '@/lib/community-removal';
 import { useLocale } from '@/i18n/client';
 import { PostBody } from './PostBody';
 import { PostMedia } from './PostMedia';
@@ -14,6 +15,7 @@ import { PostActions } from '../_post/PostActions';
 import { PollCard } from '../_post/PollCard';
 import { SharedPostCard } from '../_post/SharedPostCard';
 import { LinkPreviewCard } from '../_post/LinkPreviewCard';
+import { Translatable } from '../_post/Translatable';
 
 /**
  * One post in a list — the feed, a profile, a community, a tag page, saved posts.
@@ -143,7 +145,14 @@ export function PostCard({ post, interactive = true }: { post: PostView; interac
         </span>
       </header>
 
-      <PostBody body={post.body} entities={post.entities} linkTags={interactive} />
+      {post.body.trim() && interactive ? (
+        // Lists translate on sight when the reader turned automatic translation on; see Translatable.
+        <Translatable targetType="POST" targetId={post.id} language={post.language} automatic>
+          <PostBody body={post.body} entities={post.entities} linkTags={interactive} />
+        </Translatable>
+      ) : (
+        <PostBody body={post.body} entities={post.entities} linkTags={interactive} />
+      )}
       {post.poll ? <PollCard poll={post.poll} postId={post.id} interactive={interactive} /> : null}
       <PostMedia media={post.media} />
       {post.linkPreview ? <LinkPreviewCard preview={post.linkPreview} /> : null}
@@ -156,7 +165,23 @@ export function PostCard({ post, interactive = true }: { post: PostView; interac
         indistinguishable from a lost one.
       */}
       {post.pendingApproval ? (
-        <p className="mt-8 text-xs text-warning">{t('post.pendingApproval')}</p>
+        <p className="mt-8 text-xs text-warning" role="status">
+          {post.pendingReviewUnavailable
+            ? t('post.pendingReviewUnavailable')
+            : t('post.pendingApproval')}
+        </p>
+      ) : null}
+
+      {/*
+        Author only (V1078): nobody else can read a post its community's moderators removed. Says so, and why,
+        rather than letting it look like an ordinary archived post the author could restore.
+      */}
+      {post.communityRemoval ? (
+        <p className="mt-8 text-xs text-warning" role="status">
+          {t('post.removedByCommunity', {
+            reason: removalReasonText(t, post.communityRemoval.reason),
+          })}
+        </p>
       ) : null}
 
       {post.state === 'SCHEDULED' && post.scheduledFor ? (

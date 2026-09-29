@@ -1,11 +1,18 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
-import type { ProfileView } from '@/lib/types';
+import type { ProfileViewWithLinks } from '@/lib/types';
 import { getMetaConfig } from '@/lib/meta';
-import { getT } from '@/i18n/server';
+import { formatBirthday } from '@/lib/profile-links';
+import { getFormatLocale, getT } from '@/i18n/server';
 import { ProfileForm } from './ProfileForm';
 import { ProfileImages } from './ProfileImages';
+
+/** The part of `GET /privacy/settings` this page reads. */
+interface PrivacySettingsResponse {
+  settings: { key: string; value: string }[];
+  minor: boolean;
+}
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('settings.profilePage.title') };
@@ -20,11 +27,19 @@ export async function generateMetadata(): Promise<Metadata> {
  * would then erase it.
  */
 export default async function EditProfilePage() {
-  const [me, t, meta] = await Promise.all([
-    api<ProfileView>('/api/v1/users/me'),
+  const [me, t, meta, privacy, formatLocale] = await Promise.all([
+    api<ProfileViewWithLinks>('/api/v1/users/me'),
     getT(),
     getMetaConfig(),
+    // Only for the birthday control. A failure leaves the rest of the form usable and says where to change it.
+    api<PrivacySettingsResponse>('/api/v1/privacy/settings').catch(() => null),
+    getFormatLocale(),
   ]);
+  const birthdayVisibility = privacy?.settings.find(
+    (setting) => setting.key === 'privacy.profile.birthday_visibility',
+  )?.value;
+  // A server that predates links still sends the website; it becomes the first row.
+  const links = me.links ?? (me.websiteUrl ? [{ url: me.websiteUrl }] : []);
 
   return (
     <div className="space-y-16">
@@ -52,9 +67,13 @@ export default async function EditProfilePage() {
         bio={me.bio ?? ''}
         pronouns={me.pronouns ?? ''}
         locationText={me.locationText ?? ''}
-        websiteUrl={me.websiteUrl ?? ''}
+        links={links}
         workplace={me.workplace ?? ''}
         education={me.education ?? ''}
+        {...(me.birthday ? { birthdayText: formatBirthday(me.birthday, formatLocale) } : {})}
+        {...(birthdayVisibility ? { birthdayVisibility } : {})}
+        minor={privacy?.minor ?? false}
+        showBirthYear={me.showBirthYear ?? false}
       />
 
       <section aria-labelledby="profile-interests" className="nx-card p-16">

@@ -121,7 +121,7 @@ test.describe('accessibility', () => {
   test('interactive controls meet the 44px minimum target size', async ({ page }) => {
     await page.goto('/login');
 
-    const submit = page.getByRole('button', { name: /sign in/i });
+    const submit = page.getByRole('button', { name: 'Sign in', exact: true });
     const box = await submit.boundingBox();
 
     // WCAG 2.5.5. A button that looks small must still have a 44px hit area, which is why the token
@@ -132,7 +132,7 @@ test.describe('accessibility', () => {
   test('the focus ring is not removed by styling', async ({ page }) => {
     await page.goto('/login');
 
-    const submit = page.getByRole('button', { name: /sign in/i });
+    const submit = page.getByRole('button', { name: 'Sign in', exact: true });
     await submit.focus();
 
     // Either an outline or a box-shadow ring. `.nx-focusable` uses a shadow so the ring survives

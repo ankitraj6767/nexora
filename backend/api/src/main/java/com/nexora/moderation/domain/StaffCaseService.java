@@ -136,6 +136,9 @@ public class StaffCaseService {
                 reasonPolicy.severity() >= 5 ? "SENIOR_MODERATOR" : "MODERATOR",
                 policy.version(),
                 now);
+        if (target.ownerId() != null) {
+            moderationCase.recordSubjectLocale(SubjectLocale.of(accounts.findById(target.ownerId()).orElse(null)));
+        }
         moderationCase.setPriorityScore(scorer.score(reason, policy, new TriageScorer.Signals(
                 1,
                 ownerIsMinor(target.ownerId()),

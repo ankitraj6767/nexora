@@ -669,6 +669,12 @@ check "A cannot message B after being blocked" 403 "$code" "$(body)"
 code="$(request POST "/api/v1/conversations/$CONV_AB/messages" '{"body":"blocked"}' "$TOKEN_B")"
 check "and B cannot message A either" 403 "$code" "$(body)"
 
+code="$(request GET "/api/v1/conversations/$CONV_AB" "" "$TOKEN_A")"
+check "A can still open the conversation's history" 200 "$code" "$(body)"
+check "  and it is marked read-only for A" True "$(json readOnly <<<"$(body)")" "$(body)"
+code="$(request GET "/api/v1/conversations/$CONV_AB" "" "$TOKEN_B")"
+check "  and for B, without saying who blocked whom" True "$(json readOnly <<<"$(body)")" "$(body)"
+
 code="$(request DELETE "/api/v1/graph/blocks/$ID_A" "" "$TOKEN_B")"
 check "B unblocks A" 204 "$code" "$(body)"
 

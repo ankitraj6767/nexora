@@ -29,6 +29,9 @@ class Profile {
     this.avatar,
     this.cover,
     this.canSchedulePosts,
+    this.links = const [],
+    this.birthday,
+    this.showBirthYear,
   });
 
   final String userId;
@@ -61,6 +64,17 @@ class Profile {
   /// composer hides its scheduler when this is false; the server still refuses without the permission.
   final bool? canSchedulePosts;
 
+  /// The profile's links in the owner's order, at most five (V1074); empty when there are none. The first is
+  /// what [websiteUrl] carries, for servers and clients that predate the list. All are user-supplied.
+  final List<ProfileLink> links;
+
+  /// The birthday, or null when it is not set or this viewer may not see it — the server does not say which.
+  /// Always present on the owner's own profile; never on a minor's for anybody else.
+  final ProfileBirthday? birthday;
+
+  /// The owner's choice to show the year with a visible birthday. Own profile only; null everywhere else.
+  final bool? showBirthYear;
+
   /// The best human label for this account, falling back through display name, handle, then a stub.
   String get title => displayName ?? (handle != null ? '@$handle' : 'Someone');
 
@@ -92,6 +106,15 @@ class Profile {
           ? MediaAsset.fromJson(json['cover'] as Map<String, dynamic>)
           : null,
       canSchedulePosts: json['canSchedulePosts'] as bool?,
+      links: (json['links'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(ProfileLink.fromJson)
+          .where((link) => link.url.isNotEmpty)
+          .toList(growable: false),
+      birthday: json['birthday'] is Map<String, dynamic>
+          ? ProfileBirthday.tryParse(json['birthday'] as Map<String, dynamic>)
+          : null,
+      showBirthYear: json['showBirthYear'] as bool?,
     );
   }
 
@@ -122,7 +145,65 @@ class Profile {
         'canMessage': canMessage,
         'isSelf': isSelf,
         if (canSchedulePosts != null) 'canSchedulePosts': canSchedulePosts,
+        'links': [for (final link in links) link.toJson()],
+        if (birthday != null) 'birthday': birthday!.toJson(),
+        if (showBirthYear != null) 'showBirthYear': showBirthYear,
       };
+}
+
+/// One profile link — the API's `ProfileView.Link`. [label] is null when the owner gave none, and the
+/// address is shown instead ([display]).
+class ProfileLink {
+  const ProfileLink({required this.url, this.label});
+
+  final String url;
+  final String? label;
+
+  /// The label, or the address without its scheme and trailing slash. The link itself keeps both.
+  String get display {
+    final text = label?.trim();
+    if (text != null && text.isNotEmpty) return text;
+    return url.replaceFirst(RegExp('^https?://', caseSensitive: false), '').replaceFirst(RegExp(r'/$'), '');
+  }
+
+  factory ProfileLink.fromJson(Map<String, dynamic> json) {
+    final label = json['label'] as String?;
+    return ProfileLink(
+      url: json['url'] as String? ?? '',
+      label: label == null || label.trim().isEmpty ? null : label,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'url': url, 'label': ?label};
+
+  @override
+  bool operator ==(Object other) => other is ProfileLink && other.url == url && other.label == label;
+
+  @override
+  int get hashCode => Object.hash(url, label);
+}
+
+/// A birthday as one viewer may see it — the API's `ProfileView.Birthday`. [year] is null unless the viewer
+/// may see it (the owner always; anybody else only when the owner turned `showBirthYear` on).
+class ProfileBirthday {
+  const ProfileBirthday({required this.month, required this.day, this.year});
+
+  final int month;
+  final int day;
+  final int? year;
+
+  /// Null for a month or day out of range, which a well-behaved server never sends.
+  static ProfileBirthday? tryParse(Map<String, dynamic> json) {
+    final month = (json['month'] as num?)?.toInt();
+    final day = (json['day'] as num?)?.toInt();
+    if (month == null || day == null || month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return ProfileBirthday(month: month, day: day, year: (json['year'] as num?)?.toInt());
+  }
+
+  /// The same birthday without its year, for showing the owner what other people see.
+  ProfileBirthday withoutYear() => ProfileBirthday(month: month, day: day);
+
+  Map<String, dynamic> toJson() => {'month': month, 'day': day, 'year': ?year};
 }
 
 DateTime? _parseDate(Object? value) {

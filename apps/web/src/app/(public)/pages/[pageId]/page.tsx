@@ -12,6 +12,7 @@ import { JsonLd } from '@/app/JsonLd';
 import { Avatar } from '@/app/(app)/Avatar';
 import { PostCard } from '@/app/(app)/PostCard';
 import { FollowPageButton } from '@/app/(app)/pages/FollowPageButton';
+import { PAGE_CTA_LABELS, ctaHref, mailtoHref, telHref } from '@/lib/page-contact';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_SIZE = 20;
@@ -98,6 +99,15 @@ export default async function PageDetail({
     posts && posts.length === PAGE_SIZE ? posts[posts.length - 1]?.createdAt : undefined;
 
   const isRoleHolder = Boolean(page.viewerRole);
+  const isAdmin = page.viewerRole === 'ADMIN' || page.viewerRole === 'OWNER';
+  // Null when the button cannot be rendered honestly (see ctaHref): no button rather than a dead one.
+  const cta = ctaHref(page);
+  const hasContact = [
+    page.contactPhone,
+    page.contactEmail,
+    page.contactAddress,
+    page.websiteUrl,
+  ].some(Boolean);
 
   const structured =
     anonymous && page.state === 'PUBLISHED'
@@ -154,29 +164,31 @@ export default async function PageDetail({
           {page.description ? (
             <p className="mt-16 whitespace-pre-wrap text-sm text-text">{page.description}</p>
           ) : null}
+          {/*
+            The call to action, as a real link. External targets open in a new tab without handing the page a
+            referrer or an opener, and nofollow because the destination is the page owner's claim, not ours.
+          */}
+          {cta ? (
+            <div className="mt-16">
+              <a
+                href={cta.href}
+                className="nx-btn-primary"
+                {...(cta.external
+                  ? {
+                      target: '_blank',
+                      rel: 'noopener noreferrer nofollow',
+                      'aria-label': t('pages.ctaOpensNewTab', {
+                        label: t(PAGE_CTA_LABELS[cta.type]),
+                      }),
+                    }
+                  : {})}
+              >
+                {t(PAGE_CTA_LABELS[cta.type])}
+              </a>
+            </div>
+          ) : null}
 
           <dl className="mt-16 grid gap-8 text-sm sm:grid-cols-2">
-            {page.websiteUrl ? (
-              <div>
-                <dt className="text-text-subtle">{t('pages.website')}</dt>
-                <dd className="truncate">
-                  <a
-                    href={page.websiteUrl}
-                    target="_blank"
-                    rel="noopener noreferrer nofollow"
-                    className="nx-focusable text-accent-text hover:underline"
-                  >
-                    {page.websiteUrl}
-                  </a>
-                </dd>
-              </div>
-            ) : null}
-            {page.contactEmail ? (
-              <div>
-                <dt className="text-text-subtle">{t('pages.contact')}</dt>
-                <dd className="truncate">{page.contactEmail}</dd>
-              </div>
-            ) : null}
             <div>
               <dt className="text-text-subtle">{t('pages.onBrandSince', { brand: brand.name })}</dt>
               <dd>{absoluteTime(page.createdAt)}</dd>
@@ -184,10 +196,87 @@ export default async function PageDetail({
           </dl>
 
           {isRoleHolder ? (
-            <p className="mt-16 text-xs text-text-muted">{t('pages.studioNote')}</p>
+            <>
+              {/* Only the tools this role can use: settings and roles are admin-only, insights any role. */}
+              <nav
+                aria-label={t('pages.manage.nav')}
+                className="mt-16 flex flex-wrap gap-8 border-t border-border pt-16"
+              >
+                {isAdmin ? (
+                  <Link href={`/pages/${page.id}/edit`} className="nx-btn-ghost px-12 text-xs">
+                    {t('pages.manage.edit')}
+                  </Link>
+                ) : null}
+                {isAdmin ? (
+                  <Link href={`/pages/${page.id}/roles`} className="nx-btn-ghost px-12 text-xs">
+                    {t('pages.manage.roles')}
+                  </Link>
+                ) : null}
+                <Link href={`/pages/${page.id}/insights`} className="nx-btn-ghost px-12 text-xs">
+                  {t('pages.manage.insights')}
+                </Link>
+              </nav>
+              <p className="mt-8 text-xs text-text-muted">{t('pages.studioNote')}</p>
+            </>
           ) : null}
         </div>
       </article>
+      {hasContact ? (
+        <section aria-labelledby="page-contact" className="nx-card p-16">
+          <h2 id="page-contact" className="text-base font-semibold text-text">
+            {t('pages.contactCard.title')}
+          </h2>
+          <dl className="mt-12 grid gap-12 text-sm sm:grid-cols-2">
+            {page.contactPhone ? (
+              <div>
+                <dt className="text-text-subtle">{t('pages.contactCard.phone')}</dt>
+                <dd>
+                  <a
+                    href={telHref(page.contactPhone)}
+                    className="nx-focusable rounded-sm text-accent-text hover:underline"
+                  >
+                    <bdi>{page.contactPhone}</bdi>
+                  </a>
+                </dd>
+              </div>
+            ) : null}
+            {page.contactEmail ? (
+              <div className="min-w-0">
+                <dt className="text-text-subtle">{t('pages.contactCard.email')}</dt>
+                <dd className="truncate">
+                  <a
+                    href={mailtoHref(page.contactEmail)}
+                    className="nx-focusable rounded-sm text-accent-text hover:underline"
+                  >
+                    {page.contactEmail}
+                  </a>
+                </dd>
+              </div>
+            ) : null}
+            {page.contactAddress ? (
+              <div className="sm:col-span-2">
+                <dt className="text-text-subtle">{t('pages.contactCard.address')}</dt>
+                <dd className="whitespace-pre-wrap break-words text-text">{page.contactAddress}</dd>
+              </div>
+            ) : null}
+            {page.websiteUrl ? (
+              <div className="min-w-0">
+                <dt className="text-text-subtle">{t('pages.contactCard.website')}</dt>
+                <dd className="truncate">
+                  <a
+                    href={page.websiteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer nofollow"
+                    className="nx-focusable rounded-sm text-accent-text hover:underline"
+                  >
+                    {page.websiteUrl}
+                  </a>
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+        </section>
+      ) : null}
 
       <section aria-labelledby="page-posts" className="space-y-16">
         <h2 id="page-posts" className="text-base font-semibold text-text">

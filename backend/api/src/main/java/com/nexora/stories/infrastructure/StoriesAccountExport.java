@@ -45,6 +45,19 @@ public class StoriesAccountExport implements AccountExport {
     private static final List<String> STICKER_COLUMNS = List.of(
             "id", "story_id", "kind", "payload", "position_x", "position_y");
 
+    private static final List<String> HIGHLIGHT_COLUMNS = List.of(
+            "id", "title", "cover_story_id", "position", "audience", "created_at", "updated_at");
+
+    private static final List<String> HIGHLIGHT_ITEM_COLUMNS = List.of(
+            "highlight_id", "story_id", "position", "added_at");
+
+    /**
+     * The account's own votes. Ids and timestamps only — the author of the story voted on is not resolved, the
+     * narrower shape this class's comment describes for any dataset that names other people's content.
+     */
+    private static final List<String> POLL_VOTE_COLUMNS = List.of(
+            "story_id", "sticker_id", "option_index", "voted_at");
+
     private final TableExporter exporter;
 
     public StoriesAccountExport(TableExporter exporter) {
@@ -65,7 +78,10 @@ public class StoriesAccountExport implements AccountExport {
     public Map<String, List<String>> disclosedColumns() {
         return Map.of(
                 "stories_story", STORY_COLUMNS,
-                "stories_sticker", STICKER_COLUMNS);
+                "stories_sticker", STICKER_COLUMNS,
+                "stories_highlight", HIGHLIGHT_COLUMNS,
+                "stories_highlight_item", HIGHLIGHT_ITEM_COLUMNS,
+                "stories_poll_vote", POLL_VOTE_COLUMNS);
     }
 
     @Override
@@ -83,6 +99,23 @@ public class StoriesAccountExport implements AccountExport {
                         + "you put them.");
         exporter.exportByParent("stories_sticker", STICKER_COLUMNS, "story_id",
                 "stories_story", "id", "author_id", userId, "story_id", stickers::row);
+
+        Dataset highlights = sink.dataset("story_highlights",
+                "Your story highlights",
+                "The highlights on your profile: their names, order, cover and who you shared them with.");
+        exporter.exportBy("stories_highlight", HIGHLIGHT_COLUMNS, "owner_id", userId, "position",
+                highlights::row);
+
+        Dataset highlightItems = sink.dataset("story_highlight_items",
+                "Stories in your highlights",
+                "Which of your stories are in each highlight, and in what order.");
+        exporter.exportByParent("stories_highlight_item", HIGHLIGHT_ITEM_COLUMNS, "highlight_id",
+                "stories_highlight", "id", "owner_id", userId, "highlight_id", highlightItems::row);
+
+        Dataset votes = sink.dataset("story_poll_votes",
+                "Your votes in story polls",
+                "The answer you chose in each story poll you voted in. Stories are listed by id only.");
+        exporter.exportBy("stories_poll_vote", POLL_VOTE_COLUMNS, "voter_id", userId, "voted_at", votes::row);
 
         sink.omit("Which other people's stories you watched",
                 "Each row would name somebody else's story and when they posted it, so it is as much a "

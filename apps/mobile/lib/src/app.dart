@@ -7,6 +7,7 @@ import 'router.dart';
 import 'services/services.dart';
 import 'theme/brand.dart';
 import 'theme/theme.dart';
+import 'widgets/connection_banner.dart';
 import 'widgets/splash.dart';
 
 /// The root widget.
@@ -54,8 +55,15 @@ class _NexoraAppState extends State<NexoraApp> {
     };
 
     _lifecycle = AppLifecycleListener(
-      onHide: () => widget.services.analytics.onBackgrounded(),
-      onResume: () => widget.services.analytics.onResumed(),
+      onHide: () {
+        widget.services.analytics.onBackgrounded();
+        // Stops the presence heartbeat and signs presence off, so a backgrounded app is not shown online.
+        widget.services.presence.onBackground();
+      },
+      onResume: () {
+        widget.services.analytics.onResumed();
+        widget.services.presence.onForeground();
+      },
     );
     _bootstrap();
   }
@@ -130,7 +138,9 @@ class _NexoraAppState extends State<NexoraApp> {
                     maxScaleFactor: settings.textScale * 1.4,
                   ),
                 ),
-                child: child ?? const SizedBox.shrink(),
+                // Above the navigator, so every route — the shell's tabs and everything pushed over them —
+                // gets the one connection notice, exactly once.
+                child: ConnectionBannerHost(child: child ?? const SizedBox.shrink()),
               );
             },
           );

@@ -23,14 +23,31 @@ export interface AccountPreferences {
   timezone: string;
   countryCode?: string;
   region: string;
+  /** ISO-639-1 codes, most preferred first (V1073). Absent from a server that predates them. */
+  contentLanguages?: string[];
+  /**
+   * Translate posts in other languages as they come into view. Acted on by this client only when the server has a
+   * translation provider (`capabilities.translation`).
+   */
+  translateAutomatically?: boolean;
 }
 
-/** Saves language and/or timezone on the account. Only what changed is sent. */
+/**
+ * Saves language, timezone, reading languages and/or the translation choice on the account. Only what changed is
+ * sent: an absent field is left alone by the server, and an empty `contentLanguages` clears the list.
+ */
 export async function saveLocalePreferences(changes: {
   locale?: string;
   timezone?: string;
+  contentLanguages?: string[];
+  translateAutomatically?: boolean;
 }): Promise<ActionResult & { view?: AccountPreferences }> {
-  if (!changes.locale && !changes.timezone) {
+  if (
+    !changes.locale &&
+    !changes.timezone &&
+    changes.contentLanguages === undefined &&
+    changes.translateAutomatically === undefined
+  ) {
     return { ok: true };
   }
   try {

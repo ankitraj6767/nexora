@@ -1,0 +1,178 @@
+'use client';
+
+import Link from 'next/link';
+import { useState, useTransition, type ReactNode } from 'react';
+import { useLocale } from '@/i18n/client';
+import type { StoryPollResults, StoryStickerView } from '@/lib/types';
+import { voteStoryPoll } from '../../stories-actions';
+
+/**
+ * A story poll: answer buttons while the viewer may vote, then the tally the server disclosed.
+ *
+ * The server decides who sees counts (the author, and people who voted) — this renders `counts` when present and
+ * never computes or hides one itself. A closed poll (the story expired, seen through a highlight) with no tally
+ * for this viewer lists the answers and says it is closed, rather than offering buttons that would fail.
+ */
+function PollSticker({ storyId, sticker }: { storyId: string; sticker: StoryStickerView }) {
+  const { t } = useLocale();
+  const [poll, setPoll] = useState<StoryPollResults | null | undefined>(sticker.poll);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+  const question = sticker.payload.question ?? '';
+  const options = poll?.options ?? sticker.payload.options ?? [];
+
+  const vote = (index: number) => {
+    setError(null);
+    startTransition(async () => {
+      const result = await voteStoryPoll(storyId, sticker.id, index);
+      if (!result.ok || !result.poll) {
+        setError(
+          result.code === 'POLL_ALREADY_VOTED'
+            ? t('stories.poll.alreadyVoted')
+            : result.code === 'STORY_EXPIRED' || result.code === 'POLL_CLOSED'
+              ? t('stories.poll.closed')
+              : (result.error ?? t('stories.poll.voteFailed')),
+        );
+        return;
+      }
+      setPoll(result.poll);
+    });
+  };
+
+  const counts = poll?.counts ?? null;
+  const total = poll?.totalVotes ?? 0;
+
+  return (
+    <div
+      role="group"
+      aria-label={t('stories.poll.label', { question })}
+      className="w-[240px] max-w-full space-y-6 rounded-lg bg-surface/95 p-12 text-start shadow-md"
+    >
+      <p className="text-sm font-semibold text-text">{question}</p>
+      {poll?.canVote ? (
+        <ul className="space-y-4">
+          {options.map((option, index) => (
+            <li key={`${sticker.id}-${index}`}>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => vote(index)}
+                className="nx-btn-secondary w-full justify-start text-sm"
+              >
+                {option}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : counts ? (
+        <ul className="space-y-4" aria-label={t('stories.poll.results')}>
+          {options.map((option, index) => {
+            const count = counts[index] ?? 0;
+            const percent = total > 0 ? Math.round((count / total) * 100) : 0;
+            const mine = poll?.viewerVote === index;
+            return (
+              <li
+                key={`${sticker.id}-${index}`}
+                className="relative overflow-hidden rounded-md border border-border"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`absolute inset-y-0 start-0 ${mine ? 'bg-accent-subtle' : 'bg-surface-hover'}`}
+                  style={{ width: `${percent}%` }}
+                />
+                <span className="relative flex items-center justify-between gap-8 px-8 py-4 text-xs text-text">
+                  <span className="truncate">
+                    {option}
+                    {mine ? <span className="sr-only"> {t('stories.poll.yourVote')}</span> : null}
+                    {mine ? <span aria-hidden="true"> ✓</span> : null}
+                  </span>
+                  <span>{t('stories.poll.percent', { percent })}</span>
+                </span>
+              </li>
+            );
+          })}
+          <li className="text-2xs text-text-muted">{t('stories.poll.votes', { count: total })}</li>
+        </ul>
+      ) : (
+        <>
+          <ul className="space-y-2 text-xs text-text-muted">
+            {options.map((option, index) => (
+              <li key={`${sticker.id}-${index}`}>{option}</li>
+            ))}
+          </ul>
+          <p className="text-2xs text-text-muted">{t('stories.poll.closed')}</p>
+        </>
+      )}
+      {error ? (
+        <p role="alert" className="text-2xs text-danger">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The overlays on one frame, placed at their normalised positions so a sticker lands in the same place at any
+ * frame size. Above the tap zones so a mention or a poll answer is pressable.
+ */
+export function StoryStickers({
+  storyId,
+  stickers,
+}: {
+  storyId: string;
+  stickers: StoryStickerView[] | undefined;
+}) {
+  const { t } = useLocale();
+  if (!stickers || stickers.length === 0) {
+    return null;
+  }
+  return (
+    <>
+      {stickers.map((sticker) => {
+        // Physical `left`, not a logical inset: the position is a point on the picture, which does not mirror
+        // in a right-to-left layout.
+        const style = {
+          left: `${sticker.positionX * 100}%`,
+          top: `${sticker.positionY * 100}%`,
+        };
+        let content: ReactNode = null;
+        if (sticker.kind === 'POLL') {
+          content = <PollSticker storyId={storyId} sticker={sticker} />;
+        } else if (sticker.kind === 'MENTION' && sticker.payload.handle) {
+          content = (
+            <Link
+              href={`/u/${encodeURIComponent(sticker.payload.handle)}`}
+              className="nx-focusable rounded-md bg-surface/95 px-8 py-4 text-sm font-semibold text-text shadow-sm hover:underline"
+              aria-label={t('stories.mentionLabel', { handle: sticker.payload.handle })}
+            >
+              @{sticker.payload.handle}
+            </Link>
+          );
+        } else {
+          const label =
+            typeof sticker.payload.name === 'string'
+              ? sticker.payload.name
+              : typeof sticker.payload.tag === 'string'
+                ? `#${sticker.payload.tag}`
+                : null;
+          content = label ? (
+            <span className="rounded-md bg-surface/95 px-8 py-4 text-sm font-semibold text-text shadow-sm">
+              {label}
+            </span>
+          ) : null;
+        }
+        if (!content) return null;
+        return (
+          <div
+            key={sticker.id}
+            className="absolute z-30 -translate-x-1/2 -translate-y-1/2"
+            style={style}
+          >
+            {content}
+          </div>
+        );
+      })}
+    </>
+  );
+}

@@ -116,6 +116,7 @@ Repository variables (Settings → Secrets and variables → Actions → Variabl
 | `PUBLIC_SITE_URL`        | no       | Baked into the Next.js bundles as `NEXT_PUBLIC_SITE_URL`, e.g. `https://nexora.app`               |
 | `DEPLOY_BUILD_RUNNER`    | no       | Runner label for the build job; default `ubuntu-24.04-arm`                                        |
 | `MIGRATE_TASK_ENABLED`   | no       | `true` runs the one-off migrate task before `Deploy api` (needs Terraform `migrate_task_enabled`) |
+| `STAGING_E2E_ENABLED`    | no       | `true` runs the web `@critical` Playwright subset against staging (`staging-e2e`, report only)    |
 
 GitHub environments (Settings → Environments):
 
@@ -225,6 +226,32 @@ Flags are not permanent technical debt (brief §54).
 | Forced update       | A separate, higher-severity floor. Used for a security fix only, with a written justification, because it is a hostile act toward users on old devices               |
 | API compatibility   | `v1` is additive-only (`../api/API_SPEC.md` §1.1). A shipped app must keep working for at least 6 months and until adoption of the new floor exceeds 98 %            |
 | Rollback            | Play staged-rollout halt, App Store phased-release pause. A shipped binary cannot be recalled, which is exactly why server-side flags carry the risk                 |
+
+### 7a. The mobile release workflow
+
+`.github/workflows/mobile-release.yml` runs on a `mobile-v<major.minor.patch>` tag or manually. It produces the
+**internal** step of the channel ladder above — a signed App Bundle on the Play internal track and an App Store
+Connect upload that appears in TestFlight — and nothing further: promotion to alpha, beta and staged rollout stays
+a human action in the store consoles. Each platform is skipped (not failed) while its secrets are incomplete, like
+`deploy.yml` without `AWS_DEPLOY_ROLE_ARN`. It has not yet run against a real store account.
+
+Repository secrets:
+
+| Secret                                                                   | Platform | Meaning                                                                                 |
+| ------------------------------------------------------------------------ | -------- | --------------------------------------------------------------------------------------- |
+| `ANDROID_KEYSTORE_BASE64`                                                | Android  | Upload keystore, base64. Decoded into `$RUNNER_TEMP` at run time, deleted after the job |
+| `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Android  | Keystore credentials                                                                    |
+| `PLAY_SERVICE_ACCOUNT_JSON`                                              | Android  | Service account with release permission for this app only                               |
+| `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`                | iOS      | App Store Connect API key                                                               |
+| `APP_STORE_CONNECT_KEY_BASE64`                                           | iOS      | The `.p8`, base64. Needs a role that can manage cloud signing certificates (Admin)      |
+
+Repository variables: `MOBILE_API_URL` (required — the build refuses to ship `localhost`), `IOS_TEAM_ID` (iOS),
+and optionally `MOBILE_REALTIME_URL`, `MOBILE_WEB_URL`, `MOBILE_EXTRA_DART_DEFINES`, `ANDROID_PACKAGE_NAME`,
+`PLAY_RELEASE_STATUS` (`draft` until the app's first Play review, then `completed`). Details and how to create each
+value: `apps/mobile/README.md`, "Release builds".
+
+A keystore or `.p8` in the repository is an incident: rotate it (Play upload-key reset, revoke the API key), do
+not just delete the file.
 
 ## 8. Deploy discipline
 

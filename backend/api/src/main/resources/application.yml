@@ -285,6 +285,13 @@ nexora:
     signed-read-ttl-public: PT60M
     local-base-path: ${NEXORA_STORAGE_LOCAL_PATH:./.data/media}
 
+  # Staff moderation console (CaseMessageService). The total number of messages shown
+  # around a reported private message on its case, split before-heavy (5 = 3 before,
+  # 2 after); 0..10, clamped. Never messages sent after the report. Configuration only:
+  # no request can widen it. MODERATION_SYSTEM.md §11.2.
+  moderation:
+    message-context-window: ${NEXORA_MODERATION_MESSAGE_CONTEXT_WINDOW:5}
+
   # Off-account audit archive (AuditArchiveSealer, V1052). Deliberately separate from
   # `storage`: its own bucket, endpoint, region and credentials, so nothing that can
   # reach media can reach the archive. Off by default; see RB-23 and
@@ -344,6 +351,15 @@ nexora:
       repetition-penalty: 0.9
       safety-penalty: 3.0
       freshness-half-life: PT8H
+
+  # Recommended posts (recommendations.domain.PostRecommendationProperties, brief §48). GET /feed/discover
+  # serves this pipeline when enabled and falls back to its own velocity window on failure
+  # (nexora.feed.discover.fallback). Lookback clamped to 1-30 days, per-author cap to 1-5.
+  recommendations:
+    posts:
+      enabled: ${NEXORA_RECOMMENDED_POSTS_ENABLED:true}
+      lookback-days: ${NEXORA_RECOMMENDED_POSTS_LOOKBACK_DAYS:7}
+      max-per-author: ${NEXORA_RECOMMENDED_POSTS_MAX_PER_AUTHOR:2}
 
   limits:
     post-body-max-chars: 5000
@@ -448,6 +464,29 @@ nexora:
       segment-seconds: 4
       poll-interval-ms: 3000
 
+  # GIF search (optional). none | tenor | giphy; off unless the chosen provider's key is set,
+  # and then the picker offers upload only. Keys never leave the server; safe search is forced
+  # to the strictest level; imports fetch only from the provider's CDN hosts. See GifProperties.
+  gif:
+    provider: ${NEXORA_GIF_PROVIDER:none}
+    tenor-api-key: ${NEXORA_TENOR_API_KEY:}
+    tenor-client-key: ${NEXORA_TENOR_CLIENT_KEY:}
+    giphy-api-key: ${NEXORA_GIPHY_API_KEY:}
+    max-bytes: ${NEXORA_GIF_MAX_BYTES:8388608}
+    timeout: PT4S
+
+  # Machine translation, "See translation" (optional). none | libretranslate | deepl | google;
+  # off unless the chosen provider has what it needs (LibreTranslate: base URL; DeepL, Google:
+  # API key), and then capabilities.translation=false and POST /translations answers 501. The key
+  # never leaves the server and is never logged; requests go through the outbound guard (https,
+  # public addresses only). See TranslationProperties.
+  translation:
+    provider: ${NEXORA_TRANSLATION_PROVIDER:none}
+    base-url: ${NEXORA_TRANSLATION_BASE_URL:}
+    api-key: ${NEXORA_TRANSLATION_API_KEY:}
+    max-chars: ${NEXORA_TRANSLATION_MAX_CHARS:5000}
+    timeout: PT5S
+
   # Scheduled posts. The publisher runs in every process with this enabled; its claim is
   # FOR UPDATE SKIP LOCKED, so the API and nexora-workers can both run it, or a deployment
   # can turn it off in the API and leave it to the workers. See PostSchedulingProperties.
@@ -461,6 +500,9 @@ nexora:
       max-per-account: 100
       batch-size: 50
       restriction-retry: PT15M
+    # Community pinned posts (posts.domain.CommunityPinProperties). Clamped to 1-10 in code.
+    community-pins:
+      max-per-community: ${NEXORA_COMMUNITY_PINS_MAX:3}
     # Link previews (posts.domain.LinkPreviewProperties). A post's first http(s) link is queued from
     # posts.PostCreated and fetched by LinkPreviewWorker through platform SafeHttpClient: https only,
     # port 443, private/metadata ranges refused on every redirect hop, 512 KB body ceiling. The
@@ -559,6 +601,15 @@ nexora:
     handle:
       change-cooldown: ${NEXORA_HANDLE_CHANGE_COOLDOWN:P14D}
       release-hold: ${NEXORA_HANDLE_RELEASE_HOLD:P30D}
+  # The monetization readiness checklist (GET /creators/me/monetization-readiness). There is NO monetization
+  # programme: these are the thresholds the checklist measures an account against, not a commitment to pay anybody.
+  # See creators.domain.MonetizationReadinessProperties.
+  creators:
+    monetization:
+      min-account-age: ${NEXORA_CREATOR_MONETIZATION_MIN_ACCOUNT_AGE:P30D}
+      min-followers: ${NEXORA_CREATOR_MONETIZATION_MIN_FOLLOWERS:1000}
+      require-verified-phone: ${NEXORA_CREATOR_MONETIZATION_REQUIRE_VERIFIED_PHONE:true}
+      require-second-factor: ${NEXORA_CREATOR_MONETIZATION_REQUIRE_SECOND_FACTOR:true}
 
   outbox:
     drain:

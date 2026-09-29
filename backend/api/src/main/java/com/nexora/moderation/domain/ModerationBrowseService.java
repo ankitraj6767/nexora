@@ -106,6 +106,17 @@ public class ModerationBrowseService {
     @Transactional
     public Page<ReportView> reports(NexoraPrincipal viewer, String status, String reason, String targetType,
                                     String cursor, Integer limit) {
+        return reports(viewer, status, reason, targetType, null, cursor, limit);
+    }
+
+    /**
+     * Reports newest first, optionally only those against one account ({@code subjectUserId}: the report's
+     * {@code target_user_id}, whatever the target type). The account screen's "reports against this user" panel.
+     * Still metadata only: who reported is withheld here exactly as on the unfiltered list.
+     */
+    @Transactional
+    public Page<ReportView> reports(NexoraPrincipal viewer, String status, String reason, String targetType,
+                                    UUID subjectUserId, String cursor, Integer limit) {
         String s = upper(status);
         Boolean withdrawn = null;
         String caseStatus = null;
@@ -124,11 +135,14 @@ public class ModerationBrowseService {
         String t = listTargetType(targetType);
         int capped = clamp(limit);
 
-        String filter = SignedCursor.filterHash(s, r, t, capped);
+        // The subject joins the hash only when set, so a cursor issued before the filter existed still decodes.
+        String filter = subjectUserId == null
+                ? SignedCursor.filterHash(s, r, t, capped)
+                : SignedCursor.filterHash(s, r, t, subjectUserId, capped);
         Optional<Cursor> decoded = cursors.decode(cursor, viewer.userId(), REPORTS_ENDPOINT, filter);
         List<ModerationQueryStore.ReportRow> rows = store.reports(
                 CaseService.queuesDeniedTo(viewer), caseService.excludedReasonsFor(viewer),
-                new ModerationQueryStore.ReportFilter(withdrawn, caseStatus, r, t),
+                new ModerationQueryStore.ReportFilter(withdrawn, caseStatus, r, t, subjectUserId),
                 decoded.map(ModerationBrowseService::cursorAt).orElse(null),
                 decoded.map(Cursor::lastId).orElse(null), capped + 1);
 
@@ -136,8 +150,8 @@ public class ModerationBrowseService {
                 ModerationQueryStore.ReportRow::createdAt, ModerationQueryStore.ReportRow::id);
 
         recordListRead(viewer, "moderation.reports.listed", filters(
-                "status", s, "reason", r, "targetType", t, "page", decoded.isPresent() ? "next" : "first"),
-                page.size());
+                "status", s, "reason", r, "targetType", t, "subjectUserId", subjectUserId,
+                "page", decoded.isPresent() ? "next" : "first"), page.size());
         return page.map(ModerationBrowseService::reportView);
     }
 
@@ -241,11 +255,15 @@ public class ModerationBrowseService {
      */
     @Transactional
     public ContentSnapshot content(NexoraPrincipal viewer, String rawType, UUID targetId, String justification) {
-        String type = StaffTargetResolver.normaliseType(rawType);
+        String type = StaffTargetResolver.normaliseLookupType(rawType);
         StaffTargetResolver.requireTypePermission(viewer, type);
 
         StaffTargetResolver.Resolved resolved = targets.resolve(type, targetId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        StaffTargetResolver.Details details = Optional.ofNullable(targets.describe(viewer, resolved))
+                .orElse(StaffTargetResolver.Details.NONE);
+        List<String> fieldsAccessed = new ArrayList<>(resolved.fieldsAccessed());
+        fieldsAccessed.addAll(details.fieldsAccessed());
 
         List<LabelView> active = labels.findActive(type, targetId).stream()
                 .map(label -> new LabelView(label.getId(), label.getLabelType().name(), label.getReason(),
@@ -262,11 +280,15 @@ public class ModerationBrowseService {
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("labels", active.stream().map(LabelView::labelType).toList());
         after.put("openCases", openIds.size());
+        after.put("media", details.media().size());
+        if (details.mediaWithheld()) {
+            after.put("mediaWithheld", true);
+        }
         audit.record(new AuditRecorder.Entry(viewer, "moderation.content.read", type, targetId,
-                resolved.ownerId(), justification, Map.of(), after, resolved.fieldsAccessed()));
+                resolved.ownerId(), justification, Map.of(), after, List.copyOf(fieldsAccessed)));
 
         return new ContentSnapshot(type, targetId, resolved.ownerId(), resolved.content(), active,
-                summaries(openIds), clock.instant());
+                summaries(openIds), clock.instant(), details.context(), details.media(), details.mediaWithheld());
     }
 
     // ------------------------------------------------------------------ internals
@@ -439,10 +461,16 @@ public class ModerationBrowseService {
      * @param content   the type-specific snapshot ({@code PostCaseSnapshots.Snapshot}, {@code CommentCaseSnapshots
      *                  .Snapshot}, {@code StoryCaseSnapshots.Snapshot}, {@code PageAccess.Summary},
      *                  {@code CommunityAccess.Summary} or {@link StaffTargetResolver.AccountFacts})
-     * @param openCases open cases about this target that the caller's queues and opt-outs admit
+     * @param openCases     open cases about this target that the caller's queues and opt-outs admit
+     * @param context       the parent post and comment and thread depth of a comment, or a repost's original
+     *                      ({@link StaffTargetResolver.ContentContext})
+     * @param media         the target's own media, rendered with short-lived signed URLs, in author order
+     * @param mediaWithheld the target has media and the caller lacks {@code media:asset:read:case}
      */
     public record ContentSnapshot(String targetType, UUID targetId, UUID ownerId, Object content,
-                                  List<LabelView> labels, List<CaseService.CaseSummary> openCases, Instant readAt) {
+                                  List<LabelView> labels, List<CaseService.CaseSummary> openCases, Instant readAt,
+                                  StaffTargetResolver.ContentContext context,
+                                  List<com.nexora.media.api.MediaView> media, boolean mediaWithheld) {
         @Override
         public String toString() {
             return "ContentSnapshot[%s/%s]".formatted(targetType, targetId);

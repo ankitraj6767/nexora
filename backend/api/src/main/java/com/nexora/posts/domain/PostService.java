@@ -273,6 +273,39 @@ public class PostService implements com.nexora.posts.api.PostComposition,
          * a posting restriction would be to create a page.
          */
         UUID authorPageId = command.authorPageId();
+
+        /*
+         * Writing into an event's discussion thread (V1062).
+         *
+         * Checked before anything else about the post so a refusal costs only the rate-limit token. The event is the
+         * container, exactly as a community is, and the standing comes from `events` so the rule lives next to the
+         * event's own visibility gate: 404 when the viewer may not see the event (existence is private), 403 when
+         * they can see it but have no stake in it — see EventDiscussionStanding for who does.
+         *
+         * Exclusive with a community and with a page author — a post has one container — and never scheduled: a
+         * discussion entry is a reply to what is happening now, and a queued one would publish into a thread whose
+         * event may have been cancelled in the meantime. posts_post_event_exclusive refuses the combinations again.
+         */
+        UUID eventId = command.eventId();
+        if (eventId != null) {
+            if (command.communityId() != null || authorPageId != null) {
+                throw NexoraException.validation("eventId", "EVENT_POST_ELSEWHERE",
+                        "A discussion post belongs to its event and nowhere else.");
+            }
+            if (publishAt != null) {
+                throw NexoraException.validation("scheduledFor", "EVENT_POST_SCHEDULED",
+                        "Discussion posts can't be scheduled.");
+            }
+            com.nexora.events.api.EventDiscussionStanding standing = visibility.eventStanding(eventId, author);
+            if (!standing.canRead()) {
+                throw NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND);
+            }
+            if (!standing.canPost()) {
+                throw new NexoraException(ErrorCode.FORBIDDEN,
+                        "Only the hosts, invited guests and people going or interested can post here.");
+            }
+        }
+
         if (authorPageId != null) {
             if (command.communityId() != null) {
                 // Refused rather than supported. Community membership is held by an account and a page cannot
@@ -349,7 +382,9 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         } else {
             Audience chosen = command.audience() != null
                     ? command.audience()
-                    : command.communityId() != null
+                    // An event discussion post defaults to PUBLIC for the community reason below: the event is the
+                    // audience, and its gate runs independently of this value.
+                    : command.communityId() != null || command.eventId() != null
                             ? Audience.PUBLIC
                             : privacy.settingsOf(author.userId())
                                     .audience(PrivacySetting.DEFAULT_POST_AUDIENCE);
@@ -486,6 +521,9 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         if (authorPageId != null) {
             post = PostEntity.publishAsPage(postId, author.userId(), authorPageId, kind, body, effective,
                     replySettings, command.allowReshare(), command.language(), simhash, now);
+        } else if (eventId != null) {
+            post = PostEntity.publishToEvent(postId, author.userId(), kind, body, effective, replySettings,
+                    command.allowReshare(), command.language(), simhash, eventId, now);
         } else if (communityId == null) {
             post = PostEntity.publish(postId, author.userId(), kind, body, effective, replySettings,
                     command.allowReshare(), command.language(), simhash, now);
@@ -539,6 +577,15 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 effective,
                 communityId == null ? "" : " in community " + communityId,
                 extraction.spans().size(), extraction.notifiable().size(), attachedMedia.size());
+        if (heldForApproval) {
+            // Detected at submission: a held post nobody can decide. The returned view tells the author when the
+            // blocks are their own; otherwise this line is the only trace (CommunityModerationRouter).
+            CommunityModerationRouter.Route route = communityReviewRoute(post);
+            if (route.stuck()) {
+                log.info("Held post {} in community {} has no moderator outside a block with its author ({})",
+                        postId, communityId, route);
+            }
+        }
 
         /*
          * Appended to the outbox in this transaction, so the post and the intent to fan it out commit together.
@@ -550,8 +597,14 @@ public class PostService implements com.nexora.posts.api.PostComposition,
          * indexer and the notification pipeline; raising it here would materialise the post into every member's
          * timeline, index it, and notify everybody it mentioned — all before a moderator had seen it. The
          * approval raises the event instead, so "awaiting review" genuinely means nothing has happened yet.
+         *
+         * An event discussion post (V1062) raises no PostCreated either, by design rather than by omission: it is a
+         * message in one event's thread, and fanning it into the author's followers' home feeds, the search index
+         * and trending hashtags would show "see you all at 7" out of context to people outside the event. It lives
+         * on the event; the gate would withhold it elsewhere anyway, so leaving it out of those surfaces avoids a
+         * feed of withheld holes.
          */
-        if (!heldForApproval && publishAt == null) {
+        if (!heldForApproval && publishAt == null && eventId == null) {
             // Flushed first: the spans above were saved through JPA, which defers the INSERT, while
             // registerUsage is a JDBC INSERT … SELECT over posts_entity in this same transaction. Without the
             // flush it selects nothing, so posts_hashtag.post_count never moved at publication — found by
@@ -695,6 +748,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         if (!communityId.equals(post.getCommunityId())) {
             throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
         }
+        requireNotBlockedWithAuthor(moderator, post);
 
         if (!post.approve()) {
             // Already published — another moderator got there first, or this is a double tap. Not an error: the
@@ -747,6 +801,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
             // would let a moderator of one community probe another's queue for post ids.
             throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
         }
+        requireNotBlockedWithAuthor(moderator, post);
 
         post.softDelete(clock.instant());
         posts.save(post);
@@ -1812,6 +1867,90 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         log.info("Post {} deleted by {}", postId, author.userId());
     }
 
+    // ------------------------------------------------------------------ archive
+
+    private static final String ARCHIVED_ENDPOINT = "posts.archived";
+
+    /**
+     * Archives one of the caller's own posts: hidden from everybody else, not deleted (brief §10).
+     *
+     * <p>Author only, and 404 for anybody else's post, for the reason {@link #requireAuthor} gives. Published posts
+     * only — a scheduled or held post is already visible to nobody but its author, and archiving it would give it a
+     * second, conflicting "hidden" state to reconcile when it publishes. Idempotent: archiving an archived post
+     * returns it unchanged and publishes nothing, so a retried request does not purge twice.
+     *
+     * <p>Enforcement is not here. {@link PostVisibility} withholds an archived post from every non-author through
+     * the container stage and the listing queries exclude it; this method only records the fact and tells the
+     * derived surfaces (timelines, search) to drop it.
+     */
+    @Transactional
+    public PostView archive(NexoraPrincipal author, UUID postId) {
+        PostEntity post = posts.findLive(postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        requireAuthor(author, post);
+        if (!post.isPublished()) {
+            throw new NexoraException(ErrorCode.CONFLICT, "Only a published post can be archived.");
+        }
+        Instant now = clock.instant();
+        if (post.archive(now)) {
+            posts.save(post);
+            events.publish(new com.nexora.posts.api.PostEvents.PostArchived(
+                    Uuid7.generate(), postId, post.getAuthorId(), now));
+            log.info("Post {} archived by {}", postId, author.userId());
+        }
+        return viewOf(author, post, entities.findByPostId(postId), null);
+    }
+
+    /** Restores an archived post to its audience. Idempotent in the same way as {@link #archive}. */
+    @Transactional
+    public PostView unarchive(NexoraPrincipal author, UUID postId) {
+        PostEntity post = posts.findLive(postId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        requireAuthor(author, post);
+        if (post.isRemovedByCommunity()) {
+            // Its community's moderators took it out (V1078); that is not the author's archive to undo. A 409 with the
+            // reason rather than a silent no-op, so a client that offered the button learns why nothing happened.
+            throw new NexoraException(ErrorCode.CONFLICT,
+                    "This post was removed by community moderators and can't be restored.");
+        }
+        if (post.unarchive()) {
+            posts.save(post);
+            events.publish(new com.nexora.posts.api.PostEvents.PostUnarchived(
+                    Uuid7.generate(), postId, post.getAuthorId(), clock.instant()));
+            log.info("Post {} unarchived by {}", postId, author.userId());
+        }
+        return viewOf(author, post, entities.findByPostId(postId), null);
+    }
+
+    /**
+     * The caller's own archive, most recently archived first. Keyset on {@code (archived_at, id)}; the cursor is
+     * bound to the caller, so it cannot be replayed to page somebody else's archive.
+     */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<PostView> archived(NexoraPrincipal author, String cursor,
+                                                                  int limit) {
+        consumeListBudget(author);
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        String filter = ARCHIVED_ENDPOINT;
+        Optional<com.nexora.platform.pagination.Cursor> after =
+                cursors.decode(cursor, author.userId(), ARCHIVED_ENDPOINT, filter);
+        List<PostEntity> fetched = after.isEmpty()
+                ? posts.findAuthorArchivedFirstPage(author.userId(), Limit.of(capped + 1))
+                : posts.findAuthorArchivedAfter(author.userId(),
+                        com.nexora.platform.pagination.CursorKeys.instant(after.get().sortKey()),
+                        after.get().lastId(), Limit.of(capped + 1));
+
+        boolean more = fetched.size() > capped;
+        List<PostEntity> page = more ? fetched.subList(0, capped) : fetched;
+        String next = null;
+        if (more) {
+            PostEntity last = page.get(page.size() - 1);
+            next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.getArchivedAt().toString(),
+                    last.getId(), author.userId(), ARCHIVED_ENDPOINT, filter, clock.instant()));
+        }
+        return com.nexora.platform.pagination.Page.of(project(author, page), next);
+    }
+
     // ------------------------------------------------------------------ internals
 
     /**
@@ -1908,8 +2047,10 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         // is decided, and it is the one that serves the feed — the label stage was inert here once for exactly
         // this reason, so the community stage is wired at the same time as the single-post path rather than
         // afterwards.
+        // containerGatesFor rather than communityGatesFor: it adds the event stage (V1062), which needs the
+        // principal. An event discussion post would otherwise fail closed here and vanish from its own thread.
         Map<UUID, com.nexora.privacy.api.CommunityGate> containers =
-                visibility.communityGatesFor(page, viewerId);
+                visibility.containerGatesFor(page, viewer);
 
         if (reviewingAsModerator) {
             /*
@@ -1981,6 +2122,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 : polls.forPosts(pollPostIds, viewerId);
 
         Map<UUID, PostView.SharedPost> sharedByPost = sharedPostsFor(viewer, allowed);
+        Set<UUID> resharesOfBlocked = resharesOfBlockedAuthors(viewerId, allowed);
 
         // Page bylines for the whole page in one query, and only when a page post is actually present — a feed of
         // ordinary posts must not pay for a feature it is not using. Resolved after the gate like the media, for
@@ -2004,6 +2146,9 @@ public class PostService implements com.nexora.posts.api.PostComposition,
 
         List<PostView> visible = new ArrayList<>(allowed.size());
         for (PostEntity post : allowed) {
+            if (resharesOfBlocked.contains(post.getId())) {
+                continue;
+            }
             visible.add(viewOf(viewer, post,
                     spansByPost.getOrDefault(post.getId(), List.of()),
                     authors.get(post.getAuthorId()),
@@ -2039,6 +2184,76 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         linkPreviews.previewsFor(ids).forEach((postId, preview) -> byPost.put(postId, new PostView.LinkPreview(
                 preview.url(), preview.title(), preview.description(), preview.imageUrl(), preview.siteName())));
         return byPost;
+    }
+
+    /**
+     * A community moderator in a block with a pending post's author may not decide it (PRIVACY_MODEL.md §4.1,
+     * communities row: the blocked party's moderation actions on the other's content are blocked).
+     *
+     * <p>The approval queue already hides the post from them — the evaluator's block stage runs before the
+     * container stage that {@code MODERATES} raises — so the post is decided by another moderator, which is the
+     * re-routing the privacy model asks for. This closes the by-id path, with the same {@code POST_NOT_FOUND} a
+     * missing post gives, so the refusal does not reveal the block.
+     *
+     * <p>A community whose every moderator is in a block with the author leaves the post pending; there is no
+     * platform-queue fallback ({@link CommunityModerationRouter} says why). The refusal records that case for
+     * operators, and the author is told when the blocks are their own ({@code PostView.pendingReviewUnavailable}).
+     */
+    private void requireNotBlockedWithAuthor(NexoraPrincipal moderator, PostEntity post) {
+        if (socialGraph.blockedEitherWay(moderator.userId(), post.getAuthorId())) {
+            CommunityModerationRouter.Route route = communityReviewRoute(post);
+            if (route.stuck()) {
+                log.info("Held post {} in community {} has no moderator outside a block with its author ({})",
+                        post.getId(), post.getCommunityId(), route);
+            }
+            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
+        }
+    }
+
+    /**
+     * Third-party pure reposts, on this page, of an author blocked either way with the viewer.
+     *
+     * <p>{@code PRIVACY_MODEL.md} §4.1 (feed row): "Reshares <em>of</em> B's content by third parties are also
+     * removed". The embed alone is already safe — {@link #sharedPostsFor} gates the original and returns
+     * {@code unavailable}, carrying only the id — but a pure repost has no content of its own, so what remained was
+     * a "T reposted" card around nothing, which both clutters the page and tells the viewer that T shared something
+     * they are not allowed to see. The repost is dropped from list surfaces instead.
+     *
+     * <p>Only pure reposts: a quote is the quoter's own words and stays, with the unavailable embed. Not the
+     * viewer's own reposts either, so they can still find and remove them. One query for the originals and one for
+     * the blocks, and only when the page contains a repost at all.
+     */
+    Set<UUID> resharesOfBlockedAuthors(UUID viewerId, List<PostEntity> gated) {
+        if (viewerId == null) {
+            return Set.of();
+        }
+        List<PostEntity> reposts = gated.stream()
+                .filter(post -> post.getKind() == PostEntity.Kind.REPOST && post.getOriginalPostId() != null)
+                .filter(post -> !viewerId.equals(post.getAuthorId()))
+                .toList();
+        if (reposts.isEmpty()) {
+            return Set.of();
+        }
+        Map<UUID, UUID> originalAuthors = new HashMap<>();
+        for (PostEntity original : posts.findOriginalsByIdIn(
+                reposts.stream().map(PostEntity::getOriginalPostId).distinct().toList())) {
+            originalAuthors.put(original.getId(), original.getAuthorId());
+        }
+        if (originalAuthors.isEmpty()) {
+            return Set.of();
+        }
+        Set<UUID> blocked = socialGraph.blockedAmong(viewerId, Set.copyOf(originalAuthors.values()));
+        if (blocked == null || blocked.isEmpty()) {
+            return Set.of();
+        }
+        Set<UUID> dropped = new java.util.HashSet<>();
+        for (PostEntity repost : reposts) {
+            UUID originalAuthor = originalAuthors.get(repost.getOriginalPostId());
+            if (originalAuthor != null && blocked.contains(originalAuthor)) {
+                dropped.add(repost.getId());
+            }
+        }
+        return dropped;
     }
 
     /**
@@ -2312,7 +2527,41 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 locationOf(post),
                 post.getState().name(),
                 post.getScheduledFor(),
-                linkPreview);
+                linkPreview,
+                // Only the author can read an archived post at all; the own check is belt and braces so the
+                // timestamp can never describe somebody else's archive.
+                own ? post.getArchivedAt() : null,
+                // Author only, and only for a held post: two small reads, on the rare row that needs them.
+                own && post.isPendingApproval()
+                        && communityReviewRoute(post) == CommunityModerationRouter.Route.AUTHOR_BLOCKED_ALL,
+                // Author only, like archivedAt: nobody else can read a removed post at all (V1078).
+                own && post.isRemovedByCommunity()
+                        ? new PostView.CommunityRemoval(post.getCommunityRemovalReason().name(),
+                                post.getCommunityRemovedAt())
+                        : null);
+    }
+
+    /**
+     * Whether anybody can decide this held community post, given the blocks around its author
+     * ({@link CommunityModerationRouter}). Reads at most {@link CommunityModerationRouter#MODERATORS_CHECKED}
+     * moderator ids and two block subsets.
+     */
+    CommunityModerationRouter.Route communityReviewRoute(PostEntity post) {
+        UUID communityId = post.getCommunityId();
+        if (communityId == null || !post.isPendingApproval()) {
+            return CommunityModerationRouter.Route.REVIEWABLE;
+        }
+        int limit = CommunityModerationRouter.MODERATORS_CHECKED;
+        List<UUID> moderators = communities.moderatorIds(communityId, limit);
+        if (moderators.isEmpty() || moderators.size() >= limit) {
+            return CommunityModerationRouter.route(moderators, Set.of(), Set.of(), limit);
+        }
+        Set<UUID> either = socialGraph.blockedAmong(post.getAuthorId(), moderators);
+        if (either == null || !either.containsAll(moderators)) {
+            return CommunityModerationRouter.Route.REVIEWABLE;
+        }
+        return CommunityModerationRouter.route(moderators, either,
+                socialGraph.blockedByAmong(post.getAuthorId(), moderators), limit);
     }
 
     private static PostView.Location locationOf(PostEntity post) {
@@ -2483,8 +2732,19 @@ public class PostService implements com.nexora.posts.api.PostComposition,
             PostEntity.Kind kindOverride,
             LocationInput location,
             String feeling,
-            Instant scheduledFor
+            Instant scheduledFor,
+            UUID eventId
     ) {
+        /** The shape before event discussions (V1062): not in an event. */
+        public CreatePostCommand(String body, Audience audience, PostEntity.ReplySettings replySettings,
+                                 boolean allowReshare, String language, List<UUID> customAudienceUserIds,
+                                 List<UUID> mediaAssetIds, PollService.CreatePollCommand poll, UUID communityId,
+                                 UUID authorPageId, PostEntity.Kind kindOverride, LocationInput location,
+                                 String feeling, Instant scheduledFor) {
+            this(body, audience, replySettings, allowReshare, language, customAudienceUserIds, mediaAssetIds, poll,
+                    communityId, authorPageId, kindOverride, location, feeling, scheduledFor, null);
+        }
+
         /** The shape before location, feeling and scheduling existed; all three absent. */
         public CreatePostCommand(String body, Audience audience, PostEntity.ReplySettings replySettings,
                                  boolean allowReshare, String language, List<UUID> customAudienceUserIds,
@@ -2514,11 +2774,11 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         @Override
         public String toString() {
             return "CreatePostCommand[audience=%s, replySettings=%s, media=%d, poll=%s, community=%s, "
-                    + "page=%s, kindOverride=%s, location=%s, feeling=%s, scheduledFor=%s]"
+                    + "page=%s, kindOverride=%s, location=%s, feeling=%s, scheduledFor=%s, event=%s]"
                     .formatted(audience, replySettings,
                             mediaAssetIds == null ? 0 : mediaAssetIds.size(),
                             poll != null, communityId, authorPageId, kindOverride, location != null, feeling,
-                            scheduledFor);
+                            scheduledFor, eventId);
         }
     }
 

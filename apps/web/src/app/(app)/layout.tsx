@@ -3,6 +3,8 @@ import type { Metadata } from 'next';
 import { getViewer } from '@/lib/viewer';
 import { NOINDEX } from '@/lib/seo';
 import { AppShell } from '../_shell/AppShell';
+import { ConnectivityProvider } from '../_connectivity/ConnectivityProvider';
+import { OfflineBanner } from '../_connectivity/OfflineBanner';
 
 export const metadata: Metadata = {
   // Every authenticated surface is noindex. The root layout defaults to indexable for the public routes in
@@ -37,5 +39,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   }
   // Anything else — the API is down, a 5xx — was thrown by getViewer and goes to the error boundary, which
   // offers a retry and keeps the session for when the API is back.
-  return <AppShell me={viewer.me}>{children}</AppShell>;
+  // The connectivity provider wraps the content (not the shell) so the banner sits at the top of <main>, and
+  // every composer inside can say "you're offline" before it is pressed. See `_connectivity/`.
+  return (
+    <AppShell me={viewer.me}>
+      <ConnectivityProvider>
+        <OfflineBanner />
+        {children}
+      </ConnectivityProvider>
+    </AppShell>
+  );
 }

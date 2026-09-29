@@ -33,6 +33,7 @@ import com.webauthn4j.data.attestation.statement.COSEAlgorithmIdentifier;
 import com.webauthn4j.data.client.Origin;
 import com.webauthn4j.data.client.challenge.DefaultChallenge;
 import com.webauthn4j.server.ServerProperty;
+import com.webauthn4j.verifier.exception.MaliciousCounterValueException;
 import com.webauthn4j.verifier.exception.VerificationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -99,6 +100,9 @@ public class WebauthnService {
     /** At most this many keys per account, so a compromised session cannot enrol without bound. */
     private static final int MAX_CREDENTIALS_PER_USER = 10;
 
+    /** The {@code residentKey} enrolment asks for. See {@link #beginRegistration}. */
+    static final String RESIDENT_KEY = "preferred";
+
     /**
      * The algorithms offered, most preferred first.
      *
@@ -130,6 +134,7 @@ public class WebauthnService {
 
     private final WebAuthnManager manager;
     private final AttestedCredentialDataConverter credentialDataConverter;
+    private final WebauthnCeremonyLedger ceremonyLedger;
 
     public WebauthnService(WebauthnCredentialRepository credentials,
                            WebauthnChallengeRepository challenges,
@@ -138,6 +143,7 @@ public class WebauthnService {
                            AccountDirectory accounts,
                            LoginService loginService,
                            AttemptLedger attemptLedger,
+                           WebauthnCeremonyLedger ceremonyLedger,
                            RateLimiter rateLimiter,
                            LoginEventRecorder loginEvents,
                            com.nexora.platform.event.DomainEventPublisher events,
@@ -150,6 +156,7 @@ public class WebauthnService {
         this.accounts = accounts;
         this.loginService = loginService;
         this.attemptLedger = attemptLedger;
+        this.ceremonyLedger = ceremonyLedger;
         this.rateLimiter = rateLimiter;
         this.loginEvents = loginEvents;
         this.events = events;
@@ -221,7 +228,11 @@ public class WebauthnService {
                 ALGORITHMS.stream().map(parameters -> parameters.getAlg().getValue()).toList(),
                 config.timeout().toMillis(),
                 existing,
-                config.requireUserVerification() ? "required" : "preferred");
+                config.requireUserVerification() ? "required" : "preferred",
+                // Preferred, not required: a discoverable credential is what passwordless sign-in needs, and
+                // asking for one lets every authenticator that can store it do so. Required would refuse older
+                // security keys outright, and those still work as a second factor after a password.
+                RESIDENT_KEY);
     }
 
     /**
@@ -436,6 +447,117 @@ public class WebauthnService {
         return loginService.completeLogin(account, LoginService.factors(ticket.getFirstFactor(), "webauthn"), client);
     }
 
+    // ------------------------------------------------------------------ assertion: passwordless sign-in
+
+    /**
+     * Starts a passwordless sign-in with a discoverable credential — a passkey the authenticator can find on its own.
+     *
+     * <p>Nobody is identified yet, so the ceremony row has no user and {@code allowCredentials} is empty: the
+     * authenticator offers whichever of its passkeys belong to this relying party, and the one the person picks
+     * names the account. The answer is the same for every caller, because nothing in the request could make it
+     * depend on an account.
+     *
+     * <p>The row is the server-side nonce. It is single-use, expires after {@link #CEREMONY_TTL}, and is bound to the
+     * device that asked for it. A null user id is what marks it as a sign-in ceremony: a second-factor or step-up
+     * ceremony always names its account, and {@link #completePasskeySignIn} refuses those.
+     *
+     * <p>User verification is required here whatever {@code nexora.webauthn.require-user-verification} says. The
+     * passkey is the whole sign-in rather than a factor after a password, so it has to bring a factor of its own
+     * (a biometric or a PIN) to stand in for the password it replaces.
+     */
+    @Transactional
+    public AssertionOptions beginPasskeySignIn(ClientContext client) {
+        requireConfigured();
+        meterPasskeySignIn(client);
+        Instant now = clock.instant();
+
+        byte[] challenge = Hashing.randomBytes(CHALLENGE_BYTES);
+        challenges.save(new WebauthnChallengeEntity(
+                Uuid7.generate(), null, challenge,
+                WebauthnChallengeEntity.Ceremony.ASSERTION,
+                null, client.deviceIdHash(), now, now.plus(CEREMONY_TTL)));
+
+        return new AssertionOptions(
+                base64Url(challenge),
+                config.rpId(),
+                config.timeout().toMillis(),
+                List.of(),
+                "required");
+    }
+
+    /**
+     * Completes a passwordless sign-in and opens the session through {@link LoginService#passkeySignIn}.
+     *
+     * <h2>One answer for every refusal</h2>
+     * An unknown, spent, expired or foreign ceremony; a credential this deployment does not hold; a missing or
+     * mismatched user handle; a signature that does not verify; a counter that went backwards — all
+     * {@code 401 PASSKEY_NOT_ACCEPTED}, with the same body. Distinguishing "no such credential" from "wrong
+     * signature" would make the route an oracle for which credential ids are registered.
+     *
+     * <p>What follows a <em>verified</em> signature may differ, exactly as it does after a correct password: a
+     * restricted account gets {@code ACCOUNT_RESTRICTED} and a locked-out one {@code 429}. By then the caller has
+     * proved they hold the key, so telling them is not a disclosure.
+     *
+     * <h2>Why failures are recorded as {@code FAILED_MFA}, not {@code FAILED_CREDENTIALS}</h2>
+     * Only {@code FAILED_CREDENTIALS} counts towards the progressive lockout. A credential id is not a secret — it
+     * travels in every assertion — so anybody who has seen one could submit garbage signatures against it; were
+     * those password-class failures, a stranger could lock the owner out of their own password sign-in.
+     */
+    @Transactional
+    public LoginOutcome completePasskeySignIn(String responseJson, ClientContext client) {
+        requireConfigured();
+        meterPasskeySignIn(client);
+        Instant now = clock.instant();
+
+        AuthenticationData data;
+        try {
+            data = manager.parseAuthenticationResponseJSON(responseJson);
+        } catch (DataConversionException e) {
+            log.debug("Passkey sign-in rejected: unparseable response", e);
+            throw NexoraException.validation("response", "MALFORMED",
+                    "That passkey response could not be read.");
+        }
+
+        WebauthnChallengeEntity ceremony = claimSignInCeremony(data, client, now);
+        WebauthnCredentialEntity stored = resolveSignInCredential(data, client);
+        UUID userId = stored.getUserId();
+        long presentedSignCount = data.getAuthenticatorData() == null
+                ? 0L
+                : data.getAuthenticatorData().getSignCount();
+
+        verifySignInSignature(data, ceremony, stored, presentedSignCount, client);
+
+        AccountDirectory.Account account = loginService.accountById(userId)
+                .orElseThrow(() -> {
+                    // A credential whose account has gone: erasure removes both, so this is a race with a
+                    // deletion. Nothing to sign in to, and nothing to say about it.
+                    log.warn("Passkey sign-in refused: credential {} has no account", stored.getId());
+                    return new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+                });
+
+        if (!account.state().canAuthenticate()) {
+            recordFailure(userId, LoginEventEntity.Outcome.FAILED_STATE, account.state().name(), client);
+            log.info("Passkey sign-in refused for {}: state {}", userId, account.state());
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+        }
+        // The same lockout the password, texted-code and Google/Apple sign-ins honour, so a passkey is not the
+        // one way round it while it is in force.
+        if (loginService.lockedOut(userId)) {
+            recordFailure(userId, LoginEventEntity.Outcome.FAILED_LOCKED, "LOCKOUT_THRESHOLD", client);
+            throw NexoraException.rateLimited(LoginService.LOCKOUT_DURATION.toSeconds());
+        }
+
+        // The `discoverable` column is deliberately not touched here, although this assertion proves the key is
+        // one. Registration fills it from the backup-eligible flag and toCredentialRecord hands it to the library
+        // as `backupEligible`, which the library checks against every assertion's BE flag — so "correcting" it
+        // for a hardware key with a resident credential would make that key fail its next verification.
+        stored.recordVerifiedUse(presentedSignCount, now);
+        credentials.save(stored);
+
+        log.info("Passkey sign-in verified for {} with credential {}", userId, stored.getId());
+        return loginService.passkeySignIn(account, client);
+    }
+
     // ------------------------------------------------------------------ assertion: step-up
 
     /** Starts a step-up assertion for the signed-in account. */
@@ -532,6 +654,154 @@ public class WebauthnService {
         }
     }
 
+    // ------------------------------------------------------------------ internals: passwordless sign-in
+
+    /**
+     * Meters both sign-in routes, fail-closed, before anything is read or written.
+     *
+     * <p>Per address and device together ({@link RateLimitPolicy#PASSKEY_SIGN_IN}), and per address alone
+     * ({@link RateLimitPolicy#PASSKEY_SIGN_IN_PER_IP}) because the device id is the client's to choose.
+     */
+    private void meterPasskeySignIn(ClientContext client) {
+        rateLimiter.consumeAllOrThrow(List.of(
+                RateLimiter.Bucket.of(RateLimitPolicy.PASSKEY_SIGN_IN,
+                        RateLimiter.ipKey(client.ipAddress()) + "|" + RateLimiter.deviceKey(client.deviceId())),
+                RateLimiter.Bucket.of(RateLimitPolicy.PASSKEY_SIGN_IN_PER_IP,
+                        RateLimiter.ipKey(client.ipAddress()))));
+    }
+
+    /**
+     * Finds the sign-in ceremony the response answers and spends it.
+     *
+     * <p>Only a ceremony opened by {@link #beginPasskeySignIn} qualifies — an assertion with no account. A
+     * second-factor or step-up ceremony names its account, and accepting one here would let the passkey half of a
+     * password sign-in open a session without the password. Those are refused without being spent: they belong to
+     * another flow, and spending them would let whoever knew a challenge cancel somebody else's sign-in.
+     *
+     * <p>A qualifying ceremony is spent before anything else is checked, device included, so a presented challenge
+     * is gone whatever happens next.
+     */
+    private WebauthnChallengeEntity claimSignInCeremony(AuthenticationData data, ClientContext client,
+                                                        Instant now) {
+        byte[] presented = data.getCollectedClientData() == null
+                || data.getCollectedClientData().getChallenge() == null
+                ? null
+                : data.getCollectedClientData().getChallenge().getValue();
+        if (presented == null) {
+            throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+        }
+
+        WebauthnChallengeEntity ceremony = challenges.findByChallengeAndConsumedAtIsNull(presented)
+                .orElseThrow(() -> {
+                    // Unknown or already spent: one answer for both, as in claimCeremony.
+                    log.debug("Passkey sign-in rejected: no open challenge");
+                    return new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+                });
+
+        if (ceremony.getCeremony() != WebauthnChallengeEntity.Ceremony.ASSERTION
+                || ceremony.getUserId() != null) {
+            log.warn("Passkey sign-in rejected: ceremony {} is a {} for an identified account, not a sign-in",
+                    ceremony.getId(), ceremony.getCeremony());
+            throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+        }
+
+        if (!ceremony.isOpen(now)) {
+            log.debug("Passkey sign-in rejected: ceremony {} expired", ceremony.getId());
+            throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+        }
+
+        if (!ceremonyLedger.spend(ceremony.getId(), now)) {
+            log.warn("Passkey sign-in ceremony {} was consumed concurrently", ceremony.getId());
+            throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+        }
+
+        if (!client.matchesDevice(ceremony.getDeviceIdHash())) {
+            // Started on one device and answered from another. Already spent above, so it cannot be retried from
+            // the right one either — the same treatment a device-mismatched MFA ticket gets.
+            log.warn("Passkey sign-in rejected: ceremony {} presented from another device", ceremony.getId());
+            throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+        }
+        return ceremony;
+    }
+
+    /**
+     * Resolves the credential by the id the authenticator presented, and checks the user handle names its owner.
+     *
+     * <p>The user handle is what a discoverable credential carries for exactly this purpose (WebAuthn §7.2 step 6):
+     * the account it was enrolled for. A credential found by id whose handle names somebody else — or that sends
+     * none, which only a non-discoverable key would — is refused, so both halves have to agree on the account.
+     */
+    private WebauthnCredentialEntity resolveSignInCredential(AuthenticationData data, ClientContext client) {
+        byte[] credentialId = data.getCredentialId();
+        if (credentialId == null) {
+            throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+        }
+
+        Optional<WebauthnCredentialEntity> found = credentials.findByCredentialId(credentialId);
+        if (found.isEmpty()) {
+            // No account to attach the attempt to, as with an unknown email on the password route.
+            recordFailure(null, LoginEventEntity.Outcome.FAILED_UNKNOWN_ACCOUNT, "UNKNOWN_CREDENTIAL", client);
+            log.debug("Passkey sign-in rejected: unknown credential");
+            throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+        }
+        WebauthnCredentialEntity stored = found.get();
+
+        byte[] userHandle = data.getUserHandle();
+        if (userHandle == null || !java.security.MessageDigest.isEqual(userHandle, uuidBytes(stored.getUserId()))) {
+            recordFailure(stored.getUserId(), LoginEventEntity.Outcome.FAILED_MFA, "WEBAUTHN_USER_HANDLE", client);
+            log.warn("Passkey sign-in rejected: credential {} presented {} user handle",
+                    stored.getId(), userHandle == null ? "no" : "a mismatched");
+            throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+        }
+        return stored;
+    }
+
+    /**
+     * Verifies the signature, with user verification required, and refuses a counter that went backwards.
+     *
+     * <p>The library checks the signature before the counter, so {@link MaliciousCounterValueException} means a
+     * genuinely signed assertion whose counter regressed — two authenticators answering for one credential. The
+     * entity's own check after a successful verify is the same rule restated locally, so the invariant does not
+     * rest on a library default.
+     */
+    private void verifySignInSignature(AuthenticationData data, WebauthnChallengeEntity ceremony,
+                                       WebauthnCredentialEntity stored, long presentedSignCount,
+                                       ClientContext client) {
+        try {
+            // The stored challenge, never the one in the request: see the class comment.
+            manager.verify(data, new AuthenticationParameters(
+                    serverProperty(ceremony.getChallenge()),
+                    toCredentialRecord(stored),
+                    null,
+                    true,
+                    true));
+        } catch (MaliciousCounterValueException e) {
+            refuseClone(stored, presentedSignCount, client);
+        } catch (VerificationException e) {
+            recordFailure(stored.getUserId(), LoginEventEntity.Outcome.FAILED_MFA, "WEBAUTHN_REJECTED", client);
+            log.info("Passkey sign-in failed verification for {}: {}",
+                    stored.getUserId(), e.getClass().getSimpleName());
+            throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+        }
+        if (stored.indicatesClone(presentedSignCount)) {
+            refuseClone(stored, presentedSignCount, client);
+        }
+    }
+
+    private void refuseClone(WebauthnCredentialEntity stored, long presentedSignCount, ClientContext client) {
+        recordFailure(stored.getUserId(), LoginEventEntity.Outcome.FAILED_MFA, "WEBAUTHN_COUNTER_REGRESSION", client);
+        log.error("Passkey sign-in refused for {}: sign counter went backwards ({} presented, {} stored) on "
+                        + "credential {} — possible cloned authenticator",
+                stored.getUserId(), presentedSignCount, stored.getSignCount(), stored.getId());
+        throw new NexoraException(ErrorCode.PASSKEY_NOT_ACCEPTED);
+    }
+
+    private void recordFailure(UUID userId, LoginEventEntity.Outcome outcome, String reason, ClientContext client) {
+        loginEvents.record(LoginEventRecorder.Attempt.failure(
+                userId, outcome, reason, "webauthn",
+                client.ipAddress(), client.deviceIdHash(), client.platform(), client.appVersion()));
+    }
+
     private byte[] openAssertionCeremony(UUID userId, UUID mfaChallengeId, byte[] deviceIdHash,
                                          Instant now) {
         challenges.supersedeForUser(userId, WebauthnChallengeEntity.Ceremony.ASSERTION, now);
@@ -589,7 +859,9 @@ public class WebauthnService {
             throw new NexoraException(ErrorCode.OTP_EXPIRED);
         }
 
-        if (challenges.markConsumed(ceremony.getId(), now) == 0) {
+        // Through the ledger, in its own transaction: marking it consumed in this one would be rolled back by
+        // the verification failure that may follow, leaving the challenge live for another attempt.
+        if (!ceremonyLedger.spend(ceremony.getId(), now)) {
             // Lost a race with a concurrent completion of the same ceremony. Refused rather than
             // allowed through, because exactly one of the two may win.
             log.warn("WebAuthn ceremony {} was consumed concurrently", ceremony.getId());
@@ -820,11 +1092,22 @@ public class WebauthnService {
             List<Long> algorithms,
             long timeoutMs,
             List<String> excludeCredentials,
-            String userVerification
+            String userVerification,
+            /*
+             * The authenticatorSelection.residentKey to request, always "preferred": a discoverable credential is
+             * what passwordless sign-in uses, and a key that cannot store one still enrols as a second factor.
+             * Added last, so clients that ignore it see the shape they saw before.
+             */
+            String residentKey
     ) {
     }
 
-    /** What a browser needs for {@code navigator.credentials.get}. */
+    /**
+     * What a browser needs for {@code navigator.credentials.get}.
+     *
+     * <p>{@code allowCredentials} is empty for a passwordless sign-in ({@link #beginPasskeySignIn}), which is what
+     * lets the authenticator offer its own passkeys instead of being told which to use.
+     */
     public record AssertionOptions(
             String challenge,
             String rpId,

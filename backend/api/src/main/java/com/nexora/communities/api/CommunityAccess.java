@@ -95,6 +95,16 @@ public interface CommunityAccess {
     List<UUID> membershipsOf(UUID userId, int limit);
 
     /**
+     * The active moderators and owner of a community — everyone who can decide a held post — oldest first.
+     *
+     * <p>For {@code posts} to tell whether a held post can be reviewed at all: when every one of these is in a block
+     * with the author, no moderator can see or decide it ({@code PRIVACY_MODEL.md} §4.1, communities row). Bounded
+     * by {@code limit} (clamped to 1–500); a caller that receives exactly {@code limit} ids must treat the list as
+     * possibly incomplete.
+     */
+    List<UUID> moderatorIds(UUID communityId, int limit);
+
+    /**
      * Moves a community's post counter.
      *
      * <p>The one write on this port, and it is here rather than being inferred from an event for a reason worth

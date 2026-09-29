@@ -8,6 +8,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
 import 'standing_screen.dart';
+import '../../theme/brand.dart';
 
 /// The settings hub.
 ///
@@ -73,6 +74,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: l10n.settingsAccount,
             children: [
               _Row(
+                icon: Icons.manage_accounts_outlined,
+                label: l10n.accountScreenTitle,
+                subtitle: l10n.accountRowSubtitle,
+                route: '/settings/account',
+              ),
+              _Row(
                 icon: Icons.alternate_email,
                 label: l10n.handleTitle,
                 subtitle: me?.handle != null ? '@${me!.handle}' : null,
@@ -87,7 +94,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _Row(
                 icon: Icons.person_add_alt_1_outlined,
                 label: l10n.invitesTitle,
-                subtitle: l10n.invitesRowSubtitle,
+                subtitle: l10n.invitesRowSubtitle(Brand.name),
                 route: '/settings/invites',
               ),
               _Row(
@@ -95,6 +102,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: l10n.scheduledPostsTitle,
                 subtitle: l10n.scheduledPostsRowSubtitle,
                 route: '/posts/scheduled',
+              ),
+              _Row(
+                icon: Icons.archive_outlined,
+                label: l10n.archivedPostsTitle,
+                subtitle: l10n.archivedPostsRowSubtitle,
+                route: '/posts/archived',
               ),
               _Row(
                 icon: Icons.lock_outline,
@@ -120,6 +133,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 route: '/settings/notifications',
               ),
               _Row(
+                icon: Icons.translate,
+                label: l10n.languageRegionTitle,
+                subtitle: l10n.languageRegionRowSubtitle,
+                route: '/settings/language',
+              ),
+              _Row(
                 icon: Icons.volume_off_outlined,
                 label: l10n.mutedWordsTitle,
                 subtitle: l10n.mutedWordsRowSubtitle,
@@ -135,6 +154,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 icon: Icons.block,
                 label: l10n.settingsBlocked,
                 route: '/settings/blocked',
+              ),
+              _Row(
+                icon: Icons.volume_off_outlined,
+                label: l10n.settingsMutedAccounts,
+                subtitle: l10n.settingsMutedAccountsSubtitle,
+                route: '/settings/muted',
+              ),
+              _Row(
+                icon: Icons.speaker_notes_off_outlined,
+                label: l10n.settingsRestrictedAccounts,
+                subtitle: l10n.settingsRestrictedAccountsSubtitle,
+                route: '/settings/restricted',
+              ),
+              _Row(
+                icon: Icons.star_border,
+                label: l10n.settingsCloseFriends,
+                subtitle: l10n.settingsCloseFriendsSubtitle,
+                route: '/settings/close-friends',
               ),
               _Row(
                 icon: Icons.gavel_outlined,

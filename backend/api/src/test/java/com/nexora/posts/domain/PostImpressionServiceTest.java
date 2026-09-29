@@ -60,6 +60,21 @@ class PostImpressionServiceTest {
     }
 
     @Test
+    @DisplayName("the per-author daily counter gets exactly the impressions the posts got, self-views excluded")
+    void authorDaily() {
+        UUID viewer = Uuid7.generate();
+        UUID secondPost = Uuid7.generate();
+        store.authors.put(secondPost, author);
+
+        service.record(List.of(
+                new PostImpressionSink.Impressions(post, List.of(author, viewer)),
+                new PostImpressionSink.Impressions(secondPost, List.of(viewer, Uuid7.generate()))));
+
+        // One from `post` (the author's own view dropped) plus two from `secondPost`, summed for the one author.
+        assertThat(store.authorDaily).containsEntry(author, 3L);
+    }
+
+    @Test
     @DisplayName("the author's own view and unknown post ids are ignored, not errors")
     void ignored() {
         UUID viewer = Uuid7.generate();
@@ -123,7 +138,14 @@ class PostImpressionServiceTest {
         final Map<UUID, Long> impressions = new HashMap<>();
         final Map<UUID, Long> uniques = new HashMap<>();
         final Map<UUID, byte[]> sketches = new HashMap<>();
+        /** posts_impression_daily (V1071), keyed by author; the day is always NOW's in these tests. */
+        final Map<UUID, Long> authorDaily = new HashMap<>();
         int applyCalls;
+
+        @Override
+        public void addAuthorDaily(Map<UUID, Long> impressionsByAuthor, Instant now) {
+            impressionsByAuthor.forEach((id, add) -> authorDaily.merge(id, add, Long::sum));
+        }
 
         FakeStore() {
             super(new org.springframework.jdbc.core.JdbcTemplate());

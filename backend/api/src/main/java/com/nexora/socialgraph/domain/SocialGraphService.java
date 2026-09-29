@@ -185,6 +185,15 @@ public class SocialGraphService implements SocialGraph {
         return Set.copyOf(blocks.findBlockedAmong(viewerId, Set.copyOf(candidateIds)));
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> blockedByAmong(UUID blockerId, Collection<UUID> candidateIds) {
+        if (blockerId == null || candidateIds == null || candidateIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(blocks.findBlockedByAmong(blockerId, Set.copyOf(candidateIds)));
+    }
+
     /**
      * Counts, from the denormalised counter row.
      *
@@ -223,6 +232,18 @@ public class SocialGraphService implements SocialGraph {
         ids.remove(null);
         ids.remove(viewerId);
         return ids.isEmpty() ? Set.of() : Set.copyOf(restricts.findOwnersRestricting(viewerId, ids));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> restrictedByOwnerAmong(UUID ownerId, Collection<UUID> targetIds) {
+        if (ownerId == null || targetIds == null || targetIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<UUID> ids = new LinkedHashSet<>(targetIds);
+        ids.remove(null);
+        ids.remove(ownerId);
+        return ids.isEmpty() ? Set.of() : Set.copyOf(restricts.findTargetsRestrictedAmong(ownerId, ids));
     }
 
     /**

@@ -255,6 +255,11 @@ both halves are true: this build has the values above **and** the server reports
   plugin) → `POST /auth/webauthn/registration`, and is shown in Settings → Security only when
   `NEXORA_PASSKEY_RP_ID` is set and `/meta/config` reports `capabilities.webauthn` (About lists the same
   flag). It also refuses to start if the server's `rpId` differs from the define.
+  **Sign-in** with a passkey is the second factor only, as on the web's `/login/mfa`: after the password
+  (or Google/Apple) step answers `MFA_REQUIRED` with `webauthn` among the methods, the login screen offers
+  "Use a passkey" → `POST /auth/webauthn/assertion/options {mfaTicket}` → the platform sheet →
+  `POST /auth/webauthn/assertion`. The API has no usernameless flow, so there is no passkey button before the
+  password. Hidden entirely when `NEXORA_PASSKEY_RP_ID` is unset.
   The platform authenticator will only create a passkey for a domain the app is associated with, so each
   deployment needs, outside this repository's mobile code:
   - **iOS:** the Associated Domains capability on the App ID and a `com.apple.developer.associated-domains`
@@ -289,6 +294,51 @@ Not verified without devices and provider accounts:
 - HLS playback, and caption cues rendering over it.
 
 No iOS or Android build was run for this change.
+
+## Release builds
+
+`.github/workflows/mobile-release.yml` builds signed store binaries on a `mobile-v<major.minor.patch>` tag or a
+manual run (choose `both`, `android` or `ios`). The build name comes from the tag (or `pubspec.yaml` on a manual
+run); the build number is the workflow run number. A platform whose secrets are not all set is skipped with a
+notice, so the workflow does nothing until a store account is wired. It has not yet run against a real store.
+
+- **Android** → signed App Bundle → Play **internal** track.
+- **iOS** → release archive signed through the App Store Connect API key → uploaded to App Store Connect, where it
+  appears in TestFlight after Apple's processing.
+
+Repository secrets (Settings → Secrets and variables → Actions). Nothing here is ever committed; the workflow
+decodes the files into the runner's temp directory and deletes them at the end of the job.
+
+| Secret                         | What it is                                                                                                                                                       |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANDROID_KEYSTORE_BASE64`      | The **upload** keystore, `base64 -i upload.jks` (Play App Signing holds the app signing key)                                                                     |
+| `ANDROID_KEYSTORE_PASSWORD`    | Keystore password                                                                                                                                                |
+| `ANDROID_KEY_ALIAS`            | Key alias inside it                                                                                                                                              |
+| `ANDROID_KEY_PASSWORD`         | Key password                                                                                                                                                     |
+| `PLAY_SERVICE_ACCOUNT_JSON`    | Google Cloud service-account key JSON, invited in Play Console with release permission for this app only                                                         |
+| `APP_STORE_CONNECT_KEY_ID`     | App Store Connect API key id                                                                                                                                     |
+| `APP_STORE_CONNECT_ISSUER_ID`  | Its issuer id                                                                                                                                                    |
+| `APP_STORE_CONNECT_KEY_BASE64` | The `.p8` file, `base64 -i AuthKey_XXXX.p8`. The key needs a role that can manage cloud signing certificates (Admin), because the archive uses automatic signing |
+
+Repository variables:
+
+| Variable                    | Required | Meaning                                                                                            |
+| --------------------------- | -------- | -------------------------------------------------------------------------------------------------- |
+| `MOBILE_API_URL`            | yes      | `NEXORA_API_URL` for the release. The build refuses to run without it rather than ship `localhost` |
+| `IOS_TEAM_ID`               | for iOS  | Apple Developer team id                                                                            |
+| `MOBILE_REALTIME_URL`       | no       | `NEXORA_REALTIME_URL`; derived from the API when unset                                             |
+| `MOBILE_WEB_URL`            | no       | `NEXORA_WEB_URL`                                                                                   |
+| `MOBILE_EXTRA_DART_DEFINES` | no       | Whitespace-separated `KEY=VALUE` pairs for the provider defines above (Firebase, Google, passkey)  |
+| `ANDROID_PACKAGE_NAME`      | no       | Default `com.nexora.nexora_mobile` (the `applicationId`)                                           |
+| `PLAY_RELEASE_STATUS`       | no       | Default `draft`, which Play requires until the app's first review completes; then `completed`      |
+
+Android release signing is read from the environment in `android/app/build.gradle.kts`
+(`NEXORA_ANDROID_KEYSTORE_PATH`, `NEXORA_ANDROID_KEYSTORE_PASSWORD`, `NEXORA_ANDROID_KEY_ALIAS`,
+`NEXORA_ANDROID_KEY_PASSWORD`). With those unset — a laptop, CI's size-budget build — release builds fall back to
+the debug keys, which Play rejects. The workflow checks the bundle is not debug-signed before uploading. The
+application id (`com.nexora.nexora_mobile`) and the iOS bundle id (`com.nexora.nexoraMobile`) must already exist
+in Play Console and App Store Connect. `docs/operations/DEPLOYMENT.md` §7a has the same list next to the rollout
+process.
 
 ## Architecture
 

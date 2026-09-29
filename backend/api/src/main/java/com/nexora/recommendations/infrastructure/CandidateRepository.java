@@ -82,4 +82,17 @@ public interface CandidateRepository extends JpaRepository<CandidateEntity, UUID
     @Query(value = "DELETE FROM recommendations_candidate WHERE candidate_id = :candidateId",
             nativeQuery = true)
     int deleteByCandidate(@Param("candidateId") UUID candidateId);
+
+    /**
+     * Removes each account from the other's cached candidate sets, in both directions, for a block. Only the account
+     * domains can hold the other person's id as a {@code candidate_id}; a post or community by them is filtered at
+     * read time and is not keyed by the author here.
+     */
+    @Modifying
+    @Query(value = """
+            DELETE FROM recommendations_candidate
+             WHERE (user_id = :a AND candidate_id = :b)
+                OR (user_id = :b AND candidate_id = :a)
+            """, nativeQuery = true)
+    int deletePair(@Param("a") UUID a, @Param("b") UUID b);
 }

@@ -13,6 +13,7 @@ import type {
 import { absoluteTime, audienceLabel, relativeTime } from '@/lib/format';
 import { postByline } from '@/lib/byline';
 import { postContextLine } from '@/lib/feelings';
+import { removalReasonText } from '@/lib/community-removal';
 import { getFeelings } from '@/lib/meta';
 import { getViewer } from '@/lib/viewer';
 import { NOINDEX, absoluteUrl, describe, postIndexable, publicMetadata } from '@/lib/seo';
@@ -27,6 +28,7 @@ import { PostActions } from '@/app/_post/PostActions';
 import { PollCard } from '@/app/_post/PollCard';
 import { SharedPostCard } from '@/app/_post/SharedPostCard';
 import { LinkPreviewCard } from '@/app/_post/LinkPreviewCard';
+import { Translatable } from '@/app/_post/Translatable';
 import { CommentThread } from './CommentThread';
 import { HeldComments } from './HeldComments';
 import { PostOwnerActions } from './PostOwnerActions';
@@ -273,11 +275,32 @@ export default async function PostPage({
           </div>
 
           <span className="shrink-0 rounded-full bg-surface-sunken px-8 py-2 text-2xs font-medium text-text-muted">
-            {audienceLabel(post.audience)}
+            {post.communityRemoval
+              ? t('post.removedByCommunityBadge')
+              : post.archivedAt
+                ? t('post.archivedBadge')
+                : audienceLabel(post.audience)}
           </span>
         </header>
 
-        <PostBody body={post.body} entities={post.entities} linkTags={!anonymous} />
+        {/* Author only (V1078): what happened to it, and why. */}
+        {post.communityRemoval ? (
+          <p className="mb-12 text-sm text-warning" role="status">
+            {t('post.removedByCommunity', {
+              reason: removalReasonText(t, post.communityRemoval.reason),
+            })}
+          </p>
+        ) : null}
+
+        {/* Offers nothing to an anonymous reader: the public shell provides no translation settings. */}
+        <Translatable
+          targetType="POST"
+          targetId={post.id}
+          language={post.language}
+          automatic={!anonymous}
+        >
+          <PostBody body={post.body} entities={post.entities} linkTags={!anonymous} />
+        </Translatable>
         {post.poll ? <PollCard poll={post.poll} postId={post.id} interactive={!anonymous} /> : null}
         <PostMedia media={post.media} all={true} />
         {post.linkPreview ? <LinkPreviewCard preview={post.linkPreview} /> : null}
@@ -301,6 +324,8 @@ export default async function PostPage({
                     feelings={feelings}
                     // A repost carries no words of its own to edit; a quote does.
                     editable={post.kind !== 'REPOST'}
+                    archived={Boolean(post.archivedAt)}
+                    removedByCommunity={Boolean(post.communityRemoval)}
                   />
                 ) : (
                   // A disclosure so the report control is not a permanent button competing with the
@@ -347,6 +372,7 @@ export default async function PostPage({
       ) : (
         <CommentThread
           postId={post.id}
+          postLanguage={post.language}
           comments={comments}
           sort={sort}
           sorts={COMMENT_SORTS}

@@ -74,6 +74,51 @@ public interface MuteRepository extends JpaRepository<MuteEntity, UUID> {
             """)
     long countActiveKeywords(@Param("muterId") UUID muterId, @Param("now") Instant now);
 
+    /**
+     * The caller's active account mutes, newest first, first page.
+     *
+     * <h2>Keyset on {@code (created_at, muted_id)}</h2>
+     * The muted id is the tiebreak for the reason {@link FollowRepository#findFollowersFirstPage} gives: it is
+     * unique per muter ({@code socialgraph_mute_user_unique}) and it is already in the response, so the client's
+     * cursor is {@code (since, userId)} of the last row. Served by {@code socialgraph_mute_user_keyset_idx}
+     * (V1059). Expiry is a filter on the same scan, so a lapsed mute stops being listed at the moment it stops
+     * applying, without a cleanup job.
+     *
+     * <p>Split from the next-page form for the untyped-null reason on
+     * {@link FollowRepository#findPendingFollowersFirstPage}.
+     */
+    @Query(value = """
+            SELECT * FROM socialgraph_mute m
+             WHERE m.muter_id = :muterId AND m.muted_id IS NOT NULL
+               AND (m.expires_at IS NULL OR m.expires_at > :now)
+             ORDER BY m.created_at DESC, m.muted_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<MuteEntity> findUserMutesFirstPage(@Param("muterId") UUID muterId,
+                                            @Param("now") Instant now,
+                                            @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM socialgraph_mute m
+             WHERE m.muter_id = :muterId AND m.muted_id IS NOT NULL
+               AND (m.expires_at IS NULL OR m.expires_at > :now)
+               AND (m.created_at, m.muted_id) < (:before, :beforeId)
+             ORDER BY m.created_at DESC, m.muted_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<MuteEntity> findUserMutesBefore(@Param("muterId") UUID muterId,
+                                         @Param("now") Instant now,
+                                         @Param("before") Instant before,
+                                         @Param("beforeId") UUID beforeId,
+                                         @Param("max") int max);
+
+    /** Account mutes, dispatching on the cursor. Same contract as {@link FollowRepository#findFollowers}. */
+    default List<MuteEntity> findUserMutes(UUID muterId, Instant now, Instant before, UUID beforeId, int max) {
+        return before == null
+                ? findUserMutesFirstPage(muterId, now, max)
+                : findUserMutesBefore(muterId, now, before, GraphKeyset.idOrLowest(beforeId), max);
+    }
+
     @Modifying
     @Query("DELETE FROM MuteEntity m WHERE m.muterId = :muterId AND m.mutedId = :mutedId")
     int deleteUserMute(@Param("muterId") UUID muterId, @Param("mutedId") UUID mutedId);

@@ -454,6 +454,21 @@ check "a co-host reads the roster too" 200 "$code" "$(body)"
 # the decline was kept as a row instead of removing the person.
 check "  filtered to GOING: the host and the co-host" 2 "$(arr_len <<<"$(body)")" "$(body)"
 
+# The roster pages: one per page, three pages, then the end.
+code="$(request GET "/api/v1/events/$EVENT_ID/attendees?limit=1" "" "$HOST_TOKEN")"
+check "the roster pages by cursor" 200 "$code" "$(body)"
+ROSTER_P1="$(json items.0.userId <<<"$(body)")"
+ROSTER_CUR="$(json nextCursor <<<"$(body)")"
+[[ -n "$ROSTER_CUR" ]] && ok "  a one-row page of three carries a cursor" || bad "  no roster cursor"
+code="$(request GET "/api/v1/events/$EVENT_ID/attendees?limit=1&cursor=$ROSTER_CUR" "" "$HOST_TOKEN")"
+ROSTER_P2="$(json items.0.userId <<<"$(body)")"
+[[ -n "$ROSTER_P2" && "$ROSTER_P2" != "$ROSTER_P1" ]] && ok "  page two is a different person" \
+    || bad "  page two repeated page one ($ROSTER_P1 / $ROSTER_P2)"
+code="$(request GET "/api/v1/events/$EVENT_ID/attendees?limit=1&cursor=$ROSTER_CUR&status=GOING" "" "$HOST_TOKEN")"
+check "  a cursor cannot be reused with a different filter" 400 "$code" "$(body)"
+code="$(request GET "/api/v1/events/$EVENT_ID/attendees?limit=1&cursor=$ROSTER_CUR" "" "$COHOST_TOKEN")"
+check "  nor by another account" 400 "$code" "$(body)"
+
 code="$(request GET "/api/v1/events/$EVENT_ID/attendees")"
 check "the roster is 401 anonymously, not 404" 401 "$code" "$(body)"
 

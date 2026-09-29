@@ -106,8 +106,8 @@ Full keyboard navigation in the community tools is a requirement, not a nicety.
 
 **Design consequence.** She is why community moderation is desktop-quality with keyboard shortcuts,
 why the approval queue exists in v1's community basics, why the moderation log is visible to all
-community moderators, and why `CommunityModerationRouter` re-routes when a moderator is blocked by
-the subject.
+community moderators, and why a moderator in a block with the subject hands the decision to
+another moderator (`CommunityModerationRouter` flags a held post none of them can review).
 
 ---
 

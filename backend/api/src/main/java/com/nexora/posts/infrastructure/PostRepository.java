@@ -62,6 +62,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.authorId = :authorId
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
              ORDER BY p.createdAt DESC
             """)
     List<PostEntity> findAuthorTimelineFirstPage(@Param("authorId") UUID authorId, Limit limit);
@@ -71,6 +72,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.authorId = :authorId
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.createdAt < :before
              ORDER BY p.createdAt DESC
             """)
@@ -107,6 +109,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.authorPageId = :pageId
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
              ORDER BY p.createdAt DESC
             """)
     List<PostEntity> findPageTimelineFirstPage(@Param("pageId") UUID pageId, Limit limit);
@@ -116,6 +119,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.authorPageId = :pageId
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.createdAt < :before
              ORDER BY p.createdAt DESC
             """)
@@ -142,6 +146,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.authorPageId = :pageId
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
             """)
     long countLiveByPage(@Param("pageId") UUID pageId);
 
@@ -192,6 +197,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.communityId = :communityId
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
              ORDER BY p.createdAt DESC
             """)
     List<PostEntity> findCommunityTimelineFirstPage(@Param("communityId") UUID communityId, Limit limit);
@@ -201,6 +207,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.communityId = :communityId
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.createdAt < :before
              ORDER BY p.createdAt DESC
             """)
@@ -270,6 +277,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             SELECT p FROM PostEntity p
              WHERE p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.audience = 'PUBLIC'
              ORDER BY p.createdAt DESC
             """)
@@ -279,6 +287,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             SELECT p FROM PostEntity p
              WHERE p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.audience = 'PUBLIC'
                AND p.createdAt < :before
              ORDER BY p.createdAt DESC
@@ -309,6 +318,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.authorId = :authorId
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.kind IN ('IMAGE', 'GALLERY', 'VIDEO', 'GIF', 'SHORT_VIDEO')
              ORDER BY p.createdAt DESC, p.id DESC
             """)
@@ -319,6 +329,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.authorId = :authorId
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.kind IN ('IMAGE', 'GALLERY', 'VIDEO', 'GIF', 'SHORT_VIDEO')
                AND (p.createdAt < :createdAt OR (p.createdAt = :createdAt AND p.id < :id))
              ORDER BY p.createdAt DESC, p.id DESC
@@ -342,6 +353,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             SELECT p FROM PostEntity p
              WHERE p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.authorId <> :userId
                AND EXISTS (SELECT 1 FROM PostEntityRef e
                             WHERE e.postId = p.id AND e.kind = 'MENTION'
@@ -354,6 +366,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             SELECT p FROM PostEntity p
              WHERE p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.authorId <> :userId
                AND EXISTS (SELECT 1 FROM PostEntityRef e
                             WHERE e.postId = p.id AND e.kind = 'MENTION'
@@ -383,6 +396,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             SELECT p FROM PostEntity p
              WHERE p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.audience IN :audiences
                AND EXISTS (SELECT 1 FROM PostEntityRef e
                             WHERE e.postId = p.id AND e.kind = 'HASHTAG' AND e.hashtag = :tag)
@@ -396,6 +410,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             SELECT p FROM PostEntity p
              WHERE p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.audience IN :audiences
                AND EXISTS (SELECT 1 FROM PostEntityRef e
                             WHERE e.postId = p.id AND e.kind = 'HASHTAG' AND e.hashtag = :tag)
@@ -557,6 +572,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.communityId IN :communityIds
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
              ORDER BY p.createdAt DESC, p.id DESC
             """)
     List<PostEntity> findCommunitiesFirstPage(@Param("communityIds") Collection<UUID> communityIds, Limit limit);
@@ -566,6 +582,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.communityId IN :communityIds
                AND p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.createdAt < :before
              ORDER BY p.createdAt DESC, p.id DESC
             """)
@@ -585,8 +602,10 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             SELECT p FROM PostEntity p
              WHERE p.deletedAt IS NULL
                AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
                AND p.audience = 'PUBLIC'
                AND p.communityId IS NULL
+               AND p.eventId IS NULL
                AND p.authorPageId IS NULL
                AND p.kind <> 'REPOST'
                AND p.createdAt < :before
@@ -622,6 +641,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
     @Query("""
             SELECT COUNT(p) FROM PostEntity p
              WHERE p.authorId = :authorId AND p.deletedAt IS NULL AND p.state = 'PUBLISHED'
+               AND p.archivedAt IS NULL
             """)
     long countLiveByAuthor(@Param("authorId") UUID authorId);
 
@@ -690,6 +710,35 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
              WHERE p.id IN :ids AND p.deletedAt IS NULL
             """)
     List<PostEntity> findOriginalsByIdIn(@Param("ids") Collection<UUID> ids);
+
+    // ------------------------------------------------------------------ archive
+
+    /**
+     * The author's own archived posts, most recently archived first. Keyset on {@code (archived_at, id)}, served by
+     * {@code posts_post_author_archived_idx} (V1060). Split into first and next page for the untyped-null reason
+     * given on {@link #findAuthorTimelineFirstPage}.
+     */
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorId = :authorId
+               AND p.deletedAt IS NULL
+               AND p.archivedAt IS NOT NULL
+             ORDER BY p.archivedAt DESC, p.id DESC
+            """)
+    List<PostEntity> findAuthorArchivedFirstPage(@Param("authorId") UUID authorId, Limit limit);
+
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorId = :authorId
+               AND p.deletedAt IS NULL
+               AND p.archivedAt IS NOT NULL
+               AND (p.archivedAt < :archivedAt OR (p.archivedAt = :archivedAt AND p.id < :id))
+             ORDER BY p.archivedAt DESC, p.id DESC
+            """)
+    List<PostEntity> findAuthorArchivedAfter(@Param("authorId") UUID authorId,
+                                             @Param("archivedAt") Instant archivedAt,
+                                             @Param("id") UUID id,
+                                             Limit limit);
 
     /** The ids among {@code ids} whose body links to a SUSPICIOUS domain. */
     @Query("SELECT p.id FROM PostEntity p WHERE p.id IN :ids AND p.linkSuspicious = true")

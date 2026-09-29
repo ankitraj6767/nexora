@@ -71,6 +71,23 @@ public class EventController {
         return events.discover(CurrentPrincipal.get(), limit, cursor);
     }
 
+    /**
+     * Event search by title, location and description. {@code upcoming} defaults to true (scheduled and not yet
+     * ended, soonest first); {@code upcoming=false} includes past events, most recent first.
+     */
+    @GetMapping("/events/search")
+    @PermitAnonymous(reason = "Search over the events a caller may see. Every candidate passes EventGate — the "
+            + "host's audience, blocks, the community read rule and the invite list — so an anonymous reader "
+            + "finds only public events and nobody finds a community or invite-only event they are not entitled "
+            + "to. Consumes the shared search budget, so it is not a cheaper way to enumerate.",
+            enrichedWhenAuthenticated = true)
+    public Page<EventView> search(@RequestParam("q") String query,
+                                  @RequestParam(name = "upcoming", required = false) Boolean upcoming,
+                                  @RequestParam(name = "limit", required = false) Integer limit,
+                                  @RequestParam(name = "cursor", required = false) String cursor) {
+        return events.search(CurrentPrincipal.get(), query, upcoming, limit, cursor);
+    }
+
     /** Events the caller hosts or has answered. */
     @GetMapping("/events/mine")
     @RequiresPermission(Permission.EVENTS_EVENT_READ)

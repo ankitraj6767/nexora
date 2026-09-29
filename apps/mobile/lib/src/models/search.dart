@@ -22,6 +22,8 @@ class SearchResult {
     this.memberCount,
     this.followerCount,
     this.slug,
+    this.mediaKind,
+    this.accountKind,
   });
 
   /// `USER` | `POST` | `HASHTAG` | `COMMUNITY` | `PAGE` | `EVENT` | `SHORT_VIDEO`.
@@ -39,6 +41,13 @@ class SearchResult {
   final int? memberCount;
   final int? followerCount;
   final String? slug;
+
+  /// `POST` hits only: `SHORT_VIDEO` for a short video's companion post, `VIDEO`, `IMAGE`, or null for a post
+  /// without media. The id is still the post id, and `/p/{id}` renders it.
+  final String? mediaKind;
+
+  /// `USER` hits only: `CREATOR`, `BUSINESS`, or null for a personal account.
+  final String? accountKind;
 
   factory SearchResult.fromJson(Map<String, dynamic> json) {
     final kind = (json['kind'] ?? json['type'] ?? 'USER') as String;
@@ -63,8 +72,75 @@ class SearchResult {
       memberCount: (json['memberCount'] as num?)?.toInt(),
       followerCount: (json['followerCount'] as num?)?.toInt(),
       slug: json['slug'] as String?,
+      mediaKind: json['mediaKind'] as String?,
+      accountKind: json['accountKind'] as String?,
     );
   }
+}
+
+/// The server-side filters `GET /search/posts` and `GET /search/videos` take.
+///
+/// Sent to the server rather than applied to a page already fetched: the gate runs on the server's candidate
+/// set, so filtering a gated page client-side would show a short or empty page while matching results existed
+/// further down. Every value here is part of the server's cursor binding, so changing any of them must start
+/// from the first page again — which is why this is an immutable value the screen replaces, never mutates.
+///
+/// Dates are calendar days. The server reads each as a UTC day and treats [until] as including that whole day,
+/// which is what somebody choosing "until 3 March" in a date picker means.
+class SearchPostFilters {
+  const SearchPostFilters({this.since, this.until, this.hasMedia, this.recent = false});
+
+  /// Earliest day, inclusive. Only the date part is sent.
+  final DateTime? since;
+
+  /// Latest day, inclusive. Only the date part is sent.
+  final DateTime? until;
+
+  /// `true` for posts with photos or videos, `false` for text-only, null for either. Ignored for videos,
+  /// which always have media.
+  final bool? hasMedia;
+
+  /// Newest first instead of most relevant.
+  final bool recent;
+
+  static const none = SearchPostFilters();
+
+  bool get isActive => since != null || until != null || hasMedia != null || recent;
+
+  SearchPostFilters withDates(DateTime? since, DateTime? until) =>
+      SearchPostFilters(since: since, until: until, hasMedia: hasMedia, recent: recent);
+
+  SearchPostFilters withMedia(bool? hasMedia) =>
+      SearchPostFilters(since: since, until: until, hasMedia: hasMedia, recent: recent);
+
+  SearchPostFilters withRecent(bool recent) =>
+      SearchPostFilters(since: since, until: until, hasMedia: hasMedia, recent: recent);
+
+  /// Query parameters for the request; nulls are omitted by the API client.
+  ///
+  /// A range picked backwards is sent in order rather than refused: the server would reject it, and the only
+  /// thing somebody can have meant is the same range the right way round.
+  Map<String, Object?> toQuery({bool videos = false}) {
+    var from = since;
+    var to = until;
+    if (from != null && to != null && to.isBefore(from)) {
+      final swap = from;
+      from = to;
+      to = swap;
+    }
+    return {
+      'since': from == null ? null : day(from),
+      'until': to == null ? null : day(to),
+      'hasMedia': videos ? null : hasMedia,
+      'sort': recent ? 'recent' : null,
+    };
+  }
+
+  /// `YYYY-MM-DD` from the date's own fields — never via UTC, which would move a local midnight to the
+  /// previous day east of Greenwich.
+  static String day(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
 }
 
 /// The universal search answer.

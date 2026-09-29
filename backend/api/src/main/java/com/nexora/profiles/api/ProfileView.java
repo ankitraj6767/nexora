@@ -80,8 +80,39 @@ public record ProfileView(
          * answer {@code POST /posts} with {@code scheduledFor} would get. A client uses it to show or hide the
          * scheduler; the server still refuses without the permission. Additive.
          */
-        Boolean canSchedulePosts
+        Boolean canSchedulePosts,
+        /**
+         * The profile's links, in the owner's order, at most five (V1074). Never null; empty when there are none.
+         * Visible to anybody who can see the profile, like {@code websiteUrl} — which is the first link's URL, kept
+         * for clients that predate the list. Every link is user-supplied: render with {@code nofollow ugc}.
+         */
+        java.util.List<Link> links,
+        /**
+         * The birthday, or null (absent) when it is not set or this viewer may not see it — the two are
+         * indistinguishable, as for every gated field. Always present on a self-read. For anybody else it needs
+         * {@code privacy.profile.birthday_visibility} (default {@code NO_ONE}) to admit them, and is never shown for
+         * a minor's account whatever that setting holds. {@code year} is present only on a self-read or when the
+         * owner turned {@code showBirthYear} on.
+         */
+        Birthday birthday,
+        /**
+         * The owner's {@code showBirthYear} choice, for the edit form. Self-reads only; null (absent) for anybody
+         * else, since it would say whether the year is being withheld.
+         */
+        Boolean showBirthYear
 ) {
+
+    /** @param label optional; null when the owner gave none */
+    public record Link(String url, String label) {
+    }
+
+    /**
+     * @param month 1–12
+     * @param day   1–31
+     * @param year  null unless the viewer may see it
+     */
+    public record Birthday(int month, int day, Integer year) {
+    }
 
     /**
      * How the viewer relates to this account, as a single label for the primary action button.

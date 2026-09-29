@@ -7,6 +7,7 @@ import '../../models/auth.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../theme/brand.dart';
 
 /// Finishes an account that began with Google or Apple.
 ///
@@ -146,7 +147,7 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
             children: [
               if (signup.email != null)
                 Text(
-                  l10n.oauthSignupCreatingFor(signup.email!),
+                  l10n.oauthSignupCreatingFor(signup.email!, Brand.name),
                   style: TextStyle(color: colors.textMuted),
                 ),
               const SizedBox(height: Space.x16),
@@ -204,7 +205,7 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
               ),
               const SizedBox(height: Space.x12),
               Text(
-                l10n.oauthSignupAgeNote,
+                l10n.oauthSignupAgeNote(Brand.name),
                 style: TextStyle(color: colors.textSubtle, fontSize: 12),
               ),
             ],

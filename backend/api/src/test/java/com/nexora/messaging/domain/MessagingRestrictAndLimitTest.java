@@ -213,7 +213,8 @@ class MessagingRestrictAndLimitTest {
             PrivacySettings on = Mockito.mock(PrivacySettings.class);
             when(on.flag(PrivacySetting.READ_RECEIPTS)).thenReturn(true);
             when(privacy.settingsOf(any(UUID.class))).thenReturn(on);
-            when(privacy.settingsOf(any(java.util.Collection.class))).thenReturn(Map.of(restrictor, on, bystander, on));
+            when(privacy.settingsOf(Mockito.<java.util.Collection<UUID>>any()))
+                    .thenReturn(Map.of(restrictor, on, bystander, on));
             when(receipts.readersOf(eq(conversationId), any()))
                     .thenReturn(Map.of(messageId, Set.of(restrictor, bystander)));
             when(socialGraph.restrictingAmong(eq(restricted), any())).thenReturn(Set.of(restrictor));
@@ -234,7 +235,7 @@ class MessagingRestrictAndLimitTest {
             PresenceStore store = Mockito.mock(PresenceStore.class);
             PrivacySettings everyone = Mockito.mock(PrivacySettings.class);
             when(everyone.level(any())).thenReturn(PrivacyLevel.EVERYONE);
-            when(privacy.settingsOf(any(java.util.Collection.class))).thenReturn(Map.of(restrictor, everyone));
+            when(privacy.settingsOf(Mockito.<java.util.Collection<UUID>>any())).thenReturn(Map.of(restrictor, everyone));
             when(store.presenceOf(any())).thenReturn(Map.of(restrictor, new PresenceStore.Presence(true, NOW)));
             when(privacy.relationshipFor(any(), eq(restrictor))).thenReturn(new Relationship(restricted, restrictor,
                     false, false, true, true, true, false, false, true, -1));

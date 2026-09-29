@@ -15,37 +15,76 @@ class PrivacySetting {
     required this.defaultValue,
     required this.kind,
     required this.explicit,
+    this.allowedValues,
   });
 
   final String key;
+
+  /// The server's value as a string: a `PrivacyLevel` or `Audience` name, or `true` / `false` for a flag
+  /// (`PrivacyController.SettingValue` stringifies every value).
   final String value;
   final String defaultValue;
 
-  /// The value domain, e.g. `AUDIENCE`, `BOOLEAN`, `WHO_CAN`. Drives which control is rendered.
+  /// The value domain — `LEVEL`, `AUDIENCE` or `BOOLEAN` (`PrivacySetting.Kind`). Drives which control is
+  /// rendered.
   final String kind;
   final bool explicit;
 
+  /// The values this one setting accepts, when the server sends them (`allowedValues`). Null from a server that
+  /// only sends the kind, which is every server today: `PrivacySettingsService` accepts any value of the kind for
+  /// every setting, and the one per-account restriction — a minor's forced value — is [minorLockedKeys].
+  final List<String>? allowedValues;
+
   bool get isDefault => !explicit;
 
-  /// The allowed values for this setting's [kind].
-  ///
-  /// Derived from the kind rather than fetched per setting, because the server groups them that way and
-  /// an unrecognised kind falls back to a read-only display rather than a broken control.
-  List<String> get options => switch (kind) {
-        'BOOLEAN' => const ['YES', 'NO'],
-        'AUDIENCE' => const ['EVERYONE', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'NO_ONE'],
-        'WHO_CAN' => const ['EVERYONE', 'FOLLOWERS', 'FRIENDS', 'NO_ONE'],
-        'VISIBILITY' => const ['EVERYONE', 'FRIENDS', 'ONLY_ME'],
-        _ => const [],
-      };
+  bool get isBoolean => kind == 'BOOLEAN';
 
-  factory PrivacySetting.fromJson(Map<String, dynamic> json) => PrivacySetting(
-        key: json['key'] as String,
-        value: json['value'] as String? ?? '',
-        defaultValue: json['defaultValue'] as String? ?? '',
-        kind: json['kind'] as String? ?? 'UNKNOWN',
-        explicit: json['explicit'] as bool? ?? false,
-      );
+  /// On, for a [isBoolean] setting. `YES` is accepted too, from fixtures written before the wire format was
+  /// pinned down; the server only ever sends `true` / `false`.
+  bool get isOn => value == 'true' || value == 'YES';
+
+  /// `PrivacyLevel`, ordered from most open to most closed so a picker reads as a spectrum — the web's
+  /// `PrivacyForm` order.
+  static const levels = ['EVERYONE', 'FOLLOWERS', 'FRIENDS_OF_FRIENDS', 'FRIENDS', 'CLOSE_FRIENDS', 'NO_ONE'];
+
+  /// `Audience` minus `CUSTOM`: a custom list is chosen per post, so as a *default* it would address posts to an
+  /// empty list. Same omission as the web form.
+  static const audiences = ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE'];
+
+  /// Settings a 13–17 account cannot change (`PrivacySetting#minorForcedValue`): the server refuses any other
+  /// value with `MINOR_LOCKED`, so they are shown with the reason rather than as a control. Mirrors the web's
+  /// `MINOR_LOCKED`.
+  static const minorLockedKeys = {'privacy.profile.birthday_visibility'};
+
+  /// The allowed values: the server's own list when it sent one, else the domain for this [kind].
+  ///
+  /// An unrecognised kind yields none and renders read-only, rather than as a control that sends values the
+  /// server would reject.
+  List<String> get options {
+    final fromServer = allowedValues;
+    if (fromServer != null && fromServer.isNotEmpty) return fromServer;
+    return switch (kind) {
+      'BOOLEAN' => const ['true', 'false'],
+      'LEVEL' => levels,
+      'AUDIENCE' => audiences,
+      _ => const [],
+    };
+  }
+
+  /// Whether this setting is forced for this account and so shown read-only.
+  bool lockedFor({required bool minor}) => minor && minorLockedKeys.contains(key);
+
+  factory PrivacySetting.fromJson(Map<String, dynamic> json) {
+    final allowed = json['allowedValues'] ?? json['options'];
+    return PrivacySetting(
+      key: json['key'] as String,
+      value: json['value'] as String? ?? '',
+      defaultValue: json['defaultValue'] as String? ?? '',
+      kind: json['kind'] as String? ?? 'UNKNOWN',
+      explicit: json['explicit'] as bool? ?? false,
+      allowedValues: allowed is List ? allowed.whereType<String>().toList(growable: false) : null,
+    );
+  }
 }
 
 /// The whole privacy catalogue for one account.
@@ -71,7 +110,13 @@ class PrivacySettings {
     final result = <String, List<PrivacySetting>>{};
     for (final setting in settings) {
       final parts = setting.key.split('.');
-      final group = parts.length > 1 ? parts[1] : 'general';
+      // `privacy.search_engine_indexing` has no namespace of its own; it is about being found, so it sits with
+      // discovery rather than alone in a one-row section.
+      final group = setting.key == 'privacy.search_engine_indexing'
+          ? 'discovery'
+          : parts.length > 2
+              ? parts[1]
+              : 'general';
       result.putIfAbsent(group, () => []).add(setting);
     }
     return result;

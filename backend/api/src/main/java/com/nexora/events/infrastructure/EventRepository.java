@@ -88,6 +88,87 @@ public interface EventRepository extends JpaRepository<EventEntity, UUID> {
             """)
     List<EventEntity> findCandidates(@Param("from") Instant from, Limit limit);
 
+    // ------------------------------------------------------------------ search
+
+    /**
+     * Full-text and partial-title search, soonest first, keyset on {@code (starts_at, id)} ascending.
+     *
+     * <h2>The candidate set, and what it is not</h2>
+     * Two match paths, OR-ed: {@code search_vector} (V1065; title, location, description) for words, and a
+     * trigram-indexed {@code lower(title) LIKE '%…%'} for the half-typed word a tsquery cannot match. Both
+     * predicates are GIN-indexed, so the planner can combine them with a BitmapOr rather than scanning.
+     *
+     * <p>This is a candidate set, not the authorization decision. {@code EventGate.visible} runs on every row
+     * and decides the host audience, blocks, the community read rule and the invite list. The one gate stage
+     * applied here too is the invite list for {@code PRIVATE} events — the viewer must host, co-host or be
+     * invited — because that is answerable from this module's own tables, and leaving it to the gate would let
+     * other people's private events fill the candidate window only to be dropped. It is a pre-filter: the gate
+     * repeats the check.
+     *
+     * <p>{@code :upcoming} keeps scheduled events that have not ended ({@code COALESCE(ends_at, starts_at)}, the
+     * same end the completion worker uses), so an event in progress is still found. Cancelled events are never
+     * candidates. Keyed on {@code starts_at} truncated to milliseconds, the precision a cursor carries.
+     */
+    @Query(value = """
+            SELECT e.* FROM events_event e
+             WHERE e.state <> 'CANCELLED'
+               AND (e.search_vector @@ websearch_to_tsquery('simple', :query)
+                    OR lower(e.title) LIKE :contains ESCAPE '\\')
+               AND (e.visibility <> 'PRIVATE'
+                    OR (:viewerId IS NOT NULL AND (
+                           e.host_id = CAST(:viewerId AS uuid)
+                        OR EXISTS (SELECT 1 FROM events_invite i
+                                    WHERE i.event_id = e.id AND i.invitee_id = CAST(:viewerId AS uuid))
+                        OR EXISTS (SELECT 1 FROM events_cohost c
+                                    WHERE c.event_id = e.id AND c.user_id = CAST(:viewerId AS uuid)))))
+               AND (:upcoming = false
+                    OR (e.state = 'SCHEDULED' AND COALESCE(e.ends_at, e.starts_at) >= :now))
+               AND (:first
+                    OR date_trunc('milliseconds', e.starts_at) > :afterAt
+                    OR (date_trunc('milliseconds', e.starts_at) = :afterAt AND e.id > CAST(:afterId AS uuid)))
+             ORDER BY date_trunc('milliseconds', e.starts_at) ASC, e.id ASC
+             LIMIT :size
+            """, nativeQuery = true)
+    List<EventEntity> searchAscending(@Param("query") String query,
+                                      @Param("contains") String contains,
+                                      @Param("viewerId") String viewerId,
+                                      @Param("upcoming") boolean upcoming,
+                                      @Param("now") Instant now,
+                                      @Param("first") boolean first,
+                                      @Param("afterAt") Instant afterAt,
+                                      @Param("afterId") String afterId,
+                                      @Param("size") int size);
+
+    /**
+     * {@link #searchAscending} newest first, for {@code upcoming=false}: somebody looking through past events
+     * wants the most recent ones, not the oldest the platform ever hosted.
+     */
+    @Query(value = """
+            SELECT e.* FROM events_event e
+             WHERE e.state <> 'CANCELLED'
+               AND (e.search_vector @@ websearch_to_tsquery('simple', :query)
+                    OR lower(e.title) LIKE :contains ESCAPE '\\')
+               AND (e.visibility <> 'PRIVATE'
+                    OR (:viewerId IS NOT NULL AND (
+                           e.host_id = CAST(:viewerId AS uuid)
+                        OR EXISTS (SELECT 1 FROM events_invite i
+                                    WHERE i.event_id = e.id AND i.invitee_id = CAST(:viewerId AS uuid))
+                        OR EXISTS (SELECT 1 FROM events_cohost c
+                                    WHERE c.event_id = e.id AND c.user_id = CAST(:viewerId AS uuid)))))
+               AND (:first
+                    OR date_trunc('milliseconds', e.starts_at) < :afterAt
+                    OR (date_trunc('milliseconds', e.starts_at) = :afterAt AND e.id < CAST(:afterId AS uuid)))
+             ORDER BY date_trunc('milliseconds', e.starts_at) DESC, e.id DESC
+             LIMIT :size
+            """, nativeQuery = true)
+    List<EventEntity> searchDescending(@Param("query") String query,
+                                       @Param("contains") String contains,
+                                       @Param("viewerId") String viewerId,
+                                       @Param("first") boolean first,
+                                       @Param("afterAt") Instant afterAt,
+                                       @Param("afterId") String afterId,
+                                       @Param("size") int size);
+
     // ------------------------------------------------------------------ maintenance
 
     /**

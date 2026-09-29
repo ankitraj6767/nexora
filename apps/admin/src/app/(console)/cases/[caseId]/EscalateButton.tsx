@@ -1,21 +1,26 @@
 'use client';
-
 import Link from 'next/link';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { ActionResult } from '@/lib/action-result';
+import { ESCALATION_NOTE_MAX } from '@/lib/limits';
 import { ConfirmButton, Feedback } from '../../Confirm';
 import { escalateCase } from './actions';
-
 /**
- * Sends a held case to a more senior queue.
+ * Sends a held case to a more senior queue, with an optional note for the next reviewer.
  *
  * Shown only to the reviewer holding the case, because the server refuses anybody else. Confirmed,
  * unlike releasing: escalating gives up the claim *and* raises the minimum role, so the reviewer cannot
  * simply take it back — which is the point, and worth one extra click.
+ *
+ * The note is kept on the case as an `ESCALATION` note (the notes panel shows it with the queues), so the
+ * field lives inside the confirmation, next to the consequence it explains.
  */
 export function EscalateButton({ caseId }: { caseId: string }) {
   const [result, setResult] = useState<ActionResult | null>(null);
-
+  const [note, setNote] = useState('');
+  const fieldId = useId();
+  const hintId = useId();
+  const length = note.trim().length;
   if (result?.success) {
     return (
       <div className="space-y-8">
@@ -26,7 +31,6 @@ export function EscalateButton({ caseId }: { caseId: string }) {
       </div>
     );
   }
-
   return (
     <div className="space-y-8">
       <Feedback result={result} />
@@ -38,7 +42,7 @@ export function EscalateButton({ caseId }: { caseId: string }) {
         pendingLabel="Escalating…"
         onConfirm={async () => {
           setResult(null);
-          setResult(await escalateCase(caseId));
+          setResult(await escalateCase(caseId, note));
         }}
       >
         <p>
@@ -46,9 +50,24 @@ export function EscalateButton({ caseId }: { caseId: string }) {
           cases go to SEV_HIGH, high and account-security cases to SEV_CRITICAL, which only senior
           moderators can take. Specialist queues keep the case where it is.
         </p>
-        <p>
-          You will not be able to decide it afterwards. There is no way to leave the next reviewer a
-          note yet — the server does not keep escalation notes.
+        <p>You will not be able to decide it afterwards.</p>
+        <label htmlFor={fieldId} className="nx-label">
+          Note for the next reviewer (optional)
+        </label>
+        <textarea
+          id={fieldId}
+          className="nx-input"
+          rows={3}
+          maxLength={ESCALATION_NOTE_MAX}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          aria-describedby={hintId}
+          placeholder="Why this needs more senior eyes"
+        />
+        <p id={hintId} className="text-xs text-text-subtle">
+          Kept on the case as an escalation note, visible to everybody who can read it and never to
+          the account or the reporters. Notes cannot be edited or deleted. {length}/
+          {ESCALATION_NOTE_MAX}
         </p>
       </ConfirmButton>
     </div>

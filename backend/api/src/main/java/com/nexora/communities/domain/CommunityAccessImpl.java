@@ -143,6 +143,18 @@ public class CommunityAccessImpl implements CommunityAccess {
 
     @Override
     @Transactional(readOnly = true)
+    public List<UUID> moderatorIds(UUID communityId, int limit) {
+        if (communityId == null) {
+            return List.of();
+        }
+        return memberships.findModerators(communityId, Limit.of(Math.max(1, Math.min(limit, MAX_PAGE))))
+                .stream()
+                .map(MembershipEntity::getUserId)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public boolean isBanned(UUID communityId, UUID userId) {
         return userId != null && bans.isBanned(communityId, userId, clock.instant());
     }

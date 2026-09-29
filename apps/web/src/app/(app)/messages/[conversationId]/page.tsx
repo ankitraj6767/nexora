@@ -261,7 +261,15 @@ export default async function ConversationPage({
         </p>
       ) : null}
 
-      {pendingIncoming ? (
+      {conversation.readOnly === true ? (
+        <div
+          role="status"
+          className="mx-12 mb-12 rounded-lg border border-border bg-surface-sunken p-12 text-sm"
+        >
+          <p className="font-semibold text-text">{t('messages.readOnlyTitle')}</p>
+          <p className="mt-4 text-text-muted">{t('messages.readOnlyBody')}</p>
+        </div>
+      ) : pendingIncoming ? (
         <RequestDecision
           requestId={pendingIncoming.requestId}
           senderName={others[0] ? participantName(others[0]) : t('messages.thisPerson')}
@@ -269,6 +277,9 @@ export default async function ConversationPage({
       ) : (
         <MessageComposer
           conversationId={conversation.id}
+          maxAttachments={meta?.attachments?.maxPerMessage}
+          gifSearch={meta?.capabilities?.gifSearch ?? false}
+          gifProvider={meta?.gifProvider ?? null}
           voice={
             meta?.attachments
               ? {

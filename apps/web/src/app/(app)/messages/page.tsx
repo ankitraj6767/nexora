@@ -160,7 +160,10 @@ function Header({ pending, t }: { pending: number; t: Translator }) {
         <h1 id="messages-heading" className="text-xl font-bold text-text">
           {t('nav.messages')}
         </h1>
-        <Link href="/messages/new" className="nx-btn-primary ms-auto">
+        <Link href="/messages/search" className="nx-btn-secondary ms-auto">
+          {t('messages.searchLink')}
+        </Link>
+        <Link href="/messages/new" className="nx-btn-primary">
           {t('messages.newMessage')}
         </Link>
       </div>

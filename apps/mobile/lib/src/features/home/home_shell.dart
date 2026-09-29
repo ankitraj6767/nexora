@@ -8,7 +8,6 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../widgets/count_badge.dart';
-import '../../widgets/states.dart';
 
 /// Which shell branch each bottom-bar destination opens, in bar order.
 ///
@@ -32,8 +31,9 @@ int destinationForBranch(int branch) => kShellDestinationBranches.indexOf(branch
 ///  - **When badges refresh.** Unread counts live in [Services.badges] so the Messages tab and Home's bell
 ///    show the same number; the shell refreshes them on a socket frame and on a slow poll, so a message
 ///    arriving while the user is on the feed updates the badge.
-///  - **The connection notice.** One banner, above every tab, driven by [Services.network] — the device's
-///    interfaces and the API's reachability together — and by the realtime status.
+///
+/// The connection notice used to be the shell's too; it moved to `ConnectionBannerHost` in the app's
+/// builder so routes pushed over the tabs show it as well.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.navigationShell});
 
@@ -99,42 +99,9 @@ class _HomeShellState extends State<HomeShell> {
     final colors = context.colors;
 
     return Scaffold(
-      body: Column(
-        children: [
-          ListenableBuilder(
-            listenable: Listenable.merge([services.network, services.outbox]),
-            builder: (context, _) {
-              if (!services.network.isOnline) {
-                final waiting = services.outbox.pendingCount;
-                return NoticeBanner(
-                  message: waiting > 0
-                      ? l10n.networkOfflineWithQueue(waiting)
-                      : services.network.deviceOffline
-                          ? l10n.stateOfflineBanner
-                          : l10n.networkServerUnreachable,
-                  icon: Icons.cloud_off_outlined,
-                  onAction: () {
-                    services.api.probe().ignore();
-                    services.outbox.drain();
-                    services.badges.refresh();
-                  },
-                  actionLabel: l10n.actionRetry,
-                );
-              }
-              return ValueListenableBuilder<RealtimeStatus>(
-                valueListenable: services.realtime.status,
-                builder: (context, status, _) {
-                  // Only `reconnecting` is worth a banner. `connecting` happens on every cold start and
-                  // is over in a moment; announcing it would flash a warning at every launch.
-                  if (status != RealtimeStatus.reconnecting) return const SizedBox.shrink();
-                  return NoticeBanner(message: l10n.stateReconnecting, icon: Icons.sync);
-                },
-              );
-            },
-          ),
-          Expanded(child: widget.navigationShell),
-        ],
-      ),
+      // The connection notice is no longer drawn here: `ConnectionBannerHost` shows it above the whole
+      // navigator, so pushed routes get it too and the tabs do not get it twice.
+      body: widget.navigationShell,
       bottomNavigationBar: ListenableBuilder(
         listenable: services.badges,
         builder: (context, _) {

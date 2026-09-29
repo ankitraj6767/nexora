@@ -48,10 +48,47 @@ public class ModerationConsoleController {
 
     private final ModerationBrowseService browse;
     private final StaffCaseService staffCases;
+    private final com.nexora.moderation.domain.ModerationInsightService insights;
 
-    public ModerationConsoleController(ModerationBrowseService browse, StaffCaseService staffCases) {
+    public ModerationConsoleController(ModerationBrowseService browse, StaffCaseService staffCases,
+                                       com.nexora.moderation.domain.ModerationInsightService insights) {
         this.browse = browse;
         this.staffCases = staffCases;
+        this.insights = insights;
+    }
+
+    /**
+     * Near-duplicate clusters: recent posts from at least {@code minAuthors} different accounts sharing one SimHash,
+     * largest first. Ids, counts and times only — no body text. Audited as a list read.
+     */
+    @GetMapping("/duplicates")
+    @RequiresPermission(value = Permission.MODERATION_CASE_READ, audited = true)
+    public com.nexora.moderation.domain.ModerationInsightService.ClusterPage duplicates(
+            @RequestParam(name = "windowHours", required = false) Integer windowHours,
+            @RequestParam(name = "minAuthors", required = false) Integer minAuthors,
+            @RequestParam(name = "limit", required = false) Integer limit) {
+        return insights.clusters(CurrentPrincipal.require(), windowHours, minAuthors, limit);
+    }
+
+    /** The posts in one cluster, newest first. Open a case on any of them with {@code POST /moderation/cases}. */
+    @GetMapping("/duplicates/{simhash}")
+    @RequiresPermission(value = Permission.MODERATION_CASE_READ, audited = true)
+    public com.nexora.moderation.domain.ModerationInsightService.MemberPage duplicateMembers(
+            @PathVariable String simhash,
+            @RequestParam(name = "windowHours", required = false) Integer windowHours,
+            @RequestParam(name = "limit", required = false) Integer limit) {
+        return insights.members(CurrentPrincipal.require(), simhash, windowHours, limit);
+    }
+
+    /**
+     * The moderation policy: per reason, severity, SLA, containment, escalation and the queue it routes to, plus the
+     * triage weights. The version in force, or {@code ?version=} for the one a past decision cited.
+     */
+    @GetMapping("/policy")
+    @RequiresPermission(Permission.MODERATION_CASE_READ)
+    public com.nexora.moderation.domain.ModerationInsightService.PolicyView policy(
+            @RequestParam(name = "version", required = false) Integer version) {
+        return insights.policy(version);
     }
 
     /**
@@ -65,9 +102,11 @@ public class ModerationConsoleController {
             @RequestParam(name = "status", required = false) String status,
             @RequestParam(name = "reason", required = false) String reason,
             @RequestParam(name = "targetType", required = false) String targetType,
+            @RequestParam(name = "subjectUserId", required = false) UUID subjectUserId,
             @RequestParam(name = "cursor", required = false) String cursor,
             @RequestParam(name = "limit", required = false) Integer limit) {
-        return browse.reports(CurrentPrincipal.require(), status, reason, targetType, cursor, limit);
+        return browse.reports(CurrentPrincipal.require(), status, reason, targetType, subjectUserId, cursor,
+                limit);
     }
 
     /**

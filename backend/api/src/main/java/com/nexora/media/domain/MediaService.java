@@ -244,6 +244,42 @@ public class MediaService implements MediaAccess {
         return render(asset);
     }
 
+    /**
+     * Creates an asset from bytes the <em>server</em> fetched, for {@link GifService#importGif}.
+     *
+     * <p>Joins the ordinary pipeline at the point an upload completion would: the bytes are written to the uploads
+     * bucket under the same owner-prefixed key a ticket would have minted, and the row is saved {@code UPLOADED},
+     * which is what {@link MediaProcessingWorker} claims. So an imported GIF is scanned, probed for bombs,
+     * re-encoded and promoted exactly like an uploaded one — nothing about it is trusted because we fetched it.
+     *
+     * <p>{@code putDerived} into the <em>uploads</em> bucket is the one departure from that port's usual callers,
+     * and it keeps the port's rule: these bytes never came from a client request body. They came from an
+     * allow-listed CDN through {@code SafeHttpClient.getBytes}, bounded by the caller's ceiling, and they sit in
+     * the uploads bucket only until the worker replaces them with its own encode.
+     *
+     * @throws NexoraException {@code UNSUPPORTED_MEDIA_TYPE} or {@code PAYLOAD_TOO_LARGE} under the same rules a
+     *         ticket applies
+     */
+    @Transactional
+    public MediaView importFetched(NexoraPrincipal actor, byte[] bytes, String declaredContentType) {
+        String contentType = normaliseContentType(declaredContentType);
+        MediaAssetEntity.Kind kind = kindFor(contentType);
+        validateSize(kind, bytes == null ? 0 : bytes.length);
+
+        Instant now = clock.instant();
+        UUID assetId = Uuid7.generate();
+        String storageKey = originalKey(actor.userId(), assetId, contentType);
+        MediaAssetEntity asset = MediaAssetEntity.pending(
+                assetId, actor.userId(), kind, storageKey, contentType, bytes.length, now);
+        storage.putDerived(storageConfig.uploadsBucket(), storageKey, bytes, contentType);
+        asset.markUploaded(bytes.length, now);
+        assets.save(asset);
+
+        log.info("Imported asset {} (owner={}, kind={}, {} bytes); queued for processing",
+                assetId, actor.userId(), kind, bytes.length);
+        return render(asset);
+    }
+
     // ------------------------------------------------------------------ read / edit
 
     /**

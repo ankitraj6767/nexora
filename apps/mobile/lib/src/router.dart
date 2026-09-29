@@ -6,6 +6,7 @@ import 'features/auth/join_screen.dart';
 import 'features/auth/login_screen.dart';
 import 'features/auth/oauth_signup_screen.dart';
 import 'features/auth/phone_sign_in_screen.dart';
+import 'features/auth/recover_screen.dart';
 import 'features/auth/register_screen.dart';
 import 'features/auth/reset_password_screen.dart';
 import 'features/auth/verify_screen.dart';
@@ -18,6 +19,7 @@ import 'features/communities/community_moderation_screen.dart';
 import 'features/communities/community_settings_screen.dart';
 import 'features/communities/communities_screen.dart';
 import 'features/discover/discover_screen.dart';
+import 'features/events/event_attendees_screen.dart';
 import 'features/events/event_create_screen.dart';
 import 'features/events/event_detail_screen.dart';
 import 'features/events/events_screen.dart';
@@ -28,9 +30,11 @@ import 'features/home/post_detail_screen.dart';
 import 'features/media/media_viewer_screen.dart';
 import 'features/home/saved_screen.dart';
 import 'features/home/scheduled_posts_screen.dart';
+import 'features/home/archived_posts_screen.dart';
 import 'features/messages/conversation_screen.dart';
 import 'features/messages/group_details_screen.dart';
 import 'features/messages/message_requests_screen.dart';
+import 'features/messages/message_search_screen.dart';
 import 'features/messages/messages_screen.dart';
 import 'features/messages/new_conversation_screen.dart';
 import 'features/notifications/notifications_screen.dart';
@@ -51,6 +55,7 @@ import 'features/reels/reels_screen.dart';
 import 'features/search/hashtag_screen.dart';
 import 'features/search/search_screen.dart';
 import 'features/settings/about_screen.dart';
+import 'features/settings/account_screen.dart';
 import 'features/settings/account_data_screen.dart';
 import 'features/settings/accessibility_screen.dart';
 import 'features/settings/appearance_screen.dart';
@@ -58,18 +63,23 @@ import 'features/settings/blocked_screen.dart';
 import 'features/settings/data_saver_screen.dart';
 import 'features/settings/delete_account_screen.dart';
 import 'features/settings/interaction_limits_screen.dart';
+import 'features/settings/language_region_screen.dart';
 import 'features/settings/invites_screen.dart';
 import 'features/settings/muted_words_screen.dart';
+import 'features/settings/own_list_screen.dart';
 import 'features/settings/notification_settings_screen.dart';
 import 'features/settings/privacy_settings_screen.dart';
 import 'features/settings/security_screen.dart';
 import 'features/settings/sessions_screen.dart';
 import 'features/settings/standing_screen.dart';
 import 'features/settings/settings_screen.dart';
+import 'features/stories/story_archive_screen.dart';
 import 'features/stories/story_create_screen.dart';
 import 'features/stories/story_viewer_screen.dart';
 import 'features/stories/stories_screen.dart';
 import 'models/auth.dart';
+import 'models/own_lists.dart';
+import 'models/event.dart';
 import 'services/services.dart';
 import 'services/session_controller.dart';
 import 'widgets/splash.dart';
@@ -111,6 +121,9 @@ GoRouter buildRouter(Services services) {
       // An invite link's landing page. Open to both states: signed out it leads to registration, signed in
       // it says the link is for new accounts and offers the inviter's profile.
       final isJoin = location.startsWith('/join/');
+      // The contact-change alert's "Secure my account" landing. Open to both states: its reader may be signed
+      // out (the account is being taken over) or still signed in on a trusted device.
+      final isRecover = location == '/recover';
 
       switch (status) {
         case AuthStatus.unknown:
@@ -123,7 +136,7 @@ GoRouter buildRouter(Services services) {
           // The pre-auth welcome screen first, rather than dropping straight onto a sign-in form: a
           // first-time visitor has not decided to sign in yet, and a returning one is a tap away from it.
           // Anyone already inside the auth flow — a reset link, a verify link — stays where they are.
-          return isAuthRoute || isJoin ? null : '/welcome';
+          return isAuthRoute || isJoin || isRecover ? null : '/welcome';
         case AuthStatus.signedIn:
           if (isAuthRoute || location == '/splash' || location == '/unreachable') {
             return '/feed';
@@ -149,6 +162,10 @@ GoRouter buildRouter(Services services) {
         // restart mid-form; the token is already in the link that opened the app.
         builder: (context, state) =>
             RegisterScreen(inviteToken: state.uri.queryParameters['invite']),
+      ),
+      GoRoute(
+        path: '/recover',
+        builder: (context, state) => const RecoverScreen(),
       ),
       GoRoute(
         path: '/join/:token',
@@ -233,6 +250,7 @@ GoRouter buildRouter(Services services) {
       GoRoute(path: '/saved', builder: (context, state) => const SavedScreen()),
       // The author's own queue of scheduled posts.
       GoRoute(path: '/posts/scheduled', builder: (context, state) => const ScheduledPostsScreen()),
+      GoRoute(path: '/posts/archived', builder: (context, state) => const ArchivedPostsScreen()),
 
       // --------------------------------------------------------------- profiles
       GoRoute(
@@ -281,6 +299,11 @@ GoRouter buildRouter(Services services) {
         builder: (context, state) => const NewConversationScreen(),
       ),
       GoRoute(
+        path: '/messages/search',
+        builder: (context, state) =>
+            MessageSearchScreen(initialQuery: state.uri.queryParameters['q']),
+      ),
+      GoRoute(
         path: '/messages/requests',
         builder: (context, state) => const MessageRequestsScreen(),
       ),
@@ -300,6 +323,17 @@ GoRouter buildRouter(Services services) {
       // ---------------------------------------------------------------- stories
       GoRoute(path: '/stories', builder: (context, state) => const StoriesScreen()),
       GoRoute(path: '/stories/new', builder: (context, state) => const StoryCreateScreen()),
+      // Literal paths before `/stories/:userId`, which would otherwise swallow them.
+      GoRoute(path: '/stories/archive', builder: (context, state) => const StoryArchiveScreen()),
+      GoRoute(
+        path: '/stories/highlights/:highlightId',
+        builder: (context, state) =>
+            StoryViewerScreen.highlight(highlightId: state.pathParameters['highlightId']!),
+      ),
+      GoRoute(
+        path: '/stories/view/:storyId',
+        builder: (context, state) => StoryViewerScreen.single(storyId: state.pathParameters['storyId']!),
+      ),
       GoRoute(
         path: '/stories/:userId',
         builder: (context, state) => StoryViewerScreen(userId: state.pathParameters['userId']!),
@@ -341,10 +375,41 @@ GoRouter buildRouter(Services services) {
 
       // ----------------------------------------------------------------- events
       GoRoute(path: '/events', builder: (context, state) => const EventsScreen()),
-      GoRoute(path: '/events/new', builder: (context, state) => const EventCreateScreen()),
+      // `?community=<id>` creates the event inside that community, as the web's /events/new does. The name rides
+      // in `extra` for display only, so a deep link without it still creates the right event.
+      GoRoute(
+        path: '/events/new',
+        builder: (context, state) {
+          final extra = state.extra;
+          final options = extra is Map<String, dynamic> ? extra : const <String, dynamic>{};
+          final community = state.uri.queryParameters['community'];
+          return EventCreateScreen(
+            communityId: community == null || community.isEmpty ? null : community,
+            communityName: options['communityName'] as String?,
+          );
+        },
+      ),
       GoRoute(
         path: '/e/:eventId',
-        builder: (context, state) => EventDetailScreen(eventId: state.pathParameters['eventId']!),
+        builder: (context, state) => EventDetailScreen(
+          eventId: state.pathParameters['eventId']!,
+          focusDiscussion: state.uri.queryParameters['focus'] == 'discussion',
+        ),
+        routes: [
+          // Host and co-hosts only; the API answers 404 to anybody else, which the screen renders as an error.
+          GoRoute(
+            path: 'attendees',
+            builder: (context, state) =>
+                EventAttendeesScreen(eventId: state.pathParameters['eventId']!),
+          ),
+          // `extra` carries the loaded event; without it (a deep link) the event is fetched first.
+          GoRoute(
+            path: 'edit',
+            builder: (context, state) => state.extra is Event
+                ? EventCreateScreen(existing: state.extra as Event)
+                : EventEditLoader(eventId: state.pathParameters['eventId']!),
+          ),
+        ],
       ),
 
       // ------------------------------------------------------------------ pages
@@ -383,6 +448,18 @@ GoRouter buildRouter(Services services) {
           GoRoute(path: 'accessibility', builder: (context, state) => const AccessibilityScreen()),
           GoRoute(path: 'data-saver', builder: (context, state) => const DataSaverScreen()),
           GoRoute(path: 'blocked', builder: (context, state) => const BlockedScreen()),
+          GoRoute(
+            path: 'muted',
+            builder: (context, state) => const OwnListScreen(kind: OwnListKind.muted),
+          ),
+          GoRoute(
+            path: 'restricted',
+            builder: (context, state) => const OwnListScreen(kind: OwnListKind.restricted),
+          ),
+          GoRoute(
+            path: 'close-friends',
+            builder: (context, state) => const OwnListScreen(kind: OwnListKind.closeFriends),
+          ),
           GoRoute(path: 'muted-words', builder: (context, state) => const MutedWordsScreen()),
           GoRoute(
             path: 'interaction-limits',
@@ -394,6 +471,8 @@ GoRouter buildRouter(Services services) {
           GoRoute(path: 'about', builder: (context, state) => const AboutScreen()),
           GoRoute(path: 'interests', builder: (context, state) => const InterestsScreen()),
           GoRoute(path: 'username', builder: (context, state) => const HandleScreen()),
+          GoRoute(path: 'language', builder: (context, state) => const LanguageRegionScreen()),
+          GoRoute(path: 'account', builder: (context, state) => const AccountScreen()),
         ],
       ),
     ],

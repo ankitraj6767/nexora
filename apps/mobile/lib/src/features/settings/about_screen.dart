@@ -84,7 +84,7 @@ class AboutScreen extends StatelessWidget {
               _CapabilityRow(
                 label: l10n.aboutScreenE2ee,
                 available: false,
-                note: l10n.aboutScreenE2eeNote,
+                note: l10n.aboutScreenE2eeNote(Brand.name),
               ),
             ],
           ),

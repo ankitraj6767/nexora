@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { ProfileView } from '@/lib/types';
+import type { ProfileLink, ProfileView } from '@/lib/types';
 import { getMetaConfig } from '@/lib/meta';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
@@ -34,9 +34,40 @@ function failure(error: unknown, fallback: string): ActionResult {
  */
 export interface ProfileActionResult extends ActionResult {
   /** The field the server refused, when it named one the form renders inline. */
-  field?: 'displayName';
+  field?: 'displayName' | 'links' | 'birthday';
   /** True only after a confirmed save — not on the form's first render. */
   saved?: boolean;
+}
+
+/** The links JSON the editor submits, or undefined when the form did not carry it or it is malformed. */
+function parseLinks(raw: FormDataEntryValue | null): ProfileLink[] | undefined {
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return undefined;
+    return parsed
+      .filter(
+        (item): item is { url: unknown; label?: unknown } =>
+          typeof item === 'object' && item !== null && 'url' in item,
+      )
+      .map((item) => ({
+        url: typeof item.url === 'string' ? item.url : '',
+        ...(typeof item.label === 'string' && item.label !== '' ? { label: item.label } : {}),
+      }));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The first field error on `links…` (`links`, `links[2].url`), with the server's presentable message. */
+function firstLinkError(error: ApiError): { code: string; message: string } | undefined {
+  if (!Array.isArray(error.details)) return undefined;
+  const match = (error.details as { field?: string; code?: string; message?: string }[]).find(
+    (detail) => typeof detail.field === 'string' && detail.field.startsWith('links'),
+  );
+  return match
+    ? { code: match.code ?? 'INVALID', message: match.message ?? error.message }
+    : undefined;
 }
 
 const DISPLAY_NAME_CODES = {
@@ -54,6 +85,9 @@ export async function updateProfile(
     return typeof value === 'string' ? value.trim() : '';
   };
 
+  // The links editor submits one JSON field (V1074); when it is present the list replaces the old single website.
+  const links = parseLinks(data.get('links'));
+
   try {
     await api<ProfileView>('/api/v1/users/me/profile', {
       method: 'PATCH',
@@ -62,12 +96,19 @@ export async function updateProfile(
         bio: field('bio'),
         pronouns: field('pronouns'),
         locationText: field('locationText'),
-        websiteUrl: field('websiteUrl'),
+        ...(links ? { links } : data.has('websiteUrl') ? { websiteUrl: field('websiteUrl') } : {}),
         workplace: field('workplace'),
         education: field('education'),
+        ...(data.has('showBirthYearShown')
+          ? { showBirthYear: data.get('showBirthYear') === 'on' }
+          : {}),
       },
     });
   } catch (error) {
+    const linkError = error instanceof ApiError ? firstLinkError(error) : undefined;
+    if (linkError) {
+      return { ok: false, field: 'links', code: linkError.code, error: linkError.message };
+    }
     const nameCode = error instanceof ApiError ? error.fieldCode('displayName') : undefined;
     if (error instanceof ApiError && nameCode !== undefined) {
       const serverMessage = error.fieldMessage('displayName') ?? error.message;
@@ -86,6 +127,27 @@ export async function updateProfile(
       };
     }
     return failure(error, (await getT())('settings.profilePage.saveFailed'));
+  }
+
+  // Who can see the birthday is a privacy setting, saved separately and only when it moved: sending it unchanged
+  // would mark it explicit and opt it out of any future default (see updatePrivacySettings).
+  const birthdayVisibility = data.get('birthdayVisibility');
+  const birthdayInitial = data.get('birthdayVisibilityInitial');
+  if (typeof birthdayVisibility === 'string' && birthdayVisibility !== birthdayInitial) {
+    try {
+      await api<unknown>('/api/v1/privacy/settings', {
+        method: 'PATCH',
+        body: { changes: { 'privacy.profile.birthday_visibility': birthdayVisibility } },
+      });
+    } catch (error) {
+      const message = error instanceof ApiError ? error.message : undefined;
+      return {
+        ok: false,
+        field: 'birthday',
+        error: message ?? (await getT())('privacySettings.saveFailed'),
+      };
+    }
+    revalidatePath('/settings/privacy');
   }
 
   revalidatePath('/settings/profile');

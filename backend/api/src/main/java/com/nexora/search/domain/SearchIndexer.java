@@ -71,9 +71,28 @@ public class SearchIndexer implements DomainEventHandler {
         this.clock = clock;
     }
 
+    /**
+     * Enforcement actions whose content target must stop being findable. Only a removal: a sensitive or
+     * age-restricted label keeps the post findable by the viewers the read-time label gate admits, and a geo
+     * restriction depends on the searcher's country, which only the read-time gate knows.
+     */
+    static final Set<String> REMOVING_ACTIONS = Set.of("CONTENT_REMOVAL");
+
     @Override
     public Set<String> handles() {
-        return Set.of(PostCreated.TYPE, com.nexora.identity.api.IdentityEvents.HandleChanged.TYPE);
+        return Set.of(PostCreated.TYPE, com.nexora.identity.api.IdentityEvents.HandleChanged.TYPE,
+                com.nexora.posts.api.PostEvents.PostArchived.TYPE,
+                com.nexora.posts.api.PostEvents.PostUnarchived.TYPE,
+                com.nexora.posts.api.PostEvents.PostRemovedByCommunity.TYPE,
+                // W11: the event path is now the primary one for people-search; SearchReconciliationWorker stays
+                // as the safety net for accounts that predate the index and for any event that is lost.
+                com.nexora.profiles.api.ProfileEvents.ProfileUpdated.TYPE,
+                com.nexora.identity.api.IdentityEvents.UserStateChanged.TYPE,
+                com.nexora.posts.api.PostDeleted.TYPE,
+                com.nexora.posts.api.PostEvents.PostUpdated.TYPE,
+                com.nexora.posts.api.PostEvents.PostAudienceChanged.TYPE,
+                com.nexora.moderation.api.ModerationEvents.EnforcementApplied.TYPE,
+                com.nexora.moderation.api.ModerationEvents.EnforcementReversed.TYPE);
     }
 
     @Override
@@ -88,13 +107,113 @@ public class SearchIndexer implements DomainEventHandler {
             if (postId != null) {
                 indexPost(postId, event.getId());
             }
+        } else if (com.nexora.posts.api.PostEvents.PostArchived.TYPE.equals(event.getEventType())
+                || com.nexora.posts.api.PostEvents.PostRemovedByCommunity.TYPE.equals(event.getEventType())) {
+            // A community removal (V1078) is an archive the author cannot undo, and is dropped the same way.
+            // Archived: hidden from everybody but the author, so it must not be findable. Removed outright rather
+            // than through indexPost, so hashtag popularity is not bumped on the way out.
+            UUID postId = uuid(payload, "postId");
+            if (postId != null) {
+                removePost(postId);
+            }
+        } else if (com.nexora.posts.api.PostEvents.PostUnarchived.TYPE.equals(event.getEventType())) {
+            // Back in its audience: re-read and re-indexed from the current state, like PostCreated. The snapshot is
+            // empty if it was re-archived or deleted before this drained, which indexPost treats as a removal.
+            UUID postId = uuid(payload, "postId");
+            if (postId != null) {
+                indexPost(postId, event.getId());
+            }
         } else if (com.nexora.identity.api.IdentityEvents.HandleChanged.TYPE.equals(event.getEventType())) {
             // A pointer, not the handle: the account is re-read, so a delayed event cannot write a stale one.
             UUID userId = uuid(payload, "userId");
             if (userId != null) {
                 indexUser(userId);
             }
+        } else {
+            handleLifecycle(event, payload);
         }
+    }
+
+    /**
+     * The W11 consumers: profile edits, account state, post edits and audience changes, deletion, and enforcement.
+     *
+     * <p>Every branch re-reads current state (or removes), never indexes from the payload — the same rule as
+     * {@link #indexPost}. A malformed payload is skipped rather than thrown: it will not become well-formed on retry.
+     */
+    private void handleLifecycle(OutboxEvent event, JsonNode payload) {
+        String type = event.getEventType();
+        if (com.nexora.profiles.api.ProfileEvents.ProfileUpdated.TYPE.equals(type)) {
+            UUID userId = uuid(payload, "userId");
+            if (userId != null && touchesSearchableField(payload)) {
+                indexUser(userId);
+            }
+        } else if (com.nexora.identity.api.IdentityEvents.UserStateChanged.TYPE.equals(type)) {
+            // Deactivated, suspended, banned, deletion-pending: indexUser removes the person document because
+            // ProfileDirectory.indexable declines anything not findable. Reactivated: the same call puts it back.
+            // Only the person document — the account's posts stay indexed and are gated at read time on the
+            // author's account state, so a reactivation does not need to re-index every post it ever wrote.
+            UUID userId = uuid(payload, "userId");
+            if (userId != null) {
+                indexUser(userId);
+            }
+        } else if (com.nexora.posts.api.PostDeleted.TYPE.equals(type)) {
+            UUID postId = uuid(payload, "postId");
+            if (postId != null) {
+                removePost(postId);
+            }
+        } else if (com.nexora.posts.api.PostEvents.PostUpdated.TYPE.equals(type)) {
+            // Only a published text edit changes what the index holds; location and feeling are not indexed, and
+            // a still-scheduled post is indexed when it publishes.
+            UUID postId = uuid(payload, "postId");
+            if (postId != null && flag(payload, "textChanged") && flag(payload, "published")) {
+                indexPost(postId, event.getId());
+            }
+        } else if (com.nexora.posts.api.PostEvents.PostAudienceChanged.TYPE.equals(type)) {
+            // Re-read, so the document's audience pre-filter follows the post: narrowed to PRIVATE removes it
+            // (indexPost's rule), narrowed to FRIENDS/FOLLOWERS keeps it for the viewers the gate still admits and
+            // stops it being a PUBLIC candidate, widened makes it one again.
+            UUID postId = uuid(payload, "postId");
+            if (postId != null) {
+                indexPost(postId, event.getId());
+            }
+        } else if (com.nexora.moderation.api.ModerationEvents.EnforcementApplied.TYPE.equals(type)) {
+            UUID targetId = uuid(payload, "targetId");
+            if (targetId != null && "POST".equals(text(payload, "targetType"))
+                    && REMOVING_ACTIONS.contains(text(payload, "action"))) {
+                removePost(targetId);
+            }
+        } else if (com.nexora.moderation.api.ModerationEvents.EnforcementReversed.TYPE.equals(type)) {
+            // The removal was overturned: re-read and re-index. If the post has since been deleted or archived the
+            // snapshot is empty and this is a removal, which is also correct.
+            UUID targetId = uuid(payload, "targetId");
+            if (targetId != null && "POST".equals(text(payload, "targetType"))) {
+                indexPost(targetId, event.getId());
+            }
+        }
+    }
+
+    /** True unless the payload names its changed fields and none of them is one people-search indexes. */
+    private static boolean touchesSearchableField(JsonNode payload) {
+        JsonNode fields = payload.get("changedFields");
+        if (fields == null || !fields.isArray()) {
+            return true;
+        }
+        for (JsonNode field : fields) {
+            if (com.nexora.profiles.api.ProfileEvents.ProfileUpdated.SEARCHABLE_FIELDS.contains(field.asText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean flag(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value != null && value.asBoolean(false);
+    }
+
+    private static String text(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value == null || value.isNull() ? null : value.asText();
     }
 
     // ------------------------------------------------------------------ posts
@@ -159,6 +278,8 @@ public class SearchIndexer implements DomainEventHandler {
                         post.language(), post.engagement(), post.createdAt(), now));
 
         document.refresh(null, post.body(), post.audience(), post.engagement(), now);
+        // V1065: what the Videos tab and the hasMedia filter narrow on. Re-derived on every pass, like the body.
+        document.refreshMediaKind(post.mediaKind());
         document.recordSourceEvent(sourceEventId);
         documents.save(document);
 
@@ -208,6 +329,9 @@ public class SearchIndexer implements DomainEventHandler {
         // still carrying the old one would make the person findable under a name they deliberately stopped using.
         document.refresh(profile.displayName(), profile.bio(), null, profile.popularity(), now);
         document.refreshHandle(profile.handle());
+        // V1065: the verified and creator/business filters. The reconciliation loop re-runs this for every
+        // account, so a verification or a role grant reaches search within one traversal.
+        document.refreshProfileFacts(profile.verified(), profile.professionalKind());
         documents.save(document);
     }
 

@@ -93,8 +93,11 @@ public class FeedRelationshipPurgeHandler implements DomainEventHandler {
 
         if (fromBlocker + fromBlocked > 0) {
             // Ids are logged because this is a safety action and an operator investigating a harassment
-            // report needs to be able to follow it. The pair is already in the audit trail of the block
-            // itself, so this adds no new disclosure.
+            // report needs to be able to follow it. The pair is already recorded by the block row itself
+            // (socialgraph_block), so this adds no new disclosure. A block deliberately writes no
+            // security_audit_event row: it is a user's own preference rather than a privileged action (brief
+            // §87), and an append-only, hash-chained copy of who blocked whom would outlive the block row and
+            // the account erasure that removes it.
             log.info("Purged {} + {} timeline entries for the block between {} and {}",
                     fromBlocker, fromBlocked, blockerId, blockedId);
         }

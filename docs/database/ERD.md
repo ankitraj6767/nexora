@@ -459,6 +459,7 @@ moderation_report: id, case_id, reporter_id, reason, target_type, target_id, tar
 
 moderation_case:   id, reason, severity smallint, queue_name, priority_score smallint,
                    escalation_flag CHECK IN ('NONE','IMMEDIATE'),
+                   escalation_rank smallint GENERATED (IMMEDIATE 0, else 1; V1076),
                    status CHECK IN ('OPEN','IN_REVIEW','DECIDED','CLOSED','REOPENED'),
                    subject_user_id, target_type, target_id, community_id,
                    distinct_reporters int, source_type, reported_conversation_id,
@@ -466,7 +467,7 @@ moderation_case:   id, reason, severity smallint, queue_name, priority_score sma
                    assignee_id, locked_at, lock_expires_at, lock_token uuid,
                    sla_deadline, minimum_role, policy_version int,
                    created_at, decided_at, closed_at
-   INDEX (queue_name, status, escalation_flag DESC, priority_score DESC, sla_deadline)
+   INDEX (queue_name, escalation_rank, priority_score DESC, sla_deadline, created_at, id)
          WHERE status IN ('OPEN','REOPENED')          -- THE claim index
    INDEX (assignee_id) WHERE status = 'IN_REVIEW'
    INDEX (subject_user_id, created_at DESC)
@@ -554,7 +555,7 @@ The index set is derived from actual queries, not guessed. These are the ones we
 | Message page                             | `messaging_message (conversation_id, created_at DESC)` partial, partition-pruned                    | < 15 ms |
 | Notification page                        | `notifications_notification (recipient_id, created_at DESC)` partial                                | < 15 ms |
 | People search                            | GIN `search_vector` + `pg_trgm` on handle/display name                                              | < 60 ms |
-| Moderation claim                         | `moderation_case (queue_name, status, escalation_flag DESC, priority_score DESC, sla_deadline)`     | < 10 ms |
+| Moderation claim                         | `moderation_case (queue_name, escalation_rank, priority_score DESC, sla_deadline, created_at, id)`  | < 10 ms |
 | Outbox drain                             | `platform_outbox_event (created_at) WHERE published_at IS NULL`                                     | < 5 ms  |
 
 ### N+1 prevention

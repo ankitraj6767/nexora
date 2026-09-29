@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import '../core/api_client.dart';
 import '../core/api_exception.dart';
+import '../models/gif.dart';
 import '../models/media.dart';
 
 /// Progress of one upload, for a composer that has to be honest about what is happening.
@@ -248,6 +249,60 @@ class MediaService {
   Future<MediaAsset> complete(String assetId) async {
     final json = await _api.post('/api/v1/media/${Uri.encodeComponent(assetId)}/complete');
     return MediaAsset.fromJson(json as Map<String, dynamic>);
+  }
+
+  // ------------------------------------------------------------------ GIFs
+
+  /// A page of GIF picker results, through the API so the provider key never reaches the device and safe
+  /// search is forced server-side: `GET /media/gifs/search?q=` for a query, `/media/gifs/trending` for none.
+  /// Only called when `capabilities.gifSearch` is true; otherwise the server answers `501`.
+  Future<GifPage> gifs({String query = '', String? cursor, int limit = 24}) async {
+    final q = query.trim();
+    final json = await _api.get(
+      q.isEmpty ? '/api/v1/media/gifs/trending' : '/api/v1/media/gifs/search',
+      query: {if (q.isNotEmpty) 'q': q, 'cursor': cursor, 'limit': limit},
+    );
+    return GifPage.fromJson(json);
+  }
+
+  /// Imports a provider GIF as the caller's own asset — `POST /media/gifs/import {providerId}` — and drives it
+  /// to a terminal state like [upload] does. Only the id crosses the wire: the server fetches the file from the
+  /// provider's CDN hosts (and nowhere else) and scans and re-encodes it like any upload.
+  Stream<UploadProgress> importGif(String providerId) async* {
+    yield const UploadProgress(phase: UploadPhase.finalising);
+    MediaAsset asset;
+    try {
+      final json = await _api.post('/api/v1/media/gifs/import', body: {'providerId': providerId});
+      asset = MediaAsset.fromJson(json as Map<String, dynamic>);
+    } on ApiException catch (e) {
+      yield UploadProgress(phase: UploadPhase.failed, error: e.message);
+      return;
+    }
+    var attempt = 0;
+    while (!asset.isReady && !asset.hasFailed && attempt < 12) {
+      yield UploadProgress(phase: UploadPhase.processing, assetId: asset.id, asset: asset);
+      await Future<void>.delayed(Duration(milliseconds: 500 + (attempt * 350)));
+      attempt++;
+      try {
+        asset = await byId(asset.id);
+      } catch (_) {
+        break;
+      }
+    }
+    if (asset.hasFailed) {
+      yield UploadProgress(
+        phase: UploadPhase.failed,
+        assetId: asset.id,
+        asset: asset,
+        error: 'That GIF could not be processed. Try another one.',
+      );
+      return;
+    }
+    yield UploadProgress(
+      phase: asset.isReady ? UploadPhase.ready : UploadPhase.processing,
+      assetId: asset.id,
+      asset: asset,
+    );
   }
 
   Future<MediaAsset> byId(String assetId) async {

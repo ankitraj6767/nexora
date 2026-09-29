@@ -5,6 +5,7 @@ import { api, apiOrForbidden, ApiError } from '@/lib/api';
 import { compactCount, exactCount, relativeTime, percent, shortDateTime } from '@/lib/format';
 import { AccessNotice, PageHeader, StatTile } from '@/components/ui';
 import type { PostInsights, PostView, ReactionState } from '@/lib/types';
+import { PostComments } from './PostComments';
 
 export const metadata: Metadata = { title: 'Post insights' };
 
@@ -31,10 +32,13 @@ function humanise(key: string): string {
  */
 export default async function PostInsightsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ postId: string }>;
+  searchParams: Promise<{ comments?: string }>;
 }) {
   const { postId } = await params;
+  const { comments: commentsCursor } = await searchParams;
   const encoded = encodeURIComponent(postId);
 
   let post: PostView;
@@ -171,6 +175,8 @@ export default async function PostInsightsPage({
           published before impression counting started under-report both.
         </p>
       ) : null}
+
+      <PostComments postId={postId} cursor={commentsCursor} />
     </>
   );
 }

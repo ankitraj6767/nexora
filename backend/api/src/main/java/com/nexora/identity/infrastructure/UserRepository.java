@@ -63,6 +63,23 @@ public interface UserRepository extends JpaRepository<UserEntity, UUID> {
                                     org.springframework.data.domain.Limit limit);
 
     /**
+     * {@code ACTIVE} accounts whose handle starts with a prefix — handle only, no display-name match.
+     *
+     * <p>Search's degraded autocomplete path, used when the {@code search_document} query fails. Handles are stored
+     * lower-case, so the column is compared bare (no {@code LOWER()}), which keeps
+     * {@code identity_user_handle_trgm_idx} usable for the {@code LIKE}. The caller escapes {@code %}, {@code _}
+     * and {@code \} and appends the trailing wildcard.
+     */
+    @Query("""
+            SELECT u FROM UserEntity u
+             WHERE u.state = com.nexora.platform.security.NexoraPrincipal$AccountState.ACTIVE
+               AND u.handle LIKE :pattern ESCAPE '\\'
+             ORDER BY LENGTH(u.handle) ASC, u.handle ASC
+            """)
+    List<UserEntity> findActiveByHandleLike(@Param("pattern") String pattern,
+                                            org.springframework.data.domain.Limit limit);
+
+    /**
      * Unverified accounts with no content, for the reaper.
      *
      * <p>30-day retention: an abandoned unverified signup is not an account, and keeping it forever

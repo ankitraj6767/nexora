@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../l10n/generated/app_localizations.dart';
+import '../../models/community.dart';
+import '../../models/event.dart';
+import '../../models/page_profile.dart';
 import '../../models/search.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
@@ -11,17 +14,34 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
+import '../communities/communities_screen.dart';
+import '../events/events_screen.dart';
 import '../home/post_extras.dart';
+import '../pages/pages_screen.dart';
+import '../../theme/brand.dart';
 
-/// Universal search across people, posts, hashtags, communities, pages and events.
+/// Which search the screen runs. Each tab is its own endpoint with its own gate, never a client-side filter
+/// over another tab's results.
+enum SearchTab { all, people, creators, posts, videos, events, hashtags, communities, pages }
+
+/// Universal search: people, creators, posts, videos, events, hashtags, communities and pages.
 ///
-/// Two behaviours worth stating:
+/// Behaviours worth stating:
 ///
-///  - **A degraded answer says so.** When the search backend is unhealthy the server returns what it can
-///    and sets `degraded`. Without surfacing that, a partial result set reads as "there is nothing", which
-///    is the wrong conclusion and the wrong remedy.
-///  - **Results are never cached across accounts.** The index is a candidate set and the privacy gate runs
-///    at read time, so a previously-seen hit is not evidence of current visibility.
+///  - **Tabs are server-side searches.** `/search`, `/search/users`, `/search/creators`, `/search/posts`,
+///    `/search/videos`, `/search/hashtags`, `/events/search`, `/communities/search` and `/pages/search` each
+///    apply their own gate. Filtering one gated page in the client would show a short or empty page while
+///    matches existed further down, so the tab and every filter are request parameters.
+///  - **Typing suggests; submitting searches.** Each search draws down the search rate limit and is written to
+///    the account's history, so keystrokes only query `/search/users/suggest` (prefix-only, never recorded).
+///    Choosing a suggestion opens that profile; the keyboard's search action runs the search.
+///  - **Paging follows the server.** Posts, videos, events, communities and pages return a signed cursor bound
+///    to this account, the query and the filters; people, hashtags and "All" are single pages and say when more
+///    exist. A filter change starts from the first page.
+///  - **A degraded answer says so.** When the search backend is unhealthy the server returns what it can and
+///    sets `degraded`; without surfacing that, a partial result set reads as "there is nothing".
+///  - **Results are never cached across accounts.** The index is a candidate set and the privacy gate runs at
+///    read time, so a previously-seen hit is not evidence of current visibility.
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key, this.initialQuery});
 
@@ -31,24 +51,54 @@ class SearchScreen extends StatefulWidget {
   State<SearchScreen> createState() => _SearchScreenState();
 }
 
-class _SearchScreenState extends State<SearchScreen> {
-  late final TextEditingController _query =
-      TextEditingController(text: widget.initialQuery ?? '');
+/// One page of any tab's results: [items] are [SearchResult], [Event], [Community] or [PageProfile].
+class _ResultPage {
+  const _ResultPage(this.items, {this.cursor, this.hasMore = false, this.degraded = false});
 
-  SearchResponse? _response;
+  final List<Object> items;
+  final String? cursor;
+  final bool hasMore;
+  final bool degraded;
+}
+
+class _SearchScreenState extends State<SearchScreen> {
+  static const _pageSize = 25;
+  static const _suggestDelay = Duration(milliseconds: 250);
+
+  late final TextEditingController _query = TextEditingController(text: widget.initialQuery ?? '');
+
   List<String> _recent = const [];
   List<TrendingTerm> _trending = const [];
-  Object? _error;
+
+  /// The query the results belong to; null before the first search.
+  String? _submitted;
+  SearchTab _tab = SearchTab.all;
+  SearchPostFilters _postFilters = SearchPostFilters.none;
+  bool _includePastEvents = false;
+
+  List<Object> _items = const [];
+  String? _cursor;
+  bool _hasMore = false;
+  bool _degraded = false;
   bool _searching = false;
+  bool _loadingMore = false;
+  Object? _error;
+  bool _loadMoreFailed = false;
+
+  /// Guards against a slow response overwriting a newer one after a tab or filter change.
+  int _sequence = 0;
+
   Timer? _debounce;
-  String _filter = 'ALL';
+  List<SearchResult> _suggestions = const [];
+  int _suggestSequence = 0;
 
   @override
   void initState() {
     super.initState();
     _loadSuggestions();
-    if ((widget.initialQuery ?? '').trim().isNotEmpty) {
-      _search(widget.initialQuery!.trim());
+    final initial = (widget.initialQuery ?? '').trim();
+    if (initial.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _submit(initial));
     }
   }
 
@@ -70,49 +120,159 @@ class _SearchScreenState extends State<SearchScreen> {
     });
   }
 
+  /// Whether the field holds something other than what the shown results are for — i.e. the person is typing.
+  bool get _typing {
+    final text = _query.text.trim();
+    return text.isNotEmpty && text != _submitted;
+  }
+
   void _onChanged(String value) {
     _debounce?.cancel();
-    final query = value.trim();
-    if (query.isEmpty) {
+    final text = value.trim();
+    if (text.isEmpty) {
       setState(() {
-        _response = null;
+        _submitted = null;
+        _items = const [];
         _error = null;
+        _suggestions = const [];
       });
       return;
     }
-    _debounce = Timer(const Duration(milliseconds: 350), () => _search(query));
+    setState(() {});
+    final prefix = text.replaceFirst(RegExp(r'^[@#]'), '');
+    if (text.startsWith('#') || prefix.runes.length < 2) {
+      setState(() => _suggestions = const []);
+      return;
+    }
+    final current = ++_suggestSequence;
+    _debounce = Timer(_suggestDelay, () async {
+      try {
+        final people = await NexoraScope.of(context).discovery.suggestUsers(prefix, limit: 6);
+        if (!mounted || current != _suggestSequence) return;
+        setState(() => _suggestions = people);
+      } catch (_) {
+        // Suggestions are an aid, not the search: a failure leaves the "Search for…" row, which still works.
+        if (mounted && current == _suggestSequence) setState(() => _suggestions = const []);
+      }
+    });
   }
 
-  Future<void> _search(String query) async {
+  void _submit(String value) {
+    final text = value.trim();
+    _debounce?.cancel();
+    _suggestSequence++;
+    if (text.isEmpty) return;
+    if (_query.text.trim() != text) _query.text = text;
+    FocusScope.of(context).unfocus();
     setState(() {
-      _searching = true;
-      _error = null;
+      _submitted = text;
+      _suggestions = const [];
+    });
+    _run();
+  }
+
+  void _selectTab(SearchTab tab) {
+    if (tab == _tab) return;
+    setState(() => _tab = tab);
+    if (_submitted != null) _run();
+  }
+
+  void _setPostFilters(SearchPostFilters filters) {
+    setState(() => _postFilters = filters);
+    if (_submitted != null) _run();
+  }
+
+  void _setIncludePast(bool value) {
+    setState(() => _includePastEvents = value);
+    if (_submitted != null) _run();
+  }
+
+  /// Runs the current tab's search from the first page, or the next page when [more].
+  Future<void> _run({bool more = false}) async {
+    final query = _submitted;
+    if (query == null) return;
+    final sequence = ++_sequence;
+    final tab = _tab;
+    setState(() {
+      if (more) {
+        _loadingMore = true;
+        _loadMoreFailed = false;
+      } else {
+        _searching = true;
+        _error = null;
+        _items = const [];
+        _cursor = null;
+        _hasMore = false;
+        _degraded = false;
+      }
     });
     final services = NexoraScope.of(context);
     final clock = Stopwatch()..start();
     try {
-      final response = await services.discovery.search(query, limit: 30);
-      if (!mounted) return;
+      final page = await _fetch(services, tab, query, more ? _cursor : null);
+      if (!mounted || sequence != _sequence) return;
       setState(() {
-        _response = response;
+        _items = more ? [..._items, ...page.items] : page.items;
+        _cursor = page.cursor;
+        _hasMore = page.hasMore;
+        _degraded = page.degraded;
         _searching = false;
+        _loadingMore = false;
       });
-      // The query's length, never the query.
-      services.analytics.record('search_performed', properties: {
-        'queryLength': query.runes.length,
-        'type': 'ALL',
-        'resultCount': response.results.length,
-        'latencyMs': clock.elapsedMilliseconds,
-      });
-      // Refreshed after a search so the recent list reflects what the server recorded rather than what
-      // this device typed — they can differ, since the server does not log every keystroke.
-      _loadSuggestions();
+      if (!more) {
+        // The query's length, never the query. First page only: paging is not a new search.
+        services.analytics.record('search_performed', properties: {
+          'queryLength': query.runes.length,
+          'type': tab.name.toUpperCase(),
+          'resultCount': page.items.length,
+          'latencyMs': clock.elapsedMilliseconds,
+        });
+        // Refreshed after a search so the recent list reflects what the server recorded.
+        _loadSuggestions();
+      }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || sequence != _sequence) return;
       setState(() {
         _searching = false;
-        _error = error;
+        _loadingMore = false;
+        if (more) {
+          _loadMoreFailed = true;
+        } else {
+          _error = error;
+        }
       });
+    }
+  }
+
+  Future<_ResultPage> _fetch(Services services, SearchTab tab, String query, String? cursor) async {
+    final discovery = services.discovery;
+    _ResultPage hits(SearchResponse response) => _ResultPage(response.results,
+        cursor: response.nextCursor, hasMore: response.hasMore, degraded: response.degraded);
+    switch (tab) {
+      case SearchTab.all:
+        return hits(await discovery.search(query, limit: _pageSize));
+      case SearchTab.people:
+        return hits(await discovery.searchPeople(query, limit: _pageSize));
+      case SearchTab.creators:
+        return hits(await discovery.searchPeople(query, creatorsOnly: true, limit: _pageSize));
+      case SearchTab.posts:
+        return hits(await discovery.searchPosts(query,
+            filters: _postFilters, cursor: cursor, limit: _pageSize));
+      case SearchTab.videos:
+        return hits(await discovery.searchVideos(query,
+            filters: _postFilters, cursor: cursor, limit: _pageSize));
+      case SearchTab.hashtags:
+        return hits(await discovery.searchHashtagResults(query, limit: _pageSize));
+      case SearchTab.events:
+        final page = await discovery.searchEvents(query,
+            upcoming: !_includePastEvents, cursor: cursor, limit: _pageSize);
+        return _ResultPage(page.items, cursor: page.nextCursor, hasMore: page.hasMore);
+      case SearchTab.communities:
+        final page = await services.communities.search(query, cursor: cursor, limit: _pageSize);
+        return _ResultPage(page.items, cursor: page.nextCursor, hasMore: page.hasMore);
+      case SearchTab.pages:
+        final page = await services.pages.search(query, cursor: cursor, limit: _pageSize);
+        return _ResultPage(page.items, cursor: page.nextCursor, hasMore: page.hasMore);
     }
   }
 
@@ -144,16 +304,10 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  List<SearchResult> get _filtered {
-    final results = _response?.results ?? const <SearchResult>[];
-    if (_filter == 'ALL') return results;
-    return results.where((result) => result.kind == _filter).toList(growable: false);
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final response = _response;
+    final hasResults = _submitted != null && !_typing;
 
     return Scaffold(
       appBar: AppBar(
@@ -161,13 +315,14 @@ class _SearchScreenState extends State<SearchScreen> {
         title: Padding(
           padding: const EdgeInsetsDirectional.only(end: Space.x12),
           child: TextField(
+            key: const Key('search-field'),
             controller: _query,
             autofocus: widget.initialQuery == null,
             textInputAction: TextInputAction.search,
             onChanged: _onChanged,
-            onSubmitted: (value) => _search(value.trim()),
+            onSubmitted: _submit,
             decoration: InputDecoration(
-              hintText: l10n.emptySearchTitle,
+              hintText: l10n.emptySearchTitle(Brand.name),
               isDense: true,
               prefixIcon: const Icon(Icons.search, size: 20),
               suffixIcon: _query.text.isEmpty
@@ -175,7 +330,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   : IconButton(
                       onPressed: () {
                         _query.clear();
-                        setState(() => _response = null);
+                        _onChanged('');
                       },
                       icon: const Icon(Icons.close, size: 18),
                       tooltip: l10n.eventCreateClear,
@@ -184,69 +339,199 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ),
       ),
-      body: Column(
-        children: [
-          if (response?.degraded == true)
-            NoticeBanner(
-              message: l10n.searchDegraded,
-              icon: Icons.warning_amber_outlined,
-              tone: NoticeTone.warning,
-              onAction: () => _search(_query.text.trim()),
-              actionLabel: l10n.actionRetry,
+      body: _typing
+          ? _typeahead(context, l10n)
+          : !hasResults
+              ? _discovery(context, l10n)
+              : Column(
+                  children: [
+                    _tabRow(context, l10n),
+                    if (_tab == SearchTab.posts || _tab == SearchTab.videos) _postFilterRow(context, l10n),
+                    if (_tab == SearchTab.events) _eventsFilterRow(context, l10n),
+                    if (_degraded)
+                      NoticeBanner(
+                        message: l10n.searchDegraded,
+                        icon: Icons.warning_amber_outlined,
+                        tone: NoticeTone.warning,
+                        onAction: _run,
+                        actionLabel: l10n.actionRetry,
+                      ),
+                    Expanded(child: _results(context, l10n)),
+                  ],
+                ),
+    );
+  }
+
+  Widget _results(BuildContext context, L10n l10n) {
+    if (_searching) return const SkeletonFeed(rows: 5);
+    if (_error != null) return ErrorStateView(error: _error!, onRetry: _run);
+    if (_items.isEmpty) {
+      return EmptyStateView(
+        title: l10n.emptySearchNoResults(_submitted ?? ''),
+        message: l10n.searchNoResultsBody,
+        icon: Icons.search_off,
+      );
+    }
+    final colors = context.colors;
+    return ListView.builder(
+      itemCount: _items.length + 1,
+      itemBuilder: (context, index) {
+        if (index == _items.length) {
+          // The footer. A cursor is the only "there is a next page"; `hasMore` without one is a single-page
+          // surface saying more exist, which is said rather than offered as a button that could not work.
+          if (_cursor != null) {
+            return Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: Column(
+                children: [
+                  if (_loadMoreFailed)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: Space.x8),
+                      child: Text(l10n.searchLoadMoreFailed,
+                          style: TextStyle(color: colors.textMuted, fontSize: 12)),
+                    ),
+                  _loadingMore
+                      ? const SizedBox(
+                          height: 48, child: Center(child: CircularProgressIndicator.adaptive()))
+                      : OutlinedButton(
+                          key: const Key('search-load-more'),
+                          onPressed: () => _run(more: true),
+                          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+                          child: Text(_loadMoreFailed ? l10n.actionRetry : l10n.searchLoadMore),
+                        ),
+                ],
+              ),
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.all(Space.x16),
+            child: Text(
+              _hasMore ? l10n.searchMoreExist : l10n.searchEndOfResults,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: colors.textSubtle, fontSize: 12),
             ),
-          if (response != null && response.results.isNotEmpty) _filterRow(context, response),
-          Expanded(
-            child: _searching && response == null
-                ? const SkeletonFeed(rows: 5)
-                : _error != null
-                    ? ErrorStateView(error: _error!, onRetry: () => _search(_query.text.trim()))
-                    : response == null
-                        ? _suggestions(context, l10n)
-                        : _filtered.isEmpty
-                            ? EmptyStateView(
-                                title: l10n.emptySearchNoResults(_query.text.trim()),
-                                message: l10n.searchNoResultsBody,
-                                icon: Icons.search_off,
-                              )
-                            : ListView.builder(
-                                itemCount: _filtered.length,
-                                itemBuilder: (context, index) {
-                                  final result = _filtered[index];
-                                  return _ResultRow(result: result, onTap: () => _open(result, index));
-                                },
-                              ),
+          );
+        }
+        final item = _items[index];
+        return switch (item) {
+          SearchResult result => _ResultRow(result: result, onTap: () => _open(result, index)),
+          Event event => EventTile(event: event),
+          Community community => CommunityTile(community: community),
+          PageProfile page => PageTile(page: page),
+          _ => const SizedBox.shrink(),
+        };
+      },
+    );
+  }
+
+  Widget _tabRow(BuildContext context, L10n l10n) {
+    final colors = context.colors;
+    return Semantics(
+      container: true,
+      label: l10n.searchTabs,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x8),
+        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: colors.border))),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final tab in SearchTab.values)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: Space.x6),
+                  child: ChoiceChip(
+                    key: Key('search-tab-${tab.name}'),
+                    label: Text(_tabLabel(l10n, tab), style: const TextStyle(fontSize: 12)),
+                    selected: _tab == tab,
+                    onSelected: (_) => _selectTab(tab),
+                    side: BorderSide(color: colors.border),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _filterRow(BuildContext context, SearchResponse response) {
-    final l10n = L10n.of(context);
+  Widget _postFilterRow(BuildContext context, L10n l10n) {
     final colors = context.colors;
-    // Only the kinds actually present are offered. A "Pages" chip that filters to nothing is a control
-    // that reports a result it did not produce.
-    final kinds = <String>{'ALL', ...response.results.map((result) => result.kind)};
+    final filters = _postFilters;
+    final material = MaterialLocalizations.of(context);
+    final hasDates = filters.since != null || filters.until != null;
+    final dateLabel = !hasDates
+        ? l10n.searchFilterAnyDate
+        : l10n.searchFilterDateRange(
+            filters.since == null ? '…' : material.formatShortDate(filters.since!),
+            filters.until == null ? '…' : material.formatShortDate(filters.until!),
+          );
+    final videos = _tab == SearchTab.videos;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x8),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: colors.border)),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x6),
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: colors.border))),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
-            for (final kind in kinds)
-              Padding(
-                padding: const EdgeInsetsDirectional.only(end: Space.x6),
-                child: ChoiceChip(
-                  label: Text(_kindLabel(l10n, kind), style: const TextStyle(fontSize: 12)),
-                  selected: _filter == kind,
-                  onSelected: (_) => setState(() => _filter = kind),
-                  side: BorderSide(color: colors.border),
-                  visualDensity: VisualDensity.compact,
-                ),
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: Space.x6),
+              child: InputChip(
+                key: const Key('search-filter-dates'),
+                avatar: const Icon(Icons.date_range, size: 16),
+                label: Text(dateLabel, style: const TextStyle(fontSize: 12)),
+                tooltip: l10n.searchFilterPickDates,
+                selected: hasDates,
+                showCheckmark: false,
+                onPressed: () => _pickDates(context),
+                onDeleted: hasDates ? () => _setPostFilters(filters.withDates(null, null)) : null,
+                deleteButtonTooltipMessage: l10n.searchFilterClearDates,
+                side: BorderSide(color: colors.border),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+            if (!videos) ...[
+              _filterChip(
+                key: const Key('search-filter-with-media'),
+                label: l10n.searchFilterWithMedia,
+                selected: filters.hasMedia == true,
+                onSelected: (on) => _setPostFilters(filters.withMedia(on ? true : null)),
+                colors: colors,
+              ),
+              _filterChip(
+                key: const Key('search-filter-text-only'),
+                label: l10n.searchFilterTextOnly,
+                selected: filters.hasMedia == false,
+                onSelected: (on) => _setPostFilters(filters.withMedia(on ? false : null)),
+                colors: colors,
+              ),
+            ],
+            _filterChip(
+              key: const Key('search-sort-relevant'),
+              label: l10n.searchSortRelevant,
+              selected: !filters.recent,
+              onSelected: (_) {
+                if (filters.recent) _setPostFilters(filters.withRecent(false));
+              },
+              colors: colors,
+              choice: true,
+            ),
+            _filterChip(
+              key: const Key('search-sort-recent'),
+              label: l10n.searchSortRecent,
+              selected: filters.recent,
+              onSelected: (_) {
+                if (!filters.recent) _setPostFilters(filters.withRecent(true));
+              },
+              colors: colors,
+              choice: true,
+            ),
+            if (filters.isActive)
+              TextButton(
+                onPressed: () => _setPostFilters(SearchPostFilters.none),
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                child: Text(l10n.searchFilterClear, style: const TextStyle(fontSize: 12)),
               ),
           ],
         ),
@@ -254,11 +539,111 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _suggestions(BuildContext context, L10n l10n) {
+  Widget _filterChip({
+    required Key key,
+    required String label,
+    required bool selected,
+    required ValueChanged<bool> onSelected,
+    required NexoraColors colors,
+    bool choice = false,
+  }) {
+    final text = Text(label, style: const TextStyle(fontSize: 12));
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(end: Space.x6),
+      child: choice
+          ? ChoiceChip(
+              key: key,
+              label: text,
+              selected: selected,
+              onSelected: onSelected,
+              side: BorderSide(color: colors.border),
+              visualDensity: VisualDensity.compact,
+            )
+          : FilterChip(
+              key: key,
+              label: text,
+              selected: selected,
+              onSelected: onSelected,
+              side: BorderSide(color: colors.border),
+              visualDensity: VisualDensity.compact,
+            ),
+    );
+  }
+
+  Future<void> _pickDates(BuildContext context) async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final filters = _postFilters;
+    final range = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2000),
+      lastDate: today,
+      initialDateRange: filters.since != null && filters.until != null
+          ? DateTimeRange(start: filters.since!, end: filters.until!)
+          : null,
+      helpText: L10n.of(context).searchFilterPickDates,
+    );
+    if (range == null || !mounted) return;
+    _setPostFilters(filters.withDates(range.start, range.end));
+  }
+
+  Widget _eventsFilterRow(BuildContext context, L10n l10n) {
+    final colors = context.colors;
+    return Container(
+      alignment: AlignmentDirectional.centerStart,
+      padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x6),
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: colors.border))),
+      child: _filterChip(
+        key: const Key('search-filter-include-past'),
+        label: l10n.searchIncludePast,
+        selected: _includePastEvents,
+        onSelected: _setIncludePast,
+        colors: colors,
+      ),
+    );
+  }
+
+  /// While typing: a row that runs the search for the text, then people suggestions from the prefix index.
+  Widget _typeahead(BuildContext context, L10n l10n) {
+    final colors = context.colors;
+    final text = _query.text.trim();
+    return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      children: [
+        ListTile(
+          key: const Key('search-submit-row'),
+          leading: Icon(Icons.search, color: colors.textMuted),
+          title: Text(l10n.searchFor(text), overflow: TextOverflow.ellipsis),
+          onTap: () => _submit(text),
+        ),
+        if (_suggestions.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x12, Space.x16, Space.x4),
+            child: Semantics(
+              header: true,
+              child: Text(
+                l10n.searchSuggestedPeople,
+                style: TextStyle(
+                  color: colors.textSubtle,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.6,
+                ),
+              ),
+            ),
+          ),
+          for (final (index, person) in _suggestions.indexed)
+            _ResultRow(result: person, onTap: () => _open(person, index)),
+        ],
+      ],
+    );
+  }
+
+  Widget _discovery(BuildContext context, L10n l10n) {
     final colors = context.colors;
     if (_recent.isEmpty && _trending.isEmpty) {
       return EmptyStateView(
-        title: l10n.emptySearchTitle,
+        title: l10n.emptySearchTitle(Brand.name),
         message: l10n.emptySearchBody,
         icon: Icons.search,
       );
@@ -297,10 +682,7 @@ class _SearchScreenState extends State<SearchScreen> {
               dense: true,
               leading: Icon(Icons.history, size: 18, color: colors.textSubtle),
               title: Text(term, style: const TextStyle(fontSize: 14)),
-              onTap: () {
-                _query.text = term;
-                _search(term);
-              },
+              onTap: () => _submit(term),
             ),
         ],
         if (_trending.isNotEmpty) ...[
@@ -333,16 +715,16 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  static String _kindLabel(L10n l10n, String kind) => switch (kind) {
-        'ALL' => l10n.searchFilterAll,
-        'USER' => l10n.searchFilterPeople,
-        'POST' => l10n.profilePosts,
-        'HASHTAG' => l10n.searchFilterHashtags,
-        'COMMUNITY' => l10n.communitiesTitle,
-        'PAGE' => l10n.pagesTitle,
-        'EVENT' => l10n.eventsTitle,
-        'SHORT_VIDEO' => l10n.reelsTitle,
-        _ => kind,
+  static String _tabLabel(L10n l10n, SearchTab tab) => switch (tab) {
+        SearchTab.all => l10n.searchFilterAll,
+        SearchTab.people => l10n.searchFilterPeople,
+        SearchTab.creators => l10n.searchTabCreators,
+        SearchTab.posts => l10n.profilePosts,
+        SearchTab.videos => l10n.searchTabVideos,
+        SearchTab.events => l10n.eventsTitle,
+        SearchTab.hashtags => l10n.searchFilterHashtags,
+        SearchTab.communities => l10n.communitiesTitle,
+        SearchTab.pages => l10n.pagesTitle,
       };
 }
 
@@ -363,21 +745,33 @@ class _ResultRow extends StatelessWidget {
       'COMMUNITY' => _IconCircle(icon: Icons.groups_outlined, colors: colors),
       'PAGE' => _IconCircle(icon: Icons.flag_outlined, colors: colors),
       'EVENT' => _IconCircle(icon: Icons.event_outlined, colors: colors),
+      'POST' when result.mediaKind == 'SHORT_VIDEO' =>
+        _IconCircle(icon: Icons.smart_display_outlined, colors: colors),
+      'POST' when result.mediaKind == 'VIDEO' => _IconCircle(icon: Icons.play_circle_outline, colors: colors),
       'POST' => _IconCircle(icon: Icons.article_outlined, colors: colors),
       _ => _IconCircle(icon: Icons.search, colors: colors),
     };
 
-    final subtitle = result.snippet ??
+    // What kind of thing this is, for the hits whose kind is not obvious from the row: a video post, or a
+    // creator or business account.
+    final kindLabel = switch (result.kind) {
+      'POST' when result.mediaKind == 'SHORT_VIDEO' => l10n.searchShortVideoLabel,
+      'POST' when result.mediaKind == 'VIDEO' => l10n.searchVideoLabel,
+      'USER' when result.accountKind == 'CREATOR' => l10n.searchCreatorLabel,
+      'USER' when result.accountKind == 'BUSINESS' => l10n.searchBusinessLabel,
+      _ => null,
+    };
+
+    final detail = result.snippet ??
         result.subtitle ??
         [
           if (result.handle != null) '@${result.handle}',
           if (result.memberCount != null)
-            l10n.communityListMemberCount(
-                result.memberCount!, compactCount(result.memberCount)),
+            l10n.communityListMemberCount(result.memberCount!, compactCount(result.memberCount)),
           if (result.followerCount != null)
-            l10n.pageDetailFollowerCount(
-                result.followerCount!, compactCount(result.followerCount)),
+            l10n.pageDetailFollowerCount(result.followerCount!, compactCount(result.followerCount)),
         ].join(' · ');
+    final subtitle = [?kindLabel, if (detail.isNotEmpty) detail].join(' · ');
 
     return ListTile(
       onTap: onTap,
@@ -393,7 +787,7 @@ class _ResultRow extends StatelessWidget {
           ),
           if (result.verified) ...[
             const SizedBox(width: Space.x4),
-            Icon(Icons.verified, size: 13, color: colors.accent),
+            Icon(Icons.verified, size: 13, color: colors.accent, semanticLabel: l10n.searchVerified),
           ],
         ],
       ),

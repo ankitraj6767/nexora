@@ -16,6 +16,9 @@ import java.util.UUID;
  */
 final class NotificationCopy {
 
+    /** Appended to an event path to open its discussion: the mobile focus parameter and the web anchor. */
+    static final String EVENT_DISCUSSION_FOCUS = "?focus=discussion#discussion-heading";
+
     private NotificationCopy() {
     }
 
@@ -46,10 +49,13 @@ final class NotificationCopy {
             case MENTION -> who + " mentioned you";
             case COMMUNITY_INVITE -> who + " invited you to a community";
             case COMMUNITY_JOIN_REQUEST -> who + " asked to join your community";
+            // No actor by design (Notify.system): the moderators as a group, never one of them by name.
+            case COMMUNITY_POST_REMOVED -> "Community moderators removed one of your posts";
             case MESSAGE -> "New message from " + who;
             case MESSAGE_REQUEST_ACCEPTED -> who + " accepted your message request";
             case EVENT_INVITE -> who + " invited you to an event";
             case EVENT_REMINDER -> "An event you're going to starts soon";
+            case EVENT_DISCUSSION -> who + " posted in an event you host";
             case PAGE_ACTIVITY -> "New activity on a page you manage";
             case CREATOR_UPDATE -> who + " posted something new";
             case SECURITY_ALERT -> "Security alert: there was a change to your account";
@@ -71,10 +77,12 @@ final class NotificationCopy {
             case MENTION -> who + " ने आपका उल्लेख किया";
             case COMMUNITY_INVITE -> who + " ने आपको एक समुदाय में आमंत्रित किया";
             case COMMUNITY_JOIN_REQUEST -> who + " आपके समुदाय में शामिल होना चाहते हैं";
+            case COMMUNITY_POST_REMOVED -> "समुदाय के मॉडरेटरों ने आपकी एक पोस्ट हटा दी";
             case MESSAGE -> who + " का नया संदेश";
             case MESSAGE_REQUEST_ACCEPTED -> who + " ने आपका संदेश अनुरोध स्वीकार किया";
             case EVENT_INVITE -> who + " ने आपको एक इवेंट में आमंत्रित किया";
             case EVENT_REMINDER -> "आप जिस इवेंट में जा रहे हैं वह जल्द शुरू होगा";
+            case EVENT_DISCUSSION -> who + " ने आपके होस्ट किए इवेंट में पोस्ट किया";
             case PAGE_ACTIVITY -> "आपके पेज पर नई गतिविधि";
             case CREATOR_UPDATE -> who + " ने कुछ नया पोस्ट किया";
             case SECURITY_ALERT -> "सुरक्षा अलर्ट: आपके खाते में बदलाव हुआ";
@@ -95,6 +103,13 @@ final class NotificationCopy {
             case MESSAGE, MESSAGE_REQUEST_ACCEPTED ->
                     targetId != null && "CONVERSATION".equals(targetType) ? "/messages/" + targetId : "/messages";
             case EVENT_INVITE, EVENT_REMINDER -> targetId != null ? "/e/" + targetId : "/events";
+            // The event page, focused on its discussion section, because that is where the entry is. Both spellings
+            // ride along: `focus=discussion` is what the mobile route reads (EventDetailScreen scrolls to it), and the
+            // fragment is the web page's own anchor (EventDiscussion.tsx), which a browser follows with no script. The
+            // in-app row already links there (notification-rows.ts); a push or an email must not land lower.
+            case EVENT_DISCUSSION -> targetId != null && "EVENT".equals(targetType)
+                    ? "/e/" + targetId + EVENT_DISCUSSION_FOCUS
+                    : "/events";
             default -> targetId != null && "POST".equals(targetType) ? "/p/" + targetId : "/notifications";
         };
     }

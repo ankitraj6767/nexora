@@ -9,6 +9,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
+import '../../theme/brand.dart';
 
 /// Conversation details: members, notifications, and the exits.
 ///
@@ -249,7 +250,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                         ),
                         SettingsSection(
                           title: l10n.settingsPrivacy,
-                          footnote: l10n.groupDetailsPrivacyFootnote,
+                          footnote: l10n.groupDetailsPrivacyFootnote(Brand.name),
                           children: [
                             ListTile(
                               leading: Icon(Icons.lock_outline, color: colors.textMuted),

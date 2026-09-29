@@ -94,11 +94,13 @@ public record EvaluationContext(
                     Set.of(),
                     Optional.empty());
         }
+        // An explicit country wins; otherwise the principal's own (the account's declared country, loaded with the
+        // principal). Never a header — see the class javadoc.
         return new EvaluationContext(
                 Optional.of(principal.userId()),
                 Optional.ofNullable(platform),
                 Optional.ofNullable(appVersion),
-                Optional.ofNullable(countryCode),
+                Optional.ofNullable(countryCode != null ? countryCode : principal.countryCode()),
                 Optional.ofNullable(region),
                 principal.roles(),
                 Optional.ofNullable(principal.trustLevel()));

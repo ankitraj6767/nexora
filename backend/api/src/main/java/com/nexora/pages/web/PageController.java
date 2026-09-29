@@ -134,7 +134,7 @@ public class PageController {
         return pages.update(CurrentPrincipal.require(), pageId, new PageService.UpdateCommand(
                 request.name(), request.description(), request.category(), request.contactEmail(),
                 request.contactPhone(), request.websiteUrl(), request.ctaType(), request.ctaUrl(),
-                request.avatarMediaId(), request.coverMediaId()));
+                request.avatarMediaId(), request.coverMediaId(), request.contactAddress()));
     }
 
     /**
@@ -272,10 +272,13 @@ public class PageController {
             @Size(max = 320) String contactEmail,
             @Size(max = 20) String contactPhone,
             @Size(max = 500) String websiteUrl,
+            /** One of LEARN_MORE, SHOP_NOW, SIGN_UP, CONTACT_US, BOOK_NOW, DOWNLOAD, WATCH_VIDEO, CALL, EMAIL. */
             @Size(max = 32) String ctaType,
+            /** Required for every type but CALL and EMAIL, and must be https. */
             @Size(max = 500) String ctaUrl,
             UUID avatarMediaId,
-            UUID coverMediaId
+            UUID coverMediaId,
+            @Size(max = 300) String contactAddress
     ) {
     }
 

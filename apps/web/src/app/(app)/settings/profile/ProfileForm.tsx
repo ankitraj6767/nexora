@@ -5,14 +5,19 @@ import { useFormStatus } from 'react-dom';
 import Link from 'next/link';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
+import type { ProfileLink } from '@/lib/types';
 import { updateProfile, type ProfileActionResult } from '../settings-actions';
+import { ProfileLinksEditor, linksSubmittable } from './ProfileLinksEditor';
 
 /**
  * The profile edit form.
  *
  * <h2>What is editable, and what is not</h2>
- * Seven fields, matching `PATCH /users/me/profile`: display name, bio, pronouns, location, website,
- * workplace, education. The handle is shown read-only because that endpoint does not accept it — the
+ * The fields of `PATCH /users/me/profile`: display name, bio, pronouns, location, links (up to five, which
+ * replaced the single website in V1074 — the first link is what older clients show as the website), workplace,
+ * education, and whether a visible birthday shows the year. Who can see the birthday is a privacy setting and is
+ * saved through `PATCH /privacy/settings`, only when it changed; a minor sees it locked, because the server forces
+ * it. The handle is shown read-only because that endpoint does not accept it — the
  * handle has a reservation and confusable-skeleton check behind it, and changing one needs handle history
  * so old links keep working.
  *
@@ -54,13 +59,6 @@ const FIELDS = [
     hint: 'settings.profilePage.field.locationText.hint',
   },
   {
-    name: 'websiteUrl',
-    label: 'settings.profilePage.field.websiteUrl.label',
-    max: 500,
-    multiline: false,
-    hint: 'settings.profilePage.field.websiteUrl.hint',
-  },
-  {
     name: 'workplace',
     label: 'settings.profilePage.field.workplace.label',
     max: 120,
@@ -94,6 +92,15 @@ function SaveButton() {
   );
 }
 
+const BIRTHDAY_LEVELS = [
+  { value: 'EVERYONE', label: 'privacySettings.level.EVERYONE' },
+  { value: 'FOLLOWERS', label: 'privacySettings.level.FOLLOWERS' },
+  { value: 'FRIENDS_OF_FRIENDS', label: 'privacySettings.level.FRIENDS_OF_FRIENDS' },
+  { value: 'FRIENDS', label: 'privacySettings.level.FRIENDS' },
+  { value: 'CLOSE_FRIENDS', label: 'privacySettings.level.CLOSE_FRIENDS' },
+  { value: 'NO_ONE', label: 'privacySettings.level.NO_ONE' },
+] as const satisfies readonly { value: string; label: MessageKey }[];
+
 export function ProfileForm(props: {
   handle: string;
   displayName: string;
@@ -102,19 +109,38 @@ export function ProfileForm(props: {
   bio: string;
   pronouns: string;
   locationText: string;
-  websiteUrl: string;
+  /** The profile's links in order (V1074); the first is what older clients see as the website. */
+  links: ProfileLink[];
   workplace: string;
   education: string;
+  /** The owner's birthday, formatted; absent when the account has no date of birth. */
+  birthdayText?: string;
+  /** `privacy.profile.birthday_visibility`; absent when the privacy settings could not be read. */
+  birthdayVisibility?: string;
+  /** A 13–17 account: the birthday is only ever visible to its owner, and the control is locked. */
+  minor: boolean;
+  showBirthYear: boolean;
 }) {
   const t = useT();
   const [state, formAction] = useActionState<ProfileActionResult, FormData>(updateProfile, {
     ok: true,
   });
   const [displayName, setDisplayName] = useState(props.displayName);
+  const [links, setLinks] = useState<ProfileLink[]>(props.links);
   const nameError = state.field === 'displayName' ? state.error : undefined;
+  const linksError = state.field === 'links' ? state.error : undefined;
+  const birthdayError = state.field === 'birthday' ? state.error : undefined;
+  const fieldError = nameError ?? linksError ?? birthdayError;
 
   return (
-    <form action={formAction} className="space-y-16">
+    <form
+      action={formAction}
+      className="space-y-16"
+      onSubmit={(event) => {
+        // The rows' problems are already shown beside them; submitting would only get the same answer back.
+        if (!linksSubmittable(links)) event.preventDefault();
+      }}
+    >
       {/* Carried so the action can invalidate the public profile route, which is keyed by handle. */}
       <input type="hidden" name="handle" value={props.handle} />
 
@@ -177,7 +203,7 @@ export function ProfileForm(props: {
               <input
                 id={field.name}
                 name={field.name}
-                type={field.name === 'websiteUrl' ? 'url' : 'text'}
+                type="text"
                 defaultValue={props[field.name]}
                 maxLength={field.max}
                 className="nx-input"
@@ -192,10 +218,89 @@ export function ProfileForm(props: {
           </div>
         ))}
 
+        <ProfileLinksEditor links={links} onChange={setLinks} serverError={linksError} />
+
         <p className="text-xs text-text-subtle">{t('settings.profilePage.clearNote')}</p>
       </div>
 
-      {state.error && !nameError ? (
+      <div className="nx-card space-y-12 p-16">
+        <h2 className="text-base font-semibold">{t('settings.profilePage.birthday.title')}</h2>
+        <p className="text-sm text-text">
+          {props.birthdayText
+            ? t('settings.profilePage.birthday.date', { date: props.birthdayText })
+            : t('settings.profilePage.birthday.notRecorded')}
+        </p>
+        <p className="text-xs text-text-muted">{t('settings.profilePage.birthday.fixed')}</p>
+
+        {props.minor ? (
+          <p className="text-sm text-text-muted">
+            {t('settings.profilePage.birthday.minorLocked')}
+          </p>
+        ) : props.birthdayVisibility === undefined ? (
+          <p className="text-sm text-text-muted">
+            {t('settings.profilePage.birthday.unavailable')}{' '}
+            <Link
+              href="/settings/privacy"
+              className="nx-focusable rounded-sm text-accent-text underline"
+            >
+              {t('settings.privacy')}
+            </Link>
+          </p>
+        ) : (
+          <>
+            <input
+              type="hidden"
+              name="birthdayVisibilityInitial"
+              value={props.birthdayVisibility}
+            />
+            <div>
+              <label htmlFor="birthdayVisibility" className="nx-label">
+                {t('settings.profilePage.birthday.visibility')}
+              </label>
+              <select
+                id="birthdayVisibility"
+                name="birthdayVisibility"
+                className="nx-input"
+                defaultValue={props.birthdayVisibility}
+                aria-describedby="birthdayVisibility-hint"
+              >
+                {!BIRTHDAY_LEVELS.some((level) => level.value === props.birthdayVisibility) ? (
+                  <option value={props.birthdayVisibility}>{props.birthdayVisibility}</option>
+                ) : null}
+                {BIRTHDAY_LEVELS.map((level) => (
+                  <option key={level.value} value={level.value}>
+                    {t(level.label)}
+                  </option>
+                ))}
+              </select>
+              <p id="birthdayVisibility-hint" className="mt-4 text-xs text-text-muted">
+                {t('settings.profilePage.birthday.visibilityHelp')}
+              </p>
+            </div>
+            <div className="flex items-center gap-12">
+              {/* Carried so the action knows the form rendered the checkbox; an unchecked box submits nothing. */}
+              <input type="hidden" name="showBirthYearShown" value="1" />
+              <input
+                id="showBirthYear"
+                name="showBirthYear"
+                type="checkbox"
+                defaultChecked={props.showBirthYear}
+                className="nx-focusable size-20 shrink-0"
+              />
+              <label htmlFor="showBirthYear" className="text-sm text-text">
+                {t('settings.profilePage.birthday.showYear')}
+              </label>
+            </div>
+          </>
+        )}
+        {birthdayError ? (
+          <p role="alert" className="text-xs text-danger">
+            {birthdayError}
+          </p>
+        ) : null}
+      </div>
+
+      {state.error && !fieldError ? (
         <p role="alert" className="text-sm text-danger">
           {state.error}
         </p>

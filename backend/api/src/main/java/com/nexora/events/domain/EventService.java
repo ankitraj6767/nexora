@@ -403,6 +403,69 @@ public class EventService implements EventAccess {
     }
 
     /**
+     * Searches events by title, location and description.
+     *
+     * <p>Module-owned, like {@code /communities/search} and {@code /pages/search}, rather than an {@code EVENT}
+     * document in the universal index: only this module can answer whether a viewer may see a community or
+     * invite-only event, so only this module can gate the result. Every candidate goes through
+     * {@link EventGate#visible} — the same batch gate discovery uses — so a {@code FRIENDS} event reaches only the
+     * host's friends, a {@code COMMUNITY} event only people the community admits, and a {@code PRIVATE} one only
+     * its invitees, co-hosts and host. Blocks either way are applied by the privacy stage of that gate.
+     *
+     * <p>Date-ordered rather than relevance-ordered, and paginated. An event is a thing at a time, so "soonest
+     * first" is the ordering somebody browsing events expects, and a date keyset is stable between pages where a
+     * relevance score would not be. {@code upcoming=false} includes past events, newest first.
+     *
+     * <p>The cursor comes from the last <em>candidate</em>, as in {@link #discover}, so a page whose tail was
+     * withheld still advances.
+     *
+     * @throws NexoraException {@code VALIDATION_FAILED} for an over-long query, {@code INVALID_CURSOR} for a cursor
+     *         issued to someone else or for a different query or {@code upcoming} value, {@code RATE_LIMITED} when
+     *         the shared search budget is spent
+     */
+    @Transactional(readOnly = true)
+    public Page<EventView> search(NexoraPrincipal viewer, String query, Boolean upcoming,
+                                  Integer limit, String cursor) {
+        EventSearchQuery parsed = EventSearchQuery.parse(query, upcoming);
+        if (parsed == null) {
+            return Page.empty();
+        }
+        PageRequest request = PageRequest.of(limit, cursor, limits);
+        int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        String filterHash = parsed.filterHash();
+
+        Optional<Cursor> decoded = cursors.decode(cursor, viewerId, EventSearchQuery.ENDPOINT, filterHash);
+
+        // The same budget as every other search surface, so splitting a scrape across event, community and people
+        // search does not multiply it.
+        rateLimiter.consumeOrThrow(RateLimitPolicy.SEARCH, viewerId == null
+                ? RateLimiter.accountKey("anonymous")
+                : RateLimiter.userKey(viewerId));
+
+        boolean first = decoded.isEmpty();
+        Instant afterAt = first ? Instant.EPOCH : decoded.get().sortKeyAsInstant();
+        String afterId = first ? "00000000-0000-0000-0000-000000000000" : decoded.get().lastId().toString();
+        String viewerParam = viewerId == null ? null : viewerId.toString();
+
+        List<EventEntity> rows = parsed.upcoming()
+                ? events.searchAscending(parsed.text(), parsed.contains(), viewerParam, true, clock.instant(),
+                        first, afterAt, afterId, size + 1)
+                : events.searchDescending(parsed.text(), parsed.contains(), viewerParam,
+                        first, afterAt, afterId, size + 1);
+        boolean more = rows.size() > size;
+        List<EventEntity> window = more ? rows.subList(0, size) : rows;
+
+        List<EventView> items = projector.projectAll(viewer, gate.visible(viewer, window));
+        if (!more || window.isEmpty()) {
+            return Page.last(items);
+        }
+        EventEntity last = window.getLast();
+        return Page.of(items, cursors.encode(Cursor.ofInstant(last.getStartsAt(), last.getId(),
+                viewerId, EventSearchQuery.ENDPOINT, filterHash, clock.instant())));
+    }
+
+    /**
      * The attendee roster. Host and co-hosts only.
      *
      * <p>{@code 404} rather than {@code 403} for a non-manager who can see the event, which is a deliberate
@@ -422,15 +485,30 @@ public class EventService implements EventAccess {
         PageRequest request = PageRequest.of(limit, cursor, limits);
         int size = Math.min(request.limit(), ROSTER_PAGE_MAX);
         String filterHash = SignedCursor.filterHash(ENDPOINT_ROSTER, eventId, status);
-        cursors.decode(cursor, actor.userId(), ENDPOINT_ROSTER, filterHash);
+        Optional<Cursor> decoded = cursors.decode(cursor, actor.userId(), ENDPOINT_ROSTER, filterHash);
 
         Collection<String> statuses = status == null
                 ? List.of(RsvpStatus.GOING.name(), RsvpStatus.INTERESTED.name(),
                         RsvpStatus.NOT_GOING.name())
                 : List.of(status.name());
 
-        List<EventAttendeeEntity> rows = attendees.findRoster(eventId, statuses, Limit.of(size));
-        return Page.last(projector.projectRoster(actor, eventId, rows));
+        // Keyset on (updated_at, user_id) descending, one extra row to learn whether there is more. This used to read
+        // one capped page and return no cursor, so a host of an event with more than a hundred answers could never
+        // see the rest of the list.
+        List<EventAttendeeEntity> rows = decoded.isPresent()
+                ? attendees.findRosterAfter(eventId, statuses, decoded.get().sortKeyAsInstant(),
+                        decoded.get().lastId(), Limit.of(size + 1))
+                : attendees.findRoster(eventId, statuses, Limit.of(size + 1));
+        boolean more = rows.size() > size;
+        List<EventAttendeeEntity> window = more ? rows.subList(0, size) : rows;
+        List<EventAttendeeView> items = projector.projectRoster(actor, eventId, window);
+        if (!more || window.isEmpty()) {
+            return Page.last(items);
+        }
+        // From the last candidate, not the last rendered row, so a page whose tail did not resolve still advances.
+        EventAttendeeEntity last = window.getLast();
+        return Page.of(items, cursors.encode(Cursor.ofInstant(last.getUpdatedAt(), last.getUserId(),
+                actor.userId(), ENDPOINT_ROSTER, filterHash, clock.instant())));
     }
 
     // ------------------------------------------------------------------ update

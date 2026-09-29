@@ -3,6 +3,7 @@ import '../core/api_exception.dart';
 import '../core/local_store.dart';
 import '../models/handle.dart';
 import '../models/interest.dart';
+import '../models/own_lists.dart';
 import '../models/safety.dart';
 import '../models/settings.dart';
 import '../models/user_summary.dart';
@@ -130,6 +131,32 @@ class SocialService {
   Future<void> removeCloseFriend(String targetId) =>
       _api.delete('/api/v1/graph/close-friends/${Uri.encodeComponent(targetId)}');
 
+  // ------------------------------------------------------------- own lists
+
+  /// The caller's own active account mutes, newest first, each with its scope and expiry. Keyword mutes are
+  /// [mutedKeywords]. Own list only: the endpoint takes no account id. Pass [OwnListPage.next] as [after].
+  Future<OwnListPage> mutedAccounts({GraphCursor? after, int limit = ownListPageSize}) =>
+      _ownList('/api/v1/graph/mutes', after, limit);
+
+  /// The accounts the caller has restricted — the only surface anywhere that names them.
+  Future<OwnListPage> restrictedAccounts({GraphCursor? after, int limit = ownListPageSize}) =>
+      _ownList('/api/v1/graph/restrictions', after, limit);
+
+  /// The caller's close friends: the audience of a close-friends post.
+  Future<OwnListPage> closeFriends({GraphCursor? after, int limit = ownListPageSize}) =>
+      _ownList('/api/v1/graph/close-friends', after, limit);
+
+  /// One page of any of the three, by kind.
+  Future<OwnListPage> ownList(OwnListKind kind, {GraphCursor? after, int limit = ownListPageSize}) =>
+      switch (kind) {
+        OwnListKind.muted => mutedAccounts(after: after, limit: limit),
+        OwnListKind.restricted => restrictedAccounts(after: after, limit: limit),
+        OwnListKind.closeFriends => closeFriends(after: after, limit: limit),
+      };
+
+  /// The page size the own lists are read in; the server caps them at 100.
+  static const ownListPageSize = 50;
+
   // ------------------------------------------------------------------ limits
 
   Future<void> mute(String targetId) =>
@@ -226,6 +253,14 @@ class SocialService {
     return _array(json).map(GraphMember.fromJson).toList(growable: false);
   }
 
+  Future<OwnListPage> _ownList(String path, GraphCursor? after, int limit) async {
+    final json = await _api.get(path, query: {'limit': limit, ...?after?.toQuery()});
+    return OwnListPage.of(
+      _array(json).map(OwnListEntry.fromJson).where((entry) => entry.userId.isNotEmpty).toList(growable: false),
+      limit,
+    );
+  }
+
   Future<int> _count(String path) async {
     try {
       final json = await _api.get(path);
@@ -314,7 +349,14 @@ class ProfileService {
     String? websiteUrl,
     String? workplace,
     String? education,
+    List<Map<String, String>>? links,
+    bool? showBirthYear,
   }) async {
+    // [links] (V1074, at most five, in order) replaces the whole list, and the server then ignores
+    // `websiteUrl` — so the two are never sent together. An empty list clears. The server refuses on
+    // `links` / `TOO_MANY` or `links[i].url` / `REQUIRED`, `INVALID_URL`, `DUPLICATE`, and
+    // `links[i].label` / `TOO_LONG`, `INVALID_CHARACTERS`. [showBirthYear] is whether a visible birthday
+    // includes the year; who may see it is the privacy setting `privacy.profile.birthday_visibility`.
     final json = await _api.patch('/api/v1/users/me/profile', body: {
       if (clearAvatar) 'clearAvatar': true else 'avatarMediaId': ?avatarMediaId,
       if (clearCover) 'clearCover': true else 'coverMediaId': ?coverMediaId,
@@ -322,9 +364,10 @@ class ProfileService {
       'bio': ?bio,
       'pronouns': ?pronouns,
       'locationText': ?locationText,
-      'websiteUrl': ?websiteUrl,
+      if (links != null) 'links': links else 'websiteUrl': ?websiteUrl,
       'workplace': ?workplace,
       'education': ?education,
+      'showBirthYear': ?showBirthYear,
     });
     return json as Map<String, dynamic>;
   }

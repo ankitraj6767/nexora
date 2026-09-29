@@ -1,7 +1,7 @@
 'use server';
 
 import { api, ApiError } from '@/lib/api';
-import type { MediaView, UploadTicket } from '@/lib/types';
+import type { GifResult, MediaView, Page, UploadTicket } from '@/lib/types';
 import type { ActionResult } from './actions';
 
 /**
@@ -89,5 +89,50 @@ export async function setMediaAltText(assetId: string, altText: string): Promise
     return { ok: true };
   } catch (error) {
     return failure(error, 'We could not save that description.');
+  }
+}
+
+/**
+ * GIF picker search, proxied by the API so the provider key never reaches the browser and safe search is forced
+ * server-side. `q` blank means trending. Answers `NOT_IMPLEMENTED` when no provider is configured — the picker
+ * only calls this when `capabilities.gifSearch` said it would work.
+ */
+export async function searchGifs(
+  q: string,
+  cursor?: string | null,
+): Promise<ActionResult & { page?: Page<GifResult> }> {
+  const query = q.trim().slice(0, 100);
+  const params = new URLSearchParams({ limit: '24' });
+  if (cursor) {
+    params.set('cursor', cursor);
+  }
+  if (query) {
+    params.set('q', query);
+  }
+  try {
+    // Two literal paths rather than one interpolated segment, so verify-web-endpoints.sh can check each.
+    const path = query
+      ? `/api/v1/media/gifs/search?${params.toString()}`
+      : `/api/v1/media/gifs/trending?${params.toString()}`;
+    const page = await api<Page<GifResult>>(path);
+    return { ok: true, page };
+  } catch (error) {
+    return failure(error, 'We could not load GIFs.');
+  }
+}
+
+/**
+ * Turns a provider GIF into the caller's own media asset: the API fetches it from the provider's CDN (and only
+ * there) and runs it through the ordinary media pipeline. Only the provider id crosses the wire.
+ */
+export async function importGif(providerId: string): Promise<ActionResult & { media?: MediaView }> {
+  try {
+    const media = await api<MediaView>('/api/v1/media/gifs/import', {
+      method: 'POST',
+      body: { providerId },
+    });
+    return { ok: true, media };
+  } catch (error) {
+    return failure(error, 'We could not add that GIF.');
   }
 }

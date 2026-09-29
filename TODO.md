@@ -5,10 +5,87 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-09-28 · Current phase: **4/5 — launch scope on web and mobile; provider credentials, load
-tests and legal review outstanding**
+Last updated: 2026-09-29 · Current phase: **5 — brief screen set and module backlog built on every client;
+provider credentials, staging load tests and legal review outstanding**
 
-## This pass (2026-09-28)
+## This pass (2026-09-29)
+
+Built in parallel workstreams, then verified together against a live stack. Migrations V1058–V1081 (V1061,
+V1072, V1077, V1079, V1080 unused) applied cleanly to the local database.
+
+### Built
+
+- **Stories:** highlights (V1058), archive page, mention and poll stickers with voting and drag positioning,
+  reactions and replies (replies are direct messages carrying a story reference), on web and mobile.
+- **Graph and profile:** own muted/restricted/close-friends lists (V1059), profile Communities and Reels tabs,
+  profile links (up to 5) and birthday with its own privacy setting (V1074), content languages and
+  auto-translate preference (V1073) used as a soft boost in Discover.
+- **Posts:** archive (V1060), GIF search and import behind `nexora.gif.provider` (SSRF-guarded to the
+  provider CDN), GIFs in post and message composers, mobile image reorder, custom audience and draft
+  attachments, in-player reel comments.
+- **Communities, events, pages:** event discussion threads (V1062) with host notifications (V1075), pinned
+  community posts (V1063), moderator removal of published community posts (V1078), page CTA and contact
+  (V1064), web page insights, roles and edit.
+- **Search:** events, videos and creators tabs, date/media/sort filters, trigram fallback (V1065), and
+  `503 SEARCH_UNAVAILABLE` plus a status-page `search` flag and handle-prefix suggest fallback (RB-33).
+- **Recommended posts:** a heuristic candidate pipeline (friends-of-follows, hashtags, communities,
+  velocity) with safety, block, mute and diversity filtering; Discover falls back to the velocity window on
+  failure. Not a model.
+- **Caching:** profile projection, handle→id, unread counts and trending in Redis, per
+  `docs/operations/CACHE_DESIGN.md`. Relationship, feed page and counter caches remain declared and unused.
+- **Domain events:** `ProfileUpdated`, `ReportCreated`, `NotificationCreated`, `PostArchived`/`Unarchived`,
+  `PostRemovedByCommunity`, `EventDiscussionPosted`; new consumers for post edits, audience changes,
+  deletions, enforcement and account state; block fan-out to stories and group messages.
+- **Admin:** case content preview, reviewer and escalation notes (V1066), message context for message
+  cases, server-side queue filters with subject country/language (V1067), queue order fix (V1076 — IMMEDIATE
+  now claims first; before, text sort put it last), per-user reports, content browse lists (V1081), daily
+  volume series and an account-state rollup (V1068–V1069), flag targeting rules, incident log (V1070).
+- **Creator studio:** comment moderation, engagement series (V1071), media library, profile, and a
+  monetization readiness checklist that states monetization is not available.
+- **Auth:** passwordless passkey sign-in with discoverable credentials on web and mobile.
+- **Mobile parity:** presence, emoji picker, language and region, onboarding name/languages/communities
+  steps, passkey sign-in, a connection banner on every route, offline message queue, cached inbox and
+  notifications, editable privacy levels, and external links via `url_launcher` 6.3.2.
+- **Web:** loading and error states on every route segment, an app-wide offline banner, onboarding languages
+  step, and a branding check (`scripts/check-branding.sh`) wired into CI.
+- **Infra and docs:** RB-32 (analytics salt rotation) and RB-33 (search unavailable), CACHE_DESIGN, COST_MODEL,
+  LEGAL_REVIEW, seeds for communities/pages/events/stories, an opt-in compose `apps` profile, promtool,
+  k6 and studio e2e CI jobs, a signed mobile release workflow and optional post-deploy staging E2E (both skip
+  until their secrets exist).
+
+### Defects found while verifying
+
+- Moderation claim order sorted `escalation_flag` as text, so every ordinary case was claimed ahead of
+  child-safety and terrorism cases (V1076).
+- Mobile onboarding wrote `privacy.posts.default_audience`, which the server refuses, so the audience a new
+  user chose was silently dropped. Now `privacy.content.default_post_audience`, with a regression test.
+- Mobile privacy switches sent `YES`/`NO`, which the server rejects.
+- The regenerated contract typed profile links with optional `url`; the web now uses `ProfileViewWithLinks`.
+
+### Measured this pass
+
+- `scripts/mvnq.sh install` → **BUILD SUCCESS**, **2,647 tests** (platform 540, api 2,100, realtime 7), 0
+  failures, **0 compiler warnings**.
+- Vitest → web **161**, admin **86**, creator studio **56**, all passing. `pnpm -r typecheck` and `lint` clean;
+  `format:check`, `verify-format.sh`, `verify-routes.sh`, `check-branding.sh` pass.
+- `apps/mobile` → `flutter analyze --fatal-infos` clean, **397 tests** passing.
+- Live stack: migrations to V1081 applied; `verify-schema.sh` passes; `openapi.json` synced (405 paths) and
+  `contracts check` matches the running API; all 262 web call sites resolve; `verify-all.sh` **27 suites,
+  1,588 assertions, 0 failures** (oauth and delivery need provider mode).
+- Not run: the new Playwright specs `apps/web/e2e/passkey-login.spec.ts`,
+  `apps/admin/e2e/{case-panels,passkey-privileged}.spec.ts`, `apps/creator-studio/e2e/studio.spec.ts`;
+  `ModerationQueueOrderDbTest` (needs a throwaway Postgres URL).
+
+### Still not done — do not describe these as working
+
+- Provider credentials (FCM/APNs, Google/Apple, Twilio/SNS, clamd, a GIF provider key), store accounts for
+  `mobile-release.yml`, and staging for load tests S1–S3 and post-deploy E2E.
+- Legal review (`docs/security/LEGAL_REVIEW.md`), and with it under-18 accounts in India/EU/UK and EU/UK launch.
+- Translation: `translateAutomatically` is stored and shown, but nothing translates.
+- Kafka, OpenSearch, module extraction, Kubernetes deployment: each waits for its documented trigger.
+- Monetization: Phase 8.
+
+## Previous pass (2026-09-28)
 
 The open backlog was re-verified item by item against the code: 55 checkboxes below are now ticked with a
 "Done (2026-09-28)" note naming the evidence, and 11 partial items carry a one-sentence "Remaining" gap. The

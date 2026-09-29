@@ -184,6 +184,14 @@ class PushService {
 String pushTargetRoute(String? path) {
   if (path == null || !path.startsWith('/')) return '/activity';
   final clean = path.split('?').first.split('#').first;
+  // An EVENT_DISCUSSION push opens `/e/{id}?focus=discussion#discussion-heading` (the query for this app, the anchor
+  // for the web). Only that one known focus is carried over: the rest of a query is the web's business and is
+  // dropped, as before, so a push cannot smuggle arbitrary parameters into a route.
+  if (clean.startsWith('/e/') && clean.length > 3 && !clean.substring(3).contains('/')) {
+    final uri = Uri.tryParse(path);
+    final focused = uri?.queryParameters['focus'] == 'discussion' || uri?.fragment == 'discussion-heading';
+    return focused ? '$clean?focus=discussion' : clean;
+  }
   // The same shape on both clients. `/c/` is not here: the web addresses a community by slug and this app
   // by id, so the path would not resolve.
   const direct = ['/p/', '/u/', '/e/', '/messages/'];

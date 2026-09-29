@@ -68,7 +68,7 @@ class ModerationBrowseServiceTest {
 
     private final CaseService caseService = new CaseService(cases, Mockito.mock(ReportRepository.class),
             Mockito.mock(DecisionRepository.class), Mockito.mock(StrikeRepository.class), optOuts,
-            Mockito.mock(AccountDirectory.class), clock);
+            Mockito.mock(AccountDirectory.class), store, audit, clock);
 
     private final ModerationBrowseService service = new ModerationBrowseService(store, cases, caseService, labels,
             targets, audit, cursors, clock);

@@ -26,10 +26,61 @@ public class PostCandidateService implements PostCandidates {
 
     private final PostRepository posts;
     private final HashtagStore hashtags;
+    /** The recommended-post reads (brief §48). Public originals only; see the port. */
+    private final com.nexora.posts.infrastructure.RecommendedPostCandidateStore recommended;
 
-    public PostCandidateService(PostRepository posts, HashtagStore hashtags) {
+    public PostCandidateService(PostRepository posts, HashtagStore hashtags,
+                                com.nexora.posts.infrastructure.RecommendedPostCandidateStore recommended) {
         this.posts = posts;
         this.hashtags = hashtags;
+        this.recommended = recommended;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<Candidate> publicPostsByAuthors(Collection<UUID> authorIds, Instant before, Instant since,
+                                                int limit) {
+        if (authorIds == null || authorIds.isEmpty() || !validWindow(before, since)) {
+            return List.of();
+        }
+        return recommended.byAuthors(Set.copyOf(authorIds), before, since, bounded(limit));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<Candidate> publicPostsWithHashtags(Collection<String> tags, Instant before, Instant since,
+                                                   int limit) {
+        if (tags == null || tags.isEmpty() || !validWindow(before, since)) {
+            return List.of();
+        }
+        return recommended.withHashtags(Set.copyOf(tags), before, since, bounded(limit));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<Candidate> publicCommunityPosts(Collection<UUID> communityIds, Instant before, Instant since,
+                                                int limit) {
+        if (communityIds == null || communityIds.isEmpty() || !validWindow(before, since)) {
+            return List.of();
+        }
+        return recommended.inCommunities(Set.copyOf(communityIds), before, since, bounded(limit));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Set<String>> publicHashtagsOf(Collection<UUID> postIds) {
+        if (postIds == null || postIds.isEmpty()) {
+            return Map.of();
+        }
+        return recommended.publicHashtagsOf(Set.copyOf(postIds));
+    }
+
+    private static boolean validWindow(Instant before, Instant since) {
+        return before != null && since != null && before.isAfter(since);
+    }
+
+    private static int bounded(int limit) {
+        return Math.min(Math.max(limit, 1), MAX_LIMIT);
     }
 
     @Override
@@ -75,6 +126,6 @@ public class PostCandidateService implements PostCandidates {
     private static Candidate candidateOf(PostEntity post) {
         return new Candidate(post.getId(), post.getAuthorId(), post.getCreatedAt(),
                 Math.max(0, post.getReactionCount()), Math.max(0, post.getCommentCount()),
-                Math.max(0, post.getShareCount()));
+                Math.max(0, post.getShareCount()), post.getLanguage());
     }
 }

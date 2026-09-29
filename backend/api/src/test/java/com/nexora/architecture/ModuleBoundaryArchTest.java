@@ -62,7 +62,7 @@ class ModuleBoundaryArchTest {
             "admin", "analytics", "auth", "comments", "communities", "creators", "events",
             "featureflags", "feed", "identity", "media", "messaging", "moderation", "notifications",
             "pages", "posts", "privacy", "profiles", "reactions", "recommendations", "search",
-            "security", "shortvideo", "socialgraph", "stories", "users"));
+            "security", "shortvideo", "socialgraph", "stories", "translation", "users"));
 
     /**
      * Packages under {@code com.nexora} that are deliberately not modules.
@@ -126,8 +126,11 @@ class ModuleBoundaryArchTest {
             // `notifications` for `notifications.api.NotificationTextSource`: posts lends a post's body so a mention
             // matching the recipient's muted keywords is not raised. A consumer-declared port, the same shape as
             // users -> notifications; notifications imports nothing from posts, so the edge closes no cycle.
+            // `events` for event discussion threads (V1062): a discussion entry is a post with an `event_id`, and
+            // `events.api.EventDiscussionAccess` is its container gate, the same role CommunityAccess plays for a
+            // community post. One-way — events imports nothing from posts, so the edge closes no cycle.
             Map.entry("posts", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
-                    "communities", "reactions", "pages", "notifications")),
+                    "communities", "reactions", "pages", "notifications", "events")),
             // `users` for the export file capability (`users.api.ExportFileSink`): MediaAccountExport puts the originals
             // into the data-export archive through it. One-way — users depends on identity and notifications only,
             // neither of which reaches media, so no cycle. Folding the capability into platform's AccountExport.Sink
@@ -155,8 +158,11 @@ class ModuleBoundaryArchTest {
             // variant, and `FlagAutomation` is the guardrail's off switch. featureflags depends on nothing, so the
             // edge cannot close a cycle. (`posts` also gained `PostImpressionSink`, the same edge as before: feed
             // pushes impression counts into posts, and posts never reads feed's markers.)
+            // `identity` for Discover's reading-language preference (V1073): `identity.api.ContentLanguagePreferences`
+            // is read once per page and `ContentLanguages.primarySubtag` compares a post's tag with it. identity
+            // imports nothing, so the edge cannot close a cycle.
             Map.entry("feed", Set.of("posts", "socialgraph", "privacy", "communities", "pages",
-                    "moderation", "profiles", "featureflags")),
+                    "moderation", "profiles", "featureflags", "identity")),
             Map.entry("messaging", Set.of("identity", "privacy", "socialgraph", "media", "reactions")),
             Map.entry("notifications", Set.of("socialgraph")),
             Map.entry("search", Set.of("privacy", "socialgraph", "identity", "moderation", "posts",
@@ -170,12 +176,24 @@ class ModuleBoundaryArchTest {
             // (StaffTargetResolver): a reviewer can look up, or open a case on, a page or a community, and the
             // facts come from PageAccess.summary / CommunityAccess.summary. Read-only, one-way — neither module
             // imports moderation, so no cycle.
+            //
+            // `media` and `shortvideo` are the same lookup, extended (W6): a reviewer's snapshot renders the target's
+            // media through MediaAccess.renderAll and a MEDIA target's facts through MediaCaseSnapshots, and a
+            // SHORT_VIDEO target resolves to its companion post through ShortVideoAccess.summary. Read-only and
+            // one-way: neither module imports moderation.
+            //
+            // The staff content browser adds no edge: it lists through each module's metadata-only *StaffListing
+            // port (posts, comments, shortvideo, stories, pages, communities), all already declared here.
             Map.entry("moderation", Set.of("identity", "privacy", "posts", "messaging",
-                    "comments", "stories", "pages", "communities")),
+                    "comments", "stories", "pages", "communities", "media", "shortvideo")),
             // `identity` for account tenure and the staff flag in risk scoring (AccountRiskService). identity is the
             // root of the graph and imports nothing, so the edge cannot close a cycle.
             Map.entry("security", Set.of("moderation", "admin", "identity")),
-            Map.entry("analytics", Set.of("privacy")),
+            // `identity` for the account-state rollup (V1068): DailyMetricsWorker snapshots
+            // `identity.api.AccountAdministration.totals` — aggregate counts only — into analytics_account_state_daily.
+            // identity imports nothing, so the edge cannot close a cycle. The daily volumes need no edge at all: each
+            // owning module implements `platform.metrics.DailyVolumeSource` for its own tables.
+            Map.entry("analytics", Set.of("privacy", "identity")),
             Map.entry("featureflags", Set.of()),
             // `analytics` for the dashboard series (`analytics.api.DailyMetrics`): the rollups DailyMetricsWorker writes,
             // read-only. One-way — analytics depends on privacy only, which does not reach admin.
@@ -185,8 +203,11 @@ class ModuleBoundaryArchTest {
             // `reactions` because a story can be reacted to. That last edge is the same pair `posts`, `comments`
             // and `messaging` already have, and it arrived with StoryReactableTarget — the resolver that turned
             // PUT /reactions/STORY/{id} from a 501 into a working route.
+            // `messaging` for story replies (`messaging.api.StoryReplyDelivery`): a reply is a direct message to
+            // the author, sent through messaging's own gates. One-way — messaging stores the story id as a bare
+            // UUID and imports nothing from stories, so the edge cannot close a cycle.
             Map.entry("stories", Set.of("identity", "privacy", "socialgraph", "media", "moderation",
-                    "profiles", "reactions")),
+                    "profiles", "reactions", "messaging")),
             // `shortvideo` depends on `posts` and, notably, on nothing else that decides visibility. Every short
             // video is also a post, so one composer, one moderation path and one reaction model — the immersive feed
             // is a different surface, not a different content type (V1010's own schema comment). That is why there
@@ -206,14 +227,32 @@ class ModuleBoundaryArchTest {
             // `moderation` (ReachLimits: a reach-limited item is never recommended), `profiles` (the interest
             // vocabulary behind TOPICS) and `posts` (followed hashtags, which rank TOPICS). All through api ports,
             // all one-way: nothing depends on `recommendations`.
+            // Recommended posts (brief §48) added four more, still one-way: `feed` (it implements
+            // `feed.api.DiscoverCandidates` for GET /feed/discover — feed looks the bean up through an
+            // ObjectProvider and imports nothing back — and reads `feed.api.FeedNegativeSignals`, the viewer's hides
+            // and "not interested"), `reactions` and `comments` (`ReactedPosts` / `CommentedPosts`: the viewer's own
+            // recently engaged post ids, for interest tags), and `identity` (`ContentLanguagePreferences` for the
+            // content-language boost). None of the four imports recommendations.
             Map.entry("recommendations", Set.of("communities", "privacy", "shortvideo", "socialgraph",
-                    "moderation", "posts", "profiles")),
+                    "moderation", "posts", "profiles", "feed", "reactions", "comments", "identity")),
             // `creators` owns no tables and sits at the leaf of the graph like `recommendations`: nothing depends
             // on it, so the whole creator surface can be extracted or switched off without touching either module
             // it reads from.
             // `socialgraph` for the follower chart (`socialgraph.api.FollowerGrowth`): daily counts for the caller's own
             // account. One-way — socialgraph depends on identity and privacy, neither of which reaches creators.
-            Map.entry("creators", Set.of("pages", "posts", "socialgraph")));
+            // `comments` and `reactions` for the engagement chart and the cross-post held-comment queue
+            // (`comments.api.CommentActivity`, `reactions.api.ReactionActivity`): per-day counts and the held rows on the
+            // caller's own posts. `identity`, `auth` and `moderation` for the monetization readiness checklist
+            // (`AccountDirectory`, `auth.api.SecondFactorStatus`, `AccountStanding`): facts about the caller's own
+            // account. All read-only, all one-way — none of the five imports creators, which is still the leaf.
+            Map.entry("creators", Set.of("pages", "posts", "socialgraph", "comments", "reactions", "identity",
+                    "auth", "moderation")),
+            // `translation` (brief §56) owns no tables and sits at the leaf like `creators`: nothing depends on it.
+            // `posts` and `comments` for the gated text (`posts.api.PostText`, `comments.api.CommentText` — the read
+            // gate first, then the body), `identity` for the default target language
+            // (`ContentLanguagePreferences`, `ContentLanguages`). A module of its own because a comment's text needs
+            // `comments`, and `comments` already depends on `posts`, so neither could host it without a cycle.
+            Map.entry("translation", Set.of("posts", "comments", "identity")));
 
     private static JavaClasses production;
 

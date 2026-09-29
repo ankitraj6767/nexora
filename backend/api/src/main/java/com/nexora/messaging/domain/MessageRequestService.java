@@ -54,6 +54,8 @@ public class MessageRequestService {
     private final ConversationProjector projector;
     private final DomainEventPublisher events;
     private final Clock clock;
+    /** The global unread badge cache; null means uncached. */
+    private final com.nexora.platform.cache.CachePort cache;
 
     public MessageRequestService(MessageRequestRepository requests,
                                  ConversationRepository conversations,
@@ -62,6 +64,19 @@ public class MessageRequestService {
                                  ConversationProjector projector,
                                  DomainEventPublisher events,
                                  Clock clock) {
+        this(requests, conversations, participants, messages, projector, events, clock, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public MessageRequestService(MessageRequestRepository requests,
+                                 ConversationRepository conversations,
+                                 ParticipantRepository participants,
+                                 MessageRepository messages,
+                                 ConversationProjector projector,
+                                 DomainEventPublisher events,
+                                 Clock clock,
+                                 com.nexora.platform.cache.CachePort cache) {
+        this.cache = cache;
         this.requests = requests;
         this.conversations = conversations;
         this.participants = participants;
@@ -151,6 +166,9 @@ public class MessageRequestService {
                     self.leave(now);
                     participants.save(self);
                 });
+        // The decliner left the conversation, so their badge must stop counting it. Loud, as for any lost access.
+        com.nexora.platform.cache.UnreadCounts.evict(cache, com.nexora.platform.cache.UnreadCounts.CONVERSATIONS,
+                java.util.List.of(actor.userId()));
 
         // Deliberately no event and no notification. See the class comment.
         log.info("Message request {} declined by {}", requestId, actor.userId());

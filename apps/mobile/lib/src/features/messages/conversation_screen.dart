@@ -7,18 +7,24 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../core/api_exception.dart';
 import '../../core/realtime_client.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/app_config.dart';
 import '../../models/conversation.dart';
+import '../../models/gif.dart';
 import '../../models/message.dart';
+import '../../models/presence.dart';
 import '../../services/media_service.dart';
+import '../../services/outbox.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/l10n_format.dart';
 import '../../util/video_pick.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/emoji_picker.dart';
+import '../../widgets/gif_picker_sheet.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
 import '../media/media_viewer_screen.dart';
@@ -26,6 +32,7 @@ import '../moderation/report_sheet.dart';
 import 'forward_sheet.dart';
 import 'outgoing_media.dart';
 import 'voice_note.dart';
+import '../../theme/brand.dart';
 
 /// One conversation, live.
 ///
@@ -42,10 +49,13 @@ import 'voice_note.dart';
 /// server can read them. That is stated in the conversation's own details rather than implied by a
 /// padlock nobody earned.
 class ConversationScreen extends StatefulWidget {
-  const ConversationScreen({super.key, required this.conversationId, this.pickAttachment});
+  const ConversationScreen({super.key, required this.conversationId, this.pickAttachment, this.pickGif});
 
   /// Replaces the platform picker. Tests use it to hand in an image without a platform channel.
   final Future<PickedAttachment?> Function(BuildContext context)? pickAttachment;
+
+  /// Replaces the GIF picker sheet, for the same reason.
+  final Future<GifPick?> Function(BuildContext context)? pickGif;
 
   final String conversationId;
 
@@ -53,10 +63,26 @@ class ConversationScreen extends StatefulWidget {
   State<ConversationScreen> createState() => _ConversationScreenState();
 }
 
+/// Collapsed messages from blocked accounts the person chose to see, by message id.
+///
+/// In memory for the life of the app process on purpose — the mobile counterpart of the web client's
+/// `sessionStorage`: "Show" survives leaving and reopening the conversation, and the next launch starts
+/// collapsed again, because the block is still in force and the reveal was a one-off.
+final Set<String> _revealedBlockedMessages = <String>{};
+
 class _ConversationScreenState extends State<ConversationScreen> {
   final _composer = TextEditingController();
+  final _composerFocus = FocusNode();
   final _scrollController = ScrollController();
   final _random = Random();
+
+  /// The other person in a direct conversation, whose presence the header shows. Null in a group, where a
+  /// row of dots would say little and cost a subscription per member.
+  String? _watchedUserId;
+  Presence? _presence;
+
+  /// Queued messages the outbox has just sent, to replace their optimistic bubbles.
+  StreamSubscription<Message>? _outboxSent;
 
   Conversation? _conversation;
   List<Message> _messages = [];
@@ -101,12 +127,21 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final services = _services = NexoraScope.of(context);
     services.realtime.subscribe(_channel);
     _frames = services.realtime.frames.listen(_onFrame);
+    _outboxSent = services.outbox.sentMessages.listen(_onQueuedSent);
+    services.outbox.addListener(_onOutboxChanged);
+    services.presence.addListener(_onPresenceChanged);
     _load();
   }
 
   @override
   void dispose() {
     _frames?.cancel();
+    _outboxSent?.cancel();
+    _services.outbox.removeListener(_onOutboxChanged);
+    _services.presence.removeListener(_onPresenceChanged);
+    final watched = _watchedUserId;
+    if (watched != null) _services.presence.unwatch(watched);
+    _composerFocus.dispose();
     for (final outgoing in _outgoing.values) {
       outgoing.dispose();
     }
@@ -141,10 +176,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
       if (!mounted) return;
       setState(() {
         _conversation = conversation;
-        _messages = history;
+        _messages = [...history, ..._queuedBubbles(history)];
         _loading = false;
       });
       _markRead();
+      _watchCounterpart(conversation);
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -152,6 +188,130 @@ class _ConversationScreenState extends State<ConversationScreen> {
         _loading = false;
       });
     }
+  }
+
+  // ------------------------------------------------------------------ outbox
+
+  /// Messages written here while offline — still queued, or refused — that [history] does not contain yet,
+  /// as bubbles. This is what keeps a queued message on screen across leaving the conversation and a
+  /// process restart, rather than it silently existing only in the outbox.
+  List<Message> _queuedBubbles(List<Message> history) {
+    final viewerId = _viewerId;
+    if (viewerId == null) return const [];
+    final outbox = _services.outbox;
+    final landed = history.map((m) => m.clientId).whereType<String>().toSet();
+    Message bubble(OutboxEntry entry, MessageStatus status) => Message.optimistic(
+          clientId: entry.key,
+          conversationId: widget.conversationId,
+          senderId: viewerId,
+          body: entry.body,
+          replyToMessageId: entry.replyToMessageId,
+        )
+          ..status = status
+          ..failureMessage = entry.lastError;
+    return [
+      for (final entry in outbox.pendingMessagesFor(widget.conversationId))
+        if (!landed.contains(entry.key)) bubble(entry, MessageStatus.sending),
+      for (final entry in outbox.failedMessagesFor(widget.conversationId))
+        if (!landed.contains(entry.key)) bubble(entry, MessageStatus.failed),
+    ];
+  }
+
+  /// Whether [clientId] is waiting in the outbox for a connection, rather than in flight.
+  bool _isQueued(String? clientId) =>
+      clientId != null &&
+      _services.outbox.pendingMessagesFor(widget.conversationId).any((entry) => entry.key == clientId);
+
+  void _onQueuedSent(Message sent) {
+    // Matched on clientId alone: it is unique per message, and this conversation's bubbles are the only
+    // ones on screen.
+    if (!mounted || sent.clientId == null) return;
+    final index = _messages.indexWhere((m) => m.clientId == sent.clientId);
+    if (index < 0) return;
+    setState(() => _messages[index] = sent);
+    _services.analytics.record('message_sent', properties: {
+      'conversationId': widget.conversationId,
+      'kind': sent.kind,
+      'bodyLength': sent.body.runes.length,
+      'hasAttachment': false,
+      'viaWebsocket': false,
+      'queuedOffline': true,
+    });
+  }
+
+  /// A queued message the server refused turns its bubble into "Not sent" with the reason and a retry.
+  void _onOutboxChanged() {
+    if (!mounted) return;
+    final refused = {
+      for (final entry in _services.outbox.failedMessagesFor(widget.conversationId)) entry.key: entry,
+    };
+    var changed = false;
+    for (final message in _messages) {
+      final entry = refused[message.clientId];
+      if (entry != null && message.status != MessageStatus.failed) {
+        message
+          ..status = MessageStatus.failed
+          ..failureMessage = entry.lastError;
+        changed = true;
+      }
+    }
+    // Rebuilt either way: a queued bubble's "waiting for a connection" line depends on the queue.
+    setState(() {});
+    if (changed) _scrollToBottom();
+  }
+
+  /// Hands a text message to the outbox, keeping its bubble. Used when there is no connection to send on.
+  Future<void> _queue(Message message) async {
+    final clientId = message.clientId;
+    if (clientId == null) return;
+    await _services.outbox.enqueueMessage(
+      conversationId: widget.conversationId,
+      body: message.body,
+      clientId: clientId,
+      replyToMessageId: message.replyToMessageId,
+    );
+    if (!mounted) return;
+    setState(() {
+      message
+        ..status = MessageStatus.sending
+        ..failureMessage = null;
+    });
+  }
+
+  // ---------------------------------------------------------------- presence
+
+  void _watchCounterpart(Conversation conversation) {
+    if (conversation.isGroup || _watchedUserId != null) return;
+    final other = conversation.counterpart(viewerId: _viewerId ?? '');
+    if (other == null) return;
+    _watchedUserId = other.userId;
+    _services.presence.watch(other.userId).then((presence) {
+      if (mounted) setState(() => _presence = presence);
+    });
+  }
+
+  void _onPresenceChanged() {
+    final watched = _watchedUserId;
+    if (watched == null || !mounted) return;
+    final next = _services.presence.of(watched);
+    if (next != _presence) setState(() => _presence = next);
+  }
+
+  /// "Online", "Last seen 5m", or nothing — whatever the other person's settings let the viewer know.
+  String? _presenceLine(L10n l10n) {
+    final presence = _presence;
+    if (presence == null || _typing.isNotEmpty) return null;
+    if (presence.online) return l10n.presenceOnline;
+    final lastSeen = presence.lastSeen;
+    if (lastSeen != null) return l10n.presenceLastSeen(relativeTimeOf(context, lastSeen.toLocal()));
+    return null;
+  }
+
+  Future<void> _insertEmoji() async {
+    final emoji = await showEmojiPicker(context);
+    if (emoji == null || !mounted) return;
+    insertAtCursor(_composer, emoji);
+    _composerFocus.requestFocus();
   }
 
   Future<void> _loadOlder() async {
@@ -248,6 +408,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
               deletedForEveryone: existing.deletedForEveryone,
               editedFlag: existing.editedFlag,
               pendingReview: existing.pendingReview,
+              forwarded: existing.forwarded,
+              storyId: existing.storyId,
+              fromBlockedAccount: existing.fromBlockedAccount,
             );
           }
         });
@@ -305,6 +468,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
     });
     _scrollToBottom();
 
+    // No connection: straight to the outbox, which sends it with this same clientId when one returns.
+    if (!services.network.isOnline) {
+      await _queue(optimistic);
+      return;
+    }
+
     if (services.realtime.isReady && optimistic.replyToMessageId == null) {
       // The frame grammar carries no reply or media field, so anything with either goes over HTTP. That
       // is a protocol limit, documented server-side, not an oversight here.
@@ -350,6 +519,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
       });
     } catch (error) {
       if (!mounted) return;
+      if (error is ApiException && error.isNetwork) {
+        // Nothing reached the server (or its answer never came back). Queued rather than failed; if it did
+        // land, the retry with the same clientId is answered with that message instead of a duplicate.
+        await _queue(optimistic);
+        return;
+      }
       setState(() {
         final index = _messages.indexWhere((m) => m.clientId == clientId);
         if (index >= 0) {
@@ -368,6 +543,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   /// Always over HTTP: the socket's frame grammar has no media field. The upload goes straight to object
   /// storage as for posts, and the message is sent with the asset id once the bytes have landed.
   Future<void> _attach() async {
+    if (!_attachmentsOnline()) return;
     final picker = widget.pickAttachment;
     if (picker != null) {
       final picked = await picker(context);
@@ -437,12 +613,69 @@ class _ConversationScreenState extends State<ConversationScreen> {
     _sendAttachment(bytes: bytes, video: video, contentType: contentType);
   }
 
-  /// Starts one attachment message: an optimistic bubble, then upload, then send.
+  /// Attachments are never queued offline (see [Outbox]: the bytes would have to outlive the process, and an
+  /// asset id from an earlier session may already be reaped), so without a connection they are refused up
+  /// front, with the composer's text left where it is, rather than started and failed.
+  bool _attachmentsOnline() {
+    if (_services.network.isOnline) return true;
+    showMessage(context, L10n.of(context).messagesAttachmentNeedsConnection, isError: true);
+    return false;
+  }
+
+  /// One GIF, as its own message — the post composer's picker and import, reused.
+  ///
+  /// A message carries one attachment from this client, which is within every server's per-message limit
+  /// (`attachments.maxPerMessage` is at least 1). With a search provider (`capabilities.gifSearch`) the picker
+  /// opens first and a chosen GIF is imported server-side by id; "Choose a GIF file", or no provider, falls
+  /// through to the gallery, where the file must really be a GIF.
+  Future<void> _pickGif() async {
+    if (!_attachmentsOnline()) return;
+    final l10n = L10n.of(context);
+    final config = _services.config.config;
+    final override = widget.pickGif;
+    if (override != null || config.gifSearchAvailable) {
+      final pick = override != null
+          ? await override(context)
+          : await showGifPicker(context, provider: config.gifProvider);
+      if (pick == null || !mounted) return;
+      if (pick is GifPickResult) {
+        _sendGif(pick.gif);
+        return;
+      }
+    }
+    final XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.gallery, requestFullMetadata: false);
+    } catch (_) {
+      if (mounted) showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      return;
+    }
+    if (file == null || !mounted) return;
+    final bytes = await file.readAsBytes();
+    if (!mounted) return;
+    final contentType = file.mimeType ?? imageContentTypeFor(file.name);
+    final isGif = bytes.length >= 6 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46;
+    if (contentType != 'image/gif' || !isGif) {
+      showMessage(context, l10n.composerNotAGif, isError: true);
+      return;
+    }
+    if (bytes.length > config.maxImageBytes) {
+      showMessage(context, l10n.composerImageTooLarge((config.maxImageBytes / (1024 * 1024)).round()),
+          isError: true);
+      return;
+    }
+    _sendAttachment(bytes: bytes, contentType: 'image/gif');
+  }
+
+  void _sendGif(GifResult gif) => _sendAttachment(providerGifId: gif.id, contentType: 'image/gif');
+
+  /// Starts one attachment message: an optimistic bubble, then upload (or GIF import), then send.
   void _sendAttachment({
     Uint8List? bytes,
     PickedVideo? video,
     File? audio,
     Duration? audioDuration,
+    String? providerGifId,
     required String contentType,
   }) {
     final services = NexoraScope.of(context);
@@ -462,7 +695,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ? 'AUDIO'
           : video != null
               ? 'VIDEO'
-              : 'IMAGE',
+              : contentType == 'image/gif'
+                  ? 'GIF'
+                  : 'IMAGE',
     );
     final outgoing = OutgoingMedia(
       clientId: clientId,
@@ -471,6 +706,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       video: video,
       audio: audio,
       audioDuration: audioDuration,
+      providerGifId: providerGifId,
       media: services.media,
       send: (assetId) => services.messages.send(
         widget.conversationId,
@@ -505,7 +741,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final recorder = _recorder ??= VoiceNoteRecorder();
     try {
       if (!await recorder.hasPermission()) {
-        if (mounted) showMessage(context, l10n.voiceMicDenied, isError: true);
+        if (mounted) showMessage(context, l10n.voiceMicDenied(Brand.name), isError: true);
         return;
       }
       await recorder.start();
@@ -635,12 +871,26 @@ class _ConversationScreenState extends State<ConversationScreen> {
       outgoing.retry();
       return;
     }
+    final services = NexoraScope.of(context);
+    // A queued message the server refused: back into the queue under its own key.
+    if (services.outbox.failedMessagesFor(widget.conversationId).any((e) => e.key == message.clientId)) {
+      setState(() {
+        message
+          ..status = MessageStatus.sending
+          ..failureMessage = null;
+      });
+      await services.outbox.retryFailed(message.clientId!);
+      return;
+    }
+    if (!services.network.isOnline) {
+      await _queue(message);
+      return;
+    }
     setState(() {
       message
         ..status = MessageStatus.sending
         ..failureMessage = null;
     });
-    final services = NexoraScope.of(context);
     try {
       final sent = await services.messages.send(
         widget.conversationId,
@@ -657,6 +907,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
       });
     } catch (error) {
       if (!mounted) return;
+      if (error is ApiException && error.isNetwork && message.media.isEmpty) {
+        await _queue(message);
+        return;
+      }
       setState(() {
         message
           ..status = MessageStatus.failed
@@ -776,6 +1030,31 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 Text(
                   l10n.messagesTyping,
                   style: TextStyle(fontSize: 11, color: context.colors.accent),
+                )
+              else if (_presenceLine(l10n) case final line?)
+                Semantics(
+                  liveRegion: true,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_presence?.online == true) ...[
+                        ExcludeSemantics(
+                          child: Container(
+                            width: 7,
+                            height: 7,
+                            decoration:
+                                BoxDecoration(color: context.colors.success, shape: BoxShape.circle),
+                          ),
+                        ),
+                        const SizedBox(width: Space.x4),
+                      ],
+                      Text(
+                        line,
+                        key: const Key('conversation-presence'),
+                        style: TextStyle(fontSize: 11, color: context.colors.textMuted),
+                      ),
+                    ],
+                  ),
                 ),
             ],
           ),
@@ -833,12 +1112,24 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                   );
                                 }
                                 final message = _messages[index - 1];
+                                // Collapsed: a label and Show, and nothing else — no menu, so nobody replies
+                                // to, forwards or reports a message they have not read.
+                                if (message.collapsesAsBlocked(viewerId: viewerId ?? '') &&
+                                    !_revealedBlockedMessages.contains(message.id)) {
+                                  return _BlockedMessageRow(
+                                    key: ValueKey('blocked-${message.id}'),
+                                    onShow: () =>
+                                        setState(() => _revealedBlockedMessages.add(message.id)),
+                                  );
+                                }
                                 return _MessageBubble(
                                   message: message,
                                   viewerId: viewerId ?? '',
                                   isGroup: conversation?.isGroup ?? false,
                                   onLongPress: () => _openMessageMenu(message),
                                   onRetry: () => _retry(message),
+                                  queued: message.status == MessageStatus.sending &&
+                                      _isQueued(message.clientId),
                                   outgoing: _outgoing[message.clientId],
                                   onCancelUpload: _outgoing[message.clientId] == null
                                       ? null
@@ -848,7 +1139,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
                               },
                             ),
                     ),
-                    _composerBar(context, l10n),
+                    if (conversation?.readOnly == true)
+                      SafeArea(
+                        top: false,
+                        child: Semantics(
+                          liveRegion: true,
+                          child: NoticeBanner(
+                            message: l10n.messagesReadOnlyBody,
+                            icon: Icons.block,
+                          ),
+                        ),
+                      )
+                    else
+                      _composerBar(context, l10n),
                   ],
                 ),
     );
@@ -959,9 +1262,24 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     icon: const Icon(Icons.add_photo_alternate_outlined),
                     tooltip: l10n.messagesAttach,
                   ),
+                  // Offered where the post composer offers it: when the server accepts `image/gif`.
+                  if (config.allowedImageTypes.contains('image/gif'))
+                    IconButton(
+                      key: const Key('message-gif'),
+                      onPressed: _pickGif,
+                      icon: const Icon(Icons.gif_box_outlined),
+                      tooltip: l10n.composerAddGif,
+                    ),
+                  IconButton(
+                    key: const Key('message-emoji'),
+                    onPressed: _insertEmoji,
+                    icon: const Icon(Icons.emoji_emotions_outlined),
+                    tooltip: l10n.emojiPickerOpen,
+                  ),
                   Expanded(
                     child: TextField(
                       controller: _composer,
+                      focusNode: _composerFocus,
                       minLines: 1,
                       maxLines: 5,
                       maxLength: config.messageBodyMaxChars,
@@ -1004,6 +1322,59 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 }
 
+/// A group message from an account the viewer blocked, collapsed until they ask to see it.
+class _BlockedMessageRow extends StatelessWidget {
+  const _BlockedMessageRow({super.key, required this.onShow});
+
+  final VoidCallback onShow;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final l10n = L10n.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x2),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Container(
+          padding: const EdgeInsetsDirectional.only(start: Space.x12),
+          decoration: BoxDecoration(
+            border: Border.all(color: colors.border),
+            borderRadius: BorderRadius.circular(Radii.lg),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.block, size: 14, color: colors.textSubtle),
+              const SizedBox(width: Space.x6),
+              Flexible(
+                child: Text(
+                  l10n.messagesFromBlockedAccount,
+                  style: TextStyle(fontSize: 12, color: colors.textSubtle),
+                ),
+              ),
+              // Its own node with the full sentence ("Show this message from…"), and the tap action kept.
+              Semantics(
+                container: true,
+                button: true,
+                label: l10n.messagesFromBlockedShowLabel,
+                onTap: onShow,
+                excludeSemantics: true,
+                child: TextButton(
+                  key: const Key('blocked-message-show'),
+                  onPressed: onShow,
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  child: Text(l10n.messagesFromBlockedShow),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     required this.message,
@@ -1011,6 +1382,7 @@ class _MessageBubble extends StatelessWidget {
     required this.isGroup,
     required this.onLongPress,
     required this.onRetry,
+    this.queued = false,
     this.outgoing,
     this.onCancelUpload,
     this.onOpenMedia,
@@ -1021,6 +1393,9 @@ class _MessageBubble extends StatelessWidget {
   final bool isGroup;
   final VoidCallback onLongPress;
   final VoidCallback onRetry;
+
+  /// Waiting in the outbox for a connection, as opposed to in flight.
+  final bool queued;
 
   /// Set while this bubble's photo or video is still on its way out.
   final OutgoingMedia? outgoing;
@@ -1106,6 +1481,7 @@ class _MessageBubble extends StatelessWidget {
                           style: TextStyle(fontSize: 11, color: colors.textMuted),
                         ),
                       ),
+                    if (message.isStoryReply) _StoryReplyTag(message: message, isOwn: isOwn),
                     if (message.forwarded)
                       Padding(
                         padding: const EdgeInsetsDirectional.only(bottom: Space.x4),
@@ -1166,6 +1542,27 @@ class _MessageBubble extends StatelessWidget {
                         ],
                       ],
                     ),
+                    if (queued && isOwn)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(top: Space.x4),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.schedule, size: 11, color: colors.textSubtle),
+                              const SizedBox(width: Space.x4),
+                              Flexible(
+                                child: Text(
+                                  l10n.messagesQueuedOffline,
+                                  key: const Key('message-queued'),
+                                  style: TextStyle(fontSize: 11, color: colors.textSubtle),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     // An attachment's failure and retry are shown inside its own progress row.
                     if (failed && pending == null)
                       Padding(
@@ -1261,6 +1658,15 @@ class _OutgoingAttachment extends StatelessWidget {
                   )
                 : bytes != null
                 ? Image.memory(bytes, height: 160, width: 220, fit: BoxFit.cover, gaplessPlayback: true)
+                : outgoing.isGif
+                // A provider GIF has no local bytes; the server's copy replaces this once it is sent.
+                ? Container(
+                    key: const Key('outgoing-gif'),
+                    height: 120,
+                    width: 220,
+                    color: colors.surface,
+                    child: Icon(Icons.gif_box_outlined, color: colors.textMuted, semanticLabel: l10n.composerGifBadge),
+                  )
                 : Container(
                     height: 120,
                     width: 220,
@@ -1300,4 +1706,54 @@ class PickedAttachment {
   final Uint8List? bytes;
   final PickedVideo? video;
   final String contentType;
+}
+
+/// The "Replied to your story" line on a `STORY_REPLY` bubble.
+///
+/// Tappable when the message still names a story: it opens that one frame, and the story gate decides whether
+/// the reader may still watch it (expired, deleted or no longer shared answers "unavailable" there). No
+/// preview of the frame is fetched here — the id is all the message carries, by design.
+class _StoryReplyTag extends StatelessWidget {
+  const _StoryReplyTag({required this.message, required this.isOwn});
+
+  final Message message;
+  final bool isOwn;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final l10n = L10n.of(context);
+    final label = isOwn ? l10n.messagesYouRepliedToStory : l10n.messagesRepliedToYourStory;
+    final storyId = message.storyId;
+    final row = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.auto_stories_outlined, size: 12, color: colors.textSubtle),
+        const SizedBox(width: Space.x4),
+        Flexible(
+          child: Text(
+            label,
+            style: TextStyle(fontSize: 11, color: colors.textSubtle, fontStyle: FontStyle.italic),
+          ),
+        ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(bottom: Space.x4),
+      child: storyId == null
+          ? row
+          : Semantics(
+              button: true,
+              label: l10n.messagesOpenRepliedStory,
+              excludeSemantics: true,
+              child: InkWell(
+                onTap: () => context.push('/stories/view/${Uri.encodeComponent(storyId)}'),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 32),
+                  child: Align(alignment: AlignmentDirectional.centerStart, widthFactor: 1, child: row),
+                ),
+              ),
+            ),
+    );
+  }
 }

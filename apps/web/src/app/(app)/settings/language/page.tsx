@@ -1,8 +1,10 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { getT } from '@/i18n/server';
+import { getFormatLocale, getT } from '@/i18n/server';
 import type { MessageKey, Translator } from '@/i18n/translate';
 import { api, ApiError } from '@/lib/api';
+import { contentLanguageOptions } from '@/lib/content-languages';
+import { getMetaConfig } from '@/lib/meta';
 import { countryOptions, languageOptions, timezoneOptions } from '@/lib/locale-options';
 import type { AccountPreferences } from '../preferences-actions';
 import { LanguageForm } from './LanguageForm';
@@ -26,13 +28,19 @@ function regionLabel(t: Translator, region: string): string {
 
 export default async function LanguageSettingsPage() {
   const t = await getT();
+  const formatLocale = await getFormatLocale();
   let prefs: AccountPreferences | null = null;
   let error: string | null = null;
+  const metaPromise = getMetaConfig();
   try {
     prefs = await api<AccountPreferences>('/api/v1/users/me/preferences');
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('settings.languagePage.loadError');
   }
+  const meta = await metaPromise;
+  const translationProvider = meta?.capabilities?.translation
+    ? (meta.translationProvider ?? null)
+    : null;
 
   const country = prefs?.countryCode
     ? (countryOptions().find((option) => option.value === prefs?.countryCode)?.label ??
@@ -65,6 +73,9 @@ export default async function LanguageSettingsPage() {
             initial={prefs}
             languages={languageOptions()}
             timezones={timezoneOptions()}
+            contentLanguages={contentLanguageOptions(formatLocale)}
+            displayLocale={formatLocale}
+            translationProvider={translationProvider}
           />
 
           <section aria-labelledby="region-heading" className="nx-card p-16">

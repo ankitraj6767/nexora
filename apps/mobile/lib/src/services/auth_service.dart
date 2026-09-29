@@ -113,6 +113,64 @@ class AuthService {
     return LoginResult.fromJson(json as Map<String, dynamic>);
   }
 
+  /// Options for the platform passkey sheet during the second-factor step
+  /// (`POST /auth/webauthn/assertion/options`): `{challenge, rpId, timeoutMs, allowCredentials: [{id,
+  /// transports}], userVerification}`. The challenge is bound to [mfaTicket], so there is no separate id.
+  Future<Map<String, dynamic>> passkeyAssertionOptions(String mfaTicket) async {
+    final json = await _api.post('/api/v1/auth/webauthn/assertion/options',
+        anonymous: true, body: {'mfaTicket': mfaTicket});
+    return json as Map<String, dynamic>;
+  }
+
+  /// Completes the passkey factor (`POST /auth/webauthn/assertion`). [responseJson] is the authenticator's
+  /// `PublicKeyCredential` in its standard JSON form, passed through whole. Always `AUTHENTICATED`, the
+  /// same shape as [completeMfa].
+  Future<LoginResult> completePasskeyAssertion({
+    required String mfaTicket,
+    required String responseJson,
+  }) async {
+    final json = await _api.post('/api/v1/auth/webauthn/assertion', anonymous: true, body: {
+      'mfaTicket': mfaTicket,
+      'response': responseJson,
+    });
+    return LoginResult.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Options for a passwordless passkey sign-in (`POST /auth/webauthn/login/options`): the same shape as
+  /// [passkeyAssertionOptions], with an empty `allowCredentials` and `userVerification: required`. Takes no
+  /// input — nobody is identified yet — and the challenge is single-use and bound to this device's id.
+  Future<Map<String, dynamic>> passkeyLoginOptions() async {
+    final json = await _api.post('/api/v1/auth/webauthn/login/options', anonymous: true);
+    return json as Map<String, dynamic>;
+  }
+
+  /// Completes a passwordless passkey sign-in (`POST /auth/webauthn/login`). The same [LoginResult] as
+  /// [login] — `AUTHENTICATED` with `amr ["webauthn"]` today — and every refusal of the passkey itself is
+  /// the one `PASSKEY_NOT_ACCEPTED`.
+  Future<LoginResult> completePasskeyLogin(String responseJson) async {
+    final json = await _api.post('/api/v1/auth/webauthn/login', anonymous: true, body: {
+      'response': responseJson,
+    });
+    return LoginResult.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Completes a sign-in held for new-device verification, with the code sent to the account's verified
+  /// contact. `OTP_INVALID` leaves the ticket usable; `SESSION_REVOKED` means it is dead.
+  Future<LoginResult> verifyDevice({required String deviceTicket, required String code}) async {
+    final json = await _api.post('/api/v1/auth/login/device/verify', anonymous: true, body: {
+      'deviceTicket': deviceTicket,
+      'code': code,
+    });
+    return LoginResult.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Sends a fresh code on the same device ticket. Capped per ticket and metered per account server-side.
+  Future<LoginResult> resendDeviceCode(String deviceTicket) async {
+    final json = await _api.post('/api/v1/auth/login/device/resend',
+        anonymous: true, body: {'deviceTicket': deviceTicket});
+    return LoginResult.fromJson(json as Map<String, dynamic>);
+  }
+
   // ------------------------------------------------------------------ phone sign-in
 
   /// Texts a sign-in code. The answer is identical whether or not the number is on an account, so the

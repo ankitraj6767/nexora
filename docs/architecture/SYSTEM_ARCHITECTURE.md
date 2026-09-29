@@ -364,6 +364,42 @@ the weight set so a metric change can be attributed. `ChronologicalFeedRanker` i
 fallback when the ranker throws or when a viewer has opted out of personalisation
 (`privacy.data.personalised_recommendations = false`).
 
+Discover (`GET /feed/discover`) is ranked separately by `DiscoverRanker` — engagement velocity × interest — because
+every candidate there is, by construction, an account the viewer does not follow. Version 2 (V1073) adds the
+viewer's **content languages** (`/users/me/preferences`) as a soft multiplier: a post whose `language` primary
+subtag is one of them scores ×1.5; any other post, or one with no language, keeps its full score and is never
+dropped, and a viewer with no languages listed gets version 1's order. It is the viewer's stated preference, not an
+inferred profile, and it reorders only posts that are already moving. Follows are not affected — Discover excludes
+them before ranking, and the home, following and friends feeds do not read the preference.
+
+#### Recommended posts (brief §48) — heuristic, not ML
+
+Discover now serves `recommendations`' POSTS pipeline (`PostCandidateGenerator`, `rankingVersion` 3) and keeps
+the velocity window above as its fallback; `GET /recommendations/posts` serves the same pipeline as ids with
+reason codes. The stages:
+
+1. **Candidate generation** — public originals from the last `nexora.recommendations.posts.lookback-days` (7)
+   days, from four sources: authors followed by the viewer's follows (walking only follows whose following list
+   the viewer may see), hashtags the viewer follows or found on _public_ posts they reacted to or commented on
+   (30 days), public posts in their communities, and the global velocity window.
+2. **Retrieval** — each source reads newest first below the cursor; the page's lower edge is the newest oldest
+   row among the sources that filled their read, so pages never overlap and `nextCursor` stays an instant.
+3. **Policy and safety filtering** — own posts; followed and befriended authors (Home and Following already have
+   them); blocked either way, muted, restricted and restricting authors; hidden posts and authors and 90-day "not
+   interested" authors (`feed_negative_signal`); dismissed posts; reach limits; keyword mutes; and moderation
+   labels — none at all for a minor or with `privacy.data.sensitive_content_filter` on (the default), otherwise
+   never a removed, under-review or geo-withheld post. Hydration then applies the full privacy gate.
+4. **Ranking** — `log1p(engagement + 1) / (ageHours + 2)^1.5` × source boost (friends-of-follows >
+   interest > community > global) × interest overlap × content language. A weighted formula; nothing is learned
+   and nothing is written.
+5. **Diversity** — at most `max-per-author` (2) posts per author per page, and no source above 60% of a page
+   while others have candidates (backfilled, so the mix never shortens a page).
+
+With `privacy.data.personalised_recommendations` off (decided by `TelemetryConsent`, always off for a minor) only
+the global source runs, ranked by velocity and content language. Any failure in the pipeline serves the velocity
+window instead, logged and counted as `nexora.feed.discover.fallback`. Module boundaries:
+`MODULE_BOUNDARIES.md` §"RECOMMENDATIONS".
+
 ### 4.3 Pagination
 
 Cursor only, everywhere (canonical §10.5). The cursor is

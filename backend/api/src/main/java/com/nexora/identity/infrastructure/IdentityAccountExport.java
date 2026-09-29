@@ -40,8 +40,8 @@ public class IdentityAccountExport implements AccountExport {
 
     private static final List<String> USER_COLUMNS = List.of(
             "id", "handle", "display_name", "state", "account_type", "birth_date", "age_band",
-            "region", "country_code", "locale", "timezone", "is_staff", "restricted_processing",
-            "last_active_at", "created_at", "updated_at");
+            "region", "country_code", "locale", "timezone", "content_languages", "translate_automatically",
+            "is_staff", "restricted_processing", "last_active_at", "created_at", "updated_at");
 
     private static final List<String> EMAIL_COLUMNS = List.of(
             "id", "address", "is_primary", "verified_at", "created_at");
@@ -86,6 +86,7 @@ public class IdentityAccountExport implements AccountExport {
         Dataset account = sink.dataset("identity_account",
                 "Your account",
                 "The core record: your handle, display name, account type, language and region, "
+                        + "the languages you read posts in and your translation choice, "
                         + "when you joined and when you were last active.");
         exporter.exportBy("identity_user", USER_COLUMNS, "id", userId, null, account::row);
 

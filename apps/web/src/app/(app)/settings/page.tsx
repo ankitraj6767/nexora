@@ -24,6 +24,7 @@ const SECTIONS: { href: string; label: MessageKey; description: MessageKey }[] =
     description: 'settings.interestsDesc',
   },
   { href: '/scheduled', label: 'settings.scheduled', description: 'settings.scheduledDesc' },
+  { href: '/archive', label: 'settings.archive', description: 'settings.archiveDesc' },
   { href: '/settings/privacy', label: 'settings.privacy', description: 'settings.privacyDesc' },
   { href: '/settings/security', label: 'settings.security', description: 'settings.securityDesc' },
   {
@@ -60,6 +61,17 @@ const SECTIONS: { href: string; label: MessageKey; description: MessageKey }[] =
     description: 'settings.interactionLimitsDesc',
   },
   { href: '/settings/blocked', label: 'settings.blocked', description: 'settings.blockedDesc' },
+  { href: '/settings/muted', label: 'settings.muted', description: 'settings.mutedDesc' },
+  {
+    href: '/settings/restricted',
+    label: 'settings.restricted',
+    description: 'settings.restrictedDesc',
+  },
+  {
+    href: '/settings/close-friends',
+    label: 'settings.closeFriends',
+    description: 'settings.closeFriendsDesc',
+  },
   { href: '/settings/account', label: 'settings.account', description: 'settings.accountDesc' },
 ];
 

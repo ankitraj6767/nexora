@@ -60,7 +60,7 @@ These map to the threat classes we consider most damaging
 | Authorization bypass | Reading a post, conversation, or media item the privacy gate should have denied                                  |
 | Privilege escalation | Reaching a staff capability from a user account, or a higher staff role from a lower one                         |
 | Privacy leak         | Distinguishing "private" from "does not exist" · enumerating users by email, phone or handle · inferring a block |
-| Account takeover     | Anything in the login, refresh, reset, MFA or recovery path                                                      |
+| Account takeover     | Anything in the login, refresh, reset, MFA or recovery path, including passwordless passkey sign-in              |
 | Signed-URL abuse     | Reading media after losing access · writing outside your own prefix                                              |
 | SSRF                 | Reaching internal services through link unfurling or media fetching                                              |
 | Stored XSS           | Executing script from post, comment, bio, community or page content                                              |
@@ -80,6 +80,7 @@ We publish these because pretending otherwise would waste your time and ours.
 | **Public data can be scraped slowly**       | We make _bulk_ collection expensive and detectable, not impossible                                                                                                          |
 | **A state-level adversary is out of scope** | Explicitly not part of our threat model, with the consequences stated                                                                                                       |
 | **Screenshots**                             | Anyone who can see content can save it. We say so in the UI rather than implying otherwise                                                                                  |
+| **A passkey alone is a full sign-in**       | By design: user verification is required, and `amr: ["webauthn"]` satisfies MFA and the staff hardware factor. [Threat model](docs/security/THREAT_MODEL.md) T-36           |
 
 ## Our commitments
 

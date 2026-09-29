@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../l10n/generated/app_localizations.dart';
 import '../models/app_config.dart';
+import '../theme/brand.dart';
 
 // Localised counterparts of the pure helpers in format.dart. Those stay English and context-free because
 // they are unit-tested as plain functions and used where no BuildContext exists; anything a person reads
@@ -44,11 +45,12 @@ const postAudiences = ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVA
 
 /// The one-line explanation under each audience in the composer's picker.
 String audienceDescriptionOf(L10n l10n, Audience audience) => switch (audience) {
-      Audience.public => l10n.audiencePublicBody,
+      Audience.public => l10n.audiencePublicBody(Brand.name),
       Audience.followers => l10n.audienceFollowersBody,
       Audience.friends => l10n.audienceFriendsBody,
       Audience.closeFriends => l10n.audienceCloseFriendsBody,
       Audience.private => l10n.audienceOnlyMeBody,
+      Audience.custom => l10n.audienceCustomBody,
     };
 
 String replySettingsLabelOf(L10n l10n, ReplySettings value) => switch (value) {

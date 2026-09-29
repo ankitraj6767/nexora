@@ -2,10 +2,13 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { api, apiOrForbidden } from '@/lib/api';
 import { compactCount, exactCount, percent, shortDate } from '@/lib/format';
+import { sumByDate } from '@/lib/series';
 import { PageHeader, StatTile, VerifiedBadge } from '@/components/ui';
 import { DailyBars } from '@/components/DailyBars';
+import { EngagementPanel } from '@/components/EngagementPanel';
 import type {
   CreatorDashboard,
+  CreatorEngagementSeries,
   Page,
   PageInsights,
   PageView,
@@ -36,17 +39,19 @@ export const metadata: Metadata = { title: 'Overview' };
  * numbers here are the same ones a viewer would count, not an estimate.
  *
  * <h2>Engagement over time, from what the server actually measures</h2>
- * There is no per-day engagement series for anybody. What exists:
+ * What exists:
  *
+ *   - `GET /creators/me/engagement/series?days=30` — reactions, comments, shares and impressions per UTC
+ *     day on the account's own posts, each counted on the day it happened. Drawn as four small charts;
  *   - `GET /creators/me/dashboard?days=N` — page engagement *totals* over a trailing window. Read at 7,
  *     30 and 90 days, those are three real measurements a creator can compare ("is the last week better
  *     than the monthly rate?") without the studio inventing a daily breakdown between them;
  *   - `GET /pages/{id}/insights` — the only genuinely daily series: gross new followers per page. Summed
  *     across the creator's pages by date.
  *
- * For the personal account there is neither: `/posts/mine` counts are lifetime totals per post, and
- * there is no follower-growth series for a person. The screen says so rather than spreading lifetime
- * totals across the dates the posts were written, which would draw engagement on days it did not happen.
+ * The "recent engagement" tiles stay lifetime totals of the last posts, and are labelled so: `/posts/mine`
+ * counts are totals per post, and spreading them across the dates the posts were written would draw
+ * engagement on days it did not happen. The per-day chart is the series above, never those totals.
  */
 export default async function OverviewPage() {
   const me = await api<ProfileView>('/api/v1/users/me');
@@ -68,6 +73,12 @@ export default async function OverviewPage() {
   );
 
   const pageFollowers = pages.reduce((sum, page) => sum + page.followerCount, 0);
+
+  // Daily engagement on the account's own posts. `null` for an account without the creator permission, which
+  // then simply has no chart rather than a refusal in the middle of its overview.
+  const engagementSeries = await apiOrForbidden<CreatorEngagementSeries>(
+    '/api/v1/creators/me/engagement/series?days=30',
+  );
 
   // Page engagement at three windows. `null` when the account holds no creator permission, which is
   // the same answer for every window, so the section is omitted rather than shown three times refused.
@@ -96,15 +107,11 @@ export default async function OverviewPage() {
     }),
   );
   const readable = insights.filter((entry): entry is PageInsights => entry !== null);
-  const gainsByDate = new Map<string, number>();
-  for (const entry of readable) {
-    for (const point of entry.series) {
-      gainsByDate.set(point.date, (gainsByDate.get(point.date) ?? 0) + point.gained);
-    }
-  }
-  const followerGains = [...gainsByDate.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, value]) => ({ date, value }));
+  const followerGains = sumByDate(
+    readable.map((entry) =>
+      entry.series.map((point) => ({ date: point.date, value: point.gained })),
+    ),
+  );
 
   return (
     <>
@@ -164,9 +171,16 @@ export default async function OverviewPage() {
       </div>
 
       <p className="-mt-12 mb-24 text-xs text-text-subtle">
-        Lifetime totals of those posts. Your personal account has no per-day engagement or follower
-        growth series yet, so there is no chart for it here.
+        Lifetime totals of those posts.
+        {engagementSeries ? ' The chart below counts activity on the day it happened.' : ''}{' '}
+        Follower growth is on{' '}
+        <Link href="/audience" className="nx-focusable rounded-sm underline">
+          Audience
+        </Link>
+        .
       </p>
+
+      {engagementSeries ? <EngagementPanel series={engagementSeries} /> : null}
 
       {hasDashboard ? (
         <>

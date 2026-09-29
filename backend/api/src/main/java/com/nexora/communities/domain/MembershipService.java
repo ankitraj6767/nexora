@@ -18,6 +18,8 @@ import com.nexora.platform.pagination.Page;
 import com.nexora.platform.pagination.PageRequest;
 import com.nexora.platform.pagination.SignedCursor;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyDecisionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
@@ -68,6 +70,7 @@ public class MembershipService {
     private final DomainEventPublisher events;
     private final SignedCursor cursors;
     private final NexoraProperties.Limits limits;
+    private final PrivacyDecisionService privacy;
     private final Clock clock;
 
     public MembershipService(CommunityRepository communities,
@@ -80,6 +83,7 @@ public class MembershipService {
                             DomainEventPublisher events,
                             SignedCursor cursors,
                             NexoraProperties properties,
+                            PrivacyDecisionService privacy,
                             Clock clock) {
         this.communities = communities;
         this.memberships = memberships;
@@ -91,6 +95,7 @@ public class MembershipService {
         this.events = events;
         this.cursors = cursors;
         this.limits = properties.limits();
+        this.privacy = privacy;
         this.clock = clock;
     }
 
@@ -253,7 +258,7 @@ public class MembershipService {
     @Transactional
     public void removeMember(NexoraPrincipal actor, UUID communityId, UUID memberId, String reason) {
         CommunityAuthority.Resolved resolved = authority.requireModerator(actor, communityId);
-        MembershipEntity target = requireRemovableTarget(resolved, communityId, memberId);
+        MembershipEntity target = requireRemovableTarget(actor, resolved, communityId, memberId);
 
         Instant now = clock.instant();
         target.remove(now);
@@ -291,10 +296,14 @@ public class MembershipService {
             throw NexoraException.validation("expiresAt", "IN_THE_PAST",
                     "A ban has to end in the future, or leave it empty for no end date.");
         }
+        // Member or not: a moderator in a block with the account does not act on them (see refuseIfBlocked).
+        if (!userId.equals(actor.userId())) {
+            refuseIfBlocked(actor, userId);
+        }
 
         // The same protection as removal: a moderator cannot ban a peer or the owner.
         memberships.findActive(communityId, userId).ifPresent(target -> {
-            requireRemovableTarget(resolved, communityId, userId);
+            requireRemovableTarget(actor, resolved, communityId, userId);
             target.remove(now);
             memberships.save(target);
             communities.adjustMemberCount(communityId, -1);
@@ -426,12 +435,14 @@ public class MembershipService {
      * comparison rather than two if-statements so that adding a role later cannot silently permit a lateral
      * action.
      */
-    private MembershipEntity requireRemovableTarget(CommunityAuthority.Resolved actorMembership,
+    private MembershipEntity requireRemovableTarget(NexoraPrincipal actor, CommunityAuthority.Resolved actorMembership,
                                                     UUID communityId, UUID memberId) {
         if (memberId.equals(actorMembership.membership().getUserId())) {
             // Leaving is the other endpoint, and it has different consequences for the owner.
             throw new NexoraException(ErrorCode.UNPROCESSABLE);
         }
+        // Before the lookup and the rank check, so a blocked pair gets exactly the answer a missing member gets.
+        refuseIfBlocked(actor, memberId);
         MembershipEntity target = memberships.findActive(communityId, memberId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
@@ -439,6 +450,25 @@ public class MembershipService {
             throw new NexoraException(ErrorCode.FORBIDDEN);
         }
         return target;
+    }
+
+    /**
+     * Refuses a removal or ban between a moderator and an account in a block with them, as {@code NOT_FOUND}.
+     *
+     * <p>{@code PRIVACY_MODEL.md} §4.1, communities row: the blocked pair are absent from each other's member list,
+     * a blocked moderator's moderation actions on the other are refused and left to another moderator, and the
+     * moderator is not told that a specific member blocked them. So the refusal is the same {@code 404 NOT_FOUND}
+     * {@link #requireRemovableTarget} gives for somebody who is not a member — a {@code 403} would confirm both the
+     * membership and the block. Either direction, like every other block rule; the question goes through
+     * {@code privacy} ({@code communities} does not read the social graph), and only its {@code BLOCK} rule refuses
+     * here, so a suspended or deactivated account can still be removed or banned.
+     */
+    private void refuseIfBlocked(NexoraPrincipal actor, UUID targetId) {
+        PrivacyDecision decision = privacy.canCompleteMutualAction(actor, targetId);
+        if (decision.isDenied() && decision.rule() == PrivacyDecision.Rule.BLOCK) {
+            log.info("Moderation action by {} on {} refused: a block is in place", actor.userId(), targetId);
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
     }
 
     // ------------------------------------------------------------------ results

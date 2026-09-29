@@ -118,6 +118,29 @@ export async function dismissPerson(candidateId: string): Promise<ActionResult> 
 }
 
 /**
+ * "Not interested" on a recommended post.
+ *
+ * The feed's own negative-signal route (`POST /feed/signals/NOT_INTERESTED`, `feedKind: DISCOVER`), because that
+ * is the signal both recommended-post surfaces read: the author is left out of recommended posts and Discover for
+ * 90 days, and demoted on Home. No revalidation, for the first reason above — the confirmation must stay on screen.
+ * No English fallback either: the card supplies a localised one when the server sent no message.
+ */
+export async function notInterestedInPost(postId: string): Promise<ActionResult> {
+  try {
+    await api<void>('/api/v1/feed/signals/NOT_INTERESTED', {
+      method: 'POST',
+      body: { postId, feedKind: 'DISCOVER' },
+    });
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, error: error.message, code: error.code };
+    }
+    return { ok: false };
+  }
+}
+
+/**
  * Follows somebody from a suggestion card, without revalidating.
  *
  * The same reasoning as the two actions above, and newly load-bearing: the recommender now drops anybody the viewer

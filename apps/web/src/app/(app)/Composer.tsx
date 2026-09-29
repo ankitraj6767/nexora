@@ -13,10 +13,12 @@ import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { PollEditor } from './composer/PollEditor';
 import { CustomAudiencePicker } from './composer/CustomAudiencePicker';
+import { GifPicker } from './composer/GifPicker';
 import { useTokenAutocomplete } from './composer/useTokenAutocomplete';
 import { SuggestionList, optionId } from '../_ui/SuggestionList';
 import { useAnalytics } from '../_analytics/AnalyticsProvider';
 import type { AnalyticsEventProperties } from '@/lib/analytics/catalogue';
+import { useConnectivity } from '../_connectivity/ConnectivityProvider';
 
 /**
  * The post composer: text with @mention and #hashtag suggestions, up to ten photos with descriptions (or one
@@ -60,18 +62,33 @@ function PostButton({
 }) {
   const t = useT();
   const { pending } = useFormStatus();
+  // Offline: disabled with the reason beside it, rather than a failure after pressing Post. The draft is kept.
+  const { online } = useConnectivity();
+  const offlineReason = useId();
   return (
-    <button type="submit" className="nx-btn-primary px-20" disabled={pending || disabled}>
-      <span aria-live="polite">
-        {pending
-          ? t('composer.posting')
-          : waiting
-            ? t('composer.uploading')
-            : scheduling
-              ? t('composer.schedulePost')
-              : t('composer.post')}
-      </span>
-    </button>
+    <>
+      {online ? null : (
+        <span id={offlineReason} className="text-xs text-text-muted">
+          {t('connectivity.waiting')}
+        </span>
+      )}
+      <button
+        type="submit"
+        className="nx-btn-primary px-20"
+        disabled={pending || disabled || !online}
+        aria-describedby={online ? undefined : offlineReason}
+      >
+        <span aria-live="polite">
+          {pending
+            ? t('composer.posting')
+            : waiting
+              ? t('composer.uploading')
+              : scheduling
+                ? t('composer.schedulePost')
+                : t('composer.post')}
+        </span>
+      </button>
+    </>
   );
 }
 
@@ -80,6 +97,8 @@ export function Composer({
   pollOptionsMax = 4,
   feelings = [],
   canSchedule = true,
+  gifSearch = false,
+  gifProvider = null,
 }: {
   allowVideo?: boolean;
   /** `MetaConfig.pollOptionsMax` — the server's configured ceiling. */
@@ -88,6 +107,10 @@ export function Composer({
   feelings?: FeelingOption[];
   /** `ProfileView.canSchedulePosts` from `/users/me`. False hides the Schedule option. */
   canSchedule?: boolean;
+  /** `MetaConfig.capabilities.gifSearch`. False: the GIF dialog offers file upload only. */
+  gifSearch?: boolean;
+  /** `MetaConfig.gifProvider`, for the provider's required attribution. */
+  gifProvider?: string | null;
 }) {
   const t = useT();
   const [state, formAction] = useActionState<ActionResult, FormData>(createPost, { ok: true });
@@ -96,13 +119,16 @@ export function Composer({
   const [audience, setAudience] = useState<string>('FOLLOWERS');
   const [custom, setCustom] = useState<{ userId: string; name: string }[]>([]);
   const [customOpen, setCustomOpen] = useState(false);
+  const [gifOpen, setGifOpen] = useState(false);
+  const gifFileRef = useRef<HTMLInputElement>(null);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollKey, setPollKey] = useState(0);
   const [scheduling, setScheduling] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
-  const attachments = useAttachments(MAX_PHOTOS, { allowVideo });
+  // GIFs are their own media kind on the server and always accepted as a file; search needs a provider.
+  const attachments = useAttachments(MAX_PHOTOS, { allowVideo, allowGif: true });
   const { clear } = attachments;
   const firstRender = useRef(true);
   const listId = useId();
@@ -331,6 +357,34 @@ export function Composer({
           >
             {allowVideo ? t('composer.addPhotosOrVideo') : t('composer.addPhotos')}
           </button>
+          <input
+            ref={gifFileRef}
+            id="composer-gif"
+            type="file"
+            accept="image/gif"
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(event) => {
+              if (event.target.files) {
+                setPickerErrors(attachments.add(event.target.files));
+              }
+              event.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            className="nx-btn-ghost px-8 py-4 text-sm"
+            onClick={() => setGifOpen(true)}
+            disabled={
+              pollOpen ||
+              attachments.items.length >= MAX_PHOTOS ||
+              attachments.items.some((item) => item.video)
+            }
+            aria-describedby={pollOpen ? 'composer-exclusive' : undefined}
+          >
+            {t('composer.addGif')}
+          </button>
           <button
             type="button"
             className="nx-btn-ghost px-8 py-4 text-sm"
@@ -407,6 +461,18 @@ export function Composer({
       {attachments.failed ? (
         <p className="mt-8 text-xs text-text-muted">{t('composer.retryFailed')}</p>
       ) : null}
+
+      <GifPicker
+        open={gifOpen}
+        onClose={() => setGifOpen(false)}
+        searchEnabled={gifSearch}
+        provider={gifProvider}
+        onChooseFile={() => gifFileRef.current?.click()}
+        onPick={(gif) => {
+          const problem = attachments.addProviderGif(gif);
+          setPickerErrors(problem ? [problem] : []);
+        }}
+      />
 
       <CustomAudiencePicker
         open={customOpen}

@@ -9,14 +9,21 @@ import '../../models/user_summary.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../util/birthday_format.dart';
+import '../../util/external_links.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/external_link_sheet.dart';
 import '../../widgets/paged_list.dart';
 import '../../widgets/post_media.dart';
 import '../media/media_viewer_screen.dart';
 import '../../widgets/states.dart';
 import '../home/post_card.dart';
 import '../moderation/report_sheet.dart';
+import '../stories/highlights_row.dart';
+import 'profile_communities_tab.dart';
+import 'profile_reels_tab.dart';
+import '../../theme/brand.dart';
 
 /// A profile — the viewer's own when [handle] is null, somebody else's otherwise.
 ///
@@ -160,6 +167,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 onTap: () => Navigator.of(context).pop('edit'),
               ),
               ListTile(
+                key: const Key('profile-menu-archive'),
+                leading: const Icon(Icons.archive_outlined),
+                title: Text(l10n.archivedPostsTitle),
+                onTap: () => Navigator.of(context).pop('archive'),
+              ),
+              ListTile(
                 leading: const Icon(Icons.settings_outlined),
                 title: Text(l10n.settingsTitle),
                 onTap: () => Navigator.of(context).pop('settings'),
@@ -222,6 +235,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         context.push('/profile/edit');
       case 'settings':
         context.push('/settings');
+      case 'archive':
+        context.push('/posts/archived');
       case 'signOut':
         final ok = await confirmDestructive(
           context,
@@ -269,7 +284,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final ok = await confirmDestructive(
           context,
           title: l10n.postBlockTitle(profile.title),
-          message: l10n.postBlockBody,
+          message: l10n.postBlockBody(Brand.name),
           confirmLabel: l10n.actionBlock,
         );
         if (!ok || !mounted) return;
@@ -344,6 +359,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               ),
                             ),
                           SliverToBoxAdapter(child: _header(context, profile)),
+                          // Story highlights, gated server-side; draws nothing for an empty stranger's row.
+                          SliverToBoxAdapter(
+                            child: HighlightsRow(
+                              key: ValueKey('highlights-${profile.userId}'),
+                              userId: profile.userId,
+                              isSelf: profile.isSelf,
+                            ),
+                          ),
                           SliverPersistentHeader(
                             pinned: true,
                             delegate: _TabBarHeader(
@@ -366,6 +389,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 ProfileTab.posts => _postsTab(context, profile),
                                 ProfileTab.media => _ProfileMediaTab(key: ValueKey('media-${profile.userId}'), profile: profile),
                                 ProfileTab.tagged => _ProfileTaggedTab(key: ValueKey('tagged-${profile.userId}'), profile: profile),
+                                ProfileTab.reels => ProfileReelsTab(key: ValueKey('reels-${profile.userId}'), profile: profile),
+                                ProfileTab.communities => ProfileCommunitiesTab(key: ValueKey('communities-${profile.userId}'), profile: profile),
                               },
                           ],
                         ),
@@ -473,8 +498,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 _MetaChip(icon: Icons.badge_outlined, label: profile.pronouns!),
               if (profile.locationText != null && profile.locationText!.isNotEmpty)
                 _MetaChip(icon: Icons.place_outlined, label: profile.locationText!),
-              if (profile.websiteUrl != null && profile.websiteUrl!.isNotEmpty)
-                _MetaChip(icon: Icons.link, label: profile.websiteUrl!),
+              // V1074: the links list, in the owner's order; a server that predates it sends the website only.
+              if (profile.links.isNotEmpty)
+                for (var i = 0; i < profile.links.length; i++)
+                  _WebsiteChip(
+                    key: Key('profile-link-$i'),
+                    url: profile.links[i].url,
+                    label: profile.links[i].label,
+                  )
+              else if (profile.websiteUrl != null && profile.websiteUrl!.isNotEmpty)
+                _WebsiteChip(key: const Key('profile-website'), url: profile.websiteUrl!),
+              if (_visibleBirthday(profile) case final birthday?)
+                _MetaChip(
+                  key: const Key('profile-birthday'),
+                  icon: Icons.cake_outlined,
+                  label: l10n.profileBirthday(
+                      formatBirthday(birthday, Localizations.localeOf(context).toLanguageTag())),
+                ),
               if (profile.joinedAt != null)
                 _MetaChip(
                   icon: Icons.calendar_today_outlined,
@@ -614,8 +654,58 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 }
 
+/// A profile's website: tappable when it is an http(s) link, which shows where it goes and offers Open and Copy
+/// (`showExternalLinkSheet`). Anything else stays plain text, never a link.
+/// The birthday as this profile should show it, or null. The owner's own read always carries the year; it is
+/// dropped here unless they chose to show it, so the owner sees what everybody else does.
+ProfileBirthday? _visibleBirthday(Profile profile) {
+  final birthday = profile.birthday;
+  if (birthday == null) return null;
+  return profile.isSelf && profile.showBirthYear != true ? birthday.withoutYear() : birthday;
+}
+
+/// One profile link (or the legacy website). Opened through the external-link sheet, which shows the real
+/// address before leaving the app — a label is the owner's words and may not say where the link goes.
+class _WebsiteChip extends StatelessWidget {
+  const _WebsiteChip({super.key, required this.url, this.label});
+
+  final String url;
+
+  /// The owner's label, when they gave one; the address is shown otherwise.
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final shown = ProfileLink(url: url, label: label).display;
+    final target = ExternalLinks.webLink(url);
+    if (target == null) return _MetaChip(icon: Icons.link, label: shown);
+    final hasLabel = label != null && label!.trim().isNotEmpty;
+    return Semantics(
+      link: true,
+      label: hasLabel ? l10n.profileLinkSemantics(label!.trim(), url.trim()) : l10n.pageContactWebsiteLabel(url),
+      hint: l10n.externalLinkOpenHint,
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: () => showExternalLinkSheet(context, target: target, shown: url.trim()),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.link, size: 13, color: context.colors.accentText),
+              const SizedBox(width: Space.x4),
+              Text(shown, style: TextStyle(color: context.colors.accentText, fontSize: 12)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _MetaChip extends StatelessWidget {
-  const _MetaChip({required this.icon, required this.label});
+  const _MetaChip({super.key, required this.icon, required this.label});
 
   final IconData icon;
   final String label;
@@ -683,7 +773,9 @@ class _CountStat extends StatelessWidget {
 enum ProfileTab {
   posts(Icons.view_agenda_outlined),
   media(Icons.grid_on_outlined),
-  tagged(Icons.local_offer_outlined);
+  tagged(Icons.local_offer_outlined),
+  reels(Icons.movie_outlined),
+  communities(Icons.groups_outlined);
 
   const ProfileTab(this.icon);
   final IconData icon;
@@ -692,6 +784,8 @@ enum ProfileTab {
         ProfileTab.posts => l10n.profilePosts,
         ProfileTab.media => l10n.profileTabMedia,
         ProfileTab.tagged => l10n.profileTabTagged,
+        ProfileTab.reels => l10n.profileTabReels,
+        ProfileTab.communities => l10n.profileTabCommunities,
       };
 }
 

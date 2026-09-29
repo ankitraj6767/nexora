@@ -24,7 +24,14 @@ import { defineConfig, devices } from '@playwright/test';
  */
 
 const WEB_PORT = Number(process.env.PLAYWRIGHT_WEB_PORT ?? 3100);
-const WEB_URL = `http://localhost:${WEB_PORT}`;
+/**
+ * An already-deployed web app to test instead of a local build — deploy.yml sets it to staging and
+ * runs only the `@critical` subset (signed-out journeys; everything else needs the API log, Redis and
+ * psql, which a deployed environment does not expose). When set, `webServer` is skipped entirely:
+ * starting a local build would test the wrong thing.
+ */
+const EXTERNAL_BASE_URL = process.env.PLAYWRIGHT_BASE_URL?.replace(/\/+$/, '') || undefined;
+const WEB_URL = EXTERNAL_BASE_URL ?? `http://localhost:${WEB_PORT}`;
 const API_URL = process.env.NEXORA_API_URL ?? 'http://localhost:8080';
 
 export default defineConfig({
@@ -73,35 +80,37 @@ export default defineConfig({
     },
   ],
 
-  webServer: {
-    // A production build, not `next dev`. Dev-mode React double-invokes effects and serves
-    // unminified output, so a test suite against it verifies a bundle that is never shipped.
-    command: `pnpm build && pnpm start --port ${WEB_PORT}`,
-    url: WEB_URL,
-    reuseExistingServer: !process.env.CI,
-    timeout: 180_000,
+  webServer: EXTERNAL_BASE_URL
+    ? undefined
+    : {
+        // A production build, not `next dev`. Dev-mode React double-invokes effects and serves
+        // unminified output, so a test suite against it verifies a bundle that is never shipped.
+        command: `pnpm build && pnpm start --port ${WEB_PORT}`,
+        url: WEB_URL,
+        reuseExistingServer: !process.env.CI,
+        timeout: 180_000,
 
-    // Forward the Next.js server's own output. Without this, an error thrown during a Server
-    // Component render is invisible: the browser gets a redirect or an error boundary and the test
-    // reports a wrong-looking page with no cause attached. This is how the refresh-during-render
-    // bug stayed hidden.
-    stdout: 'pipe',
-    stderr: 'pipe',
+        // Forward the Next.js server's own output. Without this, an error thrown during a Server
+        // Component render is invisible: the browser gets a redirect or an error boundary and the test
+        // reports a wrong-looking page with no cause attached. This is how the refresh-during-render
+        // bug stayed hidden.
+        stdout: 'pipe',
+        stderr: 'pipe',
 
-    env: {
-      NEXORA_API_URL: API_URL,
+        env: {
+          NEXORA_API_URL: API_URL,
 
-      // Cookies must not be marked `Secure` here, because the suite runs over plain HTTP.
-      //
-      // Setting NODE_ENV=test does not achieve that. `next build` inlines `process.env.NODE_ENV`
-      // as a literal, so anything derived from it is frozen at build time — the built output
-      // contained `secure:!0` outright, with the runtime value ignored. This variable is an
-      // ordinary server-side one and is genuinely read per request.
-      NEXORA_COOKIE_SECURE: 'false',
-      // The API's local profile default. A production build only asserts client addresses when this is
-      // set, so without it the suite would exercise the degraded one-address path instead of the real one.
-      NEXORA_EDGE_BFF_SHARED_SECRET:
-        process.env.NEXORA_EDGE_BFF_SHARED_SECRET ?? 'nexora_edge_bff_secret_local_only',
-    },
-  },
+          // Cookies must not be marked `Secure` here, because the suite runs over plain HTTP.
+          //
+          // Setting NODE_ENV=test does not achieve that. `next build` inlines `process.env.NODE_ENV`
+          // as a literal, so anything derived from it is frozen at build time — the built output
+          // contained `secure:!0` outright, with the runtime value ignored. This variable is an
+          // ordinary server-side one and is genuinely read per request.
+          NEXORA_COOKIE_SECURE: 'false',
+          // The API's local profile default. A production build only asserts client addresses when this is
+          // set, so without it the suite would exercise the degraded one-address path instead of the real one.
+          NEXORA_EDGE_BFF_SHARED_SECRET:
+            process.env.NEXORA_EDGE_BFF_SHARED_SECRET ?? 'nexora_edge_bff_secret_local_only',
+        },
+      },
 });

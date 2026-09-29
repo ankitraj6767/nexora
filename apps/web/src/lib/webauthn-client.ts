@@ -21,6 +21,8 @@ export interface RegistrationOptionsJSON {
   timeoutMs: number;
   excludeCredentials: string[];
   userVerification: string;
+  /** `authenticatorSelection.residentKey`; the server asks for `preferred`. Absent from older servers. */
+  residentKey?: string;
 }
 
 export interface AssertionOptionsJSON {
@@ -84,9 +86,48 @@ export function describeWebauthnError(error: unknown): string {
   return 'Your passkey could not be used. Try again, or use another sign-in method.';
 }
 
+/**
+ * Whether this browser offers passkeys in the username field's autofill ("conditional UI").
+ *
+ * False wherever it cannot be confirmed — an older browser without the probe, or one that answers no — so the
+ * page then relies on the explicit "Sign in with a passkey" button alone rather than on a request nobody sees.
+ */
+export async function conditionalMediationAvailable(): Promise<boolean> {
+  if (!webauthnSupported()) {
+    return false;
+  }
+  const probe = (
+    window.PublicKeyCredential as unknown as {
+      isConditionalMediationAvailable?: () => Promise<boolean>;
+    }
+  ).isConditionalMediationAvailable;
+  if (typeof probe !== 'function') {
+    return false;
+  }
+  try {
+    return await probe.call(window.PublicKeyCredential);
+  } catch {
+    return false;
+  }
+}
+
+/** How a request is surfaced: a modal sheet (the default), or quietly in the username field's autofill. */
+export interface AssertionRequest {
+  mediation?: 'conditional';
+  /** Aborts a pending request — a conditional one waits indefinitely and must be cancelled before another. */
+  signal?: AbortSignal;
+}
+
 /** Runs `navigator.credentials.get` and returns the serialised `AuthenticationResponseJSON`. */
-export async function getAssertion(options: AssertionOptionsJSON): Promise<string> {
+export async function getAssertion(
+  options: AssertionOptionsJSON,
+  request: AssertionRequest = {},
+): Promise<string> {
   const credential = (await navigator.credentials.get({
+    ...(request.mediation
+      ? { mediation: request.mediation as CredentialMediationRequirement }
+      : {}),
+    ...(request.signal ? { signal: request.signal } : {}),
     publicKey: {
       challenge: fromBase64Url(options.challenge),
       rpId: options.rpId,
@@ -139,7 +180,9 @@ export async function createCredential(options: RegistrationOptionsJSON): Promis
       })),
       authenticatorSelection: {
         userVerification: options.userVerification as UserVerificationRequirement,
-        residentKey: 'preferred',
+        // A discoverable credential is what "Sign in with a passkey" needs. The server says so; `preferred`
+        // when it does not, which was the value before it did.
+        residentKey: (options.residentKey ?? 'preferred') as ResidentKeyRequirement,
       },
       attestation: 'none',
     },

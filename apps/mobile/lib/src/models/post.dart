@@ -202,6 +202,7 @@ class Post {
     required this.createdAt,
     this.communityId,
     required this.pendingApproval,
+    this.pendingReviewUnavailable = false,
     required this.kind,
     required this.media,
     required this.entities,
@@ -219,6 +220,9 @@ class Post {
     this.state = 'PUBLISHED',
     this.scheduledFor,
     this.linkPreview,
+    this.archivedAt,
+    this.communityRemovalReason,
+    this.communityRemovedAt,
   });
 
   final String id;
@@ -252,6 +256,10 @@ class Post {
   final String? communityId;
   final bool pendingApproval;
 
+  /// Held, and no moderator can review it because the author has blocked every moderator of the community
+  /// (`PostView.pendingReviewUnavailable`). Only ever true on the author's own post.
+  final bool pendingReviewUnavailable;
+
   /// `TEXT` | `IMAGE` | `VIDEO` | `POLL` | `LINK` | `SHORT_VIDEO` | `REPOST` | `QUOTE`.
   final String kind;
   final List<MediaAsset> media;
@@ -284,6 +292,22 @@ class Post {
   final LinkPreview? linkPreview;
 
   bool get isScheduled => state == 'SCHEDULED';
+
+  /// When the author archived the post (V1060); null when it is not. Only ever sent to the author — nobody else
+  /// can read an archived post at all.
+  final DateTime? archivedAt;
+
+  bool get isArchived => archivedAt != null;
+
+  /// `PostView.communityRemoval.reason` (V1078): the post's community moderators removed it, and why —
+  /// `BREAKS_RULES` | `OFF_TOPIC` | `SPAM` | `HARASSMENT` | `OTHER`. Only ever sent to the author; nobody else can
+  /// read a removed post. It is also archived, and cannot be unarchived. Never names the moderator.
+  final String? communityRemovalReason;
+
+  /// When it was removed; null unless [communityRemovalReason] is set.
+  final DateTime? communityRemovedAt;
+
+  bool get isRemovedByCommunity => communityRemovalReason != null;
 
   /// The place name to show, from [location] or the legacy field.
   String? get placeName {
@@ -371,6 +395,7 @@ class Post {
       createdAt: _date(json['createdAt']) ?? DateTime.now(),
       communityId: json['communityId'] as String?,
       pendingApproval: json['pendingApproval'] as bool? ?? false,
+      pendingReviewUnavailable: json['pendingReviewUnavailable'] as bool? ?? false,
       kind: json['kind'] as String? ?? 'TEXT',
       media: (json['media'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
@@ -403,6 +428,13 @@ class Post {
       linkPreview: json['linkPreview'] is Map<String, dynamic>
           ? LinkPreview.fromJson(json['linkPreview'] as Map<String, dynamic>)
           : null,
+      archivedAt: _date(json['archivedAt']),
+      communityRemovalReason: json['communityRemoval'] is Map<String, dynamic>
+          ? (json['communityRemoval'] as Map<String, dynamic>)['reason'] as String? ?? 'OTHER'
+          : null,
+      communityRemovedAt: json['communityRemoval'] is Map<String, dynamic>
+          ? _date((json['communityRemoval'] as Map<String, dynamic>)['removedAt'])
+          : null,
     );
   }
 
@@ -431,6 +463,7 @@ class Post {
         'canReply': canReply,
         'allowReshare': allowReshare,
         'pendingApproval': pendingApproval,
+        if (pendingReviewUnavailable) 'pendingReviewUnavailable': true,
         if (feeling != null) 'feeling': feeling,
         if (placeName != null) 'locationName': placeName,
         if (linkPreview != null) 'linkPreview': linkPreview!.toJson(),

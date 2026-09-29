@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
+import '../../models/event.dart';
 import '../../models/notification.dart';
 import '../../models/user_summary.dart';
 import '../../services/services.dart';
@@ -32,9 +34,16 @@ class NotificationsScreen extends StatefulWidget {
 class _NotificationsScreenState extends State<NotificationsScreen> {
   List<AppNotification> _items = const [];
   Map<String, UserSummary> _actors = const {};
+
+  /// For `EVENT_DISCUSSION` rows: event titles by event id and group sizes by group id. Missing entries fall
+  /// back to the generic "posted in an event you host".
+  EventDiscussionLabels _discussions = EventDiscussionLabels.empty;
   Object? _error;
   bool _loading = true;
   String _tab = 'ALL';
+
+  /// True while showing the cached copy because the list could not be fetched.
+  bool _offlineCopy = false;
 
   @override
   void initState() {
@@ -51,15 +60,36 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     try {
       final items = await services.notifications.list(limit: 40, tab: _tab);
       final actorIds = items.map((n) => n.actorId).whereType<String>();
-      final actors = await services.profiles.summaries(actorIds);
+      final (actors, discussions) = await (
+        services.profiles.summaries(actorIds),
+        EventDiscussionLabels.load(items, services),
+      ).wait;
+      // The ALL tab's first page is kept, names included, for opening Activity offline.
+      if (_tab == 'ALL') services.notifications.remember(actors).ignore();
       if (!mounted) return;
       setState(() {
         _items = items;
         _actors = actors;
+        _discussions = discussions;
         _loading = false;
+        _offlineCopy = false;
       });
     } catch (error) {
       if (!mounted) return;
+      // Offline on the ALL tab: the last copy fetched online, labelled as such, rather than an error.
+      if (error is ApiException && error.isNetwork && _tab == 'ALL') {
+        final cached = await services.notifications.cached();
+        if (!mounted) return;
+        if (cached != null && cached.items.isNotEmpty) {
+          setState(() {
+            _items = cached.items;
+            _actors = cached.actors;
+            _offlineCopy = true;
+            _loading = false;
+          });
+          return;
+        }
+      }
       setState(() {
         _error = error;
         _loading = false;
@@ -123,6 +153,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (notification.category == 'INVITE_ACCEPTED') {
       final userId = targetId ?? notification.actorId;
       return userId == null ? null : '/u/${Uri.encodeComponent(userId)}';
+    }
+    // Somebody posted in an event the viewer hosts: the event, scrolled to its discussion.
+    if (notification.category == 'EVENT_DISCUSSION') {
+      return notification.targetType == 'EVENT' && targetId != null
+          ? '/e/${Uri.encodeComponent(targetId)}?focus=discussion'
+          : null;
     }
     switch (notification.targetType) {
       case 'POST':
@@ -222,8 +258,20 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   : RefreshIndicator(
                       onRefresh: _load,
                       child: ListView.builder(
-                        itemCount: _items.length,
+                        itemCount: _items.length + (_offlineCopy ? 1 : 0),
                         itemBuilder: (context, index) {
+                          if (_offlineCopy) {
+                            if (index == 0) {
+                              return NoticeBanner(
+                                key: const Key('activity-offline-copy'),
+                                message: l10n.notificationsOfflineCopy,
+                                icon: Icons.cloud_off_outlined,
+                                onAction: _load,
+                                actionLabel: l10n.actionRetry,
+                              );
+                            }
+                            index -= 1;
+                          }
                           final notification = _items[index];
                           return _NotificationRow(
                             notification: notification,
@@ -231,6 +279,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 ? null
                                 : _actors[notification.actorId!],
                             hasRoute: _routeFor(notification) != null,
+                            discussions: _discussions,
                             onTap: () => _open(notification),
                           );
                         },
@@ -246,11 +295,13 @@ class _NotificationRow extends StatelessWidget {
     required this.actor,
     required this.hasRoute,
     required this.onTap,
+    this.discussions = EventDiscussionLabels.empty,
   });
 
   final AppNotification notification;
   final UserSummary? actor;
   final bool hasRoute;
+  final EventDiscussionLabels discussions;
   final VoidCallback onTap;
 
   @override
@@ -348,10 +399,62 @@ class _NotificationRow extends StatelessWidget {
         return (Icons.download_outlined, l10n.notificationDataRequestReady);
       case 'INVITE_ACCEPTED':
         return (Icons.celebration_outlined, l10n.notificationInviteAccepted(name));
+      case 'EVENT_DISCUSSION':
+        return (Icons.forum_outlined, discussions.describe(l10n, notification, name));
+      case 'COMMUNITY_POST_REMOVED':
+        // No actor by design: the community's moderators as a group, never one of them (V1078).
+        return (Icons.gavel_outlined, l10n.notificationCommunityPostRemoved);
       default:
         // Unrecognised categories are shown rather than dropped: the server may add one before the app
         // knows about it, and a silently hidden notification is worse than a generic line.
         return (Icons.notifications_none, l10n.notificationGeneric);
     }
+  }
+}
+
+/// What `EVENT_DISCUSSION` rows need beyond the actor's name: the event's title ("Priya posted in Board game
+/// night") and the group's size ("Priya and 4 others posted in …").
+///
+/// The row stores ids only (a stored title would drift), so the title is read through the gated event endpoint:
+/// an event this viewer can no longer see has no title here and the row falls back to generic copy. Fetched
+/// once per distinct event and group; every failure is absorbed, because this decorates rows and must never
+/// cost the list.
+class EventDiscussionLabels {
+  const EventDiscussionLabels({this.titles = const {}, this.actorCounts = const {}});
+
+  static const empty = EventDiscussionLabels();
+
+  final Map<String, String> titles;
+  final Map<String, int> actorCounts;
+
+  static Future<EventDiscussionLabels> load(List<AppNotification> items, Services services) async {
+    final rows = items.where((n) => n.category == 'EVENT_DISCUSSION' && n.targetType == 'EVENT');
+    final eventIds = rows.map((n) => n.targetId).whereType<String>().toSet();
+    final groupIds = rows.map((n) => n.groupId).whereType<String>().toSet();
+    if (eventIds.isEmpty && groupIds.isEmpty) return empty;
+    final (events, counts) = await (
+      Future.wait(eventIds.map((id) => services.events.byId(id).then<Object?>((e) => e, onError: (_) => null))),
+      Future.wait(groupIds.map((id) async => (id, await services.notifications.groupActorCount(id)))),
+    ).wait;
+    return EventDiscussionLabels(
+      titles: {
+        for (final event in events.whereType<Event>())
+          if (event.title.trim().isNotEmpty) event.id: event.title.trim(),
+      },
+      actorCounts: {
+        for (final (id, count) in counts) id: ?count,
+      },
+    );
+  }
+
+  /// The row's sentence. Pure, so it is tested without a widget tree.
+  String describe(L10n l10n, AppNotification notification, String name) {
+    final title = notification.targetId == null ? null : titles[notification.targetId];
+    if (title == null) return l10n.notificationEventDiscussion(name);
+    final count = notification.groupId == null ? null : actorCounts[notification.groupId];
+    final others = count == null ? 0 : count - 1;
+    return others > 0
+        ? l10n.notificationEventDiscussionGrouped(others, name, title)
+        : l10n.notificationEventDiscussionIn(name, title);
   }
 }

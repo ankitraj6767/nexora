@@ -6,19 +6,25 @@ import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.RequiresPermission;
 import com.nexora.privacy.api.Audience;
 import com.nexora.stories.api.StoryKind;
+import com.nexora.stories.api.StoryPollResults;
+import com.nexora.stories.api.StoryReplyView;
 import com.nexora.stories.api.StoryTrayEntry;
 import com.nexora.stories.api.StoryView;
 import com.nexora.stories.api.StoryViewerView;
 import com.nexora.stories.domain.StoryEntity;
+import com.nexora.stories.domain.StoryPollService;
+import com.nexora.stories.domain.StoryReplyService;
 import com.nexora.stories.domain.StoryService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -46,9 +52,13 @@ import java.util.UUID;
 public class StoryController {
 
     private final StoryService stories;
+    private final StoryPollService polls;
+    private final StoryReplyService replies;
 
-    public StoryController(StoryService stories) {
+    public StoryController(StoryService stories, StoryPollService polls, StoryReplyService replies) {
         this.stories = stories;
+        this.polls = polls;
+        this.replies = replies;
     }
 
     // ------------------------------------------------------------------ tray
@@ -151,6 +161,38 @@ public class StoryController {
         stories.delete(CurrentPrincipal.require(), storyId);
     }
 
+    // ------------------------------------------------------------------ poll stickers
+
+    /**
+     * Votes in a story's poll sticker. One vote per person, not changeable; a repeat of the same answer is
+     * idempotent. Returns the poll with its tally, which a voter may see.
+     *
+     * <p>{@code POSTS_STORY_READ}, the permission the frame itself needs — the same choice post polls make with
+     * {@code POSTS_POST_READ}: answering a poll is part of watching the thing it is on.
+     */
+    @PutMapping("/stories/{storyId}/polls/{stickerId}/vote")
+    @RequiresPermission(Permission.POSTS_STORY_READ)
+    public StoryPollResults vote(@PathVariable UUID storyId, @PathVariable UUID stickerId,
+                                 @Valid @RequestBody PollVoteRequest request) {
+        return polls.vote(CurrentPrincipal.require(), storyId, stickerId, request.optionIndex());
+    }
+
+    // ------------------------------------------------------------------ replies
+
+    /**
+     * Replies to a story with a direct message to its author ("Replied to your story").
+     *
+     * <p>{@code MESSAGING_MESSAGE_SEND_MEMBER}, because what this creates is a message: an account that may not
+     * send messages may not reply to stories either. The story gate and every messaging rule apply — see
+     * {@link StoryReplyService}.
+     */
+    @PostMapping("/stories/{storyId}/replies")
+    @RequiresPermission(Permission.MESSAGING_MESSAGE_SEND_MEMBER)
+    @ResponseStatus(HttpStatus.CREATED)
+    public StoryReplyView reply(@PathVariable UUID storyId, @Valid @RequestBody StoryReplyRequest request) {
+        return replies.reply(CurrentPrincipal.require(), storyId, request.body(), request.clientId());
+    }
+
     // ------------------------------------------------------------------ payloads
 
     /**
@@ -181,5 +223,24 @@ public class StoryController {
 
     /** @param completed whether the viewer watched to the end. Absent means a partial view */
     public record ViewRequest(Boolean completed) {
+    }
+
+    /** @param optionIndex zero-based index into the poll's {@code options} */
+    public record PollVoteRequest(@NotNull Integer optionIndex) {
+    }
+
+    /**
+     * @param body     the reply text
+     * @param clientId optional correlation id, echoed on the message so an optimistic bubble reconciles
+     */
+    public record StoryReplyRequest(
+            @NotBlank @Size(max = StoryReplyService.REPLY_MAX) String body,
+            @Size(max = 64) String clientId
+    ) {
+        /** Never prints the body. */
+        @Override
+        public String toString() {
+            return "StoryReplyRequest[bodyLength=%d]".formatted(body == null ? 0 : body.length());
+        }
     }
 }

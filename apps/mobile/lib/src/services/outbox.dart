@@ -5,8 +5,10 @@ import 'package:flutter/foundation.dart';
 
 import '../core/api_exception.dart';
 import '../core/local_store.dart';
+import '../models/message.dart';
 import '../models/post.dart';
 import 'comment_service.dart';
+import 'message_service.dart';
 import 'post_service.dart';
 
 /// What an [OutboxEntry] will do when it drains.
@@ -16,7 +18,11 @@ import 'post_service.dart';
 enum OutboxKind {
   post('post'),
   comment('comment'),
-  reaction('reaction');
+  reaction('reaction'),
+
+  /// A direct or group message's text. [OutboxEntry.key] is the message's `clientId`, which is the
+  /// server's idempotency handle for sends, and [OutboxEntry.targetId] the conversation.
+  message('message');
 
   const OutboxKind(this.wire);
   final String wire;
@@ -25,7 +31,7 @@ enum OutboxKind {
       OutboxKind.values.firstWhere((kind) => kind.wire == value, orElse: () => OutboxKind.post);
 }
 
-/// One mutation waiting to be sent: a post, a comment, or a reaction.
+/// One mutation waiting to be sent: a post, a comment, a reaction, or a text message.
 @immutable
 class OutboxEntry {
   const OutboxEntry({
@@ -45,6 +51,7 @@ class OutboxEntry {
     this.lastError,
     this.feeling,
     this.locationName,
+    this.replyToMessageId,
   });
 
   /// The idempotency key. Generated once, when the entry is queued, and **never regenerated** — that is
@@ -77,6 +84,9 @@ class OutboxEntry {
   final String? feeling;
   final String? locationName;
 
+  /// For a message: the message it replies to.
+  final String? replyToMessageId;
+
   OutboxEntry withAttempt({String? error}) => OutboxEntry(
         key: key,
         kind: kind,
@@ -94,6 +104,7 @@ class OutboxEntry {
         lastError: error,
         feeling: feeling,
         locationName: locationName,
+        replyToMessageId: replyToMessageId,
       );
 
   Map<String, Object?> toJson() => {
@@ -113,6 +124,7 @@ class OutboxEntry {
         if (lastError != null) 'lastError': lastError,
         if (feeling != null) 'feeling': feeling,
         if (locationName != null) 'locationName': locationName,
+        if (replyToMessageId != null) 'replyToMessageId': replyToMessageId,
       };
 
   static OutboxEntry? tryFromJson(Map<String, dynamic> json) {
@@ -141,11 +153,15 @@ class OutboxEntry {
       lastError: json['lastError'] as String?,
       feeling: json['feeling'] as String?,
       locationName: json['locationName'] as String?,
+      replyToMessageId: json['replyToMessageId'] as String?,
     );
   }
 }
 
-/// A durable outbox for posts, comments and reactions made without a connection.
+/// A durable outbox for posts, comments, reactions and text messages made without a connection.
+///
+/// Messages are keyed by their `clientId` rather than an `Idempotency-Key`: the send endpoint deduplicates
+/// on that value itself, and it is also what an open conversation matches its optimistic bubble on.
 ///
 /// Brief §45: *nothing a user typed is lost.* A composer that shows "couldn't post" and keeps the text on
 /// screen loses it the moment the app is killed, which on a phone is whenever the OS decides.
@@ -179,16 +195,25 @@ class Outbox extends ChangeNotifier {
     required PostService posts,
     CommentService? comments,
     ReactionService? reactions,
+    MessageService? messages,
   })  : _store = store,
         _posts = posts,
         _comments = comments,
-        _reactions = reactions;
+        _reactions = reactions,
+        _messages = messages;
 
   final LocalStore _store;
   final PostService _posts;
   final CommentService? _comments;
   final ReactionService? _reactions;
+  final MessageService? _messages;
   final _random = Random();
+
+  /// Each queued message as the server stored it, the moment it drains — so an open conversation can swap
+  /// its optimistic bubble (matched by `clientId`) for the real one without refetching the history.
+  final _sentMessages = StreamController<Message>.broadcast();
+
+  Stream<Message> get sentMessages => _sentMessages.stream;
 
   List<OutboxEntry> _entries = const [];
   bool _draining = false;
@@ -213,6 +238,16 @@ class Outbox extends ChangeNotifier {
           entry.targetType == targetType &&
           entry.targetId == targetId)
       .firstOrNull;
+
+  /// Messages waiting to send in one conversation, oldest first.
+  List<OutboxEntry> pendingMessagesFor(String conversationId) => _entries
+      .where((entry) => entry.kind == OutboxKind.message && entry.targetId == conversationId)
+      .toList(growable: false);
+
+  /// Messages in one conversation the server refused, kept so the text is recoverable and retryable.
+  List<OutboxEntry> failedMessagesFor(String conversationId) => failed
+      .where((entry) => entry.kind == OutboxKind.message && entry.targetId == conversationId)
+      .toList(growable: false);
 
   bool get isDraining => _draining;
 
@@ -302,6 +337,66 @@ class Outbox extends ChangeNotifier {
       targetId: targetId,
       reactionType: reactionType,
     ));
+  }
+
+  /// Queues a text message for [conversationId].
+  ///
+  /// [clientId] is the one the optimistic bubble already carries, and it becomes the entry's key. It is the
+  /// server's idempotency handle for sends — the same value twice produces one message — so a send that
+  /// actually landed before the connection dropped is answered with that message, not a second one. A
+  /// clientId already queued is not queued twice.
+  Future<OutboxEntry> enqueueMessage({
+    required String conversationId,
+    required String body,
+    required String clientId,
+    String? replyToMessageId,
+  }) async {
+    final existing = _entries.where((entry) => entry.key == clientId).firstOrNull;
+    if (existing != null) return existing;
+    failed.removeWhere((entry) => entry.key == clientId);
+    return _add(OutboxEntry(
+      key: clientId,
+      kind: OutboxKind.message,
+      body: body,
+      audience: 'PUBLIC',
+      createdAt: DateTime.now().toUtc(),
+      targetType: 'CONVERSATION',
+      targetId: conversationId,
+      replyToMessageId: replyToMessageId,
+    ));
+  }
+
+  /// Puts a refused entry back in the queue and tries to send it, for a "Retry" the person chose. The key
+  /// is unchanged, so this is still safe against a duplicate.
+  Future<void> retryFailed(String key) async {
+    final entry = failed.where((candidate) => candidate.key == key).firstOrNull;
+    if (entry == null) return;
+    failed.remove(entry);
+    await _add(OutboxEntry(
+      key: entry.key,
+      kind: entry.kind,
+      body: entry.body,
+      audience: entry.audience,
+      createdAt: entry.createdAt,
+      replySettings: entry.replySettings,
+      communityId: entry.communityId,
+      communityName: entry.communityName,
+      targetType: entry.targetType,
+      targetId: entry.targetId,
+      parentCommentId: entry.parentCommentId,
+      reactionType: entry.reactionType,
+      feeling: entry.feeling,
+      locationName: entry.locationName,
+      replyToMessageId: entry.replyToMessageId,
+    ));
+    await drain();
+  }
+
+  /// Forgets a refused entry the person chose to discard.
+  void discardFailed(String key) {
+    final before = failed.length;
+    failed.removeWhere((entry) => entry.key == key);
+    if (failed.length != before) notifyListeners();
   }
 
   Future<OutboxEntry> _add(OutboxEntry entry) async {
@@ -405,6 +500,17 @@ class Outbox extends ChangeNotifier {
               targetType: entry.targetType!, targetId: entry.targetId!, reactionType: type);
         }
         return true;
+      case OutboxKind.message:
+        final messages = _messages;
+        if (messages == null) return false;
+        final sent = await messages.send(
+          entry.targetId!,
+          body: entry.body,
+          clientId: entry.key,
+          replyToMessageId: entry.replyToMessageId,
+        );
+        if (!_sentMessages.isClosed) _sentMessages.add(sent);
+        return true;
     }
   }
 
@@ -433,5 +539,11 @@ class Outbox extends ChangeNotifier {
     failed.clear();
     await _store.writeQueue(const []);
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _sentMessages.close();
+    super.dispose();
   }
 }

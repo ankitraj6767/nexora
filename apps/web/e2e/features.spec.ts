@@ -57,14 +57,18 @@ test.describe('onboarding', () => {
     test.slow();
     const account = await createVerifiedAccount('e2eonb');
     await signIn(page, account);
+    // Ten steps (ONBOARDING_STEPS): welcome, languages, profile, photo, interests, people, communities,
+    // privacy, notifications, done.
     await page.goto('/onboarding/photo');
-    await expect(page.getByText('Step 3 of 8')).toBeVisible();
+    await expect(page.getByText('Step 4 of 10')).toBeVisible();
     await expect(page.getByRole('button', { name: /add profile photo/i })).toBeVisible();
+    await page.getByRole('link', { name: 'Skip for now' }).click();
+    await expect(page).toHaveURL(/\/onboarding\/interests$/);
     await page.getByRole('link', { name: 'Skip for now' }).click();
     await expect(page).toHaveURL(/\/onboarding\/people$/);
     await page.getByRole('link', { name: 'Skip', exact: true }).click();
     await expect(page).toHaveURL(/\/onboarding\/communities$/);
-    await expect(page.getByText('Step 5 of 8')).toBeVisible();
+    await expect(page.getByText('Step 7 of 10')).toBeVisible();
     await page.getByRole('link', { name: 'Skip for now' }).click();
     await expect(page).toHaveURL(/\/onboarding\/privacy$/);
 
@@ -82,7 +86,7 @@ test.describe('onboarding', () => {
       'FRIENDS',
     );
 
-    await expect(page.getByText('Step 7 of 8')).toBeVisible();
+    await expect(page.getByText('Step 9 of 10')).toBeVisible();
     await page.getByRole('link', { name: 'Continue' }).click();
     await expect(page).toHaveURL(/\/onboarding\/done$/);
   });

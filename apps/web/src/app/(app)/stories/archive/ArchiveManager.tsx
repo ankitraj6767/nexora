@@ -1,0 +1,719 @@
+'use client';
+
+import Link from 'next/link';
+import { useId, useState, useTransition } from 'react';
+import { useLocale } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
+import { absoluteTime } from '@/lib/format';
+import type { Audience, StoryHighlightView, StoryView } from '@/lib/types';
+import { Dialog } from '../../../_ui/Dialog';
+import { StoryThumb } from '../../../_stories/StoryThumb';
+import {
+  addStoryToHighlight,
+  createHighlight,
+  deleteHighlight,
+  highlightDetail,
+  removeStoryFromHighlight,
+  reorderHighlights,
+  storyArchivePage,
+  updateHighlight,
+  userHighlights,
+} from '../../stories-actions';
+
+const AUDIENCES: { value: Audience; label: MessageKey }[] = [
+  { value: 'PUBLIC', label: 'composer.audiences.PUBLIC' },
+  { value: 'FOLLOWERS', label: 'composer.audiences.FOLLOWERS' },
+  { value: 'FRIENDS', label: 'composer.audiences.FRIENDS' },
+  { value: 'CLOSE_FRIENDS', label: 'composer.audiences.CLOSE_FRIENDS' },
+];
+
+/** The same ceiling the server enforces (`StoryHighlightRules.TITLE_MAX`). */
+const TITLE_MAX = 40;
+
+/**
+ * The archive grid with selection, and the caller's highlights with every management action the API offers:
+ * create from a selection, add to an existing one, rename, change audience, reorder, edit its stories, delete.
+ *
+ * Every write goes to the server and the list is replaced with what it returns, so the order and counts shown
+ * are the server's rather than a local guess.
+ */
+export function ArchiveManager({
+  initialStories,
+  initialCursor,
+  initialHighlights,
+  profileHref,
+}: {
+  initialStories: StoryView[];
+  initialCursor?: string;
+  initialHighlights: StoryHighlightView[] | null;
+  profileHref?: string;
+}) {
+  const { t, formatLocale } = useLocale();
+  const [stories, setStories] = useState<StoryView[]>(initialStories);
+  const [cursor, setCursor] = useState<string | undefined>(initialCursor);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [loadingMore, startLoadingMore] = useTransition();
+
+  const [highlights, setHighlights] = useState<StoryHighlightView[] | null>(initialHighlights);
+  const [highlightsError, setHighlightsError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const [saving, startSaving] = useTransition();
+
+  const ownerId = stories[0]?.authorId ?? highlights?.[0]?.ownerId;
+
+  const loadMore = () => {
+    if (!cursor) return;
+    setPageError(null);
+    startLoadingMore(async () => {
+      const result = await storyArchivePage(cursor);
+      if (!result.ok) {
+        setPageError(result.error ?? t('stories.archive.loadError'));
+        return;
+      }
+      setStories((current) => [...current, ...(result.items ?? [])]);
+      setCursor(result.nextCursor);
+    });
+  };
+
+  const refreshHighlights = () => {
+    if (!ownerId) return;
+    setHighlightsError(null);
+    startSaving(async () => {
+      const result = await userHighlights(ownerId);
+      if (!result.ok) {
+        setHighlightsError(result.error ?? t('stories.highlights.loadError'));
+        return;
+      }
+      setHighlights(result.items ?? []);
+    });
+  };
+
+  const toggle = (storyId: string) =>
+    setSelected((current) =>
+      current.includes(storyId) ? current.filter((id) => id !== storyId) : [...current, storyId],
+    );
+
+  const replaceHighlight = (next: StoryHighlightView) =>
+    setHighlights((current) =>
+      current?.some((item) => item.id === next.id)
+        ? current.map((item) => (item.id === next.id ? next : item))
+        : [...(current ?? []), next],
+    );
+
+  const addSelectionTo = (highlightId: string) => {
+    setStatus(null);
+    startSaving(async () => {
+      let latest: StoryHighlightView | undefined;
+      for (const storyId of selected) {
+        const result = await addStoryToHighlight(highlightId, storyId);
+        if (!result.ok) {
+          setStatus(result.error ?? t('stories.highlights.saveFailed'));
+          if (latest) replaceHighlight(latest);
+          return;
+        }
+        latest = result.highlight;
+      }
+      if (latest) replaceHighlight(latest);
+      setSelected([]);
+      setDialogOpen(false);
+      setStatus(t('stories.highlights.added'));
+    });
+  };
+
+  const createFromSelection = (title: string, audience: Audience) => {
+    setStatus(null);
+    startSaving(async () => {
+      const result = await createHighlight({ title, audience, storyIds: selected });
+      if (!result.ok || !result.highlight) {
+        setStatus(result.error ?? t('stories.highlights.saveFailed'));
+        return;
+      }
+      replaceHighlight(result.highlight);
+      setSelected([]);
+      setDialogOpen(false);
+      setStatus(t('stories.highlights.created'));
+    });
+  };
+
+  return (
+    <div className="space-y-24">
+      <p aria-live="polite" className="sr-only">
+        {status ?? ''}
+      </p>
+
+      <HighlightsManager
+        highlights={highlights}
+        error={highlightsError}
+        busy={saving}
+        profileHref={profileHref}
+        onRetry={refreshHighlights}
+        onChange={setHighlights}
+        onStatus={setStatus}
+      />
+
+      <section aria-labelledby="archive-stories" className="space-y-12">
+        <div className="flex flex-wrap items-center justify-between gap-8">
+          <h2 id="archive-stories" className="text-lg">
+            {t('stories.archive.storiesHeading')}
+          </h2>
+          {selected.length > 0 ? (
+            <div className="flex items-center gap-8">
+              <span className="text-sm text-text-muted">
+                {t('stories.archive.selected', { count: selected.length })}
+              </span>
+              <button
+                type="button"
+                className="nx-btn-ghost px-12 text-sm"
+                onClick={() => setSelected([])}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="nx-btn-primary"
+                aria-haspopup="dialog"
+                onClick={() => setDialogOpen(true)}
+              >
+                {t('stories.archive.addToHighlight')}
+              </button>
+            </div>
+          ) : (
+            <p className="text-sm text-text-muted">{t('stories.archive.selectHint')}</p>
+          )}
+        </div>
+
+        {status ? (
+          <p className="rounded-md bg-surface-hover px-12 py-8 text-sm text-text">{status}</p>
+        ) : null}
+
+        {stories.length === 0 ? (
+          <div className="nx-card p-32 text-center">
+            <h3 className="text-lg">{t('stories.archive.emptyTitle')}</h3>
+            <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
+              {t('stories.archive.emptyBody')}
+            </p>
+            <Link href="/stories/new" className="nx-btn-primary mt-16">
+              {t('stories.addStory')}
+            </Link>
+          </div>
+        ) : (
+          <ul className="grid grid-cols-3 gap-8 sm:grid-cols-4 md:grid-cols-5">
+            {stories.map((story) => {
+              const isSelected = selected.includes(story.id);
+              const date = absoluteTime(story.createdAt, formatLocale);
+              return (
+                <li key={story.id}>
+                  <button
+                    type="button"
+                    onClick={() => toggle(story.id)}
+                    aria-pressed={isSelected}
+                    aria-label={t('stories.archive.storyLabel', { date })}
+                    className={`nx-focusable relative block w-full overflow-hidden rounded-md ${
+                      isSelected ? 'ring-2 ring-accent' : ''
+                    }`}
+                  >
+                    <StoryThumb
+                      kind={story.kind}
+                      media={story.media}
+                      background={story.background}
+                      text={story.kind === 'TEXT' ? story.textBody : null}
+                      className="aspect-[9/16] w-full"
+                    />
+                    <span className="absolute inset-x-0 bottom-0 bg-overlay px-4 py-2 text-2xs text-text-on-accent">
+                      {date}
+                    </span>
+                    {isSelected ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute end-4 top-4 flex size-20 items-center justify-center rounded-full bg-accent text-2xs text-text-on-accent"
+                      >
+                        ✓
+                      </span>
+                    ) : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {pageError ? (
+          <div role="alert" className="space-y-8 text-center">
+            <p className="text-sm text-text">{pageError}</p>
+            <button type="button" className="nx-btn-secondary" onClick={loadMore}>
+              {t('common.retry')}
+            </button>
+          </div>
+        ) : null}
+        {cursor && !pageError ? (
+          <div className="text-center">
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              disabled={loadingMore}
+              onClick={loadMore}
+            >
+              {loadingMore ? t('common.loading') : t('stories.loadMore')}
+            </button>
+          </div>
+        ) : null}
+      </section>
+
+      <AddToHighlightDialog
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        highlights={highlights ?? []}
+        count={selected.length}
+        busy={saving}
+        onAdd={addSelectionTo}
+        onCreate={createFromSelection}
+      />
+    </div>
+  );
+}
+
+function AddToHighlightDialog({
+  open,
+  onClose,
+  highlights,
+  count,
+  busy,
+  onAdd,
+  onCreate,
+}: {
+  open: boolean;
+  onClose: () => void;
+  highlights: StoryHighlightView[];
+  count: number;
+  busy: boolean;
+  onAdd: (highlightId: string) => void;
+  onCreate: (title: string, audience: Audience) => void;
+}) {
+  const { t } = useLocale();
+  const titleId = useId();
+  const audienceId = useId();
+  const [title, setTitle] = useState('');
+  const [audience, setAudience] = useState<Audience>('FOLLOWERS');
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={t('stories.archive.addToHighlight')}
+      description={t('stories.archive.selected', { count })}
+    >
+      <div className="space-y-16">
+        {highlights.length > 0 ? (
+          <ul className="space-y-4" aria-label={t('stories.highlights.existing')}>
+            {highlights.map((highlight) => (
+              <li key={highlight.id}>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onAdd(highlight.id)}
+                  className="nx-focusable flex w-full items-center gap-8 rounded-md p-8 text-start hover:bg-surface-hover"
+                >
+                  <StoryThumb
+                    kind={highlight.cover?.kind ?? 'TEXT'}
+                    media={highlight.cover?.media}
+                    background={highlight.cover?.background}
+                    className="size-40 rounded-full"
+                  />
+                  <span className="min-w-0 flex-1 truncate text-sm text-text">
+                    {highlight.title}
+                  </span>
+                  <span className="text-xs text-text-muted">
+                    {t('stories.highlights.count', { count: highlight.storyCount })}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        <form
+          className="space-y-12 border-t border-border pt-12"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (title.trim()) onCreate(title.trim(), audience);
+          }}
+        >
+          <h3 className="text-sm font-semibold text-text">{t('stories.highlights.newTitle')}</h3>
+          <div>
+            <label htmlFor={titleId} className="nx-label">
+              {t('stories.highlights.name')}
+            </label>
+            <input
+              id={titleId}
+              className="nx-input"
+              value={title}
+              maxLength={TITLE_MAX}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </div>
+          <div>
+            <label htmlFor={audienceId} className="nx-label">
+              {t('stories.whoCanSee')}
+            </label>
+            <select
+              id={audienceId}
+              className="nx-input"
+              value={audience}
+              onChange={(event) => setAudience(event.target.value as Audience)}
+            >
+              {AUDIENCES.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {t(option.label)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              className="nx-btn-primary"
+              disabled={busy || title.trim().length === 0}
+            >
+              {busy ? t('common.loading') : t('stories.highlights.create')}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Dialog>
+  );
+}
+
+function HighlightsManager({
+  highlights,
+  error,
+  busy,
+  profileHref,
+  onRetry,
+  onChange,
+  onStatus,
+}: {
+  highlights: StoryHighlightView[] | null;
+  error: string | null;
+  busy: boolean;
+  profileHref?: string;
+  onRetry: () => void;
+  onChange: (next: StoryHighlightView[]) => void;
+  onStatus: (message: string) => void;
+}) {
+  const { t } = useLocale();
+  const [pending, startTransition] = useTransition();
+
+  const move = (index: number, delta: number) => {
+    if (!highlights) return;
+    const target = index + delta;
+    if (target < 0 || target >= highlights.length) return;
+    const order = highlights.map((highlight) => highlight.id);
+    const [moved] = order.splice(index, 1);
+    if (!moved) return;
+    order.splice(target, 0, moved);
+    startTransition(async () => {
+      const result = await reorderHighlights(order);
+      if (!result.ok || !result.items) {
+        onStatus(result.error ?? t('stories.highlights.saveFailed'));
+        return;
+      }
+      onChange(result.items);
+      onStatus(t('stories.highlights.reordered'));
+    });
+  };
+
+  return (
+    <section aria-labelledby="archive-highlights" className="space-y-12">
+      <div className="flex flex-wrap items-center justify-between gap-8">
+        <h2 id="archive-highlights" className="text-lg">
+          {t('stories.highlights.title')}
+        </h2>
+        {profileHref ? (
+          <Link href={profileHref} className="nx-btn-ghost px-12 text-sm">
+            {t('stories.highlights.viewOnProfile')}
+          </Link>
+        ) : null}
+      </div>
+
+      {error || highlights === null ? (
+        <div role="alert" className="nx-card space-y-8 p-16 text-center">
+          <p className="text-sm text-text">{error ?? t('stories.highlights.loadError')}</p>
+          <button type="button" className="nx-btn-secondary" onClick={onRetry} disabled={busy}>
+            {t('common.retry')}
+          </button>
+        </div>
+      ) : highlights.length === 0 ? (
+        <p className="nx-card p-16 text-sm text-text-muted">
+          {t('stories.highlights.emptyManage')}
+        </p>
+      ) : (
+        <ul className="space-y-8">
+          {highlights.map((highlight, index) => (
+            <HighlightRow
+              key={highlight.id}
+              highlight={highlight}
+              first={index === 0}
+              last={index === highlights.length - 1}
+              busy={busy || pending}
+              onMove={(delta) => move(index, delta)}
+              onUpdated={(next) =>
+                onChange(highlights.map((item) => (item.id === next.id ? next : item)))
+              }
+              onDeleted={() => onChange(highlights.filter((item) => item.id !== highlight.id))}
+              onStatus={onStatus}
+            />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function HighlightRow({
+  highlight,
+  first,
+  last,
+  busy,
+  onMove,
+  onUpdated,
+  onDeleted,
+  onStatus,
+}: {
+  highlight: StoryHighlightView;
+  first: boolean;
+  last: boolean;
+  busy: boolean;
+  onMove: (delta: number) => void;
+  onUpdated: (next: StoryHighlightView) => void;
+  onDeleted: () => void;
+  onStatus: (message: string) => void;
+}) {
+  const { t } = useLocale();
+  const titleId = useId();
+  const audienceId = useId();
+  const [title, setTitle] = useState(highlight.title);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [items, setItems] = useState<StoryView[] | null>(null);
+  const [itemsError, setItemsError] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+  const disabled = busy || pending;
+
+  const save = (changes: { title?: string; audience?: Audience; coverStoryId?: string }) =>
+    startTransition(async () => {
+      const result = await updateHighlight(highlight.id, changes);
+      if (!result.ok || !result.highlight) {
+        onStatus(result.error ?? t('stories.highlights.saveFailed'));
+        return;
+      }
+      onUpdated(result.highlight);
+      onStatus(t('stories.highlights.saved'));
+    });
+
+  const loadItems = () => {
+    setItemsError(null);
+    startTransition(async () => {
+      const result = await highlightDetail(highlight.id);
+      if (!result.ok || !result.detail) {
+        setItemsError(result.error ?? t('stories.highlights.loadError'));
+        return;
+      }
+      setItems(result.detail.stories);
+    });
+  };
+
+  const remove = (storyId: string) =>
+    startTransition(async () => {
+      const result = await removeStoryFromHighlight(highlight.id, storyId);
+      if (!result.ok) {
+        onStatus(result.error ?? t('stories.highlights.saveFailed'));
+        return;
+      }
+      setItems((current) => current?.filter((story) => story.id !== storyId) ?? null);
+      onUpdated({ ...highlight, storyCount: Math.max(0, highlight.storyCount - 1) });
+      onStatus(t('stories.highlights.removed'));
+    });
+
+  const destroy = () =>
+    startTransition(async () => {
+      const result = await deleteHighlight(highlight.id);
+      if (!result.ok) {
+        onStatus(result.error ?? t('stories.highlights.saveFailed'));
+        return;
+      }
+      onDeleted();
+      onStatus(t('stories.highlights.deleted'));
+    });
+
+  return (
+    <li className="nx-card space-y-12 p-12">
+      <div className="flex flex-wrap items-center gap-12">
+        <StoryThumb
+          kind={highlight.cover?.kind ?? 'TEXT'}
+          media={highlight.cover?.media}
+          background={highlight.cover?.background}
+          className="size-48 rounded-full"
+        />
+        <form
+          className="flex min-w-0 flex-1 items-end gap-8"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (title.trim() && title.trim() !== highlight.title) save({ title: title.trim() });
+          }}
+        >
+          <div className="min-w-0 flex-1">
+            <label htmlFor={titleId} className="nx-label">
+              {t('stories.highlights.name')}
+            </label>
+            <input
+              id={titleId}
+              className="nx-input"
+              value={title}
+              maxLength={TITLE_MAX}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </div>
+          <button
+            type="submit"
+            className="nx-btn-secondary"
+            disabled={disabled || !title.trim() || title.trim() === highlight.title}
+          >
+            {t('stories.highlights.rename')}
+          </button>
+        </form>
+        <div>
+          <label htmlFor={audienceId} className="nx-label">
+            {t('stories.whoCanSee')}
+          </label>
+          <select
+            id={audienceId}
+            className="nx-input"
+            value={highlight.audience ?? 'FOLLOWERS'}
+            disabled={disabled}
+            onChange={(event) => save({ audience: event.target.value as Audience })}
+          >
+            {AUDIENCES.map((option) => (
+              <option key={option.value} value={option.value}>
+                {t(option.label)}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-8">
+        <span className="text-xs text-text-muted">
+          {t('stories.highlights.count', { count: highlight.storyCount })}
+        </span>
+        <Link href={`/stories/highlights/${highlight.id}`} className="nx-btn-ghost px-12 text-sm">
+          {t('stories.highlights.play')}
+        </Link>
+        <button
+          type="button"
+          className="nx-btn-ghost px-12 text-sm"
+          disabled={disabled || first}
+          onClick={() => onMove(-1)}
+          aria-label={t('stories.highlights.moveEarlier', { title: highlight.title })}
+        >
+          ↑
+        </button>
+        <button
+          type="button"
+          className="nx-btn-ghost px-12 text-sm"
+          disabled={disabled || last}
+          onClick={() => onMove(1)}
+          aria-label={t('stories.highlights.moveLater', { title: highlight.title })}
+        >
+          ↓
+        </button>
+        <button
+          type="button"
+          className="nx-btn-ghost px-12 text-sm"
+          aria-expanded={editing}
+          onClick={() => {
+            const next = !editing;
+            setEditing(next);
+            if (next && items === null) loadItems();
+          }}
+        >
+          {t('stories.highlights.editStories')}
+        </button>
+        {confirmDelete ? (
+          <>
+            <button type="button" className="nx-btn-danger" disabled={disabled} onClick={destroy}>
+              {t('stories.highlights.confirmDelete')}
+            </button>
+            <button
+              type="button"
+              className="nx-btn-ghost px-12 text-sm"
+              onClick={() => setConfirmDelete(false)}
+            >
+              {t('common.cancel')}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="nx-btn-ghost px-12 text-sm text-danger"
+            onClick={() => setConfirmDelete(true)}
+          >
+            {t('stories.highlights.delete')}
+          </button>
+        )}
+      </div>
+
+      {editing ? (
+        itemsError ? (
+          <div role="alert" className="space-y-8 text-center">
+            <p className="text-sm text-text">{itemsError}</p>
+            <button type="button" className="nx-btn-secondary" onClick={loadItems}>
+              {t('common.retry')}
+            </button>
+          </div>
+        ) : items === null ? (
+          <div className="flex gap-8" aria-busy="true">
+            <span className="sr-only">{t('common.loading')}</span>
+            <div className="nx-skeleton h-64 w-40" />
+            <div className="nx-skeleton h-64 w-40" />
+          </div>
+        ) : items.length === 0 ? (
+          <p className="text-sm text-text-muted">{t('stories.highlights.emptyOwn')}</p>
+        ) : (
+          <ul className="flex flex-wrap gap-8">
+            {items.map((story) => (
+              <li key={story.id} className="w-80 space-y-4">
+                <StoryThumb
+                  kind={story.kind}
+                  media={story.media}
+                  background={story.background}
+                  text={story.kind === 'TEXT' ? story.textBody : null}
+                  className="aspect-[9/16] w-full rounded-md"
+                />
+                <button
+                  type="button"
+                  className="nx-btn-ghost w-full px-4 text-2xs"
+                  disabled={disabled || highlight.cover?.storyId === story.id}
+                  onClick={() => save({ coverStoryId: story.id })}
+                >
+                  {highlight.cover?.storyId === story.id
+                    ? t('stories.highlights.isCover')
+                    : t('stories.highlights.makeCover')}
+                </button>
+                <button
+                  type="button"
+                  className="nx-btn-ghost w-full px-4 text-2xs text-danger"
+                  disabled={disabled}
+                  onClick={() => remove(story.id)}
+                >
+                  {t('stories.highlights.removeStory')}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : null}
+    </li>
+  );
+}

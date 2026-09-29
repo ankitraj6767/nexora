@@ -41,7 +41,7 @@ public class TriageScorer {
      * The score an immediate-escalation case carries.
      *
      * <p>100 rather than a sentinel, so it sorts correctly against computed scores without the claim query
-     * needing to know about it. The queue ordering additionally puts {@code escalation_flag DESC} first, so
+     * needing to know about it. The queue ordering additionally puts {@code escalation_rank} (IMMEDIATE = 0) first, so
      * even a computed 100 cannot overtake a genuine escalation.
      */
     public static final int IMMEDIATE_SCORE = 100;

@@ -44,6 +44,17 @@ public interface BlockRepository extends JpaRepository<BlockEntity, UUID> {
 
     boolean existsByBlockerIdAndBlockedId(UUID blockerId, UUID blockedId);
 
+    /**
+     * Which of {@code candidateIds} {@code blockerId} has blocked — one direction only. Backs
+     * {@code SocialGraph.blockedByAmong}, whose javadoc says why this is the rare case where direction matters.
+     */
+    @Query("""
+            SELECT b.blockedId FROM BlockEntity b
+             WHERE b.blockerId = :blockerId AND b.blockedId IN :candidateIds
+            """)
+    List<UUID> findBlockedByAmong(@Param("blockerId") UUID blockerId,
+                                  @Param("candidateIds") Collection<UUID> candidateIds);
+
     @Query("""
             SELECT b FROM BlockEntity b
              WHERE b.blockerId = :blockerId

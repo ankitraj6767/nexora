@@ -47,12 +47,20 @@ const LABELS: Record<string, { label: MessageKey; group: MessageKey }> = {
     label: 'notificationPrefs.category.COMMUNITY_JOIN_REQUEST',
     group: 'notificationPrefs.group.communities',
   },
+  COMMUNITY_POST_REMOVED: {
+    label: 'notificationPrefs.category.COMMUNITY_POST_REMOVED',
+    group: 'notificationPrefs.group.communities',
+  },
   EVENT_INVITE: {
     label: 'notificationPrefs.category.EVENT_INVITE',
     group: 'notificationPrefs.group.communities',
   },
   EVENT_REMINDER: {
     label: 'notificationPrefs.category.EVENT_REMINDER',
+    group: 'notificationPrefs.group.communities',
+  },
+  EVENT_DISCUSSION: {
+    label: 'notificationPrefs.category.EVENT_DISCUSSION',
     group: 'notificationPrefs.group.communities',
   },
   PAGE_ACTIVITY: {

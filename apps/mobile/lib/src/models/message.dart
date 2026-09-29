@@ -31,6 +31,8 @@ class Message {
     this.status,
     this.failureMessage,
     this.forwarded = false,
+    this.storyId,
+    this.fromBlockedAccount = false,
   });
 
   final String id;
@@ -66,6 +68,22 @@ class Message {
   /// Forwarded from another message. Only the flag: where it came from belongs to a conversation this
   /// reader may not be in, so the server does not say.
   final bool forwarded;
+
+  /// For a `STORY_REPLY`, the story it answers. Only the id: whether the story is still watchable is the
+  /// story gate's call, so the bubble links to it and lets the viewer say "unavailable" if it is not.
+  final String? storyId;
+
+  /// A group message from an account the **viewer** blocked (`MessageView.fromBlockedAccount`, set one way
+  /// only). The conversation renders it collapsed behind "Show"; always false in a direct conversation, which
+  /// is read-only instead. Absent from an older server, which reads as false.
+  final bool fromBlockedAccount;
+
+  /// Whether the bubble starts collapsed: never the viewer's own message, a tombstone or a system line, which
+  /// carry nothing to hide.
+  bool collapsesAsBlocked({required String viewerId}) =>
+      fromBlockedAccount && senderId != viewerId && !deletedForEveryone && kind != 'SYSTEM';
+
+  bool get isStoryReply => kind == 'STORY_REPLY';
 
   /// A voice note: the server derives the kind from what the asset verifiably is.
   bool get isVoiceNote => kind == 'AUDIO' || (media.length == 1 && media.first.isAudio);
@@ -121,6 +139,8 @@ class Message {
         editedFlag: json['editedFlag'] as bool? ?? false,
         pendingReview: json['pendingReview'] as bool? ?? false,
         forwarded: json['forwarded'] as bool? ?? false,
+        storyId: json['storyId'] as String?,
+        fromBlockedAccount: json['fromBlockedAccount'] as bool? ?? false,
       );
 
   /// A local bubble for a message this device has just sent, before the server has confirmed it.

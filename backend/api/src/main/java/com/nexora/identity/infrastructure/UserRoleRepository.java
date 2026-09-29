@@ -31,6 +31,17 @@ public interface UserRoleRepository extends JpaRepository<UserRoleEntity, UUID> 
 
     List<UserRoleEntity> findByUserId(UUID userId);
 
+    /** Live grants of the given roles across a batch of accounts, for {@code AccountDirectory#professionalKinds}. */
+    @Query("""
+            SELECT r FROM UserRoleEntity r
+             WHERE r.userId IN :userIds
+               AND r.role IN :roles
+               AND (r.expiresAt IS NULL OR r.expiresAt > :now)
+            """)
+    List<UserRoleEntity> findActiveGrants(@Param("userIds") java.util.Collection<UUID> userIds,
+                                          @Param("roles") java.util.Collection<Role> roles,
+                                          @Param("now") Instant now);
+
     boolean existsByUserIdAndRole(UUID userId, Role role);
 
     void deleteByUserIdAndRole(UUID userId, Role role);

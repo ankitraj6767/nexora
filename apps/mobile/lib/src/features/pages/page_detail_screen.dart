@@ -2,15 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/system_share.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/page_profile.dart';
 import '../../models/post.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../util/external_links.dart';
 import '../../util/format.dart';
+import '../../util/page_contact_rules.dart';
 import '../../widgets/states.dart';
 import '../home/post_card.dart';
+import 'page_contact_editor.dart';
 
 /// A page, with its own post timeline.
 ///
@@ -200,6 +204,99 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
     }
   }
 
+  Future<void> _editContact() async {
+    final page = _page;
+    if (page == null) return;
+    final updated = await showPageContactEditor(context, page);
+    if (updated != null && mounted) setState(() => _page = updated);
+  }
+
+  /// The call-to-action button.
+  ///
+  /// The button shows exactly where it goes — the page's own https link, phone number or email address — before
+  /// anything is opened, which is the honest answer to a button that carries a page's name and badge onto
+  /// somewhere else. Open hands it to the browser, dialler or mail app ([ExternalLinks], which refuses any other
+  /// scheme); Copy stays as the secondary way through, and a link can also go to the system share sheet.
+  Future<void> _openCta(PageProfile page, Uri target, BuildContext anchor) async {
+    final l10n = L10n.of(context);
+    final type = page.ctaType ?? '';
+    final shown = switch (type) {
+      'CALL' => page.contactPhone!.trim(),
+      'EMAIL' => page.contactEmail!.trim(),
+      _ => target.toString(),
+    };
+    final isLink = target.scheme == 'https';
+    final origin = SystemShare.originOf(anchor);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(Space.x16, Space.x16, Space.x16, Space.x8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(pageCtaLabel(l10n, type),
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: Space.x4),
+                  Text(
+                    isLink ? l10n.pageCtaSheetLinkBody : l10n.pageCtaSheetContactBody,
+                    style: TextStyle(color: context.colors.textMuted, fontSize: 13, height: 1.4),
+                  ),
+                  const SizedBox(height: Space.x8),
+                  SelectableText(shown, style: const TextStyle(fontSize: 14)),
+                ],
+              ),
+            ),
+            if (ExternalLinks.isOpenable(target))
+              ListTile(
+                key: const Key('page-cta-open'),
+                leading: Icon(switch (type) {
+                  'CALL' => Icons.call_outlined,
+                  'EMAIL' => Icons.mail_outline,
+                  _ => Icons.open_in_new,
+                }),
+                title: Text(switch (type) {
+                  'CALL' => l10n.externalLinkCall,
+                  'EMAIL' => l10n.externalLinkEmail,
+                  _ => l10n.externalLinkOpen,
+                }),
+                subtitle: Text(l10n.externalLinkOpenHint),
+                onTap: () => Navigator.of(context).pop('open'),
+              ),
+            ListTile(
+              key: const Key('page-cta-copy'),
+              leading: const Icon(Icons.copy),
+              title: Text(l10n.pageDetailCopy),
+              onTap: () => Navigator.of(context).pop('copy'),
+            ),
+            if (isLink)
+              ListTile(
+                key: const Key('page-cta-share'),
+                leading: const Icon(Icons.ios_share),
+                title: Text(l10n.actionShare),
+                onTap: () => Navigator.of(context).pop('share'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'open':
+        final opened = await ExternalLinks.open(target);
+        if (!opened && mounted) showMessage(context, l10n.externalLinkFailed, isError: true);
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: shown));
+        if (mounted) showMessage(context, isLink ? l10n.pageDetailLinkCopied : l10n.pageDetailCopied);
+      case 'share':
+        await SystemShare.shareUri(target, subject: page.name, origin: origin);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
@@ -215,6 +312,13 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
               onPressed: () => context.push('/pages/${page.id}/insights'),
               icon: const Icon(Icons.insights_outlined),
               tooltip: l10n.pagesInsights,
+            ),
+          if (page != null && page.canEdit)
+            IconButton(
+              key: const Key('page-edit-contact'),
+              onPressed: _busy ? null : _editContact,
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: l10n.pageEditAction,
             ),
           if (page != null && page.isAdmin)
             IconButton(
@@ -323,15 +427,24 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                     if (page.hasCta) ...[
                                       const SizedBox(width: Space.x8),
                                       Expanded(
-                                        child: OutlinedButton(
-                                          onPressed: () async {
-                                            await Clipboard.setData(
-                                                ClipboardData(text: page.ctaUrl!));
-                                            if (context.mounted) {
-                                              showMessage(context, l10n.pageDetailLinkCopied);
-                                            }
-                                          },
-                                          child: Text(page.ctaLabel!),
+                                        child: Builder(
+                                          builder: (anchor) => OutlinedButton.icon(
+                                            key: const Key('page-cta'),
+                                            onPressed: () =>
+                                                _openCta(page, page.ctaTarget!, anchor),
+                                            icon: Icon(
+                                              switch (page.ctaType) {
+                                                'CALL' => Icons.phone_outlined,
+                                                'EMAIL' => Icons.mail_outline,
+                                                _ => Icons.open_in_new,
+                                              },
+                                              size: 18,
+                                            ),
+                                            label: Text(
+                                              pageCtaLabel(l10n, page.ctaType!),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -340,18 +453,42 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                               ],
                             ),
                           ),
-                          if (page.contactEmail != null ||
-                              page.contactPhone != null ||
-                              page.websiteUrl != null)
+                          if (page.hasContact)
                             SettingsSection(
+                              key: const Key('page-contact-card'),
                               title: l10n.pageDetailContact,
                               children: [
-                                if (page.websiteUrl != null)
-                                  _ContactRow(icon: Icons.link, value: page.websiteUrl!),
-                                if (page.contactEmail != null)
-                                  _ContactRow(icon: Icons.mail_outline, value: page.contactEmail!),
-                                if (page.contactPhone != null)
-                                  _ContactRow(icon: Icons.phone_outlined, value: page.contactPhone!),
+                                if (_present(page.contactPhone))
+                                  _ContactRow(
+                                    icon: Icons.phone_outlined,
+                                    value: page.contactPhone!.trim(),
+                                    target: PageContactRules.isValidPhone(page.contactPhone!.trim())
+                                        ? PageContactRules.telUri(page.contactPhone!)
+                                        : null,
+                                    label: l10n.pageContactPhoneLabel(page.contactPhone!.trim()),
+                                  ),
+                                if (_present(page.contactEmail))
+                                  _ContactRow(
+                                    icon: Icons.mail_outline,
+                                    value: page.contactEmail!.trim(),
+                                    target: PageContactRules.isValidEmail(page.contactEmail!.trim())
+                                        ? PageContactRules.mailtoUri(page.contactEmail!)
+                                        : null,
+                                    label: l10n.pageContactEmailLabel(page.contactEmail!.trim()),
+                                  ),
+                                if (_present(page.contactAddress))
+                                  _ContactRow(
+                                    icon: Icons.place_outlined,
+                                    value: page.contactAddress!.trim(),
+                                    label: l10n.pageContactAddressLabel(page.contactAddress!.trim()),
+                                  ),
+                                if (_present(page.websiteUrl))
+                                  _ContactRow(
+                                    icon: Icons.link,
+                                    value: page.websiteUrl!.trim(),
+                                    target: ExternalLinks.webLink(page.websiteUrl),
+                                    label: l10n.pageContactWebsiteLabel(page.websiteUrl!.trim()),
+                                  ),
                               ],
                             ),
                           if (page.canEdit && !page.verified)
@@ -492,19 +629,44 @@ class _PostsSection extends StatelessWidget {
   }
 }
 
+bool _present(String? value) => value != null && value.trim().isNotEmpty;
+
 class _ContactRow extends StatelessWidget {
-  const _ContactRow({required this.icon, required this.value});
+  const _ContactRow({required this.icon, required this.value, required this.label, this.target});
 
   final IconData icon;
   final String value;
 
+  /// Where tapping the row goes (`tel:`, `mailto:` or a web link), or null for a detail with nowhere to open,
+  /// such as a street address. Copy stays on every row either way.
+  final Uri? target;
+
+  /// What a screen reader announces, e.g. "Phone: +91 98765 43210" — the icon alone says nothing.
+  final String label;
+
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
+    final link = target;
     return ListTile(
       dense: true,
+      minTileHeight: 48,
       leading: Icon(icon, size: 18),
-      title: Text(value, style: const TextStyle(fontSize: 13)),
+      onTap: link == null
+          ? null
+          : () async {
+              final opened = await ExternalLinks.open(link);
+              if (!opened && context.mounted) showMessage(context, l10n.externalLinkFailed, isError: true);
+            },
+      title: Semantics(
+        label: label,
+        hint: link == null ? null : l10n.externalLinkOpenHint,
+        excludeSemantics: true,
+        child: Text(
+          value,
+          style: TextStyle(fontSize: 13, color: link == null ? null : context.colors.accentText),
+        ),
+      ),
       trailing: IconButton(
         onPressed: () async {
           await Clipboard.setData(ClipboardData(text: value));

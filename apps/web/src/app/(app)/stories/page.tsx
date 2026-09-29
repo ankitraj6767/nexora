@@ -35,9 +35,14 @@ export default async function StoriesPage() {
           <h1 className="text-xl">{t('nav.stories')}</h1>
           <p className="mt-4 text-sm text-text-muted">{t('stories.lead')}</p>
         </div>
-        <Link href="/stories/new" className="nx-btn-primary">
-          {t('stories.addStory')}
-        </Link>
+        <div className="flex flex-wrap items-center gap-8">
+          <Link href="/stories/archive" className="nx-btn-secondary">
+            {t('stories.archive.title')}
+          </Link>
+          <Link href="/stories/new" className="nx-btn-primary">
+            {t('stories.addStory')}
+          </Link>
+        </div>
       </header>
 
       {error ? (

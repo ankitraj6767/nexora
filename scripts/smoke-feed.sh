@@ -685,7 +685,10 @@ for p in "$DISC_NI_1" "$DISC_NI_2" "$DISC_HP_1" "$DISC_HP_2"; do
 done
 code="$(request GET "/api/v1/feed/discover?limit=50" "" "$T_MEM")"
 check "discover carries two new authors' posts" "yes yes" "$(has_item "$DISC_NI_1") $(has_item "$DISC_HP_1")"
-check "  rankingVersion names the discover formula" 1 "$(json rankingVersion <<<"$(body)")"
+# 3 since the recommended-posts pipeline (PostRecommendationRanker.VERSION) orders Discover. 2 is
+# DiscoverRanker's velocity window, which is now only the fallback: seeing 2 here means the pipeline failed
+# (nexora.feed.discover.fallback) or was switched off (nexora.recommendations.posts.enabled=false).
+check "  rankingVersion names the discover formula" 3 "$(json rankingVersion <<<"$(body)")"
 code="$(request POST /api/v1/feed/signals/NOT_INTERESTED "{\"postId\":\"$DISC_NI_1\",\"feedKind\":\"DISCOVER\"}" "$T_MEM")"
 check "the viewer marks one post not interesting" 204 "$code" "$(body)"
 code="$(request POST /api/v1/feed/signals/HIDE_POST "{\"postId\":\"$DISC_HP_1\",\"feedKind\":\"DISCOVER\"}" "$T_MEM")"

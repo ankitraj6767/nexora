@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/community.dart';
 import '../../models/post.dart';
@@ -10,6 +11,8 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/states.dart';
 import '../home/post_card.dart';
+import 'community_events_section.dart';
+import 'community_removal.dart';
 
 /// A community: its posts, its rules, and the controls for whoever is looking.
 ///
@@ -34,6 +37,16 @@ class CommunityDetailScreen extends StatefulWidget {
 class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   Community? _community;
   List<Post> _posts = const [];
+
+  /// Pinned posts, most recently pinned first (`GET /communities/{id}/pins`). Rendered above the timeline and
+  /// removed from it, so a pinned post appears once.
+  List<Post> _pins = const [];
+
+  /// Posts with a pin or unpin in flight, so the control cannot be tapped twice.
+  final Set<String> _pinBusy = {};
+
+  /// Posts with a moderator removal in flight.
+  final Set<String> _removeBusy = {};
   List<CommunityRule> _rules = const [];
   List<CommunityAnnouncement> _announcements = const [];
   Object? _error;
@@ -62,11 +75,15 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
           .catchError((_) => <CommunityRule>[]);
 
       var posts = <Post>[];
+      var pins = <Post>[];
       var announcements = <CommunityAnnouncement>[];
       if (community.canRead) {
         posts = await services.posts
             .inCommunity(widget.communityId)
             .then((page) => page.items)
+            .catchError((_) => <Post>[]);
+        pins = await services.posts
+            .communityPins(widget.communityId)
             .catchError((_) => <Post>[]);
         announcements = await services.communities
             .announcements(widget.communityId)
@@ -78,6 +95,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
         _community = community;
         _rules = rules;
         _posts = posts;
+        _pins = pins;
         _announcements = announcements;
         _loading = false;
       });
@@ -109,6 +127,75 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
       if (mounted) showMessage(context, describeError(error), isError: true);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Pins or unpins [post]. Moderator or owner only — the control is only drawn for them, and the server
+  /// enforces it. Not optimistic: the pinned list is re-read after the server agreed, so the page shows what
+  /// every visitor now sees.
+  Future<void> _setPinned(Post post, {required bool pin}) async {
+    final l10n = L10n.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final services = NexoraScope.of(context);
+    setState(() => _pinBusy.add(post.id));
+    showMessage(context, pin ? l10n.communityPinPinning : l10n.communityPinUnpinning);
+    try {
+      if (pin) {
+        await services.posts.pinInCommunity(widget.communityId, post.id);
+      } else {
+        await services.posts.unpinInCommunity(widget.communityId, post.id);
+      }
+      final pins = await services.posts.communityPins(widget.communityId);
+      final posts = await services.posts
+          .inCommunity(widget.communityId)
+          .then((page) => page.items)
+          .catchError((_) => _posts);
+      if (!mounted) return;
+      setState(() {
+        _pins = pins;
+        _posts = posts;
+      });
+      messenger.hideCurrentSnackBar();
+      showMessage(context, pin ? l10n.communityPinPinned : l10n.communityPinUnpinned);
+    } catch (error) {
+      if (!mounted) return;
+      messenger.hideCurrentSnackBar();
+      final atCap = error is ApiException && error.fieldCode('postId') == 'TOO_MANY_PINS';
+      showMessage(context, atCap ? l10n.communityPinLimit : describeError(error), isError: true);
+    } finally {
+      if (mounted) setState(() => _pinBusy.remove(post.id));
+    }
+  }
+
+  /// Removes [post] from the community on a moderator's decision (V1078), after the reason sheet.
+  ///
+  /// Not optimistic: the post leaves the lists once the server agreed. A refusal keeps it with the server's
+  /// reason — 403 when the moderator does not outrank the author, 404 when it is gone or, indistinguishably,
+  /// when a block stands between the two.
+  Future<void> _remove(Post post) async {
+    final l10n = L10n.of(context);
+    final services = NexoraScope.of(context);
+    final choice = await showModalBottomSheet<CommunityRemovalChoice>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => const CommunityRemovalSheet(),
+    );
+    if (choice == null || !mounted) return;
+    setState(() => _removeBusy.add(post.id));
+    try {
+      await services.posts.removeFromCommunity(widget.communityId, post.id,
+          reason: choice.reason, note: choice.note);
+      if (!mounted) return;
+      setState(() {
+        _posts = _posts.where((p) => p.id != post.id).toList(growable: false);
+        _pins = _pins.where((p) => p.id != post.id).toList(growable: false);
+      });
+      showMessage(context, l10n.communityRemoved);
+    } catch (error) {
+      if (mounted) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (mounted) setState(() => _removeBusy.remove(post.id));
     }
   }
 
@@ -192,7 +279,9 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                             )
                           else ...[
                             if (_announcements.isNotEmpty) _announcementsBlock(context),
-                            if (_posts.isEmpty)
+                            CommunityEventsSection(community: community),
+                            for (final post in _pins) _postEntry(context, community, post, pinned: true),
+                            if (_timeline.isEmpty && _pins.isEmpty)
                               Padding(
                                 padding: const EdgeInsets.symmetric(vertical: Space.x40),
                                 child: EmptyStateView(
@@ -204,18 +293,89 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                                 ),
                               )
                             else
-                              for (final post in _posts)
-                                PostCard(
-                                  post: post,
-                                  onChanged: () => setState(() {}),
-                                  onRemoved: () => setState(
-                                      () => _posts = _posts.where((p) => p.id != post.id).toList()),
-                                ),
+                              for (final post in _timeline)
+                                _postEntry(context, community, post, pinned: false),
                           ],
                           const SizedBox(height: Space.x40),
                         ],
                       ),
                     ),
+    );
+  }
+
+  /// The timeline without the pinned posts, which are already shown above it.
+  List<Post> get _timeline {
+    final pinned = _pins.map((post) => post.id).toSet();
+    return _posts.where((post) => !pinned.contains(post.id)).toList(growable: false);
+  }
+
+  /// One post: a "Pinned" label above a pinned one, and for moderators Pin / Unpin in the post's overflow menu.
+  Widget _postEntry(BuildContext context, Community community, Post post, {required bool pinned}) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    final busy = _pinBusy.contains(post.id);
+    return Column(
+      key: ValueKey('community-post-${pinned ? 'pinned-' : ''}${post.id}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (pinned)
+          Semantics(
+            label: l10n.communityPinnedSemantics,
+            excludeSemantics: true,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x12, Space.x16, 0),
+              child: Row(
+                children: [
+                  Icon(Icons.push_pin, size: 14, color: colors.accent),
+                  const SizedBox(width: Space.x6),
+                  Text(
+                    l10n.communityPinnedLabel,
+                    style: TextStyle(
+                      color: colors.accentText,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        PostCard(
+          post: post,
+          onChanged: () => setState(() {}),
+          onRemoved: () => setState(() {
+            _posts = _posts.where((p) => p.id != post.id).toList();
+            _pins = _pins.where((p) => p.id != post.id).toList();
+          }),
+          // Moderator tools live in the post's own overflow menu rather than under every post, and only for
+          // moderators — the server enforces the role either way.
+          extraActions: community.canModerate
+              ? [
+                  PostCardAction(
+                    key: ValueKey('community-${pinned ? 'unpin' : 'pin'}-${post.id}'),
+                    icon: pinned ? Icons.push_pin_outlined : Icons.push_pin,
+                    label: pinned ? l10n.communityUnpin : l10n.communityPin,
+                    semanticsLabel: pinned
+                        ? l10n.communityUnpinLabel(post.bylineTitle)
+                        : l10n.communityPinLabel(post.bylineTitle),
+                    enabled: !busy,
+                    onSelected: () => _setPinned(post, pin: !pinned),
+                  ),
+                  // Remove (V1078): published posts by somebody else only. A moderator's own post is deleted,
+                  // not removed, and a held one is decided in the moderation queue — the server refuses both.
+                  if (!post.isOwn && !post.pendingApproval && post.state == 'PUBLISHED')
+                    PostCardAction(
+                      key: ValueKey('community-remove-${post.id}'),
+                      icon: Icons.remove_circle_outline,
+                      label: l10n.communityRemovePost,
+                      semanticsLabel: l10n.communityRemovePostLabel(post.bylineTitle),
+                      enabled: !busy && !_removeBusy.contains(post.id),
+                      onSelected: () => _remove(post),
+                    ),
+                ]
+              : const [],
+        ),
+      ],
     );
   }
 

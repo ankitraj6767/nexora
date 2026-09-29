@@ -3,6 +3,7 @@ package com.nexora.realtime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.messaging.api.MessageView;
 import com.nexora.messaging.domain.MessageService;
+import com.nexora.messaging.infrastructure.BlockRealtimeFanout;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.realtime.RealtimeBus;
 import com.nexora.platform.realtime.RealtimeChannel;
@@ -121,6 +122,12 @@ public class RealtimeSubscriber implements MessageListener {
             return;
         }
 
+        // A control notice, never a frame: handled here, before the generic forward could relay it.
+        if (BlockRealtimeFanout.NOTICE_TYPE.equals(notice.type())) {
+            dropBlockedPresence(notice, subscribers);
+            return;
+        }
+
         // One restriction verdict per viewer per notice, shared across that viewer's sockets on this pod.
         Map<UUID, Boolean> restrictionVerdicts = new HashMap<>();
         for (RealtimeConnection connection : subscribers) {
@@ -130,6 +137,52 @@ public class RealtimeSubscriber implements MessageListener {
                 // One failing subscriber must not deny the notice to the rest.
                 log.debug("Delivery to session {} failed: {}", connection.id(), e.toString());
             }
+        }
+    }
+
+    /**
+     * A block between {@code a} and {@code b}: removes the other party's connections from this presence channel.
+     *
+     * <p>The notice arrives on {@code presence:{a}} and on {@code presence:{b}} ({@code BlockRealtimeFanout}). On
+     * each, the connections to drop are the ones belonging to whichever of the pair does <em>not</em> own the
+     * channel — the owner's own sockets watching their own presence are untouched. Silent, like the stale-membership
+     * drop in {@link #deliverMessage}: an unrequested {@code UNSUBBED} would tell the blocked person they had been
+     * blocked. A resubscribe is refused by {@code ChannelSubscriptionGuard}, which is the actual control.
+     *
+     * <p>Package-private for {@code RealtimeBlockDropTest}.
+     */
+    void dropBlockedPresence(RealtimeNotice notice, Collection<RealtimeConnection> subscribers) {
+        Optional<RealtimeChannel> channel = RealtimeChannel.parse(notice.channel());
+        if (channel.isEmpty() || channel.get().kind() != RealtimeChannel.Kind.PRESENCE || notice.data() == null) {
+            return;
+        }
+        UUID a = parseUuid(notice.data().get("a"));
+        UUID b = parseUuid(notice.data().get("b"));
+        UUID owner = channel.get().id();
+        if (a == null || b == null || (!owner.equals(a) && !owner.equals(b))) {
+            return;
+        }
+        UUID other = owner.equals(a) ? b : a;
+        for (RealtimeConnection connection : java.util.List.copyOf(subscribers)) {
+            NexoraPrincipal principal = connection.principal();
+            if (principal != null && other.equals(principal.userId())) {
+                connection.removeSubscription(notice.channel());
+                registry.unsubscribe(notice.channel(), connection);
+                suppressed.increment();
+                log.debug("Dropped presence subscription {} for session {} after a block", notice.channel(),
+                        connection.id());
+            }
+        }
+    }
+
+    private static UUID parseUuid(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return UUID.fromString(value.toString());
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 

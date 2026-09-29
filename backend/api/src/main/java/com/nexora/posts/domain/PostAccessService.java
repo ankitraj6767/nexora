@@ -22,13 +22,31 @@ public class PostAccessService implements PostAccess {
     private final PostRepository posts;
     private final PostEntityRefRepository entities;
     private final PostVisibility visibility;
+    /** Attachments and their kinds, for {@link PostSearchSnapshot#mediaKind}. Null only in narrow unit tests. */
+    private final com.nexora.posts.infrastructure.PostMediaRepository postMedia;
+    private final com.nexora.media.api.MediaAccess media;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public PostAccessService(PostRepository posts,
                              PostEntityRefRepository entities,
-                             PostVisibility visibility) {
+                             PostVisibility visibility,
+                             com.nexora.posts.infrastructure.PostMediaRepository postMedia,
+                             com.nexora.media.api.MediaAccess media) {
         this.posts = posts;
         this.entities = entities;
         this.visibility = visibility;
+        this.postMedia = postMedia;
+        this.media = media;
+    }
+
+    /**
+     * For unit tests that exercise the gate and archive paths only. The snapshot's {@code mediaKind} is then
+     * derived from {@code posts_post.kind} alone, since there is no attachment source to read.
+     */
+    public PostAccessService(PostRepository posts,
+                             PostEntityRefRepository entities,
+                             PostVisibility visibility) {
+        this(posts, entities, visibility, null, null);
     }
 
     @Override
@@ -84,7 +102,9 @@ public class PostAccessService implements PostAccess {
     @Override
     @Transactional(readOnly = true)
     public Optional<PostSearchSnapshot> searchSnapshot(UUID postId) {
-        return posts.findLive(postId).map(post -> new PostSearchSnapshot(
+        // An archived post (V1060) is not findable by anybody but its author, who has the archive list for that —
+        // so it answers empty, which the indexer treats as "remove". PostUnarchived re-indexes it.
+        return posts.findLive(postId).filter(post -> !post.isArchived()).map(post -> new PostSearchSnapshot(
                 post.getId(),
                 post.getAuthorId(),
                 post.getBody(),
@@ -99,7 +119,44 @@ public class PostAccessService implements PostAccess {
                         .distinct()
                         .toList(),
                 post.getReactionCount() + post.getCommentCount(),
-                post.getCreatedAt()));
+                post.getCreatedAt(),
+                mediaKindOf(post)));
+    }
+
+    /**
+     * What the search index records about a post's media.
+     *
+     * <p>From the attachments, not from {@code kind} alone: {@code PostService.kindFor} derives kind from the
+     * attachment <em>count</em>, so a single-video post is stored as {@code IMAGE}. The companion post of a short
+     * video is the one case where kind is authoritative, and it is checked first so the Videos tab can tell a
+     * short video from a video post. The kinds come through {@code MediaAccess} — {@code media_asset} is the media
+     * module's table.
+     */
+    private String mediaKindOf(PostEntity post) {
+        if (post.getKind() == PostEntity.Kind.SHORT_VIDEO) {
+            return "SHORT_VIDEO";
+        }
+        if (post.getKind() == PostEntity.Kind.VIDEO) {
+            return "VIDEO";
+        }
+        if (postMedia == null || media == null) {
+            return switch (post.getKind()) {
+                case IMAGE, GALLERY, GIF -> "IMAGE";
+                default -> null;
+            };
+        }
+        java.util.List<UUID> assetIds = postMedia.findByPostIdOrdered(post.getId()).stream()
+                .map(PostMediaEntity::getMediaAssetId)
+                .toList();
+        if (assetIds.isEmpty()) {
+            return null;
+        }
+        java.util.Map<UUID, String> kinds = media.kindsOf(assetIds);
+        if (kinds.isEmpty()) {
+            // Every attachment has been deleted since the post was written: nothing left to show.
+            return null;
+        }
+        return kinds.containsValue("VIDEO") ? "VIDEO" : "IMAGE";
     }
 
     /**

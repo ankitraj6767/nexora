@@ -80,6 +80,32 @@ public interface AccountDirectory {
     List<Account> findAllById(java.util.Collection<UUID> userIds);
 
     /**
+     * {@code ACTIVE} accounts whose handle starts with {@code prefix}, shortest handle first.
+     *
+     * <p>For search's autocomplete when its own index is failing ({@code RUNBOOKS.md} RB-33). Candidates only: no
+     * privacy, block or searchability decision is made here, and the caller must gate every row exactly as it gates
+     * index hits.
+     *
+     * @param prefix matched literally — {@code %} and {@code _} are not wildcards — against the lower-cased handle
+     * @param limit  at most this many rows
+     */
+    List<Account> findActiveByHandlePrefix(String prefix, int limit);
+
+    /**
+     * Each account's professional kind: {@code BUSINESS}, {@code CREATOR}, or absent for a personal account.
+     *
+     * <p>Derived from the live {@code CREATOR}/{@code BUSINESS} role grants — the grant that actually unlocks the
+     * creator tooling (scheduling, insights) — with {@code identity_user.account_type} as the fallback.
+     * {@code BUSINESS} wins when an account holds both, because the two are peers and a business label is the
+     * more specific claim. Used by the search index to offer creator search; it is a discovery fact, not an
+     * authorization input.
+     *
+     * @return kinds keyed by user id; personal accounts and unknown ids are absent. Two queries, whatever the
+     *         batch size
+     */
+    java.util.Map<UUID, String> professionalKinds(java.util.Collection<UUID> userIds);
+
+    /**
      * A page of accounts ordered by id, for background jobs that must walk every account.
      *
      * <p>Keyset rather than offset. This is used by loops that traverse the whole table repeatedly, and with
@@ -266,6 +292,13 @@ public interface AccountDirectory {
 
     /** The account's verified phone number, if it has one. Shown only to the account itself. */
     Optional<PhoneNumber> verifiedPhone(UUID userId);
+
+    /**
+     * Whether the account holds a verified email address. A yes/no only — never the address — for the account's
+     * own readiness checks ({@code GET /creators/me/monetization-readiness}). Not the same as {@code state ==
+     * ACTIVE}: a phone-first account is active with no email at all.
+     */
+    boolean hasVerifiedEmail(UUID userId);
 
     /** Whether any account has verified this number. The caller decides whether the account is its own. */
     boolean isPhoneTakenByVerifiedAccount(PhoneNumber phone);

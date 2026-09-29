@@ -6,6 +6,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../theme/brand.dart';
 
 /// How the new account proves who it is: an emailed code, or — where the server can text — a texted one.
 enum RegisterMethod { email, phone }
@@ -405,7 +406,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         ),
         const SizedBox(height: Space.x12),
         Text(
-          l10n.registerScreenAgeNote,
+          l10n.registerScreenAgeNote(Brand.name),
           style: TextStyle(color: colors.textSubtle, fontSize: 12),
         ),
       ];
@@ -495,7 +496,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       ],
       const SizedBox(height: Space.x12),
       Text(
-        l10n.registerScreenAgeNotePhone,
+        l10n.registerScreenAgeNotePhone(Brand.name),
         style: TextStyle(color: colors.textSubtle, fontSize: 12),
       ),
     ];

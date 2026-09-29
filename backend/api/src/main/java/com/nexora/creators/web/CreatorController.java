@@ -24,7 +24,7 @@ import java.util.UUID;
  * rather than a missing feature: "another person's creator dashboard" has no legitimate caller — staff who need to
  * look at a page use the admin surfaces, which are separately permissioned and audited.
  *
- * <p>Both routes require {@code analytics:creator-insights:read:own}, which is granted to {@code CREATOR} and
+ * <p>The analytics routes require {@code analytics:creator-insights:read:own}, which is granted to {@code CREATOR} and
  * {@code BUSINESS} accounts. Until now that permission was granted and checked by no endpoint, which meant a role
  * that claimed to unlock creator insights unlocked nothing.
  */
@@ -34,10 +34,60 @@ public class CreatorController {
 
     private final CreatorDashboardService dashboard;
     private final CreatorFollowerService followers;
+    private final com.nexora.creators.domain.CreatorEngagementService engagement;
+    private final com.nexora.creators.domain.CreatorCommentInboxService heldComments;
+    private final com.nexora.creators.domain.MonetizationReadinessService readiness;
 
-    public CreatorController(CreatorDashboardService dashboard, CreatorFollowerService followers) {
+    public CreatorController(CreatorDashboardService dashboard, CreatorFollowerService followers,
+                             com.nexora.creators.domain.CreatorEngagementService engagement,
+                             com.nexora.creators.domain.CreatorCommentInboxService heldComments,
+                             com.nexora.creators.domain.MonetizationReadinessService readiness) {
         this.dashboard = dashboard;
         this.followers = followers;
+        this.engagement = engagement;
+        this.heldComments = heldComments;
+        this.readiness = readiness;
+    }
+
+    /**
+     * Engagement on the caller's own posts per UTC day: {@code {from, to, postsCovered, postsTruncated, totals,
+     * days: [{date, reactions, comments, shares, impressions}]}}. {@code days} defaults to 30 and is clamped to 1..90.
+     *
+     * <p>Owner-only and counts only, like the follower series. Each figure is counted on the day it happened.
+     */
+    @GetMapping("/me/engagement/series")
+    @RequiresPermission(Permission.ANALYTICS_CREATOR_INSIGHTS_READ_OWN)
+    public com.nexora.creators.api.CreatorEngagementSeries engagementSeries(
+            @RequestParam(name = "days", required = false) Integer days) {
+        return engagement.forCaller(CurrentPrincipal.require(), days);
+    }
+
+    /**
+     * Held comments across the caller's recent posts, oldest first, cursor-paged ({@code limit} 1..25, default 20).
+     *
+     * <p>{@code comments:approval:manage:own} — the permission of the per-post queue this aggregates — rather than
+     * the creator-insights one: moderating comments on your own posts is not a creator feature, and a personal
+     * account's held comments are exactly as real.
+     */
+    @GetMapping("/me/comments/held")
+    @RequiresPermission(Permission.COMMENTS_APPROVAL_MANAGE_OWN)
+    public com.nexora.platform.pagination.Page<com.nexora.creators.api.CreatorHeldComment> heldComments(
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", required = false) Integer limit) {
+        return heldComments.held(CurrentPrincipal.require(), cursor, limit);
+    }
+
+    /**
+     * The caller's monetization readiness checklist. {@code available} is always false: there is no monetization
+     * programme, and this reports account facts against configured thresholds, nothing more.
+     *
+     * <p>{@code users:account:read:own} rather than the creator-insights permission, so a personal account can see
+     * the checklist — including that it would first need a creator account — rather than a refusal.
+     */
+    @GetMapping("/me/monetization-readiness")
+    @RequiresPermission(Permission.USERS_ACCOUNT_READ_OWN)
+    public com.nexora.creators.api.MonetizationReadiness monetizationReadiness() {
+        return readiness.forCaller(CurrentPrincipal.require());
     }
 
     /**

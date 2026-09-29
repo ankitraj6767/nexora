@@ -26,12 +26,14 @@ import 'notification_service.dart';
 import 'outbox.dart';
 import 'page_service.dart';
 import 'post_service.dart';
+import 'presence_service.dart';
 import 'push_service.dart';
 import 'session_controller.dart';
 import 'settings_controller.dart';
 import 'social_sign_in.dart';
 import 'social_service.dart';
 import 'story_service.dart';
+import 'translation_service.dart';
 
 /// The app's dependencies, constructed once at startup and passed down through [NexoraScope].
 ///
@@ -73,6 +75,8 @@ class Services {
     required this.network,
     required this.dataSaver,
     required this.badges,
+    required this.presence,
+    required this.translation,
     // Named parameters cannot be private, so the subscriptions are assigned rather than initialised.
     // ignore_for_file: prefer_initializing_formals
     required StreamSubscription<bool> connectivitySubscription,
@@ -123,6 +127,12 @@ class Services {
   /// Unread counts shared by the Messages tab and Home's notification bell.
   final BadgeCounts badges;
 
+  /// The viewer's own presence heartbeat, and other people's presence as the server lets the viewer see it.
+  final PresenceService presence;
+
+  /// "See translation" for posts and comments, when the server has a provider (`capabilities.translation`).
+  final TranslationService translation;
+
   final StreamSubscription<bool> _connectivitySubscription;
   final StreamSubscription<void> _regainedSubscription;
 
@@ -140,6 +150,7 @@ class Services {
     WebSocketChannel Function(Uri url)? realtimeConnect,
     SocialSignIn providers = const SocialSignIn(),
     bool analyticsTimers = true,
+    bool presenceHeartbeat = true,
   }) {
     final store = LocalStore(secureStorage);
     final api = NexoraApiClient(tokenStore: TokenStore(secureStorage), httpClient: httpClient);
@@ -149,7 +160,18 @@ class Services {
     final posts = PostService(api);
     final comments = CommentService(api);
     final reactions = ReactionService(api);
-    final outbox = Outbox(store: store, posts: posts, comments: comments, reactions: reactions);
+    // Both take the store so the inbox and Activity have something to show offline.
+    final messages = MessageService(api, store);
+    final notifications = NotificationService(api, store);
+    final outbox = Outbox(
+      store: store,
+      posts: posts,
+      comments: comments,
+      reactions: reactions,
+      messages: messages,
+    );
+    final presence =
+        PresenceService(messages: messages, realtime: realtime, heartbeat: presenceHeartbeat);
     final push = PushService(api: api, platform: pushPlatform);
     final network = NetworkStatus();
     final settings = SettingsController(store);
@@ -162,9 +184,8 @@ class Services {
       locale: () => (settings.locale ?? WidgetsBinding.instance.platformDispatcher.locale).toLanguageTag(),
       timers: analyticsTimers,
     );
-    final messages = MessageService(api);
-    final notifications = NotificationService(api);
     final badges = BadgeCounts(messages: messages, notifications: notifications);
+    final translation = TranslationService(api);
     // Unregistered while the session can still authenticate the request.
     session.beforeSignOut = push.unregister;
 
@@ -177,6 +198,8 @@ class Services {
       previous = session.status;
       if (session.status == AuthStatus.signedIn) {
         realtime.start();
+        // The HTTP presence heartbeat, which stands in for the socket's ping whenever the socket is down.
+        presence.setSignedIn(true);
         // Once per sign-in, not on every profile refresh, and not awaited. `prompt: false` — this only
         // re-registers a device whose owner already allowed notifications. The OS permission prompt is
         // shown from onboarding's notifications step or Settings, *after* the app has said what it will
@@ -189,6 +212,7 @@ class Services {
         outbox.drain();
       } else {
         realtime.stop();
+        presence.setSignedIn(false);
         // Only on a real sign-out. `unreachable` also lands here in status terms but must keep the queue:
         // a person whose session could not be validated has not signed out, and discarding what they wrote
         // would be the exact loss this queue exists to prevent.
@@ -196,6 +220,7 @@ class Services {
           outbox.clear();
           badges.reset();
           analytics.onSignedOut();
+          translation.clear();
         }
       }
     });
@@ -263,6 +288,8 @@ class Services {
       network: network,
       dataSaver: dataSaver,
       badges: badges,
+      presence: presence,
+      translation: translation,
       connectivitySubscription: connectivitySubscription,
       regainedSubscription: regainedSubscription,
     );
@@ -274,6 +301,7 @@ class Services {
     dataSaver.dispose();
     network.dispose();
     badges.dispose();
+    presence.dispose();
     analytics.dispose();
     realtime.dispose();
     push.dispose();

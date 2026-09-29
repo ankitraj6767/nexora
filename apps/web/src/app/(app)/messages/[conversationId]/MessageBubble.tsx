@@ -5,6 +5,8 @@ import { MessageActions } from './MessageActions';
 import { MessageReactions } from './MessageReactions';
 import { getT } from '@/i18n/server';
 import { MessageMedia } from './MessageMedia';
+import { BlockedMessageGate } from './BlockedMessageGate';
+import { collapsesAsBlocked } from '@/lib/blocked-messages';
 
 /**
  * One message.
@@ -79,57 +81,100 @@ export async function MessageBubble({
   const senderName =
     message.senderDisplayName ?? message.senderHandle ?? t('messages.someoneWhoLeft');
 
-  return (
-    <div className={`group flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
-      {showSender && !isOwn ? (
-        <p className="mb-2 px-12 text-2xs font-semibold text-text-muted">
-          {message.senderHandle ? (
-            <Link
-              href={`/u/${message.senderHandle}`}
-              className="nx-focusable rounded-sm hover:underline"
-            >
-              {senderName}
-            </Link>
-          ) : (
-            // No handle means no profile to link to. A link built from the raw id would 404 and would
-            // also put an identifier in the URL bar for no benefit.
-            senderName
-          )}
-        </p>
-      ) : null}
+  /*
+   * A group message from somebody the viewer blocked arrives with its body (PRIVACY_MODEL.md §4.1: viewable on
+   * request) and renders collapsed until "Show". The gate renders none of the bubble below — so no reply,
+   * reaction or other action — until revealed, and the reveal lasts for this session only.
+   */
+  if (collapsesAsBlocked(message, viewerId)) {
+    return (
+      <BlockedMessageGate messageId={message.id} isOwn={isOwn}>
+        {bubble()}
+      </BlockedMessageGate>
+    );
+  }
+  return bubble();
 
-      <div
-        className={`max-w-message rounded-lg px-12 py-8 ${
-          isOwn ? 'bg-accent text-text-on-accent' : 'border border-border bg-surface text-text'
-        }`}
-      >
-        {/*
+  function bubble() {
+    return (
+      <div className={`group flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
+        {showSender && !isOwn ? (
+          <p className="mb-2 px-12 text-2xs font-semibold text-text-muted">
+            {message.senderHandle ? (
+              <Link
+                href={`/u/${message.senderHandle}`}
+                className="nx-focusable rounded-sm hover:underline"
+              >
+                {senderName}
+              </Link>
+            ) : (
+              // No handle means no profile to link to. A link built from the raw id would 404 and would
+              // also put an identifier in the URL bar for no benefit.
+              senderName
+            )}
+          </p>
+        ) : null}
+
+        <div
+          className={`max-w-message rounded-lg px-12 py-8 ${
+            isOwn ? 'bg-accent text-text-on-accent' : 'border border-border bg-surface text-text'
+          }`}
+        >
+          {/*
           A quoted message, one level deep. The server tombstones the preview if the quoted message was
           itself unsent, so an unsend cannot be read back out of a quote of it — which is why this
           renders `replyPreview.body` without a second check of its own.
         */}
-        {message.replyPreview ? (
-          <div
-            className={`mb-6 border-s-2 ps-8 text-xs ${
-              isOwn
-                ? 'border-text-on-accent/40 text-text-on-accent/80'
-                : 'border-border text-text-muted'
-            }`}
-          >
-            <span className="block font-semibold">
-              {message.replyPreview.senderDisplayName ??
-                message.replyPreview.senderHandle ??
-                t('common.someone')}
-            </span>
-            <span className="line-clamp-2">
-              {message.replyPreview.deletedForEveryone
-                ? t('messages.unsent')
-                : (message.replyPreview.body ?? t('messages.attachment'))}
-            </span>
-          </div>
-        ) : null}
+          {message.replyPreview ? (
+            <div
+              className={`mb-6 border-s-2 ps-8 text-xs ${
+                isOwn
+                  ? 'border-text-on-accent/40 text-text-on-accent/80'
+                  : 'border-border text-text-muted'
+              }`}
+            >
+              <span className="block font-semibold">
+                {message.replyPreview.senderDisplayName ??
+                  message.replyPreview.senderHandle ??
+                  t('common.someone')}
+              </span>
+              <span className="line-clamp-2">
+                {message.replyPreview.deletedForEveryone
+                  ? t('messages.unsent')
+                  : (message.replyPreview.body ?? t('messages.attachment'))}
+              </span>
+            </div>
+          ) : null}
 
-        {/*
+          {/*
+          A reply to a story (POST /stories/{id}/replies). Only the story's id travels with the message, so the
+          link opens it through the story gate: the author can always watch their own, and anybody else gets an
+          honest "no longer available" once it has expired.
+        */}
+          {message.kind === 'STORY_REPLY' ? (
+            <p
+              className={`mb-6 border-s-2 ps-8 text-xs ${
+                isOwn
+                  ? 'border-text-on-accent/40 text-text-on-accent/80'
+                  : 'border-border text-text-muted'
+              }`}
+            >
+              {message.storyId ? (
+                <Link
+                  href={`/stories/view/${encodeURIComponent(message.storyId)}`}
+                  className="nx-focusable rounded-sm underline-offset-2 hover:underline"
+                >
+                  {isOwn ? t('messages.youRepliedToStory') : t('messages.repliedToYourStory')}
+                </Link>
+              ) : isOwn ? (
+                t('messages.youRepliedToStory')
+              ) : (
+                t('messages.repliedToYourStory')
+              )}
+            </p>
+          ) : null}
+
+          {/*
           `whitespace-pre-wrap` so line breaks the sender typed survive, and `break-words` so a long
           unbroken string — a URL, or a wall of one character — wraps instead of forcing the bubble
           wider than the column.
@@ -138,68 +183,71 @@ export async function MessageBubble({
           into HTML, so interpolating it as HTML anywhere would be a stored-XSS vector on the single
           highest-traffic string in the product.
         */}
-        {message.body ? (
-          <p className="whitespace-pre-wrap break-words text-sm">{message.body}</p>
-        ) : null}
+          {message.body ? (
+            <p className="whitespace-pre-wrap break-words text-sm">{message.body}</p>
+          ) : null}
 
-        {/*
+          {/*
           Photos render through the same component as post photos — including the shared Lightbox — and a
           voice note through a native audio player: signed rendition URLs from the conversation read, a
           processing state while the worker runs, and an explicit "couldn't be shown" rather than a broken
           frame. The URL expires in minutes, which suits a thread re-read per visit.
         */}
-        {message.media.length > 0 ? <MessageMedia media={message.media} own={isOwn} /> : null}
-      </div>
+          {message.media.length > 0 ? <MessageMedia media={message.media} own={isOwn} /> : null}
+        </div>
 
-      <div className="mt-2 flex items-center gap-6 px-12">
-        <time
-          dateTime={message.sentAt}
-          title={absoluteTime(message.sentAt)}
-          className="text-2xs text-text-subtle"
-        >
-          {relativeTime(message.sentAt)}
-        </time>
+        <div className="mt-2 flex items-center gap-6 px-12">
+          <time
+            dateTime={message.sentAt}
+            title={absoluteTime(message.sentAt)}
+            className="text-2xs text-text-subtle"
+          >
+            {relativeTime(message.sentAt)}
+          </time>
 
-        {/*
+          {/*
           The edit marker is not optional. An edit a reader cannot see is indistinguishable from being
           gaslit, which is why the server sets the flag on every subsequent read rather than only on the
           response to the edit.
         */}
-        {message.editedFlag ? (
-          <span className="text-2xs text-text-subtle">
-            <span aria-hidden="true">· </span>
-            {t('post.edited')}
-          </span>
-        ) : null}
+          {message.editedFlag ? (
+            <span className="text-2xs text-text-subtle">
+              <span aria-hidden="true">· </span>
+              {t('post.edited')}
+            </span>
+          ) : null}
 
-        <MessageReactions
-          conversationId={message.conversationId}
-          messageId={message.id}
-          count={message.reactionCount}
-          own={message.ownReaction}
-          isOwnMessage={isOwn}
-        />
+          <MessageReactions
+            conversationId={message.conversationId}
+            messageId={message.id}
+            count={message.reactionCount}
+            own={message.ownReaction}
+            isOwnMessage={isOwn}
+          />
 
-        {/*
+          {/*
           Read state, own messages only, and only when there is something to report. In a group this is
           a count rather than a list of names: sixteen names under every message is unreadable, and the
           server caps the participant list anyway so a complete list is not always available.
         */}
-        {isOwn && message.readBy.length > 0 ? (
-          <span className="text-2xs text-text-subtle">
-            <span aria-hidden="true">· </span>
-            {isGroup ? t('messages.readBy', { count: message.readBy.length }) : t('messages.read')}
-          </span>
-        ) : null}
+          {isOwn && message.readBy.length > 0 ? (
+            <span className="text-2xs text-text-subtle">
+              <span aria-hidden="true">· </span>
+              {isGroup
+                ? t('messages.readBy', { count: message.readBy.length })
+                : t('messages.read')}
+            </span>
+          ) : null}
 
-        <MessageActions
-          conversationId={message.conversationId}
-          messageId={message.id}
-          isOwn={isOwn}
-          body={message.body ?? ''}
-          canModerate={canModerate}
-        />
+          <MessageActions
+            conversationId={message.conversationId}
+            messageId={message.id}
+            isOwn={isOwn}
+            body={message.body ?? ''}
+            canModerate={canModerate}
+          />
+        </div>
       </div>
-    </div>
-  );
+    );
+  }
 }

@@ -107,6 +107,19 @@ public class FeatureFlagService implements FeatureFlags {
         return store.updateRollout(flagKey, enabled, rolloutPercent, actorId);
     }
 
+    /**
+     * Replaces a flag's targeting rules with an already-validated list ({@link FlagRuleValidator}).
+     *
+     * <p>Like {@link #updateRollout}, does not invalidate the cache: the caller does, so a change that could not be
+     * published fails the request.
+     *
+     * @return false when the flag no longer exists
+     */
+    public boolean replaceRules(String flagKey, java.util.List<com.nexora.featureflags.api.TargetingRule> rules,
+                                UUID actorId) {
+        return store.replaceRules(flagKey, rules, actorId);
+    }
+
     public FeatureFlagService(FlagStore store, CachePort cache, MeterRegistry meterRegistry) {
         this.store = store;
         this.cache = cache;
@@ -219,12 +232,13 @@ public class FeatureFlagService implements FeatureFlags {
     /**
      * The context for the current request.
      *
-     * <p>Country and region are deliberately absent even though {@link EvaluationContext} has room for
-     * them: they belong to the account, and {@code NexoraPrincipal} does not carry them today. Passing a
-     * header-supplied country would be worse than passing none — a client-chosen country makes a
-     * geo-staged rollout opt-in for anybody who read the client source. So a {@code COUNTRY} rule
-     * currently matches nothing, which fails closed, and wiring it means adding the field to the principal
-     * the way {@code locale} was added.
+     * <p>Country comes from the principal ({@code NexoraPrincipal.countryCode}, the account's declared country,
+     * loaded with the principal), never from a header — a client-chosen country would make a geo-staged rollout
+     * opt-in for anybody who read the client source. It is frequently null, and then a {@code COUNTRY} rule does not
+     * match in either direction, which fails closed.
+     *
+     * <p>Region is still absent: the principal does not carry the privacy region, so a {@code REGION} rule matches
+     * nothing. The rules editor says so beside any such rule.
      */
     private EvaluationContext currentContext() {
         NexoraPrincipal principal = CurrentPrincipal.get();
@@ -245,7 +259,7 @@ public class FeatureFlagService implements FeatureFlags {
                 Optional.of(principal.userId()),
                 Optional.ofNullable(platform),
                 Optional.ofNullable(appVersion),
-                Optional.empty(),
+                Optional.ofNullable(principal.countryCode()),
                 Optional.empty(),
                 principal.roles(),
                 Optional.ofNullable(principal.trustLevel()));

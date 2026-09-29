@@ -13,6 +13,7 @@ import 'package:nexora_mobile/src/features/settings/invites_screen.dart';
 import 'package:nexora_mobile/src/l10n/generated/app_localizations.dart';
 import 'package:nexora_mobile/src/router.dart';
 import 'package:nexora_mobile/src/services/services.dart';
+import 'package:nexora_mobile/src/theme/brand.dart';
 import 'package:nexora_mobile/src/theme/theme.dart';
 
 import 'support/harness.dart';
@@ -217,7 +218,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(harness.backend.calls('GET', '/api/v1/invites/$token'), hasLength(1));
-      expect(find.text(l10n.joinInvitedBy('Asha')), findsOneWidget);
+      expect(find.text(l10n.joinInvitedBy('Asha', Brand.name)), findsOneWidget);
       expect(find.text('@asha'), findsOneWidget);
 
       await tester.tap(find.text(l10n.authCreateAccount));
@@ -266,7 +267,7 @@ void main() {
       harness.backend.on('GET', '/api/v1/invites/*', (_) => {'displayName': 'Asha'});
       await tester.tap(find.text(l10n.actionRetry));
       await tester.pumpAndSettle();
-      expect(find.text(l10n.joinInvitedBy('Asha')), findsOneWidget);
+      expect(find.text(l10n.joinInvitedBy('Asha', Brand.name)), findsOneWidget);
       // No handle: the profile is not public, so none is shown.
       expect(find.textContaining('@'), findsNothing);
     });

@@ -67,10 +67,17 @@ function refresh(conversationId?: string) {
 export async function sendMessage(
   conversationId: string,
   body: string,
-  options: { replyToMessageId?: string; clientId?: string; mediaAssetId?: string } = {},
+  options: {
+    replyToMessageId?: string;
+    clientId?: string;
+    mediaAssetId?: string;
+    /** Several photos/GIFs in display order, up to `MetaConfig.attachments.maxPerMessage`. */
+    mediaAssetIds?: string[];
+  } = {},
 ): Promise<ActionResult & { message?: MessageView }> {
   const trimmed = body.trim();
-  if (trimmed === '' && !options.mediaAssetId) {
+  const assetIds = (options.mediaAssetIds ?? []).filter(Boolean);
+  if (trimmed === '' && !options.mediaAssetId && assetIds.length === 0) {
     // Refused locally. A blank message with nothing attached is not a server error and should not cost a
     // round trip. A photo with no caption is a real message, and is sent.
     return { ok: false, error: 'Write something first.' };
@@ -82,6 +89,7 @@ export async function sendMessage(
       body: {
         ...(trimmed !== '' ? { body: trimmed } : {}),
         ...(options.mediaAssetId ? { mediaAssetId: options.mediaAssetId } : {}),
+        ...(assetIds.length > 0 ? { mediaAssetIds: assetIds } : {}),
         ...(options.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {}),
         ...(options.clientId ? { clientId: options.clientId } : {}),
       },

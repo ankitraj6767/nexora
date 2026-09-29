@@ -48,6 +48,8 @@ const NAVIGATION: NavItem[] = [
     label: 'Moderation history',
     permission: 'moderation:case:read (audit-trail actions: audit:log:search)',
   },
+  { href: '/duplicates', label: 'Duplicate clusters', permission: 'moderation:case:read' },
+  { href: '/policy', label: 'Moderation policy', permission: 'moderation:case:read' },
   { href: '/users', label: 'Accounts', permission: 'admin:user:search' },
   {
     href: '/staff',
@@ -72,6 +74,11 @@ const NAVIGATION: NavItem[] = [
   { href: '/security', label: 'Security review', permission: 'security:alert:read' },
   { href: '/audit', label: 'Audit trail', permission: 'audit:log:search' },
   // Operations.
+  {
+    href: '/incidents',
+    label: 'Incidents',
+    permission: 'admin:incident:read (opening and updating: admin:incident:write)',
+  },
   {
     href: '/announcements',
     label: 'Announcements',

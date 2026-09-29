@@ -51,7 +51,13 @@ public class FeedPurgeHandler implements DomainEventHandler {
 
     @Override
     public Set<String> handles() {
-        return Set.of(PostDeleted.TYPE);
+        // PostArchived as well (V1060): an archived post is readable by its author alone, so its timeline rows are
+        // purged the same way — hydration would drop them anyway, but a feed page one item short per archived post
+        // is the silent degradation the class comment describes. Unarchive does not re-fan-out (see PostUnarchived).
+        // PostRemovedByCommunity (V1078) likewise: a community's moderators took the post out, and it is readable by
+        // its author alone from then on, permanently.
+        return Set.of(PostDeleted.TYPE, com.nexora.posts.api.PostEvents.PostArchived.TYPE,
+                com.nexora.posts.api.PostEvents.PostRemovedByCommunity.TYPE);
     }
 
     /**

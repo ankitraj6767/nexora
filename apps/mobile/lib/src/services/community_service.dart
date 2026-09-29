@@ -26,6 +26,18 @@ class CommunityService {
     return _page(json);
   }
 
+  /// A profile's Communities tab: the communities [userId] belongs to, as the caller may see them, newest
+  /// membership first. The owner sees all of theirs; anybody else sees public ones and restricted ones they
+  /// are also in, never private ones.
+  ///
+  /// `404` when the profile is not visible to the caller; `403 COMMUNITIES_LIST_PRIVATE` when the profile is
+  /// and the owner's setting withholds the tab — which is never an empty page.
+  Future<CursorPage<Community>> joinedBy(String userId, {String? cursor, int limit = 20}) async {
+    final json = await _api.get('/api/v1/communities/joined-by/${Uri.encodeComponent(userId)}',
+        query: {'cursor': cursor, 'limit': limit});
+    return _page(json);
+  }
+
   Future<Community> byId(String communityId) async {
     final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}');
     return Community.fromJson(json as Map<String, dynamic>);
@@ -317,23 +329,35 @@ class EventService {
   /// local state: the joining link is withheld from anybody who has not answered `GOING`, so a client
   /// that flips its own state and reuses a link it already held would leak it after a withdrawal.
   Future<Event> rsvp(String eventId, String response) async {
+    // `status`, as `RsvpRequest` names it. This sent `response`, which the server's @NotNull refused with a 400 on
+    // every tap, so no answer could be given from the app.
     final json = await _api
-        .post('/api/v1/events/${Uri.encodeComponent(eventId)}/rsvp', body: {'response': response});
+        .post('/api/v1/events/${Uri.encodeComponent(eventId)}/rsvp', body: {'status': response});
     return Event.fromJson(json as Map<String, dynamic>);
   }
 
-  Future<void> cancel(String eventId, {String? reason}) => _api.post(
+  /// Cancels an event. The reason is required (`CancelRequest.reason` is `@NotBlank`, at most 500 characters) and is
+  /// shown to everybody who answered — which is the point of cancelling rather than deleting.
+  Future<void> cancel(String eventId, {required String reason}) => _api.post(
         '/api/v1/events/${Uri.encodeComponent(eventId)}/cancel',
-        body: reason == null ? null : {'reason': reason},
+        body: {'reason': reason},
       );
 
-  Future<List<EventAttendee>> attendees(String eventId, {String? rsvp, int limit = 50}) async {
-    final json = await _api.get('/api/v1/events/${Uri.encodeComponent(eventId)}/attendees',
-        query: {'rsvp': rsvp, 'limit': limit});
-    final items = json is List
-        ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items.whereType<Map<String, dynamic>>().map(EventAttendee.fromJson).toList(growable: false);
+  /// The first page of the roster, for the inline list on the event screen. Host and co-hosts only; 404 to
+  /// anybody else.
+  Future<List<EventAttendee>> attendees(String eventId, {String? status, int limit = 50}) async =>
+      (await roster(eventId, status: status, limit: limit)).items;
+
+  /// One page of the roster, filtered by answer (`GOING` | `INTERESTED` | `NOT_GOING`) and paged by cursor. The
+  /// cursor is bound to the caller and the filter, so a new filter starts from the top.
+  Future<CursorPage<EventAttendee>> roster(String eventId,
+      {String? status, String? cursor, int limit = 50}) async {
+    final json = await _api.get('/api/v1/events/${Uri.encodeComponent(eventId)}/attendees', query: {
+      'limit': limit,
+      'status': ?status,
+      'cursor': ?cursor,
+    });
+    return CursorPage.fromJson(json as Map<String, dynamic>, EventAttendee.fromJson);
   }
 
   Future<void> invite(String eventId, List<String> userIds) => _api

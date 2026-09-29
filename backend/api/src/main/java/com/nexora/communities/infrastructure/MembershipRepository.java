@@ -140,7 +140,9 @@ public interface MembershipRepository
     /**
      * Communities this account is an active member of, newest first.
      *
-     * <p>Uses {@code communities_membership_user_idx}, which is partial on {@code status = 'ACTIVE'} — so this is
+     * <p>Uses {@code communities_membership_user_keyset_idx} (V1059, which replaced V1009's
+     * {@code communities_membership_user_idx}), partial on {@code status = 'ACTIVE'} and already in this
+     * order — so this is
      * an index-only scan over exactly the rows it returns rather than a filter over every community the account
      * has ever been in.
      */
@@ -150,6 +152,95 @@ public interface MembershipRepository
              ORDER BY m.joinedAt DESC, m.communityId DESC
             """)
     List<MembershipEntity> findActiveMembershipsOf(@Param("userId") UUID userId, Limit limit);
+
+    // ------------------------------------------------------------------ a profile's Communities tab
+    //
+    // Keyset on (joined_at, community_id), newest membership first, served by
+    // communities_membership_user_keyset_idx (V1059). The visibility rule is in the query, not applied after it,
+    // so a page cannot come back silently short because a filter removed rows after the limit. Split into owner
+    // and viewer forms, and first and next page, for the untyped-null reason documented on CommunityRepository.
+
+    /** The owner's own tab: every live community they are in, whatever its visibility. */
+    @Query("""
+            SELECT m FROM MembershipEntity m
+             WHERE m.userId = :userId AND m.status = 'ACTIVE'
+               AND EXISTS (SELECT 1 FROM CommunityEntity c
+                            WHERE c.id = m.communityId AND c.deletedAt IS NULL)
+             ORDER BY m.joinedAt DESC, m.communityId DESC
+            """)
+    List<MembershipEntity> findOwnProfileCommunitiesFirstPage(@Param("userId") UUID userId, Limit limit);
+
+    @Query("""
+            SELECT m FROM MembershipEntity m
+             WHERE m.userId = :userId AND m.status = 'ACTIVE'
+               AND (m.joinedAt < :before OR (m.joinedAt = :before AND m.communityId < :beforeId))
+               AND EXISTS (SELECT 1 FROM CommunityEntity c
+                            WHERE c.id = m.communityId AND c.deletedAt IS NULL)
+             ORDER BY m.joinedAt DESC, m.communityId DESC
+            """)
+    List<MembershipEntity> findOwnProfileCommunitiesAfter(@Param("userId") UUID userId,
+                                                          @Param("before") Instant before,
+                                                          @Param("beforeId") UUID beforeId,
+                                                          Limit limit);
+
+    /**
+     * Somebody else's tab, as {@code viewerId} may see it: live, unquarantined {@code PUBLIC} communities, plus
+     * {@code RESTRICTED} ones the viewer is also an active member of. {@code PRIVATE} never — its existence is
+     * secret, and being a co-member does not make it the profile's to announce.
+     */
+    @Query("""
+            SELECT m FROM MembershipEntity m
+             WHERE m.userId = :userId AND m.status = 'ACTIVE'
+               AND EXISTS (SELECT 1 FROM CommunityEntity c
+                            WHERE c.id = m.communityId AND c.deletedAt IS NULL AND c.quarantinedAt IS NULL
+                              AND (c.visibility = 'PUBLIC'
+                                   OR (c.visibility = 'RESTRICTED'
+                                       AND EXISTS (SELECT 1 FROM MembershipEntity v
+                                                    WHERE v.communityId = m.communityId
+                                                      AND v.userId = :viewerId AND v.status = 'ACTIVE'))))
+             ORDER BY m.joinedAt DESC, m.communityId DESC
+            """)
+    List<MembershipEntity> findProfileCommunitiesFirstPage(@Param("userId") UUID userId,
+                                                           @Param("viewerId") UUID viewerId,
+                                                           Limit limit);
+
+    @Query("""
+            SELECT m FROM MembershipEntity m
+             WHERE m.userId = :userId AND m.status = 'ACTIVE'
+               AND (m.joinedAt < :before OR (m.joinedAt = :before AND m.communityId < :beforeId))
+               AND EXISTS (SELECT 1 FROM CommunityEntity c
+                            WHERE c.id = m.communityId AND c.deletedAt IS NULL AND c.quarantinedAt IS NULL
+                              AND (c.visibility = 'PUBLIC'
+                                   OR (c.visibility = 'RESTRICTED'
+                                       AND EXISTS (SELECT 1 FROM MembershipEntity v
+                                                    WHERE v.communityId = m.communityId
+                                                      AND v.userId = :viewerId AND v.status = 'ACTIVE'))))
+             ORDER BY m.joinedAt DESC, m.communityId DESC
+            """)
+    List<MembershipEntity> findProfileCommunitiesAfter(@Param("userId") UUID userId,
+                                                       @Param("viewerId") UUID viewerId,
+                                                       @Param("before") Instant before,
+                                                       @Param("beforeId") UUID beforeId,
+                                                       Limit limit);
+
+    /**
+     * Dispatches on who is asking and on the cursor.
+     *
+     * @param viewerId the caller; equal to {@code userId} for the owner's own tab
+     */
+    default List<MembershipEntity> findProfileCommunities(UUID userId, UUID viewerId, Instant before,
+                                                          UUID beforeId, Limit limit) {
+        boolean own = userId.equals(viewerId);
+        boolean first = before == null || beforeId == null;
+        if (own) {
+            return first
+                    ? findOwnProfileCommunitiesFirstPage(userId, limit)
+                    : findOwnProfileCommunitiesAfter(userId, before, beforeId, limit);
+        }
+        return first
+                ? findProfileCommunitiesFirstPage(userId, viewerId, limit)
+                : findProfileCommunitiesAfter(userId, viewerId, before, beforeId, limit);
+    }
 
     /**
      * The caller's memberships across a specific set of communities, in one query.

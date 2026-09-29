@@ -3,18 +3,29 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
-import type { Page, PostView, ProfileView, RelationshipResponse } from '@/lib/types';
+import type {
+  Page,
+  PostView,
+  ProfileViewWithLinks,
+  ProfileView,
+  RelationshipResponse,
+} from '@/lib/types';
+import { formatBirthday, isValidProfileUrl, linkDisplay } from '@/lib/profile-links';
 import { absoluteTime, compactCount, relativeTime } from '@/lib/format';
 import { getViewer } from '@/lib/viewer';
 import { NOINDEX, absoluteUrl, describe, profileIndexable, publicMetadata } from '@/lib/seo';
-import { getT } from '@/i18n/server';
+import { getFormatLocale, getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
 import { JsonLd } from '@/app/JsonLd';
 import { Avatar } from '@/app/(app)/Avatar';
 import { PostCard } from '@/app/(app)/PostCard';
 import { ProfileActions } from './ProfileActions';
+import { ProfileCommunities } from './ProfileCommunities';
+import { ProfileReels } from './ProfileReels';
 import { TrackProfileViewed } from '@/app/_analytics/TrackEvent';
 import { reportReasons } from '@/app/(app)/report-actions';
+import { HighlightsRow } from '@/app/_stories/HighlightsRow';
+import type { StoryHighlightView } from '@/lib/types';
 
 /**
  * A profile.
@@ -45,6 +56,9 @@ const PROFILE_TABS = [
   { key: 'posts', label: 'profile.tabPosts' },
   { key: 'media', label: 'profile.tabMedia' },
   { key: 'tagged', label: 'profile.tabTagged' },
+  // The creator's short videos as a grid (`GET /shortvideos/users/{id}`); ProfileReels reads it.
+  { key: 'reels', label: 'reels.tab' },
+  { key: 'communities', label: 'profile.tabCommunities' },
 ] as const satisfies readonly { key: string; label: MessageKey }[];
 type ProfileTab = (typeof PROFILE_TABS)[number]['key'];
 
@@ -141,14 +155,16 @@ export default async function ProfilePage({
   const { before, tab: requestedTab, cursor } = await searchParams;
   const tab: ProfileTab =
     PROFILE_TABS.find((candidate) => candidate.key === requestedTab)?.key ?? 'posts';
-  const [viewer, t] = await Promise.all([getViewer(), getT()]);
+  const [viewer, t, formatLocale] = await Promise.all([getViewer(), getT(), getFormatLocale()]);
   // Anybody without a live session reads with no credentials at all, so an anonymous render can only ever
   // contain what the API gives a stranger. A lapsed cookie would otherwise turn every read into a 401.
   const anonymous = viewer.kind !== 'signed-in';
 
-  let profile: ProfileView;
+  let profile: ProfileViewWithLinks;
   try {
-    profile = await api<ProfileView>(`/api/v1/users/${encodeURIComponent(handle)}`, { anonymous });
+    profile = await api<ProfileViewWithLinks>(`/api/v1/users/${encodeURIComponent(handle)}`, {
+      anonymous,
+    });
   } catch (caught) {
     if (caught instanceof ApiError && caught.status === 404) {
       // 404 covers "no such account", "deactivated", and "blocked in either direction" — the server
@@ -177,12 +193,23 @@ export default async function ProfilePage({
    *   The friend-request lists are only readable for one's own account.
    *   The timeline is gated per post and can legitimately come back empty.
    */
-  const [relationship, timeline, reasons] = await Promise.all([
+  const [relationship, timeline, reasons, highlights] = await Promise.all([
     isSelf || anonymous
       ? Promise.resolve(null)
       : api<RelationshipResponse>(`/api/v1/graph/relationship/${userId}`).catch(() => null),
-    loadTab(tab, userId, { before, cursor, anonymous }),
+    // The Communities and Reels tabs are not post lists; ProfileCommunities / ProfileReels read them below.
+    tab === 'communities' || tab === 'reels'
+      ? Promise.resolve(null)
+      : loadTab(tab, userId, { before, cursor, anonymous }),
     isSelf || anonymous ? Promise.resolve([]) : reportReasons(),
+    /*
+     * Highlights are story content, and stories are never anonymous — so a stranger's render skips the read
+     * entirely (`undefined`: no row). A failed read is `null`, which the row renders as an error with a retry
+     * rather than silently dropping, because "has no highlights" and "could not load them" are different.
+     */
+    anonymous
+      ? Promise.resolve(undefined)
+      : api<StoryHighlightView[]>(`/api/v1/stories/users/${userId}/highlights`).catch(() => null),
   ]);
 
   /*
@@ -222,6 +249,20 @@ export default async function ProfilePage({
         : undefined;
   const paged = tab === 'posts' ? Boolean(before) : Boolean(cursor);
 
+  // V1074: the links list; a server that predates it still sends the single website.
+  const profileLinks =
+    profile.links && profile.links.length > 0
+      ? profile.links
+      : profile.websiteUrl && isValidProfileUrl(profile.websiteUrl)
+        ? [{ url: profile.websiteUrl }]
+        : [];
+  // Present only when the server's gate admitted this viewer. On a self-read it always carries the year, so the
+  // owner is shown what others see: the year only if they chose to show it.
+  const birthday =
+    profile.birthday && isSelf && profile.showBirthYear !== true
+      ? { month: profile.birthday.month, day: profile.birthday.day }
+      : profile.birthday;
+
   const detailRows = [
     profile.pronouns ? { label: t('profile.publicPage.pronouns'), value: profile.pronouns } : null,
     profile.locationText
@@ -230,6 +271,9 @@ export default async function ProfilePage({
     profile.workplace ? { label: t('profile.publicPage.work'), value: profile.workplace } : null,
     profile.education
       ? { label: t('profile.publicPage.education'), value: profile.education }
+      : null,
+    birthday
+      ? { label: t('profile.publicPage.birthday'), value: formatBirthday(birthday, formatLocale) }
       : null,
   ].filter((row): row is { label: string; value: string } => row !== null);
 
@@ -253,7 +297,7 @@ export default async function ProfilePage({
             alternateName: `@${profile.handle ?? handle}`,
             identifier: profile.userId,
             ...(profile.bio ? { description: profile.bio } : {}),
-            ...(profile.websiteUrl ? { sameAs: [profile.websiteUrl] } : {}),
+            ...(profileLinks.length > 0 ? { sameAs: profileLinks.map((link) => link.url) } : {}),
           },
         }
       : null;
@@ -338,20 +382,27 @@ export default async function ProfilePage({
             <p className="mt-12 whitespace-pre-wrap text-base text-text">{profile.bio}</p>
           ) : null}
 
-          {profile.websiteUrl ? (
-            <p className="mt-12 text-sm">
-              <a
-                href={profile.websiteUrl}
-                // ugc + nofollow: a user-supplied link must not pass ranking signal, and noreferrer
-                // keeps the profile URL out of the destination's referer log.
-                rel="noopener noreferrer nofollow ugc"
-                target="_blank"
-                className="nx-focusable rounded-sm text-accent-text underline decoration-border-strong underline-offset-2 hover:decoration-accent"
-              >
-                {/* Scheme stripped for display only. The href keeps it, so the link still works. */}
-                {profile.websiteUrl.replace(/^https?:\/\//, '')}
-              </a>
-            </p>
+          {profileLinks.length > 0 ? (
+            <ul
+              aria-label={t('profile.publicPage.links')}
+              className="mt-12 flex flex-wrap gap-x-16 gap-y-4 text-sm"
+            >
+              {profileLinks.map((link) => (
+                <li key={link.url}>
+                  <a
+                    href={link.url}
+                    // ugc + nofollow: a user-supplied link must not pass ranking signal, and noreferrer
+                    // keeps the profile URL out of the destination's referer log.
+                    rel="noopener noreferrer nofollow ugc"
+                    target="_blank"
+                    className="nx-focusable inline-flex min-h-[44px] items-center rounded-sm text-accent-text underline decoration-border-strong underline-offset-2 hover:decoration-accent"
+                  >
+                    {/* The label, or the address with its scheme stripped for display; the href keeps it. */}
+                    {linkDisplay(link)}
+                  </a>
+                </li>
+              ))}
+            </ul>
           ) : null}
 
           {detailRows.length > 0 ? (
@@ -432,6 +483,10 @@ export default async function ProfilePage({
         </div>
       </header>
 
+      {highlights !== undefined ? (
+        <HighlightsRow highlights={highlights} isSelf={isSelf} retryHref={`/u/${handle}`} />
+      ) : null}
+
       <nav aria-label={t('profile.tabsLabel')} className="flex gap-4 border-b border-border">
         {PROFILE_TABS.map((candidate) => {
           const active = candidate.key === tab;
@@ -454,78 +509,104 @@ export default async function ProfilePage({
         })}
       </nav>
 
-      <section aria-labelledby="profile-posts">
-        <h2 id="profile-posts" className="sr-only">
-          {t(PROFILE_TABS.find((candidate) => candidate.key === tab)?.label ?? 'profile.tabPosts')}
-        </h2>
-
-        {timeline === null ? (
-          <div role="alert" className="nx-card p-24 text-center">
-            <p className="text-base text-text">{t('profile.loadError')}</p>
-            <Link
-              href={tab === 'posts' ? `/u/${handle}` : `/u/${handle}?tab=${tab}`}
-              className="nx-btn-secondary mt-16"
-            >
-              {t('common.retry')}
-            </Link>
-          </div>
-        ) : null}
-
-        {timeline !== null && posts.length === 0 ? (
-          <div className="nx-card p-32 text-center">
-            {tab === 'posts' ? (
-              <>
-                <h3 className="text-lg">
-                  {isSelf ? t('profile.publicPage.emptySelf') : t('profile.publicPage.emptyOther')}
-                </h3>
-                <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-                  {isSelf
-                    ? t('profile.publicPage.emptySelfBody')
-                    : // Careful wording: an empty timeline here can mean "has not posted" or "has posted
-                      // nothing this viewer may see", and the page genuinely cannot tell which.
-                      t('profile.publicPage.emptyOtherBody', { handle })}
-                </p>
-              </>
-            ) : (
-              <>
-                <h3 className="text-lg">
-                  {tab === 'media' ? t('profile.emptyMedia') : t('profile.emptyTagged')}
-                </h3>
-                <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-                  {/* The same care as the timeline: empty may mean "none you can see". */}
-                  {tab === 'media'
-                    ? t('profile.emptyMediaBody', { handle })
-                    : t('profile.emptyTaggedBody', { handle })}
-                </p>
-              </>
+      {tab === 'reels' ? (
+        <section aria-labelledby="profile-reels">
+          <h2 id="profile-reels" className="sr-only">
+            {t('reels.tab')}
+          </h2>
+          <ProfileReels userId={userId} handle={handle} anonymous={anonymous} cursor={cursor} />
+        </section>
+      ) : tab === 'communities' ? (
+        <section aria-labelledby="profile-communities">
+          <h2 id="profile-communities" className="sr-only">
+            {t('profile.tabCommunities')}
+          </h2>
+          <ProfileCommunities
+            userId={userId}
+            handle={handle}
+            isSelf={isSelf}
+            anonymous={anonymous}
+            cursor={cursor}
+          />
+        </section>
+      ) : (
+        <section aria-labelledby="profile-posts">
+          <h2 id="profile-posts" className="sr-only">
+            {t(
+              PROFILE_TABS.find((candidate) => candidate.key === tab)?.label ?? 'profile.tabPosts',
             )}
-          </div>
-        ) : null}
+          </h2>
 
-        {posts.length > 0 ? (
-          <>
-            <ul className="space-y-16">
-              {posts.map((post) => (
-                <li key={post.id}>
-                  <PostCard post={post} interactive={!anonymous} />
-                </li>
-              ))}
-            </ul>
+          {timeline === null ? (
+            <div role="alert" className="nx-card p-24 text-center">
+              <p className="text-base text-text">{t('profile.loadError')}</p>
+              <Link
+                href={tab === 'posts' ? `/u/${handle}` : `/u/${handle}?tab=${tab}`}
+                className="nx-btn-secondary mt-16"
+              >
+                {t('common.retry')}
+              </Link>
+            </div>
+          ) : null}
 
-            {olderHref ? (
-              <div className="flex justify-center py-24">
-                <Link href={olderHref} className="nx-btn-secondary">
-                  {t('common.showOlder')}
-                </Link>
-              </div>
-            ) : (
-              <p className="py-24 text-center text-sm text-text-muted">
-                {paged ? t('common.endOfList') : null}
-              </p>
-            )}
-          </>
-        ) : null}
-      </section>
+          {timeline !== null && posts.length === 0 ? (
+            <div className="nx-card p-32 text-center">
+              {tab === 'posts' ? (
+                <>
+                  <h3 className="text-lg">
+                    {isSelf
+                      ? t('profile.publicPage.emptySelf')
+                      : t('profile.publicPage.emptyOther')}
+                  </h3>
+                  <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
+                    {isSelf
+                      ? t('profile.publicPage.emptySelfBody')
+                      : // Careful wording: an empty timeline here can mean "has not posted" or "has posted
+                        // nothing this viewer may see", and the page genuinely cannot tell which.
+                        t('profile.publicPage.emptyOtherBody', { handle })}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h3 className="text-lg">
+                    {tab === 'media' ? t('profile.emptyMedia') : t('profile.emptyTagged')}
+                  </h3>
+                  <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
+                    {/* The same care as the timeline: empty may mean "none you can see". */}
+                    {tab === 'media'
+                      ? t('profile.emptyMediaBody', { handle })
+                      : t('profile.emptyTaggedBody', { handle })}
+                  </p>
+                </>
+              )}
+            </div>
+          ) : null}
+
+          {posts.length > 0 ? (
+            <>
+              <ul className="space-y-16">
+                {posts.map((post) => (
+                  <li key={post.id}>
+                    <PostCard post={post} interactive={!anonymous} />
+                  </li>
+                ))}
+              </ul>
+
+              {olderHref ? (
+                <div className="flex justify-center py-24">
+                  <Link href={olderHref} className="nx-btn-secondary">
+                    {t('common.showOlder')}
+                  </Link>
+                </div>
+              ) : (
+                <p className="py-24 text-center text-sm text-text-muted">
+                  {paged ? t('common.endOfList') : null}
+                </p>
+              )}
+            </>
+          ) : null}
+        </section>
+      )}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/states.dart';
+import '../../theme/brand.dart';
 
 /// Data export.
 ///
@@ -124,7 +125,7 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
                       Padding(
                         padding: const EdgeInsets.all(Space.x16),
                         child: Text(
-                          l10n.accountDataScreenIntro,
+                          l10n.accountDataScreenIntro(Brand.name),
                           style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.45),
                         ),
                       ),

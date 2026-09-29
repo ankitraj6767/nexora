@@ -37,6 +37,9 @@ class LocalStore {
   static const _profileCacheKey = 'nx_cached_profiles';
   static const _dataSaverKey = 'nx_data_saver';
   static const _analyticsKey = 'nx_analytics_state';
+  static const _inboxKey = 'nx_cached_inbox';
+  static const _notificationsKey = 'nx_cached_notifications';
+  static const _recentEmojiKey = 'nx_recent_emoji';
 
   // ---------------------------------------------------------------- profile
 
@@ -154,6 +157,44 @@ class LocalStore {
   Future<void> writeRecentSearches(List<String> queries) =>
       _storage.write(key: _recentSearchKey, value: jsonEncode(queries));
 
+  // ------------------------------------------------ inbox and notifications
+
+  /// The first page of the inbox, as the API sent it, so Messages opens offline to the last-known list
+  /// rather than an error. Other people's names and message previews, hence this store.
+  Future<List<dynamic>?> readCachedInbox() => _readJsonList(_inboxKey);
+
+  Future<void> writeCachedInbox(List<dynamic> conversations) =>
+      _storage.write(key: _inboxKey, value: jsonEncode(conversations));
+
+  /// The first page of Activity (`items`, raw) and the summaries of the accounts named in it (`actors`).
+  Future<Map<String, dynamic>?> readCachedNotifications() => _readJsonObject(_notificationsKey);
+
+  Future<void> writeCachedNotifications(Map<String, dynamic> snapshot) =>
+      _storage.write(key: _notificationsKey, value: jsonEncode(snapshot));
+
+  // ------------------------------------------------------------------ emoji
+
+  /// Emoji picked recently, most recent first. A property of the device's keyboard habits rather than of
+  /// the session, so, like appearance, it survives sign-out.
+  Future<List<String>> readRecentEmoji() async {
+    final decoded = await _readJsonList(_recentEmojiKey);
+    return decoded?.whereType<String>().toList(growable: false) ?? const [];
+  }
+
+  Future<void> writeRecentEmoji(List<String> emoji) =>
+      _storage.write(key: _recentEmojiKey, value: jsonEncode(emoji));
+
+  Future<List<dynamic>?> _readJsonList(String key) async {
+    final raw = await _read(key);
+    if (raw == null) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is List ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   // ------------------------------------------------------- other profiles
 
   /// How many other people's profiles are kept. Small on purpose: this is "the few profiles you looked at
@@ -235,6 +276,8 @@ class LocalStore {
     await _storage.delete(key: _draftKey);
     await _storage.delete(key: _recentSearchKey);
     await _storage.delete(key: _profileCacheKey);
+    await _storage.delete(key: _inboxKey);
+    await _storage.delete(key: _notificationsKey);
     for (final name in const ['home', 'following', 'friends', 'communities']) {
       await _storage.delete(key: '$_feedPrefix$name');
     }

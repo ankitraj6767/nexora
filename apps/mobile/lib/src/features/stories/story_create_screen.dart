@@ -13,6 +13,11 @@ import '../../theme/tokens.dart';
 import '../../util/video_pick.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
+import '../../widgets/user_picker.dart';
+import 'story_sticker_positioner.dart';
+import '../../models/story.dart';
+import '../../models/story_sticker_layout.dart';
+import '../../theme/brand.dart';
 
 /// Creates a story: a photo, a video, or text on a colour.
 ///
@@ -44,6 +49,79 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   String _audience = 'FOLLOWERS';
   bool _submitting = false;
 
+  // Stickers. A mention sends only the account id — the server resolves the handle it shows.
+  final List<({String userId, String handle})> _mentions = [];
+  bool _pollOn = false;
+  final _question = TextEditingController();
+  final List<TextEditingController> _options = [TextEditingController(), TextEditingController()];
+
+  int get _stickerCount => _mentions.length + (_pollOn ? 1 : 0);
+
+  bool get _pollValid =>
+      !_pollOn || StoryStickerRules.pollIsValid(_question.text, _options.map((c) => c.text).toList());
+
+  /// Positions the author chose, by [StickerLayout] key; a sticker without one sits at its automatic spot.
+  final Map<String, StickerPoint> _positions = {};
+
+  StickerPoint _mentionPosition(int index) =>
+      _positions[StickerLayout.mentionKey(_mentions[index].userId)] ??
+      StickerLayout.defaultPosition('MENTION', index);
+
+  StickerPoint get _pollPosition => _positions[StickerLayout.pollKey] ?? StickerLayout.defaultPosition('POLL', 0);
+
+  List<StorySticker> get _stickers => [
+        for (var i = 0; i < _mentions.length; i++)
+          StorySticker.mention(
+            userId: _mentions[i].userId,
+            positionX: _mentionPosition(i).x,
+            positionY: _mentionPosition(i).y,
+          ),
+        if (_pollOn)
+          StorySticker.pollDraft(
+            question: _question.text,
+            options: _options.map((c) => c.text).toList(),
+            positionX: _pollPosition.x,
+            positionY: _pollPosition.y,
+          ),
+      ];
+
+  /// The stickers as the preview shows them, for dragging into place.
+  List<PlacedStorySticker> _placed(L10n l10n) => [
+        for (var i = 0; i < _mentions.length; i++)
+          PlacedStorySticker(
+            key: StickerLayout.mentionKey(_mentions[i].userId),
+            kind: 'MENTION',
+            label: '@${_mentions[i].handle}',
+            spokenName: '@${_mentions[i].handle}',
+            position: _mentionPosition(i),
+          ),
+        if (_pollOn)
+          PlacedStorySticker(
+            key: StickerLayout.pollKey,
+            kind: 'POLL',
+            label: l10n.storyStickerPollName,
+            spokenName: _question.text.trim().isEmpty
+                ? l10n.storyStickerPollName
+                : l10n.storyStickerPollNamed(_question.text.trim()),
+            position: _pollPosition,
+          ),
+      ];
+
+  Future<void> _addMention() async {
+    final l10n = L10n.of(context);
+    if (_stickerCount >= StoryStickerRules.maxStickers) {
+      showMessage(context, l10n.storyStickerLimit(StoryStickerRules.maxStickers), isError: true);
+      return;
+    }
+    final person = await showUserPicker(context, title: l10n.storyStickerMention);
+    if (person == null || !mounted) return;
+    if (_mentions.any((mention) => mention.userId == person.id)) {
+      showMessage(context, l10n.storyStickerAlreadyMentioned);
+      return;
+    }
+    setState(() => _mentions.add((userId: person.id, handle: person.handle ?? person.title)));
+  }
+
   bool get _isPhoto => _bytes != null;
   bool get _isVideo => _video != null;
   bool get _hasMedia => _isPhoto || _isVideo;
@@ -54,6 +132,10 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   void dispose() {
     _upload?.cancel();
     _text.dispose();
+    _question.dispose();
+    for (final option in _options) {
+      option.dispose();
+    }
     super.dispose();
   }
 
@@ -150,7 +232,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   }
 
   bool get _canPost {
-    if (_submitting) return false;
+    if (_submitting || !_pollValid) return false;
     if (_hasMedia) {
       return _assetId != null && _uploadError == null && _phase != UploadPhase.failed;
     }
@@ -169,8 +251,12 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
         textBody: _hasMedia ? null : _text.text.trim(),
         background: _hasMedia ? null : _background,
         audience: _audience,
+        stickers: _stickers,
       );
-      services.analytics.record('story_created');
+      services.analytics.record('story_created', properties: {
+        'hasStickers': _stickerCount > 0,
+        'hasPoll': _pollOn,
+      });
       if (!mounted) return;
       context.pop();
       showMessage(context, l10n.storyCreatePosted);
@@ -219,55 +305,28 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                 border: Border.all(color: colors.border),
               ),
               clipBehavior: Clip.antiAlias,
-              child: _isVideo
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.movie_outlined, size: 40, color: colors.textMuted),
-                          const SizedBox(height: Space.x8),
-                          Text(
-                            l10n.storyCreateVideoSummary(
-                              _video!.name,
-                              (_video!.durationMs / 1000).round(),
-                            ),
-                            style: TextStyle(color: colors.textMuted, fontSize: 13),
-                          ),
-                        ],
-                      ),
-                    )
-                  : _isPhoto
-                  ? Image.memory(_bytes!, fit: BoxFit.cover)
-                  : Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(Space.x24),
-                        child: TextField(
-                          controller: _text,
-                          maxLines: null,
-                          maxLength: 280,
-                          textAlign: TextAlign.center,
-                          textCapitalization: TextCapitalization.sentences,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w600,
-                            height: 1.35,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: l10n.storyCreateTextHint,
-                            hintStyle: const TextStyle(color: Colors.white70),
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            filled: false,
-                            counterText: '',
-                          ),
-                          onChanged: (_) => setState(() {}),
-                        ),
-                      ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _frameContent(context),
+                  if (_stickerCount > 0)
+                    StickerPositionLayer(
+                      stickers: _placed(l10n),
+                      enabled: !_submitting,
+                      onMoved: (key, position) => setState(() => _positions[key] = position),
                     ),
+                ],
+              ),
             ),
           ),
+          if (_stickerCount > 0)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(top: Space.x8),
+              child: Text(
+                l10n.storyStickerPositionHint,
+                style: TextStyle(color: colors.textSubtle, fontSize: 12),
+              ),
+            ),
           const SizedBox(height: Space.x12),
           if (_hasMedia && (_phase != UploadPhase.ready || _uploadError != null))
             UploadProgressRow(
@@ -366,7 +425,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
             child: Column(
               children: [
                 for (final option in [
-                  ('PUBLIC', l10n.storyCreateAudiencePublic, l10n.storyCreateAudiencePublicBody),
+                  ('PUBLIC', l10n.storyCreateAudiencePublic, l10n.storyCreateAudiencePublicBody(Brand.name)),
                   ('FOLLOWERS', l10n.profileFollowers, l10n.storyCreateAudienceFollowersBody),
                   ('FRIENDS', l10n.profileFriends, l10n.storyCreateAudienceFriendsBody),
                   (
@@ -386,12 +445,186 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
             ),
           ),
           const SizedBox(height: Space.x16),
+          _stickerSection(context),
+          const SizedBox(height: Space.x16),
           Text(
             l10n.storyCreateExpiryNote((config.storyDurationSeconds / 3600).round()),
             style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
           ),
         ],
       ),
+    );
+  }
+
+  /// What the frame shows under the stickers: the video summary, the photo, or the text field of a text story.
+  Widget _frameContent(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    return _isVideo
+        ? Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.movie_outlined, size: 40, color: colors.textMuted),
+                const SizedBox(height: Space.x8),
+                Text(
+                  l10n.storyCreateVideoSummary(
+                    _video!.name,
+                    (_video!.durationMs / 1000).round(),
+                  ),
+                  style: TextStyle(color: colors.textMuted, fontSize: 13),
+                ),
+              ],
+            ),
+          )
+        : _isPhoto
+        ? Image.memory(_bytes!, fit: BoxFit.cover)
+        : Center(
+            child: Padding(
+              padding: const EdgeInsets.all(Space.x24),
+              child: TextField(
+                controller: _text,
+                maxLines: null,
+                maxLength: 280,
+                textAlign: TextAlign.center,
+                textCapitalization: TextCapitalization.sentences,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w600,
+                  height: 1.35,
+                ),
+                decoration: InputDecoration(
+                  hintText: l10n.storyCreateTextHint,
+                  hintStyle: const TextStyle(color: Colors.white70),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  counterText: '',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+          );
+  }
+
+  /// Mentions and one poll. Each starts at an automatic spot and can be dragged into place on the preview above
+  /// ([StickerPositionLayer], clamped by [StickerLayout]); the server re-validates the set and resolves each
+  /// mention's handle.
+  Widget _stickerSection(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    final atLimit = _stickerCount >= StoryStickerRules.maxStickers;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          l10n.storyStickersTitle,
+          style: TextStyle(
+            color: colors.textSubtle,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.6,
+          ),
+        ),
+        const SizedBox(height: Space.x8),
+        if (_mentions.isNotEmpty)
+          Wrap(
+            spacing: Space.x8,
+            runSpacing: Space.x4,
+            children: [
+              for (final mention in _mentions)
+                InputChip(
+                  label: Text('@${mention.handle}', textDirection: TextDirection.ltr),
+                  onDeleted: _submitting
+                      ? null
+                      : () => setState(() {
+                            _mentions.remove(mention);
+                            _positions.remove(StickerLayout.mentionKey(mention.userId));
+                          }),
+                  deleteButtonTooltipMessage: l10n.storyStickerRemove('@${mention.handle}'),
+                ),
+            ],
+          ),
+        Wrap(
+          spacing: Space.x8,
+          children: [
+            TextButton.icon(
+              onPressed: _submitting || atLimit ? null : _addMention,
+              icon: const Icon(Icons.alternate_email, size: 18),
+              label: Text(l10n.storyStickerMention),
+            ),
+            if (!_pollOn)
+              TextButton.icon(
+                onPressed: _submitting || atLimit ? null : () => setState(() => _pollOn = true),
+                icon: const Icon(Icons.poll_outlined, size: 18),
+                label: Text(l10n.storyStickerAddPoll),
+              ),
+          ],
+        ),
+        if (atLimit)
+          Text(
+            l10n.storyStickerLimit(StoryStickerRules.maxStickers),
+            style: TextStyle(color: colors.textSubtle, fontSize: 12),
+          ),
+        if (_pollOn) ...[
+          const SizedBox(height: Space.x8),
+          TextField(
+            controller: _question,
+            maxLength: StoryStickerRules.pollQuestionMax,
+            enabled: !_submitting,
+            decoration: InputDecoration(labelText: l10n.storyStickerPollQuestion),
+            onChanged: (_) => setState(() {}),
+          ),
+          for (var i = 0; i < _options.length; i++)
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _options[i],
+                    maxLength: StoryStickerRules.pollOptionMax,
+                    enabled: !_submitting,
+                    decoration: InputDecoration(labelText: l10n.storyStickerPollOption(i + 1)),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                if (_options.length > StoryStickerRules.pollOptionsMin)
+                  IconButton(
+                    onPressed: _submitting
+                        ? null
+                        : () => setState(() => _options.removeAt(i).dispose()),
+                    icon: const Icon(Icons.close),
+                    tooltip: l10n.storyStickerRemove(l10n.storyStickerPollOption(i + 1)),
+                  ),
+              ],
+            ),
+          Wrap(
+            spacing: Space.x8,
+            children: [
+              if (_options.length < StoryStickerRules.pollOptionsMax)
+                TextButton(
+                  onPressed: _submitting ? null : () => setState(() => _options.add(TextEditingController())),
+                  child: Text(l10n.storyStickerAddOption),
+                ),
+              TextButton(
+                onPressed: _submitting
+                    ? null
+                    : () => setState(() {
+                          _pollOn = false;
+                          _positions.remove(StickerLayout.pollKey);
+                        }),
+                child: Text(l10n.storyStickerRemovePoll),
+              ),
+            ],
+          ),
+          if (!_pollValid)
+            Text(
+              l10n.storyStickerPollIncomplete,
+              style: TextStyle(color: colors.textMuted, fontSize: 12),
+            ),
+        ],
+      ],
     );
   }
 

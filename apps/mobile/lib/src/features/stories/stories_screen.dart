@@ -71,6 +71,14 @@ class _StoriesScreenState extends State<StoriesScreen> {
         title: Text(l10n.storiesTitle),
         actions: [
           IconButton(
+            onPressed: () async {
+              await context.push('/stories/archive');
+              if (mounted) _load();
+            },
+            icon: const Icon(Icons.inventory_2_outlined),
+            tooltip: l10n.storyArchiveTitle,
+          ),
+          IconButton(
             onPressed: () => context.push('/stories/new'),
             icon: const Icon(Icons.add_circle_outline),
             tooltip: l10n.storiesAdd,

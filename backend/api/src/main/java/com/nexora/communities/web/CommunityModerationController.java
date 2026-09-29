@@ -212,8 +212,11 @@ public class CommunityModerationController {
     @RequiresPermission(Permission.COMMUNITIES_REPORT_READ_MODERATOR)
     public List<CommunityContentService.LogEntryView> moderationLog(
             @PathVariable UUID communityId,
-            @RequestParam(name = "limit", required = false) Integer limit) {
-        return content.moderationLog(CurrentPrincipal.require(), communityId, limit);
+            @RequestParam(name = "limit", required = false) Integer limit,
+            // Keyset: the last entry's createdAt and id, together. Either alone reads the first page.
+            @RequestParam(name = "before", required = false) java.time.Instant before,
+            @RequestParam(name = "beforeId", required = false) UUID beforeId) {
+        return content.moderationLog(CurrentPrincipal.require(), communityId, limit, before, beforeId);
     }
 
     // ------------------------------------------------------------------ payloads

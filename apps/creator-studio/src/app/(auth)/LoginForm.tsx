@@ -1,6 +1,7 @@
 'use client';
 
 import { useActionState } from 'react';
+import { brand } from '@nexora/design-tokens';
 import { signIn, completeMfa, type AuthFormState } from './actions';
 
 /**
@@ -109,8 +110,8 @@ export function LoginForm() {
       </button>
 
       <p className="text-xs text-text-subtle">
-        Studio uses your existing Nexora account. Create one in the main app first, then sign in
-        here.
+        Studio uses your existing {brand.name} account. Create one in the main app first, then sign
+        in here.
       </p>
     </form>
   );

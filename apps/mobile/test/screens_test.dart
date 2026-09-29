@@ -245,6 +245,9 @@ void main() {
 
       await tester.tap(find.text(l10n.actionNext)); // welcome
       await tester.pumpAndSettle();
+      expect(find.text(l10n.onboardingNameTitle), findsOneWidget);
+      await tester.tap(find.text(l10n.onboardingNotNow)); // keep the name chosen at registration
+      await tester.pumpAndSettle();
       expect(find.text(l10n.onboardingPhotoTitle), findsOneWidget);
       await tester.tap(find.text(l10n.onboardingNotNow));
       await tester.pumpAndSettle();
@@ -257,8 +260,14 @@ void main() {
       expect(find.text(l10n.onboardingInterestsTitle), findsOneWidget);
       await tester.tap(find.text(l10n.onboardingNotNow));
       await tester.pumpAndSettle();
+      expect(find.text(l10n.onboardingLanguagesTitle), findsOneWidget);
+      await tester.tap(find.text(l10n.onboardingNotNow));
+      await tester.pumpAndSettle();
       expect(find.text(l10n.onboardingPeopleTitle), findsOneWidget);
       await tester.tap(find.text(l10n.actionNext));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.onboardingCommunitiesTitle), findsOneWidget);
+      await tester.tap(find.text(l10n.onboardingNotNow));
       await tester.pumpAndSettle();
 
       expect(find.text(l10n.onboardingNotificationsTitle), findsOneWidget);
@@ -273,6 +282,7 @@ void main() {
       expect(harness.backend.calls('PATCH', '/api/v1/users/me/profile'), isEmpty);
       expect(harness.backend.calls('PATCH', '/api/v1/users/me/handle'), isEmpty);
       expect(harness.backend.calls('PUT', '/api/v1/users/me/interests'), isEmpty);
+      expect(harness.backend.calls('PATCH', '/api/v1/users/me/preferences'), isEmpty);
     });
 
     testWidgets('continuing from the notifications step writes the chosen categories', (tester) async {
@@ -283,11 +293,14 @@ void main() {
       await tester.pumpAndSettle();
       for (final label in [
         l10n.actionNext, // welcome
+        l10n.onboardingNotNow, // display name
         l10n.onboardingNotNow, // photo
         l10n.onboardingNotNow, // username
         l10n.actionNext, // profile
         l10n.onboardingNotNow, // interests
+        l10n.onboardingNotNow, // languages
         l10n.actionNext, // people
+        l10n.onboardingNotNow, // communities
       ]) {
         await tester.tap(find.text(label).first);
         await tester.pumpAndSettle();

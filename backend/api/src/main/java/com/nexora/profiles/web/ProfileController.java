@@ -168,7 +168,13 @@ public class ProfileController {
                 Optional.ofNullable(request.workplace()),
                 Optional.ofNullable(request.education()),
                 imageChange(request.avatarMediaId(), request.clearAvatar()),
-                imageChange(request.coverMediaId(), request.clearCover()));
+                imageChange(request.coverMediaId(), request.clearCover()),
+                Optional.ofNullable(request.links()).map(list -> list.stream()
+                        .map(link -> link == null
+                                ? new com.nexora.profiles.domain.ProfileLinkRules.LinkInput(null, null)
+                                : new com.nexora.profiles.domain.ProfileLinkRules.LinkInput(link.url(), link.label()))
+                        .toList()),
+                Optional.ofNullable(request.showBirthYear()));
     }
 
     private static ProfileService.ImageChange imageChange(java.util.UUID mediaId, Boolean clear) {
@@ -203,7 +209,24 @@ public class ProfileController {
             java.util.UUID coverMediaId,
             /** True removes the image. Distinct from absent, which means "leave alone". */
             Boolean clearAvatar,
-            Boolean clearCover
+            Boolean clearCover,
+            /*
+             * The profile's links, in order (V1074). Absent leaves them alone; an empty list clears; present replaces
+             * the whole list and `websiteUrl` is then ignored. At most five — the bound here is a backstop against an
+             * absurd payload, and the domain answers TOO_MANY with the real limit.
+             */
+            @Size(max = 20) List<@Valid LinkRequest> links,
+            /* Whether a visible birthday includes the year. Absent leaves it alone. */
+            Boolean showBirthYear
     ) {
+    }
+
+    /**
+     * One profile link.
+     *
+     * @param url   absolute http(s); the rule is {@code PublicWebUrls}, shared with a page's website
+     * @param label optional, at most 40 characters
+     */
+    public record LinkRequest(@Size(max = 500) String url, @Size(max = 200) String label) {
     }
 }

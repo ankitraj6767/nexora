@@ -77,6 +77,16 @@ public class NotificationService {
     private final NexoraProperties.Limits limits;
     private final Clock clock;
     private final NotificationDeliveryService deliveries;
+    /**
+     * {@code notifications.NotificationCreated}, appended with the row. Null only for unit tests built with the
+     * twelve-argument constructor; the Spring bean always has it.
+     */
+    private final com.nexora.platform.event.DomainEventPublisher events;
+    /**
+     * The unread badge cache ({@code unread:notifications:<recipientId>}, 30 s). Null for the legacy constructors,
+     * which read the count uncached. See {@link com.nexora.platform.cache.UnreadCounts}.
+     */
+    private final com.nexora.platform.cache.CachePort cache;
     /** Recipients' muted keywords (NOTIFICATIONS and ALL scopes). */
     private final com.nexora.socialgraph.api.MutedKeywords mutedKeywords;
     /** Recipients' temporary interaction limits. */
@@ -96,6 +106,44 @@ public class NotificationService {
                               com.nexora.socialgraph.api.MutedKeywords mutedKeywords,
                               com.nexora.socialgraph.api.InteractionLimits interactionLimits,
                               List<com.nexora.notifications.api.NotificationTextSource> textSources) {
+        this(notifications, groups, budgets, preferenceCheck, socialGraph, bus, properties, clock, deliveries,
+                mutedKeywords, interactionLimits, textSources, null);
+    }
+
+    public NotificationService(NotificationRepository notifications,
+                              NotificationGroupStore groups,
+                              PairBudgetStore budgets,
+                              com.nexora.notifications.api.NotificationPreferenceCheck preferenceCheck,
+                              SocialGraph socialGraph,
+                              RealtimeBus bus,
+                              NexoraProperties properties,
+                              Clock clock,
+                              NotificationDeliveryService deliveries,
+                              com.nexora.socialgraph.api.MutedKeywords mutedKeywords,
+                              com.nexora.socialgraph.api.InteractionLimits interactionLimits,
+                              List<com.nexora.notifications.api.NotificationTextSource> textSources,
+                              com.nexora.platform.event.DomainEventPublisher events) {
+        this(notifications, groups, budgets, preferenceCheck, socialGraph, bus, properties, clock, deliveries,
+                mutedKeywords, interactionLimits, textSources, events, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public NotificationService(NotificationRepository notifications,
+                              NotificationGroupStore groups,
+                              PairBudgetStore budgets,
+                              com.nexora.notifications.api.NotificationPreferenceCheck preferenceCheck,
+                              SocialGraph socialGraph,
+                              RealtimeBus bus,
+                              NexoraProperties properties,
+                              Clock clock,
+                              NotificationDeliveryService deliveries,
+                              com.nexora.socialgraph.api.MutedKeywords mutedKeywords,
+                              com.nexora.socialgraph.api.InteractionLimits interactionLimits,
+                              List<com.nexora.notifications.api.NotificationTextSource> textSources,
+                              com.nexora.platform.event.DomainEventPublisher events,
+                              com.nexora.platform.cache.CachePort cache) {
+        this.cache = cache;
+        this.events = events;
         this.mutedKeywords = mutedKeywords;
         this.interactionLimits = interactionLimits;
         Map<String, com.nexora.notifications.api.NotificationTextSource> byType = new java.util.HashMap<>();
@@ -236,7 +284,11 @@ public class NotificationService {
      */
     private static final java.util.Set<NotificationCategory> CONTENT_CATEGORIES =
             java.util.EnumSet.of(NotificationCategory.MENTION, NotificationCategory.COMMENT,
-                    NotificationCategory.REPLY);
+                    NotificationCategory.REPLY,
+                    // An entry in the recipient's event thread is somebody's words addressed to them, like a
+                    // comment on their post: restrict and COMMENTS limits apply. Its target is the event, which
+                    // has no text source, so keyword muting does not.
+                    NotificationCategory.EVENT_DISCUSSION);
 
     /**
      * Stage 3b, in cost order: restriction (one indexed read), interaction limit (one, usually a miss), keyword
@@ -319,11 +371,22 @@ public class NotificationService {
         }
 
         NotificationEntity saved = notifications.save(entity);
+        // Quiet: a cache that cannot be reached must not cost the recipient the notification. The 30 s TTL bounds
+        // a lost eviction, and the after-completion repeat stops a racing badge poll caching the pre-commit count.
+        com.nexora.platform.cache.UnreadCounts.evictQuietly(cache,
+                com.nexora.platform.cache.UnreadCounts.NOTIFICATIONS, List.of(saved.getRecipientId()));
         // Same transaction as the row: a notification that commits has its push and email queued, and one that
         // rolls back has neither. See NotificationDeliveryService.
         deliveries.enqueue(saved);
         log.debug("Notified {} of {} by {}", command.recipientId(), command.category(),
                 command.actorId());
+        // The durable fact, in the row's transaction. Not a second realtime path: announce() below is the only
+        // notice, and no consumer of NotificationCreated may publish another (see NotificationEvents).
+        if (events != null) {
+            events.publish(new com.nexora.notifications.api.NotificationEvents.NotificationCreated(
+                    null, saved.getId(), saved.getRecipientId(), saved.getCategory().name(), saved.getActorId(),
+                    saved.getTargetType(), saved.getTargetId(), now));
+        }
         announce(saved);
         return saved;
     }
@@ -385,9 +448,16 @@ public class NotificationService {
                 : notifications.findByCategories(viewer.userId(), categories, before, Limit.of(capped));
     }
 
+    /**
+     * The badge count, through {@code unread:notifications:<viewerId>} (30 s). The most-polled read in the product;
+     * every write that moves it evicts it (create, read, read-all, block purge, erasure).
+     */
     @Transactional(readOnly = true)
     public long unreadCount(NexoraPrincipal viewer) {
-        return notifications.countUnread(viewer.userId());
+        UUID recipientId = viewer.userId();
+        return com.nexora.platform.cache.UnreadCounts.count(cache,
+                com.nexora.platform.cache.UnreadCounts.NOTIFICATIONS, recipientId,
+                () -> notifications.countUnread(recipientId));
     }
 
     /** Group detail, for rendering "Ankit and 14 others". */
@@ -412,6 +482,8 @@ public class NotificationService {
 
         Instant now = clock.instant();
         entity.markOpened(now);
+        com.nexora.platform.cache.UnreadCounts.evictQuietly(cache,
+                com.nexora.platform.cache.UnreadCounts.NOTIFICATIONS, List.of(viewer.userId()));
 
         // Closing the group means the next actor starts a fresh one. After you have read "12 people reacted",
         // the thirteenth is new information rather than a correction to a number you already saw.
@@ -425,6 +497,8 @@ public class NotificationService {
     public int markAllRead(NexoraPrincipal viewer) {
         Instant now = clock.instant();
         int marked = notifications.markAllRead(viewer.userId(), now);
+        com.nexora.platform.cache.UnreadCounts.evictQuietly(cache,
+                com.nexora.platform.cache.UnreadCounts.NOTIFICATIONS, List.of(viewer.userId()));
         groups.closeAllOpen(viewer.userId(), now);
         log.info("Marked {} notification(s) read for {}", marked, viewer.userId());
         return marked;

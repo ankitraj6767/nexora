@@ -194,6 +194,54 @@ public class FlagStore {
         return updated > 0;
     }
 
+    /**
+     * Replaces a flag's whole rule list, in order, in one transaction.
+     *
+     * <p>Replace rather than patch, because the list is ordered and first-match-wins: inserting one rule changes the
+     * meaning of every rule after it, so the unit an operator reviews and saves is the list. The flag row is locked
+     * first, so two operators saving at once serialise and the second's list wins whole rather than interleaving.
+     *
+     * <p>{@code fully_rolled_out_at} follows {@link FlagDefinition#isFullyRolledOut()}, which requires no rules: adding
+     * a rule to a 100% flag stops its stale-flag clock, and removing the last one starts it.
+     *
+     * @return false when the flag does not exist
+     */
+    @Transactional
+    public boolean replaceRules(String flagKey, List<TargetingRule> rules, UUID actorId) {
+        List<Boolean> locked = jdbc.query("SELECT true FROM featureflags_flag WHERE key = ? FOR UPDATE",
+                (rs, i) -> Boolean.TRUE, flagKey);
+        if (locked.isEmpty()) {
+            return false;
+        }
+        jdbc.update("DELETE FROM featureflags_rule WHERE flag_key = ?", flagKey);
+        for (TargetingRule rule : rules) {
+            jdbc.update(connection -> {
+                var ps = connection.prepareStatement("""
+                        INSERT INTO featureflags_rule (id, flag_key, dimension, operator, values, result, sort_order)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """);
+                ps.setObject(1, com.nexora.platform.id.Uuid7.generate());
+                ps.setString(2, flagKey);
+                ps.setString(3, rule.dimension().name());
+                ps.setString(4, rule.operator().name());
+                ps.setArray(5, connection.createArrayOf("text", rule.values().toArray()));
+                ps.setBoolean(6, rule.result());
+                ps.setShort(7, (short) rule.sortOrder());
+                return ps;
+            });
+        }
+        jdbc.update("""
+                UPDATE featureflags_flag
+                   SET updated_by = ?,
+                       fully_rolled_out_at = CASE
+                           WHEN enabled AND rollout_percent >= 100 AND ? THEN COALESCE(fully_rolled_out_at, ?)
+                           ELSE NULL
+                       END
+                 WHERE key = ?
+                """, actorId, rules.isEmpty(), java.sql.Timestamp.from(clock.instant()), flagKey);
+        return true;
+    }
+
     /** Flags that reached 100% and are eligible for deletion. Kill switches are excluded by type. */
     @Transactional(readOnly = true)
     public List<com.nexora.featureflags.api.StaleFlag> findStale(java.time.Duration olderThan) {

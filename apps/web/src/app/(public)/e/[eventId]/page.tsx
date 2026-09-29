@@ -22,7 +22,9 @@ import { getViewer } from '@/lib/viewer';
 import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
 import { JsonLd } from '@/app/JsonLd';
-import type { FriendView, ProfileView } from '@/lib/types';
+import type { FriendView, MetaConfig, PostView, ProfileView } from '@/lib/types';
+import { EventDiscussion } from './EventDiscussion';
+import { DISCUSSION_PAGE_SIZE, discussionStanding } from './discussion-config';
 
 /**
  * A single event.
@@ -104,6 +106,17 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
       ).catch(() => null)
     : null;
 
+  /*
+   * The discussion thread's first page, and the server's post body limit for its composer. Both degrade rather
+   * than take the page down: a failed thread renders its own error with a retry, and a missing config falls
+   * back to the thread's own 5000-character cap.
+   */
+  const [discussion, meta] = await Promise.all([
+    api<Page<PostView>>(`/api/v1/events/${eventId}/discussion?limit=${DISCUSSION_PAGE_SIZE}`, {
+      anonymous,
+    }).catch(() => null),
+    api<MetaConfig>('/api/v1/meta/config', { anonymous: true }).catch(() => null),
+  ]);
   const venue = venueSummary(event);
   const cancelled = event.state === 'CANCELLED';
 
@@ -435,16 +448,27 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
                 resolves is omitted. Said in prose when the numbers disagree, because a host comparing "12 going"
                 with ten names will otherwise assume the page is broken.
 
-                Also no pagination control — the endpoint takes a cursor but always returns a null one, so a
-                "more" link would render once and never work.
+                The full, filterable and paged roster is its own page; this is the first page of it.
               */}
-              {roster.items.length < event.goingCount + event.interestedCount ? (
+              {roster.items.length < event.goingCount + event.interestedCount &&
+              !roster.nextCursor ? (
                 <p className="text-2xs text-text-subtle">{t('events.rosterIncomplete')}</p>
               ) : null}
+              <Link href={`/e/${event.id}/attendees`} className="nx-btn-secondary">
+                {t('events.attendeesSeeAll')}
+              </Link>
             </>
           )}
         </section>
       ) : null}
+      {/* ------------------------------------------------------------- discussion */}
+      <EventDiscussion
+        eventId={event.id}
+        initial={discussion}
+        standing={discussionStanding(event)}
+        anonymous={anonymous}
+        bodyMaxChars={Math.min(meta?.postBodyMaxChars ?? 5000, 5000)}
+      />
     </div>
   );
 }

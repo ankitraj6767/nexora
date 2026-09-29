@@ -32,9 +32,12 @@ public enum CacheNamespace {
     /**
      * A profile projection by account id.
      *
-     * <p>Key {@code prof:<accountId>}. Source of truth {@code profiles_profile}. Invalidated on any
-     * profile write and on an account state transition. Short TTL because a display name or avatar
-     * change that takes minutes to appear reads as a broken product.
+     * <p>Key {@code prof:<accountId>}. Source of truth {@code profiles_profile} plus the handle, display
+     * name, state and age band on {@code identity_user}. The value is viewer-independent — never a
+     * privacy decision, a relationship or a gated view; the gates run on every read after the cache.
+     * Invalidated by {@code ProfileService} on a profile write and by {@code AccountDirectoryService} on a
+     * handle, display-name or account-state change. Short TTL because a display name or avatar change that
+     * takes minutes to appear reads as a broken product.
      */
     PROFILE(Duration.ofMinutes(5), false),
 
@@ -42,8 +45,10 @@ public enum CacheNamespace {
      * Handle → account id resolution.
      *
      * <p>Key {@code handle:<lowercased handle>}. Source of truth the unique index on
-     * {@code profiles_profile.handle}. Invalidated on handle change, which also has to evict the old
-     * handle, not just write the new one — see {@code ProfileService}.
+     * {@code identity_user.handle}. Invalidated on handle change, which also has to evict the old
+     * handle, not just write the new one — see {@code AccountDirectoryService#changeHandle}. Readers also
+     * check the resolved profile still carries the handle they asked for, so a lost eviction cannot route
+     * a released handle to its previous owner.
      *
      * <p>Absence is deliberately <b>not</b> cached even though misses are common: a negative entry here
      * is precisely the bug where somebody registers a handle and cannot then be found by it.
@@ -76,8 +81,9 @@ public enum CacheNamespace {
     /**
      * Unread counters (notifications, conversations) per account.
      *
-     * <p>Key {@code unread:<kind>:<accountId>}. Source of truth the owning table's count. Invalidated
-     * on write of the underlying row and on the read-marker moving. Absence <b>is</b> cached: a zero
+     * <p>Key {@code unread:<kind>:<accountId>}, kind {@code notifications} or {@code conversations}.
+     * Source of truth the owning table's count. Invalidated on write of the underlying row, on the
+     * read-marker moving, and on the block purge. Absence <b>is</b> cached: a zero
      * count is the common case, it is cheap to be briefly wrong about, and not caching it means the
      * most-called endpoint on the product counts rows on every poll.
      */
@@ -105,8 +111,10 @@ public enum CacheNamespace {
     /**
      * Trending topics and other periodically computed discovery surfaces.
      *
-     * <p>Key {@code trend:<surface>:<region>}. Source of truth the worker that computes it. Invalidated
-     * by the worker overwriting it. A long TTL is correct here: the value is expensive, changes slowly,
+     * <p>Key {@code trend:<surface>:<region>}; search trending adds the page size, as
+     * {@code trend:search:<GLOBAL|country>:<limit>}. Source of truth the worker that computes it.
+     * Invalidated by the worker evicting the namespace once its replacement has committed ({@code TrendingWorker}).
+     * A long TTL is correct here: the value is expensive, changes slowly,
      * and serving a ten-minute-old trending list is not a defect.
      */
     TRENDING(Duration.ofMinutes(10), false),
@@ -118,7 +126,28 @@ public enum CacheNamespace {
      * on counter write. Brief §16 requires these not to become a hot row, and the cache is the read
      * half of that: the shards absorb writes, this absorbs reads.
      */
-    COUNTER(Duration.ofMinutes(2), true);
+    COUNTER(Duration.ofMinutes(2), true),
+
+    /**
+     * A machine translation of a post or comment that anybody may read.
+     *
+     * <p>Key {@code transl:<POST|COMMENT>:<targetId>:<sha-256 of the body>:<target language>:<provider>}. Source of
+     * truth the translation provider, called with the body as it is now. Never explicitly invalidated: the body hash is
+     * in the key, so an edit misses by construction and the old entry ages out on its TTL. An hour, the catalogue's
+     * ceiling: long enough that a feed scrolled twice asks once, short enough that a provider switch or a corrected
+     * translation is picked up the same session. Viewer-independent — the
+     * read gate runs on every request <em>before</em> the cache is consulted, so a cached translation is never a
+     * way around a block, an audience change or a removal. Redis is the only store: a translation is never written
+     * to the database.
+     */
+    TRANSLATION(Duration.ofHours(1), false),
+
+    /**
+     * The same as {@link #TRANSLATION}, for text whose audience is {@code PRIVATE} or {@code CUSTOM} (or a comment
+     * under such a post). Same key shape; a short TTL so a translation of restricted content lives only as long as
+     * it is plausibly being re-read, and nowhere but here.
+     */
+    TRANSLATION_RESTRICTED(Duration.ofMinutes(10), false);
 
     private final Duration ttl;
     private final boolean cachesAbsence;
@@ -153,6 +182,8 @@ public enum CacheNamespace {
             case RUNTIME_CONFIG -> "cfg";
             case TRENDING -> "trend";
             case COUNTER -> "count";
+            case TRANSLATION -> "transl";
+            case TRANSLATION_RESTRICTED -> "translr";
         };
     }
 

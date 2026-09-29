@@ -17,6 +17,9 @@ name: Deploy
 #                has actually converged on the new revision; smoke-tests the API's
 #                readiness and the web app's health; rolls every touched service
 #                back to its previous revision if anything fails.
+#   staging-e2e  optional (vars.STAGING_E2E_ENABLED == 'true'): the web Playwright
+#                suite's signed-out `@critical` subset against vars.WEB_BASE_URL,
+#                after the staging smoke test. Reports; does not roll back or gate.
 #   production   gated by the `production` GitHub environment (configure required
 #                reviewers there). Copies the exact staging manifests (by digest)
 #                into production's repositories, then the same deploy, smoke and
@@ -265,6 +268,72 @@ jobs:
         # converge, or one that converged and then failed the smoke test.
         if: failure() && steps.deploy_api.outcome != 'skipped'
         run: scripts/deploy/ecs-deploy.sh rollback --cluster "$NAME_PREFIX" --state "$RUNNER_TEMP/ecs-previous.txt"
+
+  # --------------------------------------------------------------------------
+  # Optional browser check of staging, after its smoke test passed. Opt in with the
+  # repository variable STAGING_E2E_ENABLED=true (a job-level `if` cannot read
+  # environment-scoped variables, so it must be set at repository level).
+  #
+  # Runs only the web suite's `@critical` subset (apps/web/e2e/critical.spec.ts):
+  # signed-out journeys that create no account and need no API log, Redis or psql,
+  # so they are safe against a shared environment. PLAYWRIGHT_BASE_URL makes the
+  # Playwright config skip its local webServer and test the deployed app.
+  #
+  # It does not roll staging back and does not gate production: the rollout already
+  # passed the readiness smoke test, and production waits for a human approval that
+  # can read this result. Making it a gate is a one-line `needs:` change once it has
+  # run green for a while.
+  # --------------------------------------------------------------------------
+  staging-e2e:
+    name: Staging browser check
+    if: vars.AWS_DEPLOY_ROLE_ARN != '' && vars.STAGING_E2E_ENABLED == 'true'
+    needs: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # For the environment-scoped vars.WEB_BASE_URL. Declared without a url so the
+    # staging deployment record keeps pointing at the rollout, not at this job.
+    environment: staging
+
+    env:
+      PLAYWRIGHT_BASE_URL: ${{ vars.WEB_BASE_URL }}
+      CI: 'true'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require a base URL
+        run: |
+          if [ -z "$PLAYWRIGHT_BASE_URL" ]; then
+            echo "::error::vars.WEB_BASE_URL is not set on the staging environment"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install the web app's dependencies
+        run: pnpm install --frozen-lockfile --filter "@nexora/web..."
+
+      - name: Install Playwright browsers
+        run: pnpm --filter @nexora/web exec playwright install --with-deps chromium
+
+      - name: Run the critical journeys against staging
+        run: pnpm --filter @nexora/web exec playwright test --grep @critical
+
+      - name: Upload the Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-playwright-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 7
+          if-no-files-found: ignore
 
   # --------------------------------------------------------------------------
   production:

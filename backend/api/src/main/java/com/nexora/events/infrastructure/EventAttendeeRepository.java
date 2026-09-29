@@ -29,6 +29,19 @@ public interface EventAttendeeRepository
                                          @Param("statuses") Collection<String> statuses,
                                          Limit limit);
 
+    /** The roster after a keyset position, same order. Two queries rather than a nullable one, as for discovery. */
+    @Query("""
+            SELECT a FROM EventAttendeeEntity a
+             WHERE a.eventId = :eventId AND a.status IN :statuses
+               AND (a.updatedAt < :after OR (a.updatedAt = :after AND a.userId < :afterId))
+             ORDER BY a.updatedAt DESC, a.userId DESC
+            """)
+    List<EventAttendeeEntity> findRosterAfter(@Param("eventId") UUID eventId,
+                                              @Param("statuses") Collection<String> statuses,
+                                              @Param("after") java.time.Instant after,
+                                              @Param("afterId") UUID afterId,
+                                              Limit limit);
+
     /**
      * Who to notify about a cancellation or a reschedule.
      *

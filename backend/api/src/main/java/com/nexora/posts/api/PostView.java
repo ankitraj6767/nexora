@@ -114,8 +114,42 @@ public record PostView(
          * fetched yet, or it could not or may not be — see LinkPreview. Additive; filled in asynchronously after
          * publication, so a post read straight after creating it has none yet.
          */
-        LinkPreview linkPreview
+        LinkPreview linkPreview,
+        /*
+         * When the author archived the post (V1060); null when it is not archived, and always null for anybody but
+         * the author — nobody else can read an archived post. Additive.
+         */
+        Instant archivedAt,
+        /*
+         * True when this post is PENDING_APPROVAL and none of its community's moderators can review it because the
+         * author has blocked every active moderator and the owner (PRIVACY_MODEL.md §4.1: a moderator in a block
+         * with the author can neither see nor decide the post). It then stays pending — there is no platform-queue
+         * fallback — so the author is told, and can unblock or delete it, rather than wait for ever.
+         *
+         * Only the author's OWN blocks set it. When a moderator blocked the author the post is just as stuck, but
+         * saying so would tell the author they were blocked, which §4.1 forbids, so it reads as ordinary pending
+         * (CommunityModerationRouter). Only ever true for the post's own author; recomputed on every read, so it
+         * clears when a block is lifted or a moderator is added. Additive; false everywhere else.
+         */
+        boolean pendingReviewUnavailable,
+        /*
+         * Set when the post's community moderators removed it from the community (V1078): the post is then readable by
+         * its author alone (it is also archived — see archivedAt — and cannot be unarchived), and a client shows
+         * "Removed by community moderators" with the reason. Only ever non-null for the post's own author; which
+         * moderator removed it is never included. Additive; null everywhere else.
+         */
+        CommunityRemoval communityRemoval
 ) {
+
+    /**
+     * Why and when a community's moderators removed the viewer's own post (V1078).
+     *
+     * @param reason    {@link CommunityRemovalReason} name
+     * @param removedAt when it was removed
+     */
+    public record CommunityRemoval(String reason, Instant removedAt) {
+    }
+
 
     /**
      * What the linked page says about itself, as fetched once by the server.

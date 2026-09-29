@@ -196,6 +196,24 @@ public class ConversationProjector {
                     .ifPresent(message -> tails.put(conversation.getId(), message));
         }
 
+        // Direct conversations whose counterpart is blocked either way render read-only. One query for the page.
+        Map<UUID, UUID> counterpartByConversation = new HashMap<>();
+        for (int i = 0; i < conversationList.size(); i++) {
+            ConversationEntity conversation = conversationList.get(i);
+            if (conversation.getType() != ConversationEntity.Type.DIRECT) {
+                continue;
+            }
+            UUID selfId = selves.get(i).getUserId();
+            membersByConversation.getOrDefault(conversation.getId(), List.of()).stream()
+                    .map(ParticipantEntity::getUserId)
+                    .filter(userId -> !userId.equals(selfId))
+                    .findFirst()
+                    .ifPresent(counterpart -> counterpartByConversation.put(conversation.getId(), counterpart));
+        }
+        Set<UUID> blockedCounterparts = counterpartByConversation.isEmpty()
+                ? Set.of()
+                : socialGraph.blockedAmong(viewer.userId(), Set.copyOf(counterpartByConversation.values()));
+
         List<ConversationView> views = new ArrayList<>(conversationList.size());
         for (int i = 0; i < conversationList.size(); i++) {
             ConversationEntity conversation = conversationList.get(i);
@@ -247,7 +265,10 @@ public class ConversationProjector {
                     self.getRole().name(),
                     requestState,
                     conversation.getLastMessageAt(),
-                    conversation.getCreatedAt()));
+                    conversation.getCreatedAt(),
+                    // Immutable sets throw on contains(null), and a group has no counterpart.
+                    counterpartByConversation.containsKey(conversation.getId())
+                            && blockedCounterparts.contains(counterpartByConversation.get(conversation.getId()))));
         }
         return List.copyOf(views);
     }
@@ -303,7 +324,11 @@ public class ConversationProjector {
                 false,
                 message.getCreatedAt(),
                 List.of(),
-                message.getForwardedFromMessageId() != null);
+                message.getForwardedFromMessageId() != null,
+                message.getStoryId(),
+                // The inbox preview is not collapsed: a blocked sender cannot post into the group after the block
+                // (MessageService.send refuses it), so a preview from them is history the thread itself collapses.
+                false);
     }
 
     // ------------------------------------------------------------------ messages
@@ -362,6 +387,7 @@ public class ConversationProjector {
         Map<UUID, String> ownReactions =
                 reactions.ownReactionsAmong(viewerId, ReactionTarget.MESSAGE, messageIds);
         Map<UUID, Set<UUID>> readers = visibleReaders(viewerId, conversationId, messageIds);
+        Set<UUID> collapsedSenders = collapsedSenders(viewerId, conversationId, senderIds);
 
         List<MessageView> views = new ArrayList<>(page.size());
         for (MessageEntity message : page) {
@@ -377,9 +403,39 @@ public class ConversationProjector {
                 }
             }
             views.add(toView(message, accountsById, mediaById, ownReactions, readers, replyPreview,
-                    viewerId, attachmentIds.get(message.getId())));
+                    viewerId, attachmentIds.get(message.getId()), collapsedSenders));
         }
         return List.copyOf(views);
+    }
+
+    /**
+     * The senders on this page whose messages the viewer sees collapsed: accounts the viewer has blocked, in a
+     * group conversation (PRIVACY_MODEL.md §4.1, group row).
+     *
+     * <p>Read-time, like every other block rule, so it holds from the moment the block commits and needs no
+     * rewrite of history. One direction ({@link com.nexora.socialgraph.api.SocialGraph#blockedByAmong}): the blocked
+     * account sees the blocker's messages normally. The conversation type is only read when somebody on the page is
+     * actually blocked, so an ordinary page costs one extra indexed query and no more. A direct conversation is
+     * never collapsed — it is rendered read-only instead ({@code ConversationView}'s last flag), and its history
+     * stays readable.
+     */
+    Set<UUID> collapsedSenders(UUID viewerId, UUID conversationId, Set<UUID> senderIds) {
+        if (viewerId == null) {
+            return Set.of();
+        }
+        Set<UUID> others = new LinkedHashSet<>(senderIds);
+        others.remove(viewerId);
+        if (others.isEmpty()) {
+            return Set.of();
+        }
+        Set<UUID> blocked = socialGraph.blockedByAmong(viewerId, others);
+        if (blocked == null || blocked.isEmpty()) {
+            return Set.of();
+        }
+        boolean group = conversations.findById(conversationId)
+                .map(conversation -> conversation.getType() != ConversationEntity.Type.DIRECT)
+                .orElse(false);
+        return group ? Set.copyOf(blocked) : Set.of();
     }
 
     private MessageView toView(MessageEntity message,
@@ -389,7 +445,8 @@ public class ConversationProjector {
                                Map<UUID, Set<UUID>> readers,
                                MessageView replyPreview,
                                UUID viewerId,
-                               List<UUID> attachmentAssetIds) {
+                               List<UUID> attachmentAssetIds,
+                               Set<UUID> collapsedSenders) {
         if (message.isDeletedForEveryone()) {
             return MessageView.tombstone(message.getId(), message.getConversationId(),
                     message.getSenderId(), message.getCreatedAt());
@@ -428,7 +485,9 @@ public class ConversationProjector {
                 false,
                 message.getCreatedAt(),
                 allAttachments(message, attachmentAssetIds, mediaById),
-                message.getForwardedFromMessageId() != null);
+                message.getForwardedFromMessageId() != null,
+                message.getStoryId(),
+                collapsedSenders.contains(message.getSenderId()));
     }
 
     /**

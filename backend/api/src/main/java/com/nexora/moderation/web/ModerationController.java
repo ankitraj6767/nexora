@@ -2,7 +2,11 @@ package com.nexora.moderation.web;
 
 import com.nexora.moderation.domain.CaseService;
 import com.nexora.moderation.domain.DecisionService;
+import com.nexora.moderation.domain.QueueBrowseService;
+import com.nexora.moderation.domain.QueueFilter;
+import com.nexora.platform.pagination.Page;
 import com.nexora.platform.security.CurrentPrincipal;
+import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.RequiresPermission;
 import jakarta.validation.Valid;
@@ -50,10 +54,12 @@ public class ModerationController {
 
     private final CaseService cases;
     private final DecisionService decisions;
+    private final QueueBrowseService queueBrowse;
 
-    public ModerationController(CaseService cases, DecisionService decisions) {
+    public ModerationController(CaseService cases, DecisionService decisions, QueueBrowseService queueBrowse) {
         this.cases = cases;
         this.decisions = decisions;
+        this.queueBrowse = queueBrowse;
     }
 
     /** Queue depths and overdue counts. */
@@ -63,12 +69,30 @@ public class ModerationController {
         return cases.queueSummaries();
     }
 
-    /** Reads a queue without claiming. */
+    /**
+     * Reads a queue without claiming, in claim order, filtered on the server and cursor-paged.
+     *
+     * <p>{@code country} additionally needs {@code users:pii:read:case} and is audited — see {@link QueueFilter}.
+     * Cases opened before V1067 carry no country or language and match neither filter.
+     *
+     * @param severity minimum severity, 1–5
+     * @param only     {@code OVERDUE} or {@code ESCALATED}
+     */
     @GetMapping("/queues/{queueName}/cases")
     @RequiresPermission(Permission.MODERATION_QUEUE_READ)
-    public List<CaseService.CaseSummary> peek(@PathVariable String queueName,
-                                              @RequestParam(name = "limit", defaultValue = "20") int limit) {
-        return cases.peek(CurrentPrincipal.require(), queueName, limit);
+    public Page<CaseService.CaseSummary> peek(@PathVariable String queueName,
+                                              @RequestParam(name = "severity", required = false) Integer severity,
+                                              @RequestParam(name = "reason", required = false) String reason,
+                                              @RequestParam(name = "targetType", required = false)
+                                              String targetType,
+                                              @RequestParam(name = "country", required = false) String country,
+                                              @RequestParam(name = "language", required = false) String language,
+                                              @RequestParam(name = "only", required = false) String only,
+                                              @RequestParam(name = "cursor", required = false) String cursor,
+                                              @RequestParam(name = "limit", required = false) Integer limit) {
+        NexoraPrincipal viewer = CurrentPrincipal.require();
+        return queueBrowse.peek(viewer, queueName,
+                QueueFilter.parse(viewer, severity, reason, targetType, country, language, only), cursor, limit);
     }
 
     /**

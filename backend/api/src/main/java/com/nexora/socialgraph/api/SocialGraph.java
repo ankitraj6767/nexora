@@ -45,6 +45,17 @@ public interface SocialGraph {
      */
     Set<UUID> blockedAmong(UUID viewerId, Collection<UUID> candidateIds);
 
+    /**
+     * The subset of {@code candidateIds} that {@code blockerId} has blocked — one direction only.
+     *
+     * <p>For the one surface where the direction is the behaviour rather than a detail: a shared group
+     * conversation, where {@code PRIVACY_MODEL.md} §4.1 collapses the blocked account's messages for the
+     * <em>blocker</em> and shows the blocker's messages to the blocked account normally. Everything else must use
+     * {@link #blockedAmong}; a one-way answer on an ordinary read would show the blocked party something the block
+     * is meant to withhold. Never exposed to the blocked side: it would enumerate who blocked them.
+     */
+    Set<UUID> blockedByAmong(UUID blockerId, Collection<UUID> candidateIds);
+
     /** Follower and following counts, from the denormalised counter table. */
     Counts counts(UUID userId);
 
@@ -59,6 +70,13 @@ public interface SocialGraph {
 
     /** The subset of {@code ownerIds} that restrict {@code viewerId}. One query. Same rule as {@link #restricts}. */
     Set<UUID> restrictingAmong(UUID viewerId, Collection<UUID> ownerIds);
+
+    /**
+     * The subset of {@code targetIds} that {@code ownerId} has restricted — the owner's own restrictions, read for
+     * the owner. One query. For surfaces that act for the owner (recommended posts never suggest somebody the
+     * viewer restricted); never an answer shown to a target, for the reason {@link #restricts} gives.
+     */
+    Set<UUID> restrictedByOwnerAmong(UUID ownerId, Collection<UUID> targetIds);
 
     /**
      * Accounts with an <b>active</b> follow edge to this one, for fan-out.

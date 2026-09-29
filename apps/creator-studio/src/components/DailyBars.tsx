@@ -1,4 +1,5 @@
 import { exactCount, shortDate } from '@/lib/format';
+import { barHeight, seriesPeak } from '@/lib/series';
 
 /**
  * A daily count as bars, with the same numbers as a table for assistive technology.
@@ -21,7 +22,7 @@ export function DailyBars({
   label: string;
   points: { date: string; value: number }[];
 }) {
-  const peak = points.reduce((max, point) => Math.max(max, point.value), 0);
+  const peak = seriesPeak(points);
   const barWidth = points.length === 0 ? 0 : (WIDTH - GAP * (points.length - 1)) / points.length;
   const first = points.at(0);
   const last = points.at(-1);
@@ -40,7 +41,7 @@ export function DailyBars({
         focusable="false"
       >
         {points.map((point, index) => {
-          const height = peak === 0 ? 1 : Math.max(1, (point.value / peak) * (HEIGHT - 4));
+          const height = barHeight(point.value, peak, HEIGHT - 4);
           return (
             <rect
               key={point.date}

@@ -2,7 +2,7 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { brand } from '@nexora/design-tokens';
 import { getT } from '@/i18n/server';
-import { OnboardingShell } from './OnboardingShell';
+import { OnboardingShell, nextStep } from './OnboardingShell';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('onboarding.welcome') };
@@ -25,7 +25,7 @@ export default async function OnboardingWelcome() {
           <li>{t('onboarding.welcomeOptional')}</li>
         </ul>
         <div className="flex items-center gap-8">
-          <Link href="/onboarding/profile" className="nx-btn-primary">
+          <Link href={nextStep('welcome')} className="nx-btn-primary">
             {t('onboarding.getStarted')}
           </Link>
           <Link href="/feed" className="nx-btn-ghost px-12">

@@ -55,10 +55,21 @@ public class NotificationPurgeHandler implements DomainEventHandler {
     private final NotificationRepository notifications;
     private final com.nexora.notifications.infrastructure.NotificationGroupStore groups;
     private final java.time.Clock clock;
+    /** The unread badge cache; null for the legacy constructor. */
+    private final com.nexora.platform.cache.CachePort cache;
 
     public NotificationPurgeHandler(NotificationRepository notifications,
                                     com.nexora.notifications.infrastructure.NotificationGroupStore groups,
                                     java.time.Clock clock) {
+        this(notifications, groups, clock, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public NotificationPurgeHandler(NotificationRepository notifications,
+                                    com.nexora.notifications.infrastructure.NotificationGroupStore groups,
+                                    java.time.Clock clock,
+                                    com.nexora.platform.cache.CachePort cache) {
+        this.cache = cache;
         this.notifications = notifications;
         this.groups = groups;
         this.clock = clock;
@@ -83,6 +94,11 @@ public class NotificationPurgeHandler implements DomainEventHandler {
         int removed = notifications.deleteBetween(blockerId, blockedId);
         // After the delete, which Hibernate executes immediately as a bulk statement, so the JDBC close sees it.
         groups.closeOrphanedOpen(java.util.List.of(blockerId, blockedId), clock.instant());
+        // Both badges, loudly and unconditionally (a redelivery after a lost eviction must still evict). The count
+        // just stopped including rows from somebody neither party can now see; a failed eviction throws, rolls the
+        // purge back and lets the outbox retry, rather than leave that number up for the TTL.
+        com.nexora.platform.cache.UnreadCounts.evict(cache, com.nexora.platform.cache.UnreadCounts.NOTIFICATIONS,
+                java.util.List.of(blockerId, blockedId));
         if (removed > 0) {
             log.info("Purged {} notification(s) between {} and {} after a block",
                     removed, blockerId, blockedId);

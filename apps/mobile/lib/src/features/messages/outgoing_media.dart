@@ -36,7 +36,8 @@ class OutgoingMedia extends ChangeNotifier {
     this.video,
     this.audio,
     this.audioDuration,
-  })  : assert(bytes != null || video != null || audio != null),
+    this.providerGifId,
+  })  : assert(bytes != null || video != null || audio != null || providerGifId != null),
         _media = media,
         _send = send;
 
@@ -56,11 +57,16 @@ class OutgoingMedia extends ChangeNotifier {
   /// probe replaces it.
   final Duration? audioDuration;
 
+  /// A GIF chosen in the provider picker. No bytes pass through the device: the API imports it by id
+  /// (`MediaService.importGif`) and the rest of the state machine is the same as for an upload.
+  final String? providerGifId;
+
   final MediaService _media;
   final Future<Message> Function(String assetId) _send;
 
   bool get isVideo => video != null;
   bool get isAudio => audio != null;
+  bool get isGif => providerGifId != null || contentType == 'image/gif';
 
   OutgoingStage _stage = OutgoingStage.uploading;
   UploadPhase _phase = UploadPhase.requestingTicket;
@@ -88,7 +94,10 @@ class OutgoingMedia extends ChangeNotifier {
     notifyListeners();
 
     final file = video?.file ?? audio;
-    final stream = file != null
+    final gifId = providerGifId;
+    final stream = gifId != null
+        ? _media.importGif(gifId)
+        : file != null
         ? _media.uploadFile(file: file, contentType: contentType)
         : _media.upload(bytes: bytes!, contentType: contentType);
     _upload = stream.listen(

@@ -80,7 +80,7 @@ public class FeedService {
     private static final int OVERFETCH_FACTOR = 3;
 
     /** Window over which a {@code NOT_INTERESTED} tap still shades ranking. */
-    private static final Duration NEGATIVE_SIGNAL_WINDOW = Duration.ofDays(90);
+    static final Duration NEGATIVE_SIGNAL_WINDOW = Duration.ofDays(90);
 
     /**
      * How many post ids one impression report may carry.
@@ -145,7 +145,20 @@ public class FeedService {
     /** The viewer's keyword mutes, applied to HOME, FOLLOWING and FRIENDS (posts owns the matching). */
     private final org.springframework.beans.factory.ObjectProvider<com.nexora.posts.api.MutedKeywordFilter>
             mutedKeywords;
+    /**
+     * The viewer's content languages (V1073), for Discover's soft language preference. Null only for a unit test
+     * built with the constructor that predates it, which then ranks exactly as version 1 did.
+     */
+    private final com.nexora.identity.api.ContentLanguagePreferences readingLanguages;
+    /**
+     * The recommended-posts pipeline, when one is deployed (recommendations implements the port; feed imports nothing
+     * from it). Null only for a unit test built with an older constructor; an absent bean or a failure means Discover
+     * serves its own velocity window, as before.
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.feed.api.DiscoverCandidates>
+            discoverCandidates;
 
+    /** The constructor before reading languages; Discover then ranks without a language preference. */
     public FeedService(TimelineEntryRepository timeline,
                        PullAuthorRepository pullAuthors,
                        NegativeSignalRepository negativeSignals,
@@ -171,6 +184,75 @@ public class FeedService {
                        FeedConversationModel conversations,
                        org.springframework.beans.factory.ObjectProvider<com.nexora.posts.api.MutedKeywordFilter>
                                mutedKeywords) {
+        this(timeline, pullAuthors, negativeSignals, seenMarkers, posts, hydration, socialGraph, privacy,
+                contentSafety, ranker, rateLimiter, properties, clock, postCandidates, hashtagFollows, interests,
+                reachLimits, communities, riskScores, variants, experiment, conversations, mutedKeywords, null);
+    }
+
+    /** The constructor before recommended posts; Discover then always serves its own velocity window. */
+    public FeedService(TimelineEntryRepository timeline,
+                       PullAuthorRepository pullAuthors,
+                       NegativeSignalRepository negativeSignals,
+                       SeenMarkerRepository seenMarkers,
+                       PostAccess posts,
+                       PostFeedHydration hydration,
+                       SocialGraph socialGraph,
+                       PrivacyDecisionService privacy,
+                       ContentSafety contentSafety,
+                       FeedRanker ranker,
+                       RateLimiter rateLimiter,
+                       NexoraProperties properties,
+                       Clock clock,
+                       com.nexora.posts.api.PostCandidates postCandidates,
+                       com.nexora.posts.api.HashtagFollows hashtagFollows,
+                       com.nexora.profiles.api.InterestProfile interests,
+                       com.nexora.moderation.api.ReachLimits reachLimits,
+                       com.nexora.communities.api.CommunityAccess communities,
+                       org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
+                               riskScores,
+                       RankingVariantSelector variants,
+                       FeedExperimentRecorder experiment,
+                       FeedConversationModel conversations,
+                       org.springframework.beans.factory.ObjectProvider<com.nexora.posts.api.MutedKeywordFilter>
+                               mutedKeywords,
+                       com.nexora.identity.api.ContentLanguagePreferences readingLanguages) {
+        this(timeline, pullAuthors, negativeSignals, seenMarkers, posts, hydration, socialGraph, privacy,
+                contentSafety, ranker, rateLimiter, properties, clock, postCandidates, hashtagFollows, interests,
+                reachLimits, communities, riskScores, variants, experiment, conversations, mutedKeywords,
+                readingLanguages, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public FeedService(TimelineEntryRepository timeline,
+                       PullAuthorRepository pullAuthors,
+                       NegativeSignalRepository negativeSignals,
+                       SeenMarkerRepository seenMarkers,
+                       PostAccess posts,
+                       PostFeedHydration hydration,
+                       SocialGraph socialGraph,
+                       PrivacyDecisionService privacy,
+                       ContentSafety contentSafety,
+                       FeedRanker ranker,
+                       RateLimiter rateLimiter,
+                       NexoraProperties properties,
+                       Clock clock,
+                       com.nexora.posts.api.PostCandidates postCandidates,
+                       com.nexora.posts.api.HashtagFollows hashtagFollows,
+                       com.nexora.profiles.api.InterestProfile interests,
+                       com.nexora.moderation.api.ReachLimits reachLimits,
+                       com.nexora.communities.api.CommunityAccess communities,
+                       org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
+                               riskScores,
+                       RankingVariantSelector variants,
+                       FeedExperimentRecorder experiment,
+                       FeedConversationModel conversations,
+                       org.springframework.beans.factory.ObjectProvider<com.nexora.posts.api.MutedKeywordFilter>
+                               mutedKeywords,
+                       com.nexora.identity.api.ContentLanguagePreferences readingLanguages,
+                       org.springframework.beans.factory.ObjectProvider<com.nexora.feed.api.DiscoverCandidates>
+                               discoverCandidates) {
+        this.discoverCandidates = discoverCandidates;
+        this.readingLanguages = readingLanguages;
         this.conversations = conversations;
         this.mutedKeywords = mutedKeywords;
         this.riskScores = riskScores;
@@ -300,8 +382,37 @@ public class FeedService {
      * one feed where that is the right trade.
      *
      * <p>Every survivor is hydrated through the privacy gate like any other feed.
+     *
+     * <h2>Recommended posts first, this window as the fallback</h2>
+     * When a {@link com.nexora.feed.api.DiscoverCandidates} is deployed (recommendations' POSTS pipeline, brief §48)
+     * its ordered ids are what this page hydrates, and its {@code rankingVersion} is reported. The cursor is the same
+     * {@code before} instant either way, so a page served by one path can be followed by a page from the other. If
+     * the pipeline throws, the velocity window below serves the page instead — logged and counted
+     * ({@code nexora.feed.discover.fallback}), the same degrade-rather-than-fail rule as the home ranker's fallback.
      */
     private Page discover(NexoraPrincipal viewer, Instant before, int limit) {
+        com.nexora.feed.api.DiscoverCandidates recommended =
+                discoverCandidates == null ? null : discoverCandidates.getIfAvailable();
+        if (recommended != null) {
+            try {
+                com.nexora.feed.api.DiscoverCandidates.Selection selection =
+                        recommended.select(viewer, before, limit);
+                if (selection != null) {
+                    List<PostView> hydrated = hydration.hydrate(viewer, selection.postIds());
+                    return new Page(FeedKind.DISCOVER, hydrated, selection.nextCursor(), 0,
+                            selection.rankingVersion());
+                }
+            } catch (RuntimeException e) {
+                log.warn("Recommended posts failed for a discover page; serving the velocity window: {}",
+                        e.toString());
+                experiment.discoverFallback();
+            }
+        }
+        return velocityDiscover(viewer, before, limit);
+    }
+
+    /** Discover's own candidate window, ranked by {@link DiscoverRanker}: the behaviour before recommended posts. */
+    private Page velocityDiscover(NexoraPrincipal viewer, Instant before, int limit) {
         UUID viewerId = viewer.userId();
         Instant now = clock.instant();
         Instant upper = before == null || before.isAfter(now) ? now : before;
@@ -355,6 +466,9 @@ public class FeedService {
         Map<UUID, ContentSafety.Label> labels = contentSafety.labelsFor(ContentSafety.ContentType.POST, eligibleIds);
         Set<UUID> limited = reachLimits.limitedAmong(ContentSafety.ContentType.POST, eligibleIds);
         Map<UUID, Double> interest = interestFor(viewerId, eligibleIds);
+        // One read per page. A soft preference: it multiplies the score of a post in one of these languages and
+        // removes nothing (DiscoverRanker's class comment).
+        Set<String> reads = readingLanguagesOf(viewerId);
 
         record Scored(com.nexora.posts.api.PostCandidates.Candidate candidate, double score) {
         }
@@ -366,7 +480,8 @@ public class FeedService {
             }
             scored.add(new Scored(candidate, DiscoverRanker.score(candidate.reactionCount(),
                     candidate.commentCount(), candidate.shareCount(), candidate.createdAt(), now,
-                    interest.getOrDefault(candidate.postId(), 0.0))));
+                    interest.getOrDefault(candidate.postId(), 0.0),
+                    DiscoverRanker.readsLanguage(candidate.language(), reads))));
         }
         scored.sort((a, b) -> {
             int byScore = Double.compare(b.score(), a.score());
@@ -389,6 +504,22 @@ public class FeedService {
 
         List<PostView> hydrated = hydration.hydrate(viewer, List.copyOf(ordered.keySet()));
         return new Page(FeedKind.DISCOVER, hydrated, nextCursor, 0, DiscoverRanker.VERSION);
+    }
+
+    /**
+     * The viewer's content languages, as a set of primary subtags. Empty when none are listed or the read fails: a
+     * preference that cannot be read degrades to version 1's order rather than failing the page.
+     */
+    private Set<String> readingLanguagesOf(UUID viewerId) {
+        if (readingLanguages == null) {
+            return Set.of();
+        }
+        try {
+            return Set.copyOf(readingLanguages.of(viewerId).contentLanguages());
+        } catch (RuntimeException e) {
+            log.warn("Could not read content languages for discover; ranking without them: {}", e.toString());
+            return Set.of();
+        }
     }
 
     /**

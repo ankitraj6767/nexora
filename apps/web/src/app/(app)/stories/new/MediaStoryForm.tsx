@@ -4,7 +4,9 @@ import { useCallback, useState, useTransition } from 'react';
 import { SingleMediaPicker, type PickedMedia } from '../../SingleMediaPicker';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
+import type { StickerPayloadDraft } from '@/lib/story-stickers';
 import { createMediaStory } from '../../stories-actions';
+import { StickerComposer } from './StickerComposer';
 
 const AUDIENCES: { value: string; label: MessageKey }[] = [
   { value: 'PUBLIC', label: 'composer.audiences.PUBLIC' },
@@ -22,10 +24,17 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
   const [audience, setAudience] = useState('FOLLOWERS');
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const [stickers, setStickers] = useState<StickerPayloadDraft[]>([]);
+  const [stickersValid, setStickersValid] = useState(true);
 
   const onChange = useCallback((next: PickedMedia | null, busy: boolean) => {
     setPicked(next);
     setUploading(busy);
+  }, []);
+
+  const onStickers = useCallback((next: StickerPayloadDraft[], valid: boolean) => {
+    setStickers(next);
+    setStickersValid(valid);
   }, []);
 
   const share = () => {
@@ -40,6 +49,7 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
         caption,
         audience,
         altText: picked.alt,
+        stickers,
       });
       // On success the action redirects; anything returned is an error.
       if (result.error) {
@@ -85,6 +95,7 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
           ))}
         </select>
       </div>
+      <StickerComposer onChange={onStickers} />
       {error ? (
         <p role="alert" className="text-sm text-danger">
           {error}
@@ -94,7 +105,7 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
         <button
           type="button"
           className="nx-btn-primary"
-          disabled={!picked || pending || uploading}
+          disabled={!picked || pending || uploading || !stickersValid}
           onClick={share}
         >
           <span aria-live="polite">

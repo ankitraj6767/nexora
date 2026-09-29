@@ -54,6 +54,11 @@ export function AttachmentTray({
                   className={`h-full w-full object-cover ${item.state === 'done' ? '' : 'opacity-60'}`}
                 />
               )}
+              {item.gif ? (
+                <span className="absolute start-4 top-4 rounded-sm bg-surface/90 px-4 text-2xs font-semibold">
+                  {t('attachments.gifBadge')}
+                </span>
+              ) : null}
               {item.state === 'uploading' || item.state === 'finishing' ? (
                 <div className="absolute inset-x-0 bottom-0 bg-surface/90 px-8 py-4">
                   <div

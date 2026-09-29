@@ -115,6 +115,8 @@ public class MessageService {
     /** One transaction per forward target, so one refused target cannot roll back the others. */
     private final org.springframework.transaction.support.TransactionTemplate perTarget;
     private final org.springframework.transaction.support.TransactionTemplate readOnly;
+    /** The global unread badge cache ({@code unread:conversations:<userId>}); null means uncached. */
+    private final com.nexora.platform.cache.CachePort cache;
 
     public MessageService(MessageRepository messages,
                           ConversationRepository conversations,
@@ -141,6 +143,39 @@ public class MessageService {
                           org.springframework.beans.factory.ObjectProvider<
                                   com.nexora.platform.security.signal.SecuritySignals> signals,
                           com.nexora.socialgraph.api.InteractionLimits interactionLimits) {
+        this(messages, conversations, participants, requests, membership, projector, hidden, presence, media,
+                privacy, socialGraph, rateLimiter, events, clock, properties, effectiveLimits, attachments, search,
+                attachmentLimits, cursors, transactions, linkGuard, signals, interactionLimits, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public MessageService(MessageRepository messages,
+                          ConversationRepository conversations,
+                          ParticipantRepository participants,
+                          MessageRequestRepository requests,
+                          ConversationMembership membership,
+                          ConversationProjector projector,
+                          HiddenMessageStore hidden,
+                          PresenceStore presence,
+                          MediaAccess media,
+                          PrivacyDecisionService privacy,
+                          SocialGraph socialGraph,
+                          RateLimiter rateLimiter,
+                          DomainEventPublisher events,
+                          Clock clock,
+                          NexoraProperties properties,
+                          com.nexora.platform.config.EffectiveLimits effectiveLimits,
+                          com.nexora.messaging.infrastructure.MessageAttachmentStore attachments,
+                          com.nexora.messaging.infrastructure.MessageSearchStore search,
+                          com.nexora.media.api.AttachmentLimits attachmentLimits,
+                          com.nexora.platform.pagination.SignedCursor cursors,
+                          org.springframework.transaction.PlatformTransactionManager transactions,
+                          com.nexora.platform.security.LinkGuard linkGuard,
+                          org.springframework.beans.factory.ObjectProvider<
+                                  com.nexora.platform.security.signal.SecuritySignals> signals,
+                          com.nexora.socialgraph.api.InteractionLimits interactionLimits,
+                          com.nexora.platform.cache.CachePort cache) {
+        this.cache = cache;
         this.interactionLimits = interactionLimits;
         this.linkGuard = linkGuard;
         this.signals = signals;
@@ -239,6 +274,29 @@ public class MessageService {
      */
     private Sent deliver(NexoraPrincipal actor, UUID conversationId, String text, UUID replyToMessageId,
                          AttachmentPlan plan, String clientId, UUID forwardedFromMessageId) {
+        return deliver(actor, conversationId, text, replyToMessageId, plan, clientId, forwardedFromMessageId, null);
+    }
+
+    /**
+     * Sends a reply to a story into a conversation, through the same write path as every other message — the
+     * rate limit, membership, the per-conversation brake, blocks in either direction, message requests,
+     * declines and {@code WHO_CAN_MESSAGE}. Text only.
+     *
+     * <p>Reached from {@code stories} through {@link com.nexora.messaging.api.StoryReplyDelivery}, never from a
+     * client directly: the story's visibility to the sender is checked there, before this is called.
+     */
+    @Transactional
+    public Sent sendStoryReply(NexoraPrincipal actor, UUID conversationId, String body, UUID storyId,
+                               String clientId) {
+        if (storyId == null) {
+            throw NexoraException.validation("storyId", "REQUIRED", "Choose a story to reply to.");
+        }
+        return deliver(actor, conversationId, normalise(body), null, AttachmentPlan.claim(List.of()), clientId,
+                null, storyId);
+    }
+
+    private Sent deliver(NexoraPrincipal actor, UUID conversationId, String text, UUID replyToMessageId,
+                         AttachmentPlan plan, String clientId, UUID forwardedFromMessageId, UUID storyId) {
         UUID senderId = actor.userId();
         rateLimiter.consumeOrThrow(RateLimitPolicy.MESSAGE_SEND, RateLimiter.userKey(senderId));
 
@@ -340,12 +398,21 @@ public class MessageService {
                 attached.stream().map(requestedKinds::get).filter(java.util.Objects::nonNull).toList(),
                 attachmentLimits.maxPerMessage());
         UUID legacyAsset = attached.isEmpty() ? null : attached.getFirst();
-        MessageEntity message = forwardedFromMessageId == null
+        MessageEntity message = storyId != null
+                ? MessageEntity.storyReply(messageId, conversationId, senderId, text, storyId, clientId, simhash, now)
+                : forwardedFromMessageId == null
                 ? MessageEntity.of(messageId, conversationId, senderId, resolvedKind, text, replyTo, legacyAsset,
                         clientId, simhash, now)
                 : MessageEntity.forwarded(messageId, conversationId, senderId, resolvedKind, text, legacyAsset,
                         forwardedFromMessageId, simhash, now);
+        if (storyId != null) {
+            resolvedKind = MessageEntity.Kind.STORY_REPLY;
+        }
         messages.save(message);
+        // Every active recipient, deliverable or not: a message stored pending a request still satisfies the badge
+        // query for them. Quiet — a Redis blip must not fail a send; the 30 s TTL bounds a lost eviction.
+        com.nexora.platform.cache.UnreadCounts.evictQuietly(cache,
+                com.nexora.platform.cache.UnreadCounts.CONVERSATIONS, recipientIds);
         if (!attached.isEmpty()) {
             attachments.insert(conversationId, messageId, attached);
         }
@@ -872,6 +939,13 @@ public class MessageService {
                 .getOrDefault(messageId, attachedMedia == null ? List.of() : List.of(attachedMedia));
         message.deleteForEveryone(now);
         messages.save(message);
+        // An unsent message stops counting as unread for everybody else; their badge may drop.
+        com.nexora.platform.cache.UnreadCounts.evictQuietly(cache,
+                com.nexora.platform.cache.UnreadCounts.CONVERSATIONS,
+                participants.findActiveMembers(conversationId).stream()
+                        .map(ParticipantEntity::getUserId)
+                        .filter(id -> !id.equals(actor.userId()))
+                        .toList());
         // The attachment rows go with the body: an unsend that left them would leave the content one query away.
         attachments.deleteForMessage(conversationId, messageId);
 

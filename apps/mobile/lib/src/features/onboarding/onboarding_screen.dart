@@ -7,7 +7,9 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../config/environment.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
+import '../../models/account_preferences.dart';
 import '../../models/app_config.dart';
 import '../../models/community.dart';
 import '../../models/search.dart';
@@ -24,7 +26,9 @@ import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
 import '../profile/handle_editor.dart';
 import '../profile/interests.dart';
+import '../settings/content_languages_editor.dart';
 import '../settings/notification_settings_screen.dart';
+import 'onboarding_flow.dart';
 
 /// Onboarding.
 ///
@@ -36,8 +40,11 @@ import '../settings/notification_settings_screen.dart';
 /// that collects answers and discards them is worse than no tour, because the user believes they have
 /// configured something.
 ///
-/// There is no display-name step: no route changes the display name after registration, where it was
-/// already chosen.
+/// The display-name step writes `displayName` through the same `PATCH /users/me/profile`, the languages
+/// step writes the account locale through `PATCH /users/me/preferences`, and suggested communities are
+/// their own step, as on the web. The order and the skip rules live in [OnboardingProgress]; each
+/// transition reports `onboarding_step_viewed` / `_completed` / `_skipped` (`step`, `stepKey`,
+/// `elapsedMs`), and the done step reports `onboarding_completed` once.
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
 
@@ -47,9 +54,14 @@ class OnboardingScreen extends StatefulWidget {
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
   final _controller = PageController();
-  int _index = 0;
+  final _progress = OnboardingProgress();
+  bool _finished = false;
 
-  static const _steps = 8;
+  @override
+  void initState() {
+    super.initState();
+    _record('onboarding_step_viewed');
+  }
 
   @override
   void dispose() {
@@ -57,72 +69,127 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     super.dispose();
   }
 
+  void _record(String name) =>
+      NexoraScope.of(context).analytics.record(name, properties: _progress.stepProperties());
+
+  /// The current step was done.
   void _next() {
-    if (_index >= _steps - 1) {
+    _record('onboarding_step_completed');
+    _moveTo(_progress.complete());
+  }
+
+  /// The current step was left without doing it — "Not now" or the app bar's Skip.
+  void _skip() {
+    if (!_progress.current.skippable) return;
+    _record('onboarding_step_skipped');
+    _moveTo(_progress.skip());
+  }
+
+  void _moveTo(OnboardingStep? step) {
+    if (step == null) {
       _finish();
       return;
     }
-    _controller.nextPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+    setState(() {});
+    _record('onboarding_step_viewed');
+    _controller.animateToPage(
+      _progress.index,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
+    );
   }
 
   void _finish() {
-    NexoraScope.of(context).analytics.record('onboarding_completed');
+    if (_finished) return;
+    _finished = true;
+    NexoraScope.of(context).analytics.record('onboarding_completed', properties: _progress.completedProperties());
     context.go('/feed');
+  }
+
+  /// "Skip for now" on the welcome step: out of onboarding without walking every step, as the web offers.
+  /// Not `onboarding_completed` — nothing was completed.
+  void _leave() {
+    _record('onboarding_step_skipped');
+    context.go('/feed');
+  }
+
+  Widget _stepFor(OnboardingStep step) {
+    final notNow = _NotNow(onPressed: _skip);
+    return switch (step) {
+      OnboardingStep.welcome => _WelcomeStep(onNext: _next, onLeave: _leave),
+      OnboardingStep.displayName => _DisplayNameStep(onNext: _next, skip: notNow),
+      OnboardingStep.photo => _PhotoStep(onNext: _next, onSkip: _skip),
+      OnboardingStep.handle => _HandleStep(onNext: _next, onSkip: _skip),
+      OnboardingStep.profile => _ProfileStep(onNext: _next),
+      OnboardingStep.interests => OnboardingInterestsStep(onNext: _next, skip: notNow),
+      OnboardingStep.languages => _LanguagesStep(onNext: _next, skip: notNow),
+      OnboardingStep.people => _PeopleStep(
+          onNext: _next,
+          onFollowed: () => _progress.connectionsMade += 1,
+        ),
+      OnboardingStep.communities => _CommunitiesStep(
+          onNext: _next,
+          skip: notNow,
+          onJoined: () => _progress.communitiesJoined += 1,
+        ),
+      OnboardingStep.notifications => _NotificationsStep(onNext: _next, onSkip: _skip),
+      OnboardingStep.privacy => _PrivacyStep(onNext: _next),
+      OnboardingStep.done => _DoneStep(onDone: _next),
+    };
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    final steps = _progress.steps;
+    final index = _progress.index;
 
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        title: Row(
-          children: [
-            for (var step = 0; step < _steps; step++)
-              Expanded(
-                child: Container(
-                  height: 3,
-                  margin: const EdgeInsetsDirectional.only(end: Space.x4),
-                  decoration: BoxDecoration(
-                    color: step <= _index ? colors.accent : colors.border,
-                    borderRadius: BorderRadius.circular(999),
+        title: Semantics(
+          label: l10n.onboardingStepOf(index + 1, steps.length),
+          excludeSemantics: true,
+          child: Row(
+            children: [
+              for (var step = 0; step < steps.length; step++)
+                Expanded(
+                  child: Container(
+                    height: 3,
+                    margin: const EdgeInsetsDirectional.only(end: Space.x4),
+                    decoration: BoxDecoration(
+                      color: step <= index ? colors.accent : colors.border,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
         actions: [
-          TextButton(
-            onPressed: _finish,
-            child: Text(l10n.actionSkip),
-          ),
+          if (_progress.current.skippable)
+            TextButton(
+              key: const Key('onboarding-skip-step'),
+              onPressed: _skip,
+              child: Text(l10n.actionSkip),
+            ),
         ],
       ),
       body: PageView(
         controller: _controller,
         physics: const NeverScrollableScrollPhysics(),
-        onPageChanged: (index) => setState(() => _index = index),
-        children: [
-          _WelcomeStep(onNext: _next),
-          _PhotoStep(onNext: _next),
-          _HandleStep(onNext: _next),
-          _ProfileStep(onNext: _next),
-          OnboardingInterestsStep(onNext: _next, skip: _NotNow(onPressed: _next)),
-          _PeopleStep(onNext: _next),
-          _NotificationsStep(onNext: _next),
-          _PrivacyStep(onDone: _finish),
-        ],
+        children: [for (final step in steps) _stepFor(step)],
       ),
     );
   }
 }
 
 class _WelcomeStep extends StatelessWidget {
-  const _WelcomeStep({required this.onNext});
+  const _WelcomeStep({required this.onNext, required this.onLeave});
 
   final VoidCallback onNext;
+  final VoidCallback onLeave;
 
   @override
   Widget build(BuildContext context) {
@@ -143,7 +210,7 @@ class _WelcomeStep extends StatelessWidget {
           ),
           const SizedBox(height: Space.x12),
           Text(
-            l10n.onboardingWelcomeTitle,
+            l10n.onboardingWelcomeTitle(Brand.name),
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.titleLarge,
           ),
@@ -158,6 +225,294 @@ class _WelcomeStep extends StatelessWidget {
             width: double.infinity,
             child: FilledButton(onPressed: onNext, child: Text(l10n.actionNext)),
           ),
+          TextButton(
+            key: const Key('onboarding-leave'),
+            onPressed: onLeave,
+            style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+            child: Text(l10n.onboardingSkipForNow),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The name shown beside the handle. Registration already chose one, so it is prefilled and "Not now"
+/// keeps it; a change goes through `PATCH /users/me/profile {displayName}` with the same rules the profile
+/// editor applies. A refused name keeps the person on the step with the text they typed.
+class _DisplayNameStep extends StatefulWidget {
+  const _DisplayNameStep({required this.onNext, required this.skip});
+
+  final VoidCallback onNext;
+  final Widget skip;
+
+  @override
+  State<_DisplayNameStep> createState() => _DisplayNameStepState();
+}
+
+class _DisplayNameStepState extends State<_DisplayNameStep> {
+  late final TextEditingController _name =
+      TextEditingController(text: NexoraScope.of(context).session.me?.displayName ?? '');
+  String? _error;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final l10n = L10n.of(context);
+    final services = NexoraScope.of(context);
+    final name = _name.text.trim();
+    final maxChars = services.config.config.displayNameMaxChars;
+    // Blank and length locally, in code points as the server counts them; the character rules are the
+    // server's, and its refusal is shown as it words it.
+    final problem = name.isEmpty
+        ? l10n.editProfileDisplayNameBlank
+        : name.runes.length > maxChars
+            ? l10n.editProfileDisplayNameTooLong(maxChars)
+            : null;
+    if (problem != null) {
+      setState(() => _error = problem);
+      return;
+    }
+    if (name == (services.session.me?.displayName ?? '')) {
+      widget.onNext();
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await services.profiles.updateOwn(displayName: name);
+      await services.session.refreshProfile();
+      if (mounted) widget.onNext();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.fieldMessage('displayName') ?? e.message);
+    } catch (error) {
+      if (mounted) setState(() => _error = describeError(error));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    final config = NexoraScope.of(context).config.config;
+    return SingleChildScrollView(
+      padding: const EdgeInsetsDirectional.all(Space.x24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: Space.x16),
+          Text(l10n.onboardingNameTitle, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: Space.x8),
+          Text(l10n.onboardingNameBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
+          const SizedBox(height: Space.x24),
+          TextField(
+            key: const Key('onboarding-display-name'),
+            controller: _name,
+            enabled: !_saving,
+            maxLength: config.displayNameMaxChars,
+            textCapitalization: TextCapitalization.words,
+            autofillHints: const [AutofillHints.name],
+            decoration: InputDecoration(
+              labelText: l10n.editProfileDisplayName,
+              errorText: _error,
+            ),
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
+            onSubmitted: (_) => _save(),
+          ),
+          const SizedBox(height: Space.x16),
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            child: _saving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : Text(l10n.actionNext),
+          ),
+          widget.skip,
+        ],
+      ),
+    );
+  }
+}
+
+/// The account's language: what the server writes emails and notifications in and formats dates with,
+/// through `PATCH /users/me/preferences {locale}`. Preselected from the account (registration records the
+/// device's) or the device. Picking a language the app has screens for switches the app too, since that is
+/// plainly what somebody choosing Hindi here wants; the others say the app stays in its current language.
+///
+/// Below it, the languages somebody reads posts in (`contentLanguages`, V1073), in the same ordered editor as
+/// Settings. With none stored yet, the account language's own language is preselected — in the list, where
+/// it can be removed — and nothing else is guessed. Sent in the same PATCH, only when it differs from what is
+/// stored. The translation choice is left to Settings: nothing translates yet, and a first-run step is not
+/// the place to ask about a feature that does not exist.
+class _LanguagesStep extends StatefulWidget {
+  const _LanguagesStep({required this.onNext, required this.skip});
+
+  final VoidCallback onNext;
+  final Widget skip;
+
+  @override
+  State<_LanguagesStep> createState() => _LanguagesStepState();
+}
+
+class _LanguagesStepState extends State<_LanguagesStep> {
+  String? _saved;
+  String? _chosen;
+  List<String> _storedReading = const [];
+  List<String> _reading = const [];
+  bool _loading = true;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  /// The closest offered tag to [tag]: exact, then same language.
+  static String? _closest(String tag) {
+    final lower = tag.toLowerCase().replaceAll('_', '-');
+    for (final (value, _) in accountLocales) {
+      if (value.toLowerCase() == lower) return value;
+    }
+    final language = lower.split('-').first;
+    for (final (value, _) in accountLocales) {
+      if (value.toLowerCase().split('-').first == language) return value;
+    }
+    return null;
+  }
+
+  Future<void> _load() async {
+    final services = NexoraScope.of(context);
+    final device = (services.settings.locale ?? WidgetsBinding.instance.platformDispatcher.locale)
+        .toLanguageTag();
+    String? saved;
+    var storedReading = const <String>[];
+    try {
+      final preferences = await services.account.preferences();
+      saved = preferences.locale;
+      storedReading = preferences.contentLanguages;
+    } catch (_) {
+      // Without the saved value the device's language is the default; saving still works.
+    }
+    if (!mounted) return;
+    final chosen = (saved == null ? null : _closest(saved)) ?? _closest(device) ?? accountLocales.first.$1;
+    setState(() {
+      _saved = saved;
+      _chosen = chosen;
+      _storedReading = storedReading;
+      _reading = storedReading.isNotEmpty ? storedReading : normaliseContentLanguages([chosen]);
+      _loading = false;
+    });
+  }
+
+  Future<void> _save() async {
+    final chosen = _chosen;
+    if (chosen == null) return;
+    final services = NexoraScope.of(context);
+    final current = services.settings.locale ?? Localizations.localeOf(context);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final readingChanged = !listEquals(_reading, _storedReading);
+      if (chosen != _saved || readingChanged) {
+        await services.account.updatePreferences(
+          locale: chosen != _saved ? chosen : null,
+          contentLanguages: readingChanged ? _reading : null,
+        );
+        _saved = chosen;
+        _storedReading = _reading;
+      }
+      final language = chosen.split('-').first;
+      final hasScreens = L10n.supportedLocales.any((locale) => locale.languageCode == language);
+      if (hasScreens && current.languageCode != language) await services.settings.setLocale(Locale(language));
+      if (mounted) widget.onNext();
+    } catch (error) {
+      if (mounted) setState(() => _error = describeError(error));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    return Padding(
+      padding: const EdgeInsets.all(Space.x24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: Space.x16),
+          Text(l10n.onboardingLanguagesTitle, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: Space.x8),
+          Text(l10n.onboardingLanguagesBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
+          const SizedBox(height: Space.x12),
+          Expanded(
+            child: _loading
+                ? const LoadingState()
+                : RadioGroup<String>(
+                    groupValue: _chosen,
+                    onChanged: (value) {
+                      if (_saving || value == null) return;
+                      setState(() => _chosen = value);
+                    },
+                    child: ListView(
+                      children: [
+                        for (final (value, name) in accountLocales)
+                          RadioListTile<String>(
+                            value: value,
+                            title: Text(name),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        const SizedBox(height: Space.x16),
+                        ContentLanguagesEditor(
+                          key: const Key('onboarding-content-languages'),
+                          value: _reading,
+                          enabled: !_saving,
+                          help: l10n.contentLanguagesOnboardingHelp,
+                          onChanged: (next) => setState(() => _reading = next),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(_error!, style: TextStyle(color: colors.danger, fontSize: 13)),
+              ),
+            ),
+          FilledButton(
+            key: const Key('onboarding-languages-next'),
+            onPressed: _saving || _loading ? null : _save,
+            child: _saving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : Text(_error != null ? l10n.actionRetry : l10n.actionNext),
+          ),
+          widget.skip,
         ],
       ),
     );
@@ -167,9 +522,10 @@ class _WelcomeStep extends StatelessWidget {
 /// The username: shown as it is, changeable if the person wants a different one. Registration already chose
 /// a handle, so "Not now" keeps it.
 class _HandleStep extends StatelessWidget {
-  const _HandleStep({required this.onNext});
+  const _HandleStep({required this.onNext, required this.onSkip});
 
   final VoidCallback onNext;
+  final VoidCallback onSkip;
 
   @override
   Widget build(BuildContext context) {
@@ -187,7 +543,7 @@ class _HandleStep extends StatelessWidget {
           const SizedBox(height: Space.x24),
           HandleEditor(onChanged: (_) => onNext()),
           const SizedBox(height: Space.x8),
-          _NotNow(onPressed: onNext),
+          _NotNow(onPressed: onSkip),
         ],
       ),
     );
@@ -311,9 +667,12 @@ class _ProfileStepState extends State<_ProfileStep> {
 }
 
 class _PeopleStep extends StatefulWidget {
-  const _PeopleStep({required this.onNext});
+  const _PeopleStep({required this.onNext, required this.onFollowed});
 
   final VoidCallback onNext;
+
+  /// A follow went through, for `onboarding_completed.connectionsMade`.
+  final VoidCallback onFollowed;
 
   @override
   State<_PeopleStep> createState() => _PeopleStepState();
@@ -322,9 +681,7 @@ class _PeopleStep extends StatefulWidget {
 class _PeopleStepState extends State<_PeopleStep> {
   List<Recommendation> _people = const [];
   Map<String, UserSummary> _profiles = const {};
-  List<Community> _communities = const [];
   final _followed = <String>{};
-  final _joined = <String>{};
   bool _loading = true;
 
   @override
@@ -339,16 +696,11 @@ class _PeopleStepState extends State<_PeopleStep> {
     final profiles = people.isEmpty
         ? <String, UserSummary>{}
         : await services.profiles.summaries(people.map((r) => r.candidateId));
-    final communities = await services.communities
-        .discover(limit: 6)
-        .then((page) => page.items)
-        .catchError((_) => <Community>[]);
 
     if (!mounted) return;
     setState(() {
       _people = people;
       _profiles = profiles;
-      _communities = communities;
       _loading = false;
     });
   }
@@ -358,6 +710,7 @@ class _PeopleStepState extends State<_PeopleStep> {
     setState(() => _followed.add(recommendation.candidateId));
     try {
       await services.social.follow(recommendation.candidateId);
+      widget.onFollowed();
       services.analytics.record('follow_created', properties: {
         'targetUserId': recommendation.candidateId,
         'source': 'onboarding',
@@ -373,23 +726,11 @@ class _PeopleStepState extends State<_PeopleStep> {
     }
   }
 
-  Future<void> _join(Community community) async {
-    final services = NexoraScope.of(context);
-    setState(() => _joined.add(community.id));
-    try {
-      await services.communities.join(community.id);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _joined.remove(community.id));
-      showMessage(context, describeError(error), isError: true);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final hasSuggestions = _people.isNotEmpty || _communities.isNotEmpty;
+    final hasSuggestions = _people.isNotEmpty;
 
     return Column(
       children: [
@@ -413,7 +754,7 @@ class _PeopleStepState extends State<_PeopleStep> {
               : !hasSuggestions
                   ? EmptyStateView(
                       title: l10n.onboardingNothingToSuggest,
-                      message: l10n.onboardingNothingToSuggestBody,
+                      message: l10n.onboardingNothingToSuggestBody(Brand.name),
                       icon: Icons.person_search_outlined,
                     )
                   : ListView(
@@ -446,47 +787,6 @@ class _PeopleStepState extends State<_PeopleStep> {
                                       child: Text(l10n.actionFollow),
                                     ),
                             ),
-                        if (_communities.isNotEmpty) ...[
-                          Padding(
-                            padding: const EdgeInsetsDirectional.fromSTEB(
-                                Space.x16, Space.x20, Space.x16, Space.x8),
-                            child: Text(
-                              l10n.onboardingCommunitiesTitle,
-                              style: const TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                          for (final community in _communities)
-                            ListTile(
-                              leading: Container(
-                                width: 40,
-                                height: 40,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                    color: colors.surfaceSunken, shape: BoxShape.circle),
-                                child: Icon(Icons.groups_outlined,
-                                    size: 19, color: colors.textMuted),
-                              ),
-                              title: Text(
-                                community.name,
-                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                              ),
-                              subtitle: Text(
-                                '${community.memberCount} members',
-                                style: TextStyle(color: colors.textMuted, fontSize: 12),
-                              ),
-                              trailing: _joined.contains(community.id)
-                                  ? Icon(Icons.check, color: colors.success)
-                                  : OutlinedButton(
-                                      onPressed: () => _join(community),
-                                      style: OutlinedButton.styleFrom(
-                                        minimumSize: const Size(0, 32),
-                                        padding: const EdgeInsets.symmetric(horizontal: Space.x12),
-                                        textStyle: const TextStyle(fontSize: 13),
-                                      ),
-                                      child: Text(l10n.actionJoin),
-                                    ),
-                            ),
-                        ],
                       ],
                     ),
         ),
@@ -504,10 +804,203 @@ class _PeopleStepState extends State<_PeopleStep> {
   }
 }
 
-class _PrivacyStep extends StatefulWidget {
-  const _PrivacyStep({required this.onDone});
+/// Suggested communities, their own step as on the web (`/onboarding/communities`): recommendations from
+/// `GET /recommendations/communities`, each hydrated with `GET /communities/{id}` (there is no batch
+/// endpoint), falling back to the directory when there are no recommendations yet. Nudged, never required.
+class _CommunitiesStep extends StatefulWidget {
+  const _CommunitiesStep({required this.onNext, required this.skip, required this.onJoined});
+
+  final VoidCallback onNext;
+  final Widget skip;
+
+  /// A join went through, for `onboarding_completed.communitiesJoined`.
+  final VoidCallback onJoined;
+
+  @override
+  State<_CommunitiesStep> createState() => _CommunitiesStepState();
+}
+
+class _CommunitiesStepState extends State<_CommunitiesStep> {
+  List<Community> _communities = const [];
+  final _joined = <String>{};
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final services = NexoraScope.of(context);
+    final recommended =
+        await services.discovery.communities(limit: 6).catchError((_) => <Recommendation>[]);
+    final hydrated = <Community>[];
+    for (final recommendation in recommended) {
+      try {
+        hydrated.add(await services.communities.byId(recommendation.candidateId));
+      } catch (_) {
+        // A community that cannot be read (removed, private) is left out rather than shown blank.
+      }
+    }
+    final communities = hydrated.isNotEmpty
+        ? hydrated
+        : await services.communities
+            .discover(limit: 6)
+            .then((page) => page.items)
+            .catchError((_) => <Community>[]);
+    if (!mounted) return;
+    setState(() {
+      _communities = communities;
+      _loading = false;
+    });
+  }
+
+  Future<void> _join(Community community) async {
+    final services = NexoraScope.of(context);
+    setState(() => _joined.add(community.id));
+    try {
+      await services.communities.join(community.id);
+      widget.onJoined();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _joined.remove(community.id));
+      showMessage(context, describeError(error), isError: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(Space.x24, Space.x16, Space.x24, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(l10n.onboardingCommunitiesTitle, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: Space.x8),
+              Text(l10n.onboardingCommunitiesBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _loading
+              ? const LoadingState()
+              : _communities.isEmpty
+                  ? EmptyStateView(
+                      title: l10n.onboardingNothingToSuggest,
+                      message: l10n.onboardingCommunitiesEmpty,
+                      icon: Icons.groups_outlined,
+                    )
+                  : ListView(
+                      padding: const EdgeInsets.symmetric(vertical: Space.x16),
+                      children: [
+                        for (final community in _communities)
+                          ListTile(
+                            leading: Container(
+                              width: 40,
+                              height: 40,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(color: colors.surfaceSunken, shape: BoxShape.circle),
+                              child: Icon(Icons.groups_outlined, size: 19, color: colors.textMuted),
+                            ),
+                            title: Text(
+                              community.name,
+                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              l10n.countMembers(community.memberCount),
+                              style: TextStyle(color: colors.textMuted, fontSize: 12),
+                            ),
+                            trailing: _joined.contains(community.id)
+                                ? Icon(Icons.check, color: colors.success, semanticLabel: l10n.onboardingJoined)
+                                : OutlinedButton(
+                                    onPressed: () => _join(community),
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, kTapTarget),
+                                      padding: const EdgeInsets.symmetric(horizontal: Space.x12),
+                                      textStyle: const TextStyle(fontSize: 13),
+                                    ),
+                                    child: Text(l10n.actionJoin),
+                                  ),
+                          ),
+                      ],
+                    ),
+        ),
+        SafeArea(
+          child: Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(Space.x24, Space.x8, Space.x24, Space.x8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                FilledButton(
+                  onPressed: _joined.isEmpty ? null : widget.onNext,
+                  child: Text(l10n.actionNext),
+                ),
+                widget.skip,
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The last step: what happens next, and the way into the feed. The one step that is not skippable,
+/// because leaving it is the same as finishing.
+class _DoneStep extends StatelessWidget {
+  const _DoneStep({required this.onDone});
 
   final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    return Padding(
+      padding: const EdgeInsets.all(Space.x24),
+      child: Column(
+        children: [
+          const Spacer(),
+          Icon(Icons.check_circle_outline, size: 56, color: colors.success),
+          const SizedBox(height: Space.x16),
+          Semantics(
+            header: true,
+            child: Text(
+              l10n.onboardingDoneTitle,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ),
+          const SizedBox(height: Space.x8),
+          Text(
+            l10n.onboardingDoneBody,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: colors.textMuted, height: 1.45),
+          ),
+          const Spacer(),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              key: const Key('onboarding-done'),
+              onPressed: onDone,
+              child: Text(l10n.onboardingGoToFeed),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PrivacyStep extends StatefulWidget {
+  const _PrivacyStep({required this.onNext});
+
+  final VoidCallback onNext;
 
   @override
   State<_PrivacyStep> createState() => _PrivacyStepState();
@@ -523,14 +1016,16 @@ class _PrivacyStepState extends State<_PrivacyStep> {
       // A real write. This is the setting that decides who sees everything the user posts from now on, so
       // collecting the answer and not applying it would be the most consequential kind of decorative step.
       await NexoraScope.of(context).account.updatePrivacy({
-        'privacy.posts.default_audience': _audience.wire,
+        // The server's key (PrivacySetting.DEFAULT_POST_AUDIENCE). An unknown key is a 400 UNKNOWN_SETTING,
+        // which is how `privacy.posts.default_audience` silently failed this step before.
+        'privacy.content.default_post_audience': _audience.wire,
       });
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
     if (mounted) {
       setState(() => _saving = false);
-      widget.onDone();
+      widget.onNext();
     }
   }
 
@@ -571,12 +1066,6 @@ class _PrivacyStepState extends State<_PrivacyStep> {
             ),
           ),
           const Spacer(),
-          Text(
-            l10n.onboardingDoneBody,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: colors.textSubtle, fontSize: 12),
-          ),
-          const SizedBox(height: Space.x12),
           FilledButton(
             onPressed: _saving ? null : _save,
             child: _saving
@@ -585,7 +1074,7 @@ class _PrivacyStepState extends State<_PrivacyStep> {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                   )
-                : Text(l10n.actionDone),
+                : Text(l10n.actionNext),
           ),
         ],
       ),
@@ -612,9 +1101,10 @@ class _NotNow extends StatelessWidget {
 /// Next is only offered once the photo has actually been set, and "Not now" is always there. A failed
 /// upload keeps the chosen image on screen with a retry, rather than silently moving on without it.
 class _PhotoStep extends StatefulWidget {
-  const _PhotoStep({required this.onNext});
+  const _PhotoStep({required this.onNext, required this.onSkip});
 
   final VoidCallback onNext;
+  final VoidCallback onSkip;
 
   @override
   State<_PhotoStep> createState() => _PhotoStepState();
@@ -761,7 +1251,7 @@ class _PhotoStepState extends State<_PhotoStep> {
               icon: const Icon(Icons.photo_library_outlined),
               label: Text(bytes == null ? l10n.onboardingPhotoChoose : l10n.onboardingPhotoChooseAnother),
             ),
-          if (!_applied) _NotNow(onPressed: widget.onNext),
+          if (!_applied) _NotNow(onPressed: widget.onSkip),
         ],
       ),
     );
@@ -775,9 +1265,10 @@ class _PhotoStepState extends State<_PhotoStep> {
 /// "Turn on", and never on "Not now". The category switches are real preference writes, and the server's
 /// `pushAvailable` decides whether push is mentioned at all.
 class _NotificationsStep extends StatefulWidget {
-  const _NotificationsStep({required this.onNext});
+  const _NotificationsStep({required this.onNext, required this.onSkip});
 
   final VoidCallback onNext;
+  final VoidCallback onSkip;
 
   @override
   State<_NotificationsStep> createState() => _NotificationsStepState();
@@ -891,7 +1382,7 @@ class _NotificationsStepState extends State<_NotificationsStep> {
                               const SizedBox(width: Space.x8),
                               Expanded(
                                 child: Text(
-                                  l10n.onboardingNotificationsPromptNext,
+                                  l10n.onboardingNotificationsPromptNext(Brand.name),
                                   style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
                                 ),
                               ),
@@ -911,7 +1402,7 @@ class _NotificationsStepState extends State<_NotificationsStep> {
                   )
                 : Text(_pushPossible ? l10n.onboardingNotificationsTurnOn : l10n.actionNext),
           ),
-          _NotNow(onPressed: _working ? null : widget.onNext),
+          _NotNow(onPressed: _working ? null : widget.onSkip),
         ],
       ),
     );

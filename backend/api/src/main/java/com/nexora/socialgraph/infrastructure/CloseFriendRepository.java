@@ -39,6 +39,38 @@ public interface CloseFriendRepository
     @Query("SELECT c.key.targetId FROM CloseFriendEntity c WHERE c.key.ownerId = :ownerId")
     List<UUID> findTargetsOf(@Param("ownerId") UUID ownerId);
 
+    /**
+     * The owner's close friends, newest grant first, first page. Keyset on {@code (created_at, target_id)},
+     * served by {@code socialgraph_close_friend_owner_keyset_idx} (V1059).
+     */
+    @Query(value = """
+            SELECT * FROM socialgraph_close_friend c
+             WHERE c.owner_id = :ownerId
+             ORDER BY c.created_at DESC, c.target_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<CloseFriendEntity> findByOwnerFirstPage(@Param("ownerId") UUID ownerId, @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM socialgraph_close_friend c
+             WHERE c.owner_id = :ownerId
+               AND (c.created_at, c.target_id) < (:before, :beforeId)
+             ORDER BY c.created_at DESC, c.target_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<CloseFriendEntity> findByOwnerBefore(@Param("ownerId") UUID ownerId,
+                                              @Param("before") java.time.Instant before,
+                                              @Param("beforeId") UUID beforeId,
+                                              @Param("max") int max);
+
+    /** Dispatches on the cursor. Same contract as {@link FollowRepository#findFollowers}. */
+    default List<CloseFriendEntity> findByOwner(UUID ownerId, java.time.Instant before, UUID beforeId,
+                                                int max) {
+        return before == null
+                ? findByOwnerFirstPage(ownerId, max)
+                : findByOwnerBefore(ownerId, before, GraphKeyset.idOrLowest(beforeId), max);
+    }
+
     @Modifying
     @Query("""
             DELETE FROM CloseFriendEntity c

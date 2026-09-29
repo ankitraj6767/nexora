@@ -1,3 +1,5 @@
+import '../theme/brand.dart';
+
 /// Server-published operational configuration — the API's answer to `GET /meta/config`.
 ///
 /// Fetched at startup rather than hardcoded, because every one of these is a product setting the
@@ -36,6 +38,8 @@ class AppConfig {
     this.allowedAudioTypes = const [],
     this.maxAudioBytes = 0,
     this.maxAudioSeconds = 0,
+    this.gifProvider,
+    this.translationProvider,
   });
 
   final String productName;
@@ -93,10 +97,31 @@ class AppConfig {
   /// offering a ceremony that would be refused.
   bool get webauthnAvailable => capability('webauthn');
 
+  /// Whether the server offers passwordless "Sign in with a passkey" (`capabilities.passkeySignIn`:
+  /// `POST /auth/webauthn/login`). False on a server that only knows passkeys as a second factor.
+  bool get passkeySignInAvailable => capability('passkeySignIn');
+
+  /// `tenor` or `giphy` when GIF search is configured (`gifProvider`), for the attribution the provider
+  /// requires; null otherwise.
+  final String? gifProvider;
+
+  /// Whether the GIF picker can search a provider (`capabilities.gifSearch`): `nexora.gif.provider` is set with
+  /// its key. False means the picker offers a GIF file from the gallery only — never a search box that can only
+  /// come back empty.
+  bool get gifSearchAvailable => capability('gifSearch');
+
+  /// `libretranslate`, `deepl` or `google` when machine translation is configured (`translationProvider`), for
+  /// the "Translated by" label; null otherwise.
+  final String? translationProvider;
+
+  /// Whether "See translation" works here (`capabilities.translation`: `nexora.translation.provider` has what it
+  /// needs). False means no translation control is shown anywhere — never one that could only fail.
+  bool get translationAvailable => capability('translation');
+
   bool capability(String key) => capabilities[key] ?? false;
 
   static const AppConfig fallback = AppConfig(
-    productName: 'Nexora',
+    productName: Brand.name,
     postBodyMaxChars: 5000,
     commentBodyMaxChars: 2000,
     messageBodyMaxChars: 4000,
@@ -178,20 +203,24 @@ class AppConfig {
           .toList(growable: false),
       maxAudioBytes: (attachments['maxAudioBytes'] as num?)?.toInt() ?? 0,
       maxAudioSeconds: (attachments['maxAudioSeconds'] as num?)?.toInt() ?? 0,
+      gifProvider: json['gifProvider'] as String?,
+      translationProvider: json['translationProvider'] as String?,
     );
   }
 }
 
 /// The audience values a post may carry. Six, matching the server's `Audience` enum.
 ///
-/// `CUSTOM` needs a per-item member list, so the mobile composer offers the five that need no extra
-/// picker and says nothing about the sixth rather than showing an option that cannot be completed.
+/// `CUSTOM` carries a per-post member list (`customAudienceUserIds`), which the composer's member picker
+/// fills. Surfaces without such a picker (onboarding's default, story audiences) list their values explicitly
+/// rather than iterating [values], so they never offer an option they cannot complete.
 enum Audience {
-  public('PUBLIC', 'Public', 'Anyone on Nexora'),
+  public('PUBLIC', 'Public', 'Anyone on ${Brand.name}'),
   followers('FOLLOWERS', 'Followers', 'People who follow you'),
   friends('FRIENDS', 'Friends', 'Your friends only'),
   closeFriends('CLOSE_FRIENDS', 'Close friends', 'Your close friends list'),
-  private('PRIVATE', 'Only me', 'Nobody else can see this');
+  private('PRIVATE', 'Only me', 'Nobody else can see this'),
+  custom('CUSTOM', 'Custom', 'Specific people you choose');
 
   const Audience(this.wire, this.label, this.description);
 

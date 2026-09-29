@@ -2,15 +2,24 @@
 
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { brand } from '@nexora/design-tokens';
 import { isCountryCode, preferredLocale } from '@/lib/locale-options';
 import { api, ApiError } from '@/lib/api';
 import { setSession, clearSession, getAccessToken, toSessionTokens } from '@/lib/session';
 import { readMfaChallenge, clearMfaChallenge } from '@/lib/mfa-challenge';
+import {
+  clearDeviceChallenge,
+  readDeviceChallenge,
+  setDeviceChallenge,
+} from '@/lib/device-challenge';
 import type { LoginResponse, TokenResponse } from '@/lib/types';
 import { applyLoginOutcome } from '@/lib/login-outcome';
 import { clearInviteToken, readInviteToken, setInviteToken } from '@/lib/invite-cookie';
 import { queueAnalyticsEvent } from '@/lib/analytics/pending';
 import type { LoginMethod } from '@/lib/analytics/catalogue';
+
+/** Shown when the API could not be reached at all: a network failure, not a refusal. */
+const UNREACHABLE = `We could not reach ${brand.name}. Check your connection and try again.`;
 
 /**
  * Authentication, as Server Actions.
@@ -65,7 +74,7 @@ export async function signIn(_previous: FormState, data: FormData): Promise<Form
       // undo an anti-enumeration control the backend went to trouble to build.
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
 
   return finishLogin(outcome, 'password');
@@ -131,7 +140,7 @@ export async function register(_previous: FormState, data: FormData): Promise<Fo
     if (error instanceof ApiError) {
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
 
   // The server now holds the redemption as pending and completes it on verification, so the browser has no
@@ -176,13 +185,13 @@ export async function verifyEmail(_previous: FormState, data: FormData): Promise
     if (error instanceof ApiError) {
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
 
   const tokens = toSessionTokens(envelope);
   if (!tokens) {
     return {
-      error: 'Your email was verified but Nexora did not return a session. Try signing in.',
+      error: `Your email was verified but ${brand.name} did not return a session. Try signing in.`,
       code: 'TOKENS_MISSING',
     };
   }
@@ -233,14 +242,14 @@ export async function signOut(): Promise<void> {
 async function persistAuthenticated(outcome: LoginResponse): Promise<FormState | null> {
   if (outcome.status !== 'AUTHENTICATED' || !outcome.tokens) {
     return {
-      error: 'Nexora returned a sign-in result this app does not understand.',
+      error: `${brand.name} returned a sign-in result this app does not understand.`,
       code: 'UNEXPECTED_LOGIN_STATUS',
     };
   }
   const tokens = toSessionTokens(outcome.tokens);
   if (!tokens) {
     return {
-      error: 'Nexora signed you in but did not return a session. Try again.',
+      error: `${brand.name} signed you in but did not return a session. Try again.`,
       code: 'TOKENS_MISSING',
     };
   }
@@ -295,7 +304,7 @@ export async function completeMfa(_previous: FormState, data: FormData): Promise
       // would force the password again after one typo.
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
 
   const failed = await persistAuthenticated(outcome);
@@ -304,6 +313,100 @@ export async function completeMfa(_previous: FormState, data: FormData): Promise
   }
   await queueAnalyticsEvent('login_completed', { mfaUsed: true });
   redirect('/feed');
+}
+
+// ------------------------------------------------------------------ new-device verification
+
+async function deviceTicketGone(): Promise<FormState> {
+  await clearDeviceChallenge();
+  return {
+    error: 'That sign-in attempt has expired. Enter your password again to start a new one.',
+    code: 'DEVICE_TICKET_EXPIRED',
+  };
+}
+
+/**
+ * Completes a sign-in the API held for new-device verification, with the code it sent to the account's verified
+ * contact. `SESSION_REVOKED` means the ticket is dead (expired, used up, or from another browser); a wrong code
+ * leaves it usable until its attempt cap, so the cookie is kept.
+ */
+export async function completeDeviceVerification(
+  _previous: FormState,
+  data: FormData,
+): Promise<FormState> {
+  const challenge = await readDeviceChallenge();
+  if (!challenge) {
+    return deviceTicketGone();
+  }
+  const code = field(data, 'code')?.replace(/\s/g, '');
+  if (!code || !/^[0-9]{6}$/.test(code)) {
+    return { error: 'Enter the six-digit code we sent you.' };
+  }
+
+  let outcome: LoginResponse;
+  try {
+    outcome = await api<LoginResponse>('/api/v1/auth/login/device/verify', {
+      method: 'POST',
+      anonymous: true,
+      body: { deviceTicket: challenge.ticket, code },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.code === 'SESSION_REVOKED') {
+        return deviceTicketGone();
+      }
+      return { error: error.message, code: error.code };
+    }
+    return { error: UNREACHABLE };
+  }
+
+  const failed = await persistAuthenticated(outcome);
+  if (failed) {
+    return failed;
+  }
+  await clearDeviceChallenge();
+  await queueAnalyticsEvent('login_completed', { method: 'password', mfaUsed: false });
+  redirect('/feed');
+}
+
+/** Sends a fresh code on the same ticket. The API caps this per ticket and meters it per account. */
+export async function resendDeviceCode(_previous: FormState): Promise<FormState> {
+  const challenge = await readDeviceChallenge();
+  if (!challenge) {
+    return deviceTicketGone();
+  }
+  let outcome: LoginResponse;
+  try {
+    outcome = await api<LoginResponse>('/api/v1/auth/login/device/resend', {
+      method: 'POST',
+      anonymous: true,
+      body: { deviceTicket: challenge.ticket },
+    });
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.code === 'SESSION_REVOKED') {
+        return deviceTicketGone();
+      }
+      return { error: error.message, code: error.code };
+    }
+    return { error: UNREACHABLE };
+  }
+  const device = outcome.deviceVerification;
+  if (device?.deviceTicket) {
+    await setDeviceChallenge({
+      ticket: device.deviceTicket,
+      ...(device.channel ? { channel: device.channel } : {}),
+      ...(device.destinationHint ? { destinationHint: device.destinationHint } : {}),
+      ...(device.expiresAt ? { expiresAt: device.expiresAt } : {}),
+    });
+  }
+  return { notice: 'A new code is on its way.' };
+}
+
+/** Abandons new-device verification and returns to the password screen. */
+export async function cancelDeviceVerification(): Promise<void> {
+  await clearDeviceChallenge();
+  redirect('/login');
 }
 
 /** Abandons the second-factor step and returns to the password screen. */
@@ -349,7 +452,7 @@ export async function beginPasskeySignIn(): Promise<
       }
       return { ok: false, error: error.message, code: error.code };
     }
-    return { ok: false, error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { ok: false, error: UNREACHABLE };
   }
 }
 
@@ -381,7 +484,7 @@ export async function finishPasskeySignIn(response: string): Promise<FormState> 
       }
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
 
   const failed = await persistAuthenticated(outcome);
@@ -421,7 +524,7 @@ export async function requestPasswordReset(
       // retry, and it is the same for every address, so it reveals nothing.
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
   return {
     notice:
@@ -460,7 +563,7 @@ export async function resetPassword(_previous: FormState, data: FormData): Promi
     if (error instanceof ApiError) {
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
 
   // Any session this browser held was ended by the reset. Clearing locally means the next screen is an
@@ -485,7 +588,7 @@ export async function resendVerification(_previous: FormState, data: FormData): 
     if (error instanceof ApiError) {
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
   return {
     notice:
@@ -516,7 +619,7 @@ export async function requestPhoneSignIn(
     if (error instanceof ApiError) {
       return { ok: false, error: error.fieldMessage('phone') ?? error.message, code: error.code };
     }
-    return { ok: false, error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { ok: false, error: UNREACHABLE };
   }
 }
 
@@ -538,7 +641,7 @@ export async function verifyPhoneSignIn(_previous: FormState, data: FormData): P
     if (error instanceof ApiError) {
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
   return finishLogin(outcome, 'phone');
 }
@@ -602,7 +705,7 @@ export async function startPhoneRegistration(phone: string): Promise<{
         code: error.code,
       };
     }
-    return { ok: false, error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { ok: false, error: UNREACHABLE };
   }
 }
 
@@ -665,7 +768,7 @@ export async function verifyPhoneRegistration(
     if (error instanceof ApiError) {
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
 
   await clearInviteToken();
@@ -673,7 +776,7 @@ export async function verifyPhoneRegistration(
   const tokens = toSessionTokens(envelope);
   if (!tokens) {
     return {
-      error: 'Your account was created but Nexora did not return a session. Try signing in.',
+      error: `Your account was created but ${brand.name} did not return a session. Try signing in.`,
       code: 'TOKENS_MISSING',
     };
   }
@@ -713,7 +816,7 @@ export async function requestPhonePasswordReset(phone: string): Promise<{
     if (error instanceof ApiError) {
       return { ok: false, error: error.fieldMessage('phone') ?? error.message, code: error.code };
     }
-    return { ok: false, error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { ok: false, error: UNREACHABLE };
   }
 }
 
@@ -750,7 +853,7 @@ export async function resetPasswordByPhone(
     if (error instanceof ApiError) {
       return { error: error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: UNREACHABLE };
   }
 
   await clearSession();

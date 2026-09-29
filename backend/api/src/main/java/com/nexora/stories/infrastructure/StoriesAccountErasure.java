@@ -55,7 +55,8 @@ public class StoriesAccountErasure implements AccountErasure {
 
     @Override
     public Set<String> tablesCovered() {
-        return Set.of("stories_story", "stories_view", "stories_sticker");
+        return Set.of("stories_story", "stories_view", "stories_sticker",
+                "stories_highlight", "stories_highlight_item", "stories_poll_vote");
     }
 
     @Override
@@ -66,6 +67,12 @@ public class StoriesAccountErasure implements AccountErasure {
         // Views first, in both roles. The watcher rows are deleted by viewer_id; the rows recording who
         // watched *this* account's stories go with the stories themselves, by cascade.
         removed += eraser.eraseBy("stories_view", "viewer_id", userId);
+        // Poll votes the account cast on other people's stories, by voter. Votes *on* this account's polls go
+        // with its stories by cascade, like the view rows.
+        removed += eraser.eraseBy("stories_poll_vote", "voter_id", userId);
+        // Highlights before stories: stories_highlight_item cascades from both sides, and deleting the
+        // highlights first means the cover_story_id SET NULL never fires on rows about to go anyway.
+        removed += eraser.eraseBy("stories_highlight", "owner_id", userId);
 
         // Stickers are not deleted by user id — they have none. They cascade from stories_story, which is why
         // the story delete comes last and why stories_sticker is nevertheless declared as covered: it is

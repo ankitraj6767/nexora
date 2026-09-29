@@ -9,7 +9,7 @@ import {
   shortId,
   timestamp,
 } from '@/lib/format';
-import type { AuditEntry, CaseSummary, PendingDecision, QueueSummary } from '@/lib/types';
+import type { AuditEntry, CaseSummary, Page, PendingDecision, QueueSummary } from '@/lib/types';
 import { Panel, NoAccess, Empty } from '../Panel';
 import { ConfirmDecision } from './ConfirmDecision';
 
@@ -38,9 +38,9 @@ const DECISION_ACTIONS = [
  *
  * <h2>Escalated cases are found by peeking, and the panel says so</h2>
  * There is no "escalated cases" endpoint. Escalating moves a case to a more senior queue and sets a flag
- * on it, so this panel peeks every open queue (at most {@link PEEK_LIMIT} each, the server's ceiling) and
- * keeps the flagged ones. A case escalated into a queue deeper than that window is not shown, and the
- * panel names the window rather than implying completeness.
+ * on it, so this panel peeks every open queue with the server-side `only=ESCALATED` filter (at most
+ * {@link PEEK_LIMIT} per queue, the server's page ceiling). A queue with more escalated cases than that
+ * shows its first page only, and the panel names the window rather than implying completeness.
  *
  * <h2>The decision history is the audit trail, filtered</h2>
  * There is no decisions-list endpoint either. `moderation.decision.created`, `.confirmed` and
@@ -61,18 +61,19 @@ export default async function EscalationsPage() {
     ),
   ]);
 
+  // `only=ESCALATED` is applied by the server across the whole queue, so each peek is the first
+  // PEEK_LIMIT escalated cases in claim order rather than the escalated ones among the first PEEK_LIMIT.
   const peeks =
     queues === null
       ? null
       : await Promise.all(
           queues.map((queue) =>
-            apiOrForbidden<CaseSummary[]>(
-              `/api/v1/moderation/queues/${encodeURIComponent(queue.queueName)}/cases?limit=${PEEK_LIMIT}`,
+            apiOrForbidden<Page<CaseSummary>>(
+              `/api/v1/moderation/queues/${encodeURIComponent(queue.queueName)}/cases?only=ESCALATED&limit=${PEEK_LIMIT}`,
             ),
           ),
         );
-  const escalated =
-    peeks === null ? null : peeks.flatMap((peek) => (peek ?? []).filter((item) => item.escalated));
+  const escalated = peeks === null ? null : peeks.flatMap((peek) => peek?.items ?? []);
 
   const historyRefused = history.some((entries) => entries === null);
   const decisions = historyRefused
@@ -148,7 +149,7 @@ export default async function EscalationsPage() {
 
       <Panel
         title="Escalated cases"
-        description={`Found by peeking the first ${PEEK_LIMIT} open cases of every queue; there is no escalations endpoint.`}
+        description={`Up to ${PEEK_LIMIT} escalated open cases per queue, filtered by the server; there is no escalations endpoint.`}
       >
         {escalated === null ? (
           <NoAccess permission="moderation:queue:read" />
@@ -183,7 +184,7 @@ export default async function EscalationsPage() {
                     </td>
                     <td>
                       <Link
-                        href={`/queues?queue=${encodeURIComponent(item.queueName)}&only=escalated`}
+                        href={`/queues?queue=${encodeURIComponent(item.queueName)}&only=ESCALATED`}
                         className="nx-focusable rounded-sm underline"
                       >
                         {item.queueName}

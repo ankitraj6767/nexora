@@ -2,7 +2,8 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { NotificationView } from '@/lib/types';
+import type { EventView, NotificationGroupView, NotificationView } from '@/lib/types';
+import { eventDiscussionCopy, eventDiscussionHref } from '@/lib/notification-rows';
 import { relativeTime, absoluteTime } from '@/lib/format';
 import { hydratePeople, personName } from '@/lib/people';
 import { getFormatLocale, getT } from '@/i18n/server';
@@ -33,7 +34,52 @@ const KNOWN = new Set([
   'ENFORCEMENT_NOTICE',
   'DATA_REQUEST_READY',
   'INVITE_ACCEPTED',
+  'EVENT_DISCUSSION',
+  'COMMUNITY_POST_REMOVED',
 ]);
+
+/**
+ * The event titles and group sizes `EVENT_DISCUSSION` rows need, fetched once per distinct event and group.
+ *
+ * The row stores ids only (a stored title would drift), so the title is read through the gated event endpoint —
+ * an event this viewer can no longer see simply has no title here, and the row falls back to generic copy. Every
+ * failure is absorbed: this decorates rows, it must never cost the page.
+ */
+async function hydrateEventDiscussions(notifications: NotificationView[]): Promise<{
+  titles: Map<string, string>;
+  counts: Map<string, number>;
+}> {
+  const rows = notifications.filter(
+    (notification) =>
+      notification.category === 'EVENT_DISCUSSION' && notification.targetType === 'EVENT',
+  );
+  const eventIds = [...new Set(rows.map((row) => row.targetId).filter((id): id is string => !!id))];
+  const groupIds = [...new Set(rows.map((row) => row.groupId).filter((id): id is string => !!id))];
+  const [events, groups] = await Promise.all([
+    Promise.all(
+      eventIds.map((id) =>
+        api<EventView>(`/api/v1/events/${encodeURIComponent(id)}`).catch(() => null),
+      ),
+    ),
+    Promise.all(
+      groupIds.map((id) =>
+        api<NotificationGroupView>(`/api/v1/notifications/groups/${encodeURIComponent(id)}`).catch(
+          () => null,
+        ),
+      ),
+    ),
+  ]);
+  // Keyed by what the server answered rather than by position, so a reordering cannot mislabel a row.
+  const titles = new Map<string, string>();
+  for (const event of events) {
+    if (event?.title) titles.set(event.id, event.title);
+  }
+  const counts = new Map<string, number>();
+  for (const group of groups) {
+    if (group) counts.set(group.id, group.actorCount);
+  }
+  return { titles, counts };
+}
 
 /**
  * The profile a person-centred notification points at: the actor's, when hydration could name them.
@@ -53,6 +99,18 @@ function ProfileLink({ handle, label }: { handle: string | undefined; label: str
   );
 }
 
+/** The event's discussion section, for an `EVENT_DISCUSSION` row; nothing when the row has no event target. */
+function DiscussionLink({ href, label }: { href: string | null; label: string }) {
+  if (!href) {
+    return null;
+  }
+  return (
+    <Link href={href} className="nx-btn-ghost px-12 text-sm">
+      {label}
+    </Link>
+  );
+}
+
 /**
  * One sentence per category, with the actor's name in it.
  *
@@ -63,7 +121,20 @@ function ProfileLink({ handle, label }: { handle: string | undefined; label: str
  * An unknown category is rendered rather than dropped. The server's list is allowed to grow ahead of this
  * client, and silently hiding a notification is worse than a generic line the user can still tap.
  */
-function describe(t: Translator, notification: NotificationView, name: string): string {
+function describe(
+  t: Translator,
+  notification: NotificationView,
+  name: string,
+  discussions: { titles: Map<string, string>; counts: Map<string, number> },
+): string {
+  if (notification.category === 'EVENT_DISCUSSION') {
+    const copy = eventDiscussionCopy(
+      name,
+      notification.targetId ? discussions.titles.get(notification.targetId) : undefined,
+      notification.groupId ? discussions.counts.get(notification.groupId) : undefined,
+    );
+    return t(copy.key, copy.values);
+  }
   const category = KNOWN.has(notification.category) ? notification.category : 'OTHER';
   return t(`notifications.category.${category}` as MessageKey, { name });
 }
@@ -103,9 +174,10 @@ export default async function NotificationsPage({
     error = caught instanceof ApiError ? caught.message : t('notifications.loadError');
   }
   // One batched call for every actor on the page; a failure leaves names as "Someone", never the page broken.
-  const people = await hydratePeople(
-    notifications.map((notification) => notification.actorId ?? '').filter(Boolean),
-  );
+  const [people, discussions] = await Promise.all([
+    hydratePeople(notifications.map((notification) => notification.actorId ?? '').filter(Boolean)),
+    hydrateEventDiscussions(notifications),
+  ]);
 
   return (
     <div className="space-y-16">
@@ -197,6 +269,7 @@ export default async function NotificationsPage({
                       notification.actorId
                         ? personName(people.get(notification.actorId))
                         : t('common.someone'),
+                      discussions,
                     )}
                   </p>
                   <time
@@ -228,6 +301,11 @@ export default async function NotificationsPage({
                       notification.actorId ? people.get(notification.actorId)?.handle : undefined
                     }
                     label={t('notifications.viewProfile')}
+                  />
+                ) : notification.category === 'EVENT_DISCUSSION' ? (
+                  <DiscussionLink
+                    href={eventDiscussionHref(notification.targetType, notification.targetId)}
+                    label={t('notifications.openDiscussion')}
                   />
                 ) : notification.targetType === 'POST' && notification.targetId ? (
                   <Link href={`/p/${notification.targetId}`} className="nx-btn-ghost px-12 text-sm">

@@ -18,6 +18,7 @@ import {
   reactToComment,
   revealMutedComment,
 } from './comment-actions';
+import { Translatable } from '@/app/_post/Translatable';
 
 export type CommentSort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
 
@@ -62,6 +63,7 @@ const MAX_VISUAL_DEPTH = 2;
 
 export function CommentThread({
   postId,
+  postLanguage,
   comments,
   canComment,
   /** Copy for why commenting is closed, straight from the server's refusal. */
@@ -77,6 +79,11 @@ export function CommentThread({
   pageSize = 50,
 }: {
   postId: string;
+  /**
+   * The post's language tag. Comments carry none of their own, so "See translation" on a comment is offered by
+   * the conversation's language; the provider detects the comment's actual language.
+   */
+  postLanguage?: string;
   comments: CommentView[];
   canComment: boolean;
   closedReason?: React.ReactNode;
@@ -145,6 +152,7 @@ export function CommentThread({
             <li key={comment.id}>
               <CommentItem
                 postId={postId}
+                postLanguage={postLanguage}
                 comment={comment}
                 interactive={interactive}
                 canPin={canPin}
@@ -284,6 +292,7 @@ function CommentComposer({
 
 function CommentItem({
   postId,
+  postLanguage,
   comment,
   interactive,
   canPin,
@@ -291,6 +300,7 @@ function CommentItem({
   pageSize,
 }: {
   postId: string;
+  postLanguage?: string;
   comment: CommentView;
   interactive: boolean;
   canPin: boolean;
@@ -463,7 +473,15 @@ function CommentItem({
                 <p className="mt-4 text-2xs text-text-muted">{t('comments.shownMuted')}</p>
               ) : null}
 
-              <p className="mt-4 whitespace-pre-wrap text-base text-text">{body}</p>
+              {interactive && body?.trim() ? (
+                <div className="mt-4">
+                  <Translatable targetType="COMMENT" targetId={comment.id} language={postLanguage}>
+                    <p className="whitespace-pre-wrap text-base text-text">{body}</p>
+                  </Translatable>
+                </div>
+              ) : (
+                <p className="mt-4 whitespace-pre-wrap text-base text-text">{body}</p>
+              )}
 
               {error ? (
                 <p role="alert" className="mt-8 text-xs text-danger">
@@ -599,6 +617,7 @@ function CommentItem({
             <li key={reply.id}>
               <CommentItem
                 postId={postId}
+                postLanguage={postLanguage}
                 comment={reply}
                 interactive={interactive}
                 canPin={canPin}

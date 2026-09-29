@@ -152,6 +152,8 @@ class TestHarness {
     realtimeConnect: (_) => SilentSocket(),
     // No flush or retry timers: a pending timer fails a widget test. Tests flush explicitly.
     analyticsTimers: false,
+    // Likewise no presence heartbeat timer; presence_test drives PresenceService directly.
+    presenceHeartbeat: false,
   );
 
   /// Signs in (from the scripted `/users/me`) and loads config, as the app's bootstrap does.

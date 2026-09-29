@@ -9,6 +9,7 @@ import '../../services/social_sign_in.dart';
 import '../../theme/brand.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import 'passkey_sign_in.dart';
 
 /// Sign-in, with the second-factor step inline.
 ///
@@ -29,7 +30,14 @@ class _LoginScreenState extends State<LoginScreen> {
 
   String? _mfaTicket;
 
-  /// How the first factor was given, for `login_completed`: `password`, `google` or `apple`.
+  /// The second factors the account has, from the MFA challenge: `totp`, `recovery-code`, `webauthn`.
+  List<String> _mfaMethods = const [];
+
+  /// The new-device step, when the server asked for one. Held in state for the same reason as the MFA ticket.
+  LoginResult? _device;
+  String? _notice;
+
+  /// How the first factor was given, for `login_completed`: `password`, `google`, `apple` or `passkey`.
   String _method = 'password';
   String? _error;
   bool _busy = false;
@@ -153,9 +161,88 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  Future<void> _submitDevice() async {
+    final device = _device;
+    if (device == null) return;
+    final l10n = L10n.of(context);
+    final code = _code.text.replaceAll(RegExp(r'\s'), '');
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(code)) {
+      setState(() => _error = l10n.loginDeviceCodeRequired);
+      return;
+    }
+    final services = NexoraScope.of(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final result =
+          await services.auth.verifyDevice(deviceTicket: device.deviceTicket!, code: code);
+      await _handleResult(result, services);
+    } on ApiException catch (e) {
+      if (e.code == 'SESSION_REVOKED') {
+        // The ticket is dead: expired, used up, or from another device. Only the password step issues a new one.
+        setState(() {
+          _device = null;
+          _code.clear();
+          _error = l10n.loginDeviceExpired;
+        });
+      } else {
+        setState(() => _error = e.message);
+      }
+    } catch (_) {
+      setState(() => _error = l10n.stateErrorGeneric);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _resendDevice() async {
+    final device = _device;
+    if (device == null) return;
+    final l10n = L10n.of(context);
+    final services = NexoraScope.of(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final result = await services.auth.resendDeviceCode(device.deviceTicket!);
+      setState(() {
+        if (result.needsDeviceVerification) _device = result;
+        _notice = l10n.loginDeviceResent;
+      });
+    } on ApiException catch (e) {
+      if (e.code == 'SESSION_REVOKED') {
+        setState(() {
+          _device = null;
+          _error = l10n.loginDeviceExpired;
+        });
+      } else {
+        setState(() => _error = e.message);
+      }
+    } catch (_) {
+      setState(() => _error = l10n.stateErrorGeneric);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _handleResult(LoginResult result, Services services) async {
+    if (result.needsDeviceVerification) {
+      setState(() {
+        _device = result;
+        _code.clear();
+      });
+      return;
+    }
     if (result.needsMfa) {
-      setState(() => _mfaTicket = result.mfaTicket);
+      setState(() {
+        _mfaTicket = result.mfaTicket;
+        _mfaMethods = result.methods;
+      });
       return;
     }
     final tokens = result.tokens;
@@ -167,7 +254,8 @@ class _LoginScreenState extends State<LoginScreen> {
     // then holds it until the account's consent is known, and drops it if analytics is off.
     services.analytics.record('login_completed', properties: {
       'method': _method,
-      'mfaUsed': _mfaTicket != null,
+      // A passkey alone counts: it required user verification, and the server treats amr ["webauthn"] as MFA.
+      'mfaUsed': _mfaTicket != null || _method == 'passkey',
     });
     // adoptSession drives the SessionController, which flips the root to the signed-in shell.
     await services.session.adoptSession(tokens);
@@ -177,6 +265,7 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final onMfa = _mfaTicket != null;
+    final onDevice = _device != null;
 
     return Scaffold(
       body: SafeArea(
@@ -204,7 +293,20 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: Space.x32),
                   if (_error != null) _ErrorBanner(_error!),
-                  if (onMfa) ..._mfaFields() else ..._passwordFields(),
+                  if (_notice != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: Space.x12),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(_notice!, style: TextStyle(color: colors.textMuted)),
+                      ),
+                    ),
+                  if (onDevice)
+                    ..._deviceFields()
+                  else if (onMfa)
+                    ..._mfaFields()
+                  else
+                    ..._passwordFields(),
                 ],
               ),
             ),
@@ -271,7 +373,8 @@ class _LoginScreenState extends State<LoginScreen> {
     final google = SocialSignIn.googleAvailable(config);
     final apple = SocialSignIn.appleAvailable(config);
     final phone = config.capability('phoneSignIn');
-    if (!google && !apple && !phone) return const [];
+    final passkey = passwordlessPasskeyAvailable(config);
+    if (!google && !apple && !phone && !passkey) return const [];
     final l10n = L10n.of(context);
     return [
       const SizedBox(height: Space.x16),
@@ -286,6 +389,15 @@ class _LoginScreenState extends State<LoginScreen> {
         ],
       ),
       const SizedBox(height: Space.x16),
+      if (passkey) ...[
+        OutlinedButton.icon(
+          key: const Key('login-passkey-alone'),
+          onPressed: _busy ? null : _submitPasswordlessPasskey,
+          icon: const Icon(Icons.key),
+          label: Text(l10n.loginScreenSignInWithPasskey),
+        ),
+        const SizedBox(height: Space.x8),
+      ],
       if (apple) ...[
         OutlinedButton.icon(
           onPressed: _busy ? null : () => _providerSignIn('apple'),
@@ -311,8 +423,117 @@ class _LoginScreenState extends State<LoginScreen> {
     ];
   }
 
+  List<Widget> _deviceFields() {
+    final l10n = L10n.of(context);
+    final device = _device!;
+    final destination = device.deviceDestinationHint ?? '';
+    return [
+      Text(l10n.loginDeviceTitle, style: Theme.of(context).textTheme.titleLarge),
+      const SizedBox(height: Space.x8),
+      Text(
+        device.deviceChannel == 'SMS'
+            ? l10n.loginDeviceLeadSms(destination)
+            : l10n.loginDeviceLeadEmail(destination),
+        style: TextStyle(color: context.colors.textMuted),
+      ),
+      const SizedBox(height: Space.x16),
+      TextField(
+        key: const Key('device-code'),
+        controller: _code,
+        decoration: InputDecoration(labelText: l10n.loginDeviceCodeLabel),
+        keyboardType: TextInputType.number,
+        autofillHints: const [AutofillHints.oneTimeCode],
+        maxLength: 8,
+        autofocus: true,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submitDevice(),
+        enabled: !_busy,
+      ),
+      const SizedBox(height: Space.x12),
+      FilledButton(
+        onPressed: _busy ? null : _submitDevice,
+        child: _busy ? const _ButtonSpinner() : Text(l10n.loginScreenVerify),
+      ),
+      TextButton(
+        onPressed: _busy ? null : _resendDevice,
+        child: Text(l10n.loginDeviceResend),
+      ),
+      TextButton(
+        onPressed: _busy
+            ? null
+            : () => setState(() {
+                  _device = null;
+                  _notice = null;
+                  _code.clear();
+                }),
+        child: Text(l10n.loginScreenBack),
+      ),
+    ];
+  }
+
+  /// "Sign in with a passkey": no password first. The result goes through [_handleResult] like every other
+  /// sign-in, so a new-device step, should the server ever ask for one here, is handled the same way.
+  Future<void> _submitPasswordlessPasskey() async {
+    final services = NexoraScope.of(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      _method = 'passkey';
+      final outcome = await signInWithPasskeyAlone(context);
+      if (!mounted) return;
+      switch (outcome) {
+        case PasskeySignedIn(:final result):
+          await _handleResult(result, services);
+        case PasskeyCancelled():
+          break;
+        case PasskeyFailed(:final message):
+          setState(() => _error = message);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// The passkey factor: the platform sheet, then the same session hand-off as a code.
+  Future<void> _submitPasskey() async {
+    final ticket = _mfaTicket;
+    if (ticket == null) return;
+    final services = NexoraScope.of(context);
+    final l10n = L10n.of(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final outcome = await signInWithPasskey(context, ticket);
+      if (!mounted) return;
+      switch (outcome) {
+        case PasskeySignedIn(:final result):
+          await _handleResult(result, services);
+        case PasskeyCancelled():
+          break;
+        case PasskeyFailed(:final message, :final ticketSpent):
+          setState(() {
+            _error = ticketSpent ? l10n.loginScreenPasskeyTicketExpired : message;
+            if (ticketSpent) _mfaTicket = null;
+          });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   List<Widget> _mfaFields() {
     final l10n = L10n.of(context);
+    final passkey = passkeySignInAvailable(_mfaMethods);
+    // As on the web: a code field only for accounts with a code factor, unless a passkey cannot be offered
+    // on this build — then the field stays, since it is the only way through.
+    final codeFactor = _mfaMethods.isEmpty ||
+        _mfaMethods.contains('totp') ||
+        _mfaMethods.contains('recovery-code') ||
+        !passkey;
     return [
       Text(l10n.loginScreenConfirmItsYou, style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: Space.x8),
@@ -321,6 +542,33 @@ class _LoginScreenState extends State<LoginScreen> {
         style: TextStyle(color: context.colors.textMuted),
       ),
       const SizedBox(height: Space.x16),
+      if (passkey) ...[
+        FilledButton.icon(
+          key: const Key('login-passkey'),
+          onPressed: _busy ? null : _submitPasskey,
+          icon: const Icon(Icons.key),
+          label: Text(l10n.loginScreenUsePasskey),
+        ),
+        if (codeFactor) ...[
+          const SizedBox(height: Space.x12),
+          Text(
+            l10n.loginScreenOrUseCode,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: context.colors.textSubtle),
+          ),
+          const SizedBox(height: Space.x12),
+        ],
+      ],
+      if (codeFactor) ..._codeFields(l10n),
+      TextButton(
+        onPressed: _busy ? null : () => setState(() => _mfaTicket = null),
+        child: Text(l10n.loginScreenBack),
+      ),
+    ];
+  }
+
+  List<Widget> _codeFields(L10n l10n) {
+    return [
       TextField(
         controller: _code,
         decoration: InputDecoration(labelText: l10n.loginScreenAuthCode),
@@ -339,10 +587,6 @@ class _LoginScreenState extends State<LoginScreen> {
       FilledButton(
         onPressed: _busy ? null : _submitMfa,
         child: _busy ? const _ButtonSpinner() : Text(l10n.loginScreenVerify),
-      ),
-      TextButton(
-        onPressed: _busy ? null : () => setState(() => _mfaTicket = null),
-        child: Text(l10n.loginScreenBack),
       ),
     ];
   }

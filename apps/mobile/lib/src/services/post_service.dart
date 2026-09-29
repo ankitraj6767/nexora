@@ -172,6 +172,27 @@ class PostService {
   Future<void> delete(String postId) =>
       _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}');
 
+  // ---------------------------------------------------------- archive
+
+  /// Archives one of the caller's own posts (`PUT /posts/{id}/archive`): hidden from everybody else, not
+  /// deleted, and dropped from feeds and search. Idempotent. Anybody else's post answers 404, and a scheduled or
+  /// held post is `409` — it is already visible to nobody but its author.
+  Future<Post> archive(String postId) async {
+    final json = await _api.put('/api/v1/posts/${Uri.encodeComponent(postId)}/archive');
+    return Post.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Restores an archived post to its audience (`DELETE /posts/{id}/archive`). Idempotent. Followers' feeds are
+  /// not re-filled, so it is back on the profile, hashtag and search surfaces without arriving as new.
+  Future<Post> unarchive(String postId) async {
+    final json = await _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}/archive');
+    return Post.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// The caller's own archive, most recently archived first: `GET /posts/archived`, a cursor `Page`.
+  Future<CursorPage<Post>> archived({String? cursor, int limit = 20}) =>
+      _page('/api/v1/posts/archived', cursor: cursor, limit: limit);
+
   /// The caller's own posts, newest first. Returns a bare array.
   Future<List<Post>> mine({DateTime? before, int limit = 20}) =>
       _list('/api/v1/posts/mine', before: before, limit: limit);
@@ -234,6 +255,55 @@ class PostService {
   Future<void> rejectCommunityPost(String communityId, String postId, {String? reason}) => _api.post(
       '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending/${Uri.encodeComponent(postId)}/reject',
       body: reason == null ? null : {'reason': reason});
+
+  // ------------------------------------------------------- event discussion
+  /// One page of an event's discussion thread, newest first (`GET /events/{id}/discussion`). `404` when the
+  /// viewer cannot see the event, exactly like the event itself. `nextCursor` is the only end signal.
+  Future<CursorPage<Post>> eventDiscussion(String eventId, {String? cursor, int limit = 20}) =>
+      _page('/api/v1/events/${Uri.encodeComponent(eventId)}/discussion', cursor: cursor, limit: limit);
+
+  /// Posts to an event's discussion. `403` for somebody with no stake in the event (see `Event.canDiscuss`).
+  Future<Post> postToEventDiscussion(String eventId, String body) async {
+    final json = await _api.post('/api/v1/events/${Uri.encodeComponent(eventId)}/discussion',
+        body: {'body': body});
+    return Post.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// A host or co-host removes somebody's entry. Authors delete their own through [delete].
+  Future<void> removeFromEventDiscussion(String eventId, String postId) => _api.delete(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion/${Uri.encodeComponent(postId)}');
+
+  // ----------------------------------------------------------- community pins
+  /// A community's pinned posts, most recently pinned first. A bare array — at most a handful.
+  Future<List<Post>> communityPins(String communityId) =>
+      _list('/api/v1/communities/${Uri.encodeComponent(communityId)}/pins');
+
+  /// Pins a post (moderator or owner; idempotent) and returns the pinned list after the change. At the cap the
+  /// server answers `VALIDATION_FAILED` with field `postId` code `TOO_MANY_PINS`.
+  Future<List<Post>> pinInCommunity(String communityId, String postId) async {
+    final json = await _api.put(
+        '/api/v1/communities/${Uri.encodeComponent(communityId)}/pins/${Uri.encodeComponent(postId)}');
+    return (json is List ? json : const [])
+        .whereType<Map<String, dynamic>>()
+        .map(Post.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<void> unpinInCommunity(String communityId, String postId) => _api.delete(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/pins/${Uri.encodeComponent(postId)}');
+
+  /// A community moderator removes a published post from the community (V1078). [reason] is one of
+  /// `CommunityRemovalReason` and is shown to the author; [note] is for co-moderators only (the moderation log)
+  /// and is sent only when non-blank. Idempotent server-side; 403 when the moderator does not outrank the
+  /// author, 404 for a post that is gone, held, or by somebody in a block with the moderator.
+  Future<void> removeFromCommunity(String communityId, String postId,
+      {required String reason, String? note}) {
+    final trimmed = note?.trim() ?? '';
+    return _api.delete(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/posts/${Uri.encodeComponent(postId)}',
+      body: {'reason': reason, if (trimmed.isNotEmpty) 'note': trimmed},
+    );
+  }
 
   // ---------------------------------------------------------------- bookmarks
 

@@ -22,6 +22,7 @@ class Conversation {
     this.notificationLevel,
     this.ownRole,
     required this.isRequest,
+    this.readOnly = false,
   });
 
   final String id;
@@ -50,6 +51,10 @@ class Conversation {
 
   /// True while this is still a pending message request rather than an accepted conversation.
   final bool isRequest;
+
+  /// A direct conversation with a block between the two people, in either direction. History stays readable;
+  /// nothing can be sent, so the composer is replaced by a notice. Says nothing about who blocked whom.
+  final bool readOnly;
 
   bool get hasUnread => unreadCount > 0;
   bool get isGroup => type == 'GROUP';
@@ -103,6 +108,7 @@ class Conversation {
       notificationLevel: json['notificationLevel'] as String?,
       ownRole: json['ownRole'] as String?,
       isRequest: json['request'] != null,
+      readOnly: json['readOnly'] as bool? ?? false,
     );
   }
 }

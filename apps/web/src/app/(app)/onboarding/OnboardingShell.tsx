@@ -20,6 +20,8 @@ import type { MessageKey } from '@/i18n/translate';
  */
 export const ONBOARDING_STEPS: { key: string; href: string; label: MessageKey }[] = [
   { key: 'welcome', href: '/onboarding', label: 'onboarding.welcome' },
+  // Straight after welcome, so every later step already renders in the language chosen here.
+  { key: 'languages', href: '/onboarding/languages', label: 'onboarding.language' },
   { key: 'profile', href: '/onboarding/profile', label: 'onboarding.profile' },
   { key: 'photo', href: '/onboarding/photo', label: 'onboarding.photo' },
   // Before people and communities, so what somebody picks can inform the suggestions that follow.

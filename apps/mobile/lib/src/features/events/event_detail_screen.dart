@@ -11,6 +11,7 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
+import 'event_discussion_section.dart';
 
 /// An event, with RSVP.
 ///
@@ -18,9 +19,13 @@ import '../../widgets/states.dart';
 /// anybody who has not answered `GOING`, so an RSVP change reloads the event rather than flipping local
 /// state — a client that kept a link it had already received would leak it after the RSVP was withdrawn.
 class EventDetailScreen extends StatefulWidget {
-  const EventDetailScreen({super.key, required this.eventId});
+  const EventDetailScreen({super.key, required this.eventId, this.focusDiscussion = false});
 
   final String eventId;
+
+  /// Scroll to the discussion once the event has loaded — an `EVENT_DISCUSSION` notification opens
+  /// `/e/{id}?focus=discussion`, because the entry it is about is there rather than at the top.
+  final bool focusDiscussion;
 
   @override
   State<EventDetailScreen> createState() => _EventDetailScreenState();
@@ -32,11 +37,40 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   Object? _error;
   bool _loading = true;
   bool _busy = false;
+  final _scroll = ScrollController();
+  final _discussionKey = GlobalKey();
+  bool _discussionRevealed = false;
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// Brings the discussion section into view, once. The list builds lazily, so the section may not exist until
+  /// the list has been scrolled towards it: step down a screen at a time until it does, then align it.
+  Future<void> _revealDiscussion() async {
+    if (!widget.focusDiscussion || _discussionRevealed) return;
+    _discussionRevealed = true;
+    for (var step = 0; step < 30 && mounted; step++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final section = _discussionKey.currentContext;
+      if (section != null && section.mounted) {
+        await Scrollable.ensureVisible(section, duration: const Duration(milliseconds: 250));
+        return;
+      }
+      if (!_scroll.hasClients) return;
+      final position = _scroll.position;
+      if (position.pixels >= position.maxScrollExtent) return;
+      _scroll.jumpTo((position.pixels + position.viewportDimension).clamp(0, position.maxScrollExtent));
+    }
   }
 
   Future<void> _load() async {
@@ -55,6 +89,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
         _attendees = attendees;
         _loading = false;
       });
+      _revealDiscussion();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -88,18 +123,16 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   }
 
   Future<void> _cancel() async {
-    final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.eventDetailCancelTitle,
-      message: l10n.eventDetailCancelBody,
-      confirmLabel: l10n.eventDetailCancelEvent,
-      cancelLabel: l10n.eventDetailKeepEvent,
+    // The server requires a reason (it is shown to everybody who answered), so the confirmation asks for one. The
+    // earlier plain confirm sent none, and every cancellation from the app was refused with a 400.
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (context) => const _CancelReasonDialog(),
     );
-    if (!ok || !mounted) return;
+    if (reason == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      await NexoraScope.of(context).events.cancel(widget.eventId);
+      await NexoraScope.of(context).events.cancel(widget.eventId, reason: reason);
       await _load();
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -119,6 +152,18 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       appBar: AppBar(
         title: Text(event?.title ?? l10n.eventsTitle),
         actions: [
+          if (event != null && event.canManage && event.state == 'SCHEDULED')
+            IconButton(
+              key: const Key('event-edit'),
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      final updated = await context.push<Event>('/e/${event.id}/edit', extra: event);
+                      if (updated != null && mounted) setState(() => _event = updated);
+                    },
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: l10n.eventEditTitle,
+            ),
           if (event != null && event.canManage && !event.isCancelled)
             IconButton(
               onPressed: _busy ? null : _cancel,
@@ -140,6 +185,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                   : RefreshIndicator(
                       onRefresh: _load,
                       child: ListView(
+                        controller: _scroll,
                         padding: const EdgeInsets.all(Space.x16),
                         children: [
                           if (event.isCancelled)
@@ -302,7 +348,14 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                                 ),
                               ),
+                            TextButton(
+                              key: const Key('event-attendees-all'),
+                              onPressed: () => context.push('/e/${event.id}/attendees'),
+                              child: Text(l10n.eventAttendeesSeeAll),
+                            ),
                           ],
+                          const SizedBox(height: Space.x24),
+                          EventDiscussionSection(key: _discussionKey, event: event),
                           const SizedBox(height: Space.x32),
                         ],
                       ),
@@ -355,6 +408,61 @@ class _InfoRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Asks for the cancellation reason. Returns the trimmed reason, or null when dismissed.
+class _CancelReasonDialog extends StatefulWidget {
+  const _CancelReasonDialog();
+
+  @override
+  State<_CancelReasonDialog> createState() => _CancelReasonDialogState();
+}
+
+class _CancelReasonDialogState extends State<_CancelReasonDialog> {
+  final _reason = TextEditingController();
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final text = _reason.text.trim();
+    return AlertDialog(
+      title: Text(l10n.eventDetailCancelTitle),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(l10n.eventDetailCancelBody),
+          const SizedBox(height: Space.x12),
+          TextField(
+            key: const Key('event-cancel-reason'),
+            controller: _reason,
+            autofocus: true,
+            maxLength: 500,
+            maxLines: 3,
+            minLines: 1,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(labelText: l10n.eventCancelReasonLabel),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.eventDetailKeepEvent),
+        ),
+        FilledButton(
+          onPressed: text.isEmpty ? null : () => Navigator.of(context).pop(text),
+          child: Text(l10n.eventDetailCancelEvent),
+        ),
+      ],
     );
   }
 }

@@ -87,6 +87,7 @@ public class PostImpressionService implements PostImpressionSink {
         long counted = 0;
         long ignored = 0;
         List<PostImpressionStore.Update> updates = new ArrayList<>(authors.size());
+        Map<UUID, Long> byAuthor = new LinkedHashMap<>();
         for (Map.Entry<UUID, Set<UUID>> entry : byPost.entrySet()) {
             UUID postId = entry.getKey();
             UUID author = authors.get(postId);
@@ -109,8 +110,12 @@ public class PostImpressionService implements PostImpressionSink {
             }
             counted += add;
             updates.add(new PostImpressionStore.Update(postId, add, sketch.toBytes(), sketch.estimate()));
+            byAuthor.merge(author, add, Long::sum);
         }
-        store.apply(updates, clock.instant());
+        java.time.Instant now = clock.instant();
+        store.apply(updates, now);
+        // The per-author daily counter (V1071), in the same transaction, so it cannot disagree with impression_count.
+        store.addAuthorDaily(byAuthor, now);
         return new Applied(updates.size(), counted, ignored);
     }
 

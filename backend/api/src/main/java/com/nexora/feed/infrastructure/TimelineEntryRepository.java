@@ -158,6 +158,31 @@ public interface TimelineEntryRepository
     int deleteByPost(@Param("postId") UUID postId);
 
     /**
+     * The viewers holding one post in their timeline, one keyset page at a time, excluding the author and page
+     * fan-out rows. Read by {@code FeedAudiencePurgeHandler} to decide who a narrowed audience no longer admits.
+     *
+     * <p>{@code feed_timeline_entry_post_idx} leads with {@code post_id}, so this is an index scan however wide the
+     * post was fanned out; the {@code user_id} keyset keeps each page bounded.
+     */
+    @Query("""
+            SELECT e.userId FROM TimelineEntryEntity e
+             WHERE e.postId = :postId
+               AND e.userId <> :authorId
+               AND e.userId > :afterUserId
+               AND e.source <> com.nexora.feed.domain.TimelineEntryEntity.Source.PAGE
+             ORDER BY e.userId
+            """)
+    List<UUID> findHoldersOfPost(@Param("postId") UUID postId,
+                                 @Param("authorId") UUID authorId,
+                                 @Param("afterUserId") UUID afterUserId,
+                                 Limit limit);
+
+    /** Removes one post from the named viewers' timelines only. */
+    @Modifying
+    @Query("DELETE FROM TimelineEntryEntity e WHERE e.postId = :postId AND e.userId IN :userIds")
+    int deleteByPostForViewers(@Param("postId") UUID postId, @Param("userIds") Collection<UUID> userIds);
+
+    /**
      * Refreshes the cached engagement counts on every copy of one post.
      *
      * <h2>Set, not increment</h2>

@@ -1,8 +1,12 @@
 package com.nexora.analytics.domain;
 
+import com.nexora.analytics.api.AccountStateSnapshots;
 import com.nexora.analytics.api.AnalyticsEventName;
 import com.nexora.analytics.api.MetricKey;
+import com.nexora.analytics.infrastructure.AccountStateSnapshotStore;
 import com.nexora.analytics.infrastructure.AnalyticsMetricStore;
+import com.nexora.identity.api.AccountAdministration;
+import com.nexora.platform.metrics.DailyVolumeSource;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,7 +21,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The nightly rollup. Writes {@code analytics_daily_metric} and {@code analytics_cohort}.
@@ -28,11 +34,15 @@ import java.util.List;
  * produce a dashboard of zeroes that looks like a platform with no users". That was the honest choice at
  * the time. This is the worker it named as the migration path.
  *
- * <p>Note what is deliberately <em>not</em> done here: the live queries in {@code AdminDashboardService}
- * are left alone. Its own comment explains why they should be deleted rather than kept as a fallback once
- * this exists — two sources for one number is how a dashboard comes to disagree with itself — but doing
- * that in the same change would leave the dashboard reading a table with no history in it. The correct
- * sequence is: write for a while, then cut over, then delete. Recorded in {@code TODO.md}.
+ * <p>The account figures on that dashboard are account <em>state</em>, not events, so they have their own
+ * rollup: {@link #snapshotAccountState()} upserts today's {@code analytics_account_state_daily} row (V1068) on
+ * every pass, through {@code identity.api.AccountAdministration}. {@code AdminDashboardService} reads the newest
+ * row while it is fresh and computes live only when there is none (or it is stale), and labels each figure with
+ * the source it used.
+ *
+ * <p>Daily volumes — posts, comments, short videos, messages, follows, friendships, reports and moderation
+ * decisions — come from the owning modules through {@code platform.metrics.DailyVolumeSource}; see
+ * {@link #writeVolumes}.
  *
  * <h2>It recomputes a trailing window, not just yesterday</h2>
  * {@link #RECOMPUTE_DAYS} days. Events arrive late by design — a client queues them offline for up to 24
@@ -82,16 +92,64 @@ public class DailyMetricsWorker {
     /** Scale for the stored numeric. The column is {@code numeric(18,4)}. */
     private static final int SCALE = 4;
 
+    /** Which rollup metric each owning module's daily count is written under. */
+    static final Map<DailyVolumeSource.Measure, MetricKey> VOLUME_METRICS = volumeMetrics();
+
     private final AnalyticsMetricStore metrics;
     private final Clock clock;
     private final ObjectProvider<MeterRegistry> meters;
+    private final List<DailyVolumeSource> volumeSources;
+    /** Null only in the event-metrics-only test constructor. */
+    private final AccountAdministration accounts;
+    private final AccountStateSnapshotStore snapshots;
 
+    /** Event-derived metrics only: no volume sources, no account-state snapshot. */
     public DailyMetricsWorker(AnalyticsMetricStore metrics,
                               Clock clock,
                               ObjectProvider<MeterRegistry> meters) {
+        this(metrics, clock, meters, List.of(), null, null);
+    }
+
+    /**
+     * @param volumeSources every module's {@link DailyVolumeSource}; a measure with no source is not written at all
+     *                      (never written as zero)
+     * @param accounts      identity's aggregate port, for the account-state snapshot (V1068)
+     */
+    public DailyMetricsWorker(AnalyticsMetricStore metrics,
+                              Clock clock,
+                              ObjectProvider<MeterRegistry> meters,
+                              List<DailyVolumeSource> volumeSources,
+                              AccountAdministration accounts,
+                              AccountStateSnapshotStore snapshots) {
         this.metrics = metrics;
         this.clock = clock;
         this.meters = meters;
+        this.volumeSources = volumeSources == null ? List.of() : List.copyOf(volumeSources);
+        this.accounts = accounts;
+        this.snapshots = snapshots;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DailyMetricsWorker(AnalyticsMetricStore metrics,
+                              Clock clock,
+                              ObjectProvider<MeterRegistry> meters,
+                              ObjectProvider<DailyVolumeSource> volumeSources,
+                              ObjectProvider<AccountAdministration> accounts,
+                              AccountStateSnapshotStore snapshots) {
+        this(metrics, clock, meters, volumeSources.orderedStream().toList(), accounts.getIfAvailable(), snapshots);
+    }
+
+    private static Map<DailyVolumeSource.Measure, MetricKey> volumeMetrics() {
+        Map<DailyVolumeSource.Measure, MetricKey> map = new EnumMap<>(DailyVolumeSource.Measure.class);
+        map.put(DailyVolumeSource.Measure.POSTS, MetricKey.POSTS_CREATED);
+        map.put(DailyVolumeSource.Measure.COMMENTS, MetricKey.COMMENTS_CREATED);
+        map.put(DailyVolumeSource.Measure.SHORT_VIDEOS, MetricKey.SHORT_VIDEOS_CREATED);
+        map.put(DailyVolumeSource.Measure.MESSAGES, MetricKey.MESSAGES_SENT);
+        map.put(DailyVolumeSource.Measure.REPORTS, MetricKey.REPORTS_FILED);
+        map.put(DailyVolumeSource.Measure.MODERATION_DECISIONS, MetricKey.MODERATION_DECISIONS);
+        map.put(DailyVolumeSource.Measure.FOLLOWS, MetricKey.FOLLOWS_CREATED);
+        map.put(DailyVolumeSource.Measure.FRIENDSHIPS, MetricKey.FRIENDSHIPS_CREATED);
+        return java.util.Collections.unmodifiableMap(map);
     }
 
     /**
@@ -119,6 +177,45 @@ public class DailyMetricsWorker {
             // Never let the scheduler thread die. A dead rollup is silent, and its symptom is a dashboard
             // that stops moving — which reads as a quiet product rather than as a broken job.
             log.error("Analytics rollup pass failed", e);
+        }
+        // Separately guarded: a failed event scan must not cost the dashboard its account snapshot, nor the reverse.
+        snapshotAccountState();
+    }
+
+    /**
+     * Upserts today's account-state row (V1068) from {@code identity.api.AccountAdministration.totals}.
+     *
+     * <p>The same port and the same instant-relative windows the dashboard's live path uses, so reading the snapshot
+     * instead changes where a figure comes from and never what it means. Taken at the pass's own instant; each pass
+     * overwrites today's row, so the last pass of a day is what remains as that day's history.
+     *
+     * @return whether a snapshot was written
+     */
+    boolean snapshotAccountState() {
+        if (accounts == null || snapshots == null) {
+            return false;
+        }
+        try {
+            Instant now = clock.instant();
+            AccountAdministration.AccountTotals totals = accounts.totals(now);
+            snapshots.upsert(new AccountStateSnapshots.Snapshot(
+                    LocalDate.ofInstant(now, ZoneOffset.UTC),
+                    now,
+                    totals.total(),
+                    totals.byState(),
+                    totals.registeredLast24h(),
+                    totals.registeredLast7d(),
+                    totals.activeLast24h(),
+                    totals.activeLast7d(),
+                    totals.activeLast30d(),
+                    totals.staffAccounts()));
+            count("nexora.analytics.rollup.account-state", 1);
+            return true;
+        } catch (RuntimeException e) {
+            // The dashboard falls back to live figures when the newest snapshot goes stale, so a failure here costs
+            // freshness, not correctness. Logged at error because a snapshot that stops is otherwise invisible.
+            log.error("Account-state snapshot failed", e);
+            return false;
         }
     }
 
@@ -170,10 +267,17 @@ public class DailyMetricsWorker {
         int dau = metrics.distinctActors(from, to);
         metrics.writeMetric(day, MetricKey.DAU, "all", BigDecimal.valueOf(dau), dau);
 
-        metrics.writeMetric(day, MetricKey.WAU, "all",
-                BigDecimal.valueOf(windowActors(day, 7)), windowActors(day, 7));
-        metrics.writeMetric(day, MetricKey.MAU, "all",
-                BigDecimal.valueOf(windowActors(day, 30)), windowActors(day, 30));
+        int wau = windowActors(day, 7);
+        metrics.writeMetric(day, MetricKey.WAU, "all", BigDecimal.valueOf(wau), wau);
+        int mau = windowActors(day, 30);
+        metrics.writeMetric(day, MetricKey.MAU, "all", BigDecimal.valueOf(mau), mau);
+        // Stickiness. sample_size is the DAU — the smaller of the two populations — so the read surface refuses the
+        // ratio on exactly the days it refuses DAU.
+        metrics.writeMetric(day, MetricKey.DAU_MAU_RATIO, "all",
+                ratio(BigDecimal.valueOf(dau), BigDecimal.valueOf(mau), BigDecimal.ONE), dau);
+
+        // ------------------------------------------------------------------ volume
+        writeVolumes(day, from, to, dau);
 
         // ------------------------------------------------------------------ engagement
         long meaningful = metrics.countEvents(from, to,
@@ -242,6 +346,68 @@ public class DailyMetricsWorker {
         writeNotificationCtr(day, from, to);
         writeFeedComposition(day, from, to);
         writeVideoWatch(day, from, to);
+    }
+
+    /**
+     * Daily volumes from the owning modules, and the per-active-account ratios built on them.
+     *
+     * <h2>Why the owning modules and not analytics events</h2>
+     * {@code post_created}, {@code comment_created} and {@code message_sent} are consent-gated, so a count of them
+     * tracks consent rates as much as activity — an opt-in region would chart as nearly silent. The rows themselves
+     * are complete. Each module counts its own table ({@link DailyVolumeSource}), so {@code analytics} reads no
+     * other module's table, and what crosses is a single integer: never an id, an author or a body.
+     *
+     * <h2>What is and is not written</h2>
+     * A raw count has {@code sample_size} null — it is not actor-scoped, so the minimum-bucket rule has nothing to
+     * refuse (see {@code MetricPoint}). The per-DAU ratios carry the DAU as their sample size and so are refused on
+     * a day with fewer than {@link MetricKey#MINIMUM_BUCKET_SIZE} active accounts. A measure whose source is missing
+     * or failed is not written at all: a zero would chart as "nobody posted", which is a claim, where a gap is the
+     * truth.
+     *
+     * @return the counts written, by measure; package-visible for tests
+     */
+    Map<DailyVolumeSource.Measure, Long> writeVolumes(LocalDate day, Instant from, Instant to, int dau) {
+        Map<DailyVolumeSource.Measure, Long> counts = new EnumMap<>(DailyVolumeSource.Measure.class);
+        for (DailyVolumeSource source : volumeSources) {
+            for (DailyVolumeSource.Measure measure : source.measures()) {
+                if (counts.containsKey(measure)) {
+                    // Two modules claiming one measure is a wiring bug; the first is kept rather than summed,
+                    // because summing would double-count if both read the same table.
+                    log.warn("Two volume sources claim {}; keeping the first", measure);
+                    continue;
+                }
+                try {
+                    counts.put(measure, Math.max(0, source.count(measure, from, to)));
+                } catch (RuntimeException e) {
+                    log.error("Volume source for {} failed on {}", measure, day, e);
+                }
+            }
+        }
+        counts.forEach((measure, count) -> {
+            MetricKey key = VOLUME_METRICS.get(measure);
+            if (key != null) {
+                metrics.writeMetric(day, key, "all", BigDecimal.valueOf(count), null);
+            }
+        });
+        writePerDau(day, MetricKey.POSTS_PER_DAU, counts.get(DailyVolumeSource.Measure.POSTS), dau);
+        writePerDau(day, MetricKey.COMMENTS_PER_DAU, counts.get(DailyVolumeSource.Measure.COMMENTS), dau);
+        writePerDau(day, MetricKey.MESSAGES_PER_DAU, counts.get(DailyVolumeSource.Measure.MESSAGES), dau);
+        return counts;
+    }
+
+    private void writePerDau(LocalDate day, MetricKey metric, Long count, int dau) {
+        if (count == null) {
+            return;
+        }
+        metrics.writeMetric(day, metric, "all", perActor(count, dau), dau);
+    }
+
+    /**
+     * {@code count ÷ actors} at the stored scale, zero when there were no actors. Package-visible so the ratio can be
+     * tested without a store.
+     */
+    static BigDecimal perActor(long count, int actors) {
+        return ratio(BigDecimal.valueOf(count), BigDecimal.valueOf(actors), BigDecimal.ONE);
     }
 
     /** The composition dimensions, in the order they are written. {@code other} collects anything unrecognised. */

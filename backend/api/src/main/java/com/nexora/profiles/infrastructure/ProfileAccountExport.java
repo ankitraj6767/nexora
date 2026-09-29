@@ -23,7 +23,7 @@ public class ProfileAccountExport implements AccountExport {
     private static final List<String> PROFILE_COLUMNS = List.of(
             "user_id", "bio", "pronouns", "location_text", "website_url", "avatar_media_id",
             "cover_media_id", "avatar_blurhash", "workplace", "education", "is_verified",
-            "verified_at", "created_at", "updated_at");
+            "verified_at", "show_birth_year", "created_at", "updated_at");
 
     private static final List<String> LINK_COLUMNS = List.of(
             "id", "label", "url", "sort_order", "verified_at", "created_at");
@@ -70,7 +70,8 @@ public class ProfileAccountExport implements AccountExport {
     public void export(UUID userId, Sink sink) {
         Dataset profile = sink.dataset("profiles_profile",
                 "Your profile",
-                "Your bio, pronouns, location, workplace, education and verification status. "
+                "Your bio, pronouns, location, workplace, education, verification status and whether "
+                        + "your birthday shows the year. Your date of birth is in the account record. "
                         + "The avatar and cover fields hold the identifier of the image, which you can "
                         + "match against the media list.");
         exporter.exportBy("profiles_profile", PROFILE_COLUMNS, "user_id", userId, null, profile::row);

@@ -74,6 +74,14 @@ const COPY: Record<string, { label: MessageKey; hint?: MessageKey }> = {
   'privacy.profile.work_education_visibility': {
     label: 'privacySettings.copy.profile_work_education_visibility.label',
   },
+  'privacy.profile.communities_visibility': {
+    label: 'privacySettings.copy.profile_communities_visibility.label',
+    hint: 'privacySettings.copy.profile_communities_visibility.hint',
+  },
+  'privacy.profile.birthday_visibility': {
+    label: 'privacySettings.copy.profile_birthday_visibility.label',
+    hint: 'privacySettings.copy.profile_birthday_visibility.hint',
+  },
   'privacy.graph.friends_list_visibility': {
     label: 'privacySettings.copy.graph_friends_list_visibility.label',
   },
@@ -164,6 +172,12 @@ const SECTIONS: { prefix: string; title: MessageKey }[] = [
   { prefix: 'privacy.data.', title: 'privacySettings.section.data' },
 ];
 
+/**
+ * Settings the server forces for a 13–17 account (`PrivacySetting#minorForcedValue`): shown, but not editable, with
+ * the reason, because the server refuses any change (`MINOR_LOCKED`).
+ */
+const MINOR_LOCKED = new Set(['privacy.profile.birthday_visibility']);
+
 /** Sentence-cases an unrecognised key so a new server setting is still readable. */
 function fallbackLabel(key: string): string {
   const last = key.split('.').slice(-1)[0] ?? key;
@@ -171,7 +185,14 @@ function fallbackLabel(key: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
+export function PrivacyForm({
+  settings,
+  minor = false,
+}: {
+  settings: SettingValue[];
+  /** A 13–17 account: settings in {@link MINOR_LOCKED} render read-only. */
+  minor?: boolean;
+}) {
   const t = useT();
   // The server's values, as rendered. The diff baseline.
   const baseline = useMemo(() => {
@@ -245,6 +266,7 @@ export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
                     setting={setting}
                     value={values.get(setting.key) ?? setting.value}
                     onChange={(next) => set(setting.key, next)}
+                    locked={minor && MINOR_LOCKED.has(setting.key)}
                   />
                 </li>
               ))}
@@ -265,6 +287,7 @@ export function PrivacyForm({ settings }: { settings: SettingValue[] }) {
                   setting={setting}
                   value={values.get(setting.key) ?? setting.value}
                   onChange={(next) => set(setting.key, next)}
+                  locked={minor && MINOR_LOCKED.has(setting.key)}
                 />
               </li>
             ))}
@@ -314,10 +337,13 @@ function SettingRow({
   setting,
   value,
   onChange,
+  locked = false,
 }: {
   setting: SettingValue;
   value: string;
   onChange: (next: string) => void;
+  /** Forced for this account; shown with the reason and not editable. */
+  locked?: boolean;
 }) {
   const t = useT();
   const copy = COPY[setting.key];
@@ -332,6 +358,11 @@ function SettingRow({
           {label}
         </label>
         {copy?.hint ? <p className="mt-2 text-xs text-text-muted">{t(copy.hint)}</p> : null}
+        {locked ? (
+          <p id={`${id}-locked`} className="mt-2 text-xs text-text-muted">
+            {t('settings.profilePage.birthday.minorLocked')}
+          </p>
+        ) : null}
         {!setting.explicit ? (
           // Worth surfacing: an inherited value will move if we change the default, and a chosen one
           // never will. That is the difference between "I picked this" and "I never looked".
@@ -353,6 +384,8 @@ function SettingRow({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           className="nx-input w-auto shrink-0 py-4 text-sm"
+          disabled={locked}
+          aria-describedby={locked ? `${id}-locked` : undefined}
         >
           {/*
             An unrecognised server value is added as an option rather than silently reset. Without this,

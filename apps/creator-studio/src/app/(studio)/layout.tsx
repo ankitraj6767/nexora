@@ -31,9 +31,13 @@ const NAVIGATION: NavItem[] = [
   { href: '/', label: 'Overview' },
   { href: '/content', label: 'Content' },
   { href: '/content/scheduled', label: 'Scheduled' },
+  { href: '/comments', label: 'Comments' },
+  { href: '/library', label: 'Library' },
   { href: '/pages', label: 'Pages' },
   { href: '/communities', label: 'Communities' },
   { href: '/audience', label: 'Audience' },
+  { href: '/profile', label: 'Profile' },
+  { href: '/monetization', label: 'Monetization' },
 ];
 
 export default async function StudioLayout({ children }: { children: React.ReactNode }) {
@@ -99,7 +103,7 @@ export default async function StudioLayout({ children }: { children: React.React
         </main>
       </div>
 
-      {/* Below md the rail collapses to a horizontal strip rather than a drawer: six destinations
+      {/* Below md the rail collapses to a horizontal strip rather than a drawer: a dozen destinations
           behind an icon hides the whole information architecture, and this is a tool people navigate. */}
       <nav
         aria-label="Sections"

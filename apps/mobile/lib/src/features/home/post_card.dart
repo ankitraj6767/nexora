@@ -20,12 +20,15 @@ import '../../widgets/post_media.dart';
 import '../../widgets/reaction_bar.dart';
 import '../../widgets/reactions_sheet.dart';
 import '../../widgets/states.dart';
+import '../../widgets/translatable_text.dart';
 import '../media/captions_sheet.dart';
 import '../media/media_viewer_screen.dart';
 import '../moderation/report_sheet.dart';
 import 'bookmark_collections.dart';
 import 'post_extras.dart';
 import 'post_insights_sheet.dart';
+import '../../theme/brand.dart';
+import '../communities/community_removal.dart';
 
 /// One post, everywhere it appears.
 ///
@@ -50,9 +53,15 @@ class PostCard extends StatefulWidget {
     this.onEdited,
     this.isDetail = false,
     this.showThreadLine = false,
+    this.extraActions = const [],
   });
 
   final Post post;
+
+  /// Surface-specific entries for the overflow menu, listed after the sharing entries — for example a
+  /// community's Pin / Unpin, which the community screen passes only to its moderators. Empty by default, so
+  /// every other surface is unchanged.
+  final List<PostCardAction> extraActions;
 
   /// Called after a change the parent may want to persist or re-sort on.
   final VoidCallback? onChanged;
@@ -72,6 +81,37 @@ class PostCard extends StatefulWidget {
   @override
   State<PostCard> createState() => _PostCardState();
 }
+
+/// One surface-supplied entry in a [PostCard]'s overflow menu ([PostCard.extraActions]).
+///
+/// The card only draws and dispatches it; the surface owns the action, its permission check and its feedback.
+/// Give it a [key] so tests can find it, and a [semanticsLabel] when the short [label] needs the post's context
+/// to make sense to a screen reader ("Pin" vs "Pin Asha's post to the top of the community").
+@immutable
+class PostCardAction {
+  const PostCardAction({
+    this.key,
+    required this.icon,
+    required this.label,
+    this.semanticsLabel,
+    this.enabled = true,
+    required this.onSelected,
+  });
+
+  final Key? key;
+  final IconData icon;
+  final String label;
+  final String? semanticsLabel;
+
+  /// False while the surface has this action in flight, so it cannot be chosen twice.
+  final bool enabled;
+
+  /// Runs after the menu has closed.
+  final Future<void> Function() onSelected;
+}
+
+/// Prefix of the value an extra menu entry pops with; the index follows it.
+const String _extraPrefix = 'extra:';
 
 class _PostCardState extends State<PostCard> {
   bool _busy = false;
@@ -392,6 +432,29 @@ class _PostCardState extends State<PostCard> {
     }
   }
 
+  /// Archives or restores the viewer's own post. Not optimistic: the card changes once the server agreed.
+  ///
+  /// An archived post leaves a list it was in (a feed, the profile timeline) — nobody else can see it there
+  /// any more, and the author finds it in the archive. On the post's own screen it stays, relabelled. A restore
+  /// from the archive list leaves that list the same way.
+  Future<void> _setArchived(bool archived) async {
+    final l10n = L10n.of(context);
+    try {
+      final updated = archived
+          ? await _services.posts.archive(_post.id)
+          : await _services.posts.unarchive(_post.id);
+      if (!mounted) return;
+      showMessage(context, archived ? l10n.postArchivedDone : l10n.postUnarchivedDone);
+      if (widget.isDetail || widget.onRemoved == null) {
+        _adopt(updated);
+      } else {
+        widget.onRemoved?.call();
+      }
+    } catch (error) {
+      if (mounted) showMessage(context, describeError(error), isError: true);
+    }
+  }
+
   Future<void> _changeAudience() async {
     final l10n = L10n.of(context);
     final chosen = await showModalBottomSheet<String>(
@@ -474,7 +537,7 @@ class _PostCardState extends State<PostCard> {
     final confirmed = await confirmDestructive(
       context,
       title: l10n.postBlockTitle(name),
-      message: l10n.postBlockBody,
+      message: l10n.postBlockBody(Brand.name),
       confirmLabel: l10n.actionBlock,
     );
     if (!confirmed || !mounted) return;
@@ -532,6 +595,17 @@ class _PostCardState extends State<PostCard> {
                 title: Text(l10n.postShareVia),
                 onTap: () => Navigator.of(context).pop('system'),
               ),
+              for (var i = 0; i < widget.extraActions.length; i++)
+                ListTile(
+                  key: widget.extraActions[i].key,
+                  leading: Icon(widget.extraActions[i].icon),
+                  title: Text(
+                    widget.extraActions[i].label,
+                    semanticsLabel: widget.extraActions[i].semanticsLabel,
+                  ),
+                  enabled: widget.extraActions[i].enabled,
+                  onTap: () => Navigator.of(context).pop('$_extraPrefix$i'),
+                ),
               if (isOwn) ...[
                 if (canEdit)
                   ListTile(
@@ -556,6 +630,19 @@ class _PostCardState extends State<PostCard> {
                     leading: const Icon(Icons.closed_caption_outlined),
                     title: Text(l10n.postMenuCaptions),
                     onTap: () => Navigator.of(context).pop('captions'),
+                  ),
+                // Only a published post can be archived: a scheduled or held one is already visible to
+                // nobody but its author, and the server refuses it (409).
+                // A post its community's moderators removed (V1078) is archived too, but not the author's to
+                // restore — the server refuses the unarchive — so the toggle is not offered for it.
+                if (!_post.isRemovedByCommunity &&
+                    (_post.isArchived || (!_post.isScheduled && !_post.pendingApproval)))
+                  ListTile(
+                    key: const Key('post-menu-archive'),
+                    leading: Icon(_post.isArchived ? Icons.unarchive_outlined : Icons.archive_outlined),
+                    title: Text(_post.isArchived ? l10n.postMenuUnarchive : l10n.postMenuArchive),
+                    subtitle: Text(_post.isArchived ? l10n.postMenuUnarchiveBody : l10n.postMenuArchiveBody),
+                    onTap: () => Navigator.of(context).pop(_post.isArchived ? 'unarchive' : 'archive'),
                   ),
                 ListTile(
                   leading: const Icon(Icons.delete_outline),
@@ -597,6 +684,14 @@ class _PostCardState extends State<PostCard> {
     );
     if (action == null || !mounted) return;
 
+    if (action.startsWith(_extraPrefix)) {
+      final index = int.tryParse(action.substring(_extraPrefix.length));
+      if (index != null && index < widget.extraActions.length) {
+        await widget.extraActions[index].onSelected();
+      }
+      return;
+    }
+
     switch (action) {
       case 'bookmark':
         await _toggleBookmark();
@@ -616,6 +711,10 @@ class _PostCardState extends State<PostCard> {
         await showPostInsightsSheet(context, _post.id);
       case 'delete':
         await _delete();
+      case 'archive':
+        await _setArchived(true);
+      case 'unarchive':
+        await _setArchived(false);
       case 'notInterested':
         await _notInterested();
       case 'hide':
@@ -654,13 +753,21 @@ class _PostCardState extends State<PostCard> {
             const SizedBox(height: Space.x12),
             Padding(
               padding: const EdgeInsetsDirectional.only(end: Space.x8),
-              child: PostBody(
-                body: _post.body,
-                entities: _post.entities,
-                maxLines: widget.isDetail ? null : 12,
-                onOpenUser: (userId) => context.push('/u/$userId'),
-                onOpenHashtag: (tag) => context.push(hashtagRoute(tag)),
-                onOpenLink: (url) => _copyExternal(url),
+              // "See translation" when the server can translate and the post is in a language the reader does not
+              // read; exactly the body otherwise. Lists translate on sight when the reader turned that on.
+              child: TranslatableText(
+                targetType: 'POST',
+                targetId: _post.id,
+                language: _post.language,
+                automatic: true,
+                child: PostBody(
+                  body: _post.body,
+                  entities: _post.entities,
+                  maxLines: widget.isDetail ? null : 12,
+                  onOpenUser: (userId) => context.push('/u/$userId'),
+                  onOpenHashtag: (tag) => context.push(hashtagRoute(tag)),
+                  onOpenLink: (url) => _copyExternal(url),
+                ),
               ),
             ),
           ],
@@ -698,6 +805,18 @@ class _PostCardState extends State<PostCard> {
           if (_post.feeling != null || _post.placeName != null) ...[
             const SizedBox(height: Space.x8),
             PostContextLine(feeling: _post.feeling, place: _post.placeName),
+          ],
+          // Author only: a held post no moderator can review, because the author has blocked them all.
+          if (_post.pendingApproval && _post.pendingReviewUnavailable) ...[
+            const SizedBox(height: Space.x8),
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: Space.x8),
+              child: Text(
+                l10n.postReviewUnavailable,
+                key: const Key('post-review-unavailable'),
+                style: TextStyle(color: colors.warning, fontSize: 12),
+              ),
+            ),
           ],
           if (_post.reactionCount > 0)
             Align(
@@ -781,7 +900,15 @@ class _PostCardState extends State<PostCard> {
                 Text(
                   // The subtitle is null when the server withheld the identity, and the audience alone is
                   // then the whole line rather than a stray leading separator.
-                  [_post.bylineSubtitle, audienceLabelOf(l10n, _post.audience)]
+                  // An archived post is readable by its author alone, whatever its audience says.
+                  [
+                    _post.bylineSubtitle,
+                    _post.isRemovedByCommunity
+                        ? l10n.postRemovedByCommunityBadge
+                        : _post.isArchived
+                            ? l10n.postArchivedBadge
+                            : audienceLabelOf(l10n, _post.audience),
+                  ]
                       .whereType<String>()
                       .join(' · '),
                   style: TextStyle(color: colors.textMuted, fontSize: 12),
@@ -807,6 +934,21 @@ class _PostCardState extends State<PostCard> {
             label: l10n.postUnderReview,
             color: colors.warning,
             background: colors.warningSubtle,
+          ),
+        // Author only (V1078): the community's moderators removed it. The pill names the reason; the full
+        // sentence is what assistive technology reads.
+        if (_post.isRemovedByCommunity)
+          Semantics(
+            label: l10n.postRemovedByCommunity(
+                communityRemovalReasonLabel(l10n, _post.communityRemovalReason!)),
+            excludeSemantics: true,
+            child: Pill(
+              key: const Key('post-removed-by-community'),
+              label: communityRemovalReasonLabel(l10n, _post.communityRemovalReason!),
+              icon: Icons.gavel_outlined,
+              color: colors.warning,
+              background: colors.warningSubtle,
+            ),
           ),
         Builder(
           builder: (anchor) => IconButton(

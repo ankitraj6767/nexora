@@ -3,8 +3,16 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { api, apiOrForbidden, ApiError } from '@/lib/api';
 import { accountStatePill, humanise, shortId, timestamp } from '@/lib/format';
-import type { AccountDetail, AuditEntry, ProfileView, RoleDescription } from '@/lib/types';
-import { Panel, NoAccess, Empty, ErrorState } from '../../Panel';
+import { param, queryOf, read } from '@/lib/read';
+import type {
+  AccountDetail,
+  AuditEntry,
+  Page,
+  ProfileView,
+  ReportView,
+  RoleDescription,
+} from '@/lib/types';
+import { Panel, NoAccess, Empty, ErrorState, CursorPager, ReadFailure } from '../../Panel';
 import { StaffAccessControls } from '../../staff/StaffAccessControls';
 import { activeStaffRoles } from '../../staff/standing';
 import { AccountStateForm } from './AccountStateForm';
@@ -13,6 +21,8 @@ import { RolesPanel } from './RolesPanel';
 import { SessionsPanel } from './SessionsPanel';
 
 export const metadata: Metadata = { title: 'Account' };
+
+const REPORTS_PAGE_SIZE = 25;
 
 /**
  * One account, as an administrator sees it.
@@ -29,18 +39,34 @@ export const metadata: Metadata = { title: 'Account' };
  * presses it, and reads the server's refusal with the permission named. State changes and grants are
  * step-up protected server-side, and the step-up prompt appears only when the server asks.
  *
+ * <h2>Reports against the account load on request</h2>
+ * `GET /moderation/reports?subjectUserId=` (`reports:report:read:any`) lists every report whose subject
+ * is this account — metadata only, no reporter identity or text — cursor-paged. It is an audited list
+ * read, so it loads when the reviewer asks (`?reports=show`) rather than on every account view, for the
+ * same reason the risk read below is a link.
+ *
  * <h2>What this screen cannot show</h2>
- * The account's moderation cases and strike ledger. The only per-account moderation read is the
- * `SubjectContext` on a case, reachable from a case rather than from an account; there is no
- * `GET /moderation/users/{id}` or strike endpoint. Until there is, the audit panel below — filtered to
- * decisions — is the honest substitute, and it is labelled as that rather than dressed up as a history.
+ * The account's strike ledger. The only per-account strike read is the `SubjectContext` on a case,
+ * reachable from a case rather than from an account; there is no strike endpoint. Until there is, the
+ * audit panel below — filtered to decisions — is the honest substitute, and it is labelled as that
+ * rather than dressed up as a history.
  *
  * <h2>The audit panel is scoped to this account</h2>
  * `targetUserId` rather than a global feed: what a reviewer wants on this screen is "what has been done
  * to this person", and it is the fastest way to see that somebody else already actioned it.
  */
-export default async function AccountPage({ params }: { params: Promise<{ userId: string }> }) {
+export default async function AccountPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ userId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { userId } = await params;
+  const raw = await searchParams;
+  // The reports list is an audited read, so it loads when asked for rather than with every account view.
+  const showReports = param(raw.reports) === 'show';
+  const reportsCursor = param(raw.reportsCursor);
 
   let detail: AccountDetail;
   try {
@@ -67,12 +93,21 @@ export default async function AccountPage({ params }: { params: Promise<{ userId
   }
 
   // Independently permissioned, so a 403 degrades each panel and not the page.
-  const [history, matrix, me] = await Promise.all([
+  const [history, matrix, me, reports] = await Promise.all([
     apiOrForbidden<AuditEntry[]>(
       `/api/v1/admin/audit?targetUserId=${encodeURIComponent(userId)}&limit=20`,
     ),
     apiOrForbidden<RoleDescription[]>('/api/v1/admin/permissions'),
     api<ProfileView>('/api/v1/users/me'),
+    showReports
+      ? read<Page<ReportView>>(
+          `/api/v1/moderation/reports${queryOf({
+            subjectUserId: userId,
+            cursor: reportsCursor,
+            limit: String(REPORTS_PAGE_SIZE),
+          })}`,
+        )
+      : Promise.resolve(null),
   ]);
 
   const account = detail.account;
@@ -183,6 +218,89 @@ export default async function AccountPage({ params }: { params: Promise<{ userId
                   </li>
                 ))}
               </ul>
+            )}
+          </Panel>
+
+          <Panel
+            title="Reports against this account"
+            description="Any report whose subject is this account, newest first. Metadata only: who reported, and what they wrote, are never shown here."
+          >
+            {reports === null ? (
+              <div className="space-y-8 p-16 text-sm">
+                <p className="text-text-muted">
+                  Not loaded with the page: listing reports is recorded in the audit trail, so it
+                  happens when you ask. Needs <code>reports:report:read:any</code>.
+                </p>
+                <Link
+                  href={`/users/${encodeURIComponent(account.userId)}?reports=show`}
+                  className="nx-btn-secondary inline-block"
+                >
+                  Show reports against @{account.handle}
+                </Link>
+              </div>
+            ) : reports.status !== 'ok' ? (
+              <ReadFailure result={reports} permission="reports:report:read:any" />
+            ) : reports.data.items.length === 0 ? (
+              <Empty hint="Reports in specialist queues your roles do not admit, or in categories you have opted out of, are excluded by the server.">
+                No reports against this account.
+              </Empty>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="nx-table">
+                    <caption className="sr-only">Reports against @{account.handle}</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Reported</th>
+                        <th scope="col">Reason</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Case</th>
+                        <th scope="col">Filed</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reports.data.items.map((report) => (
+                        <tr key={report.reportId}>
+                          <td>
+                            {humanise(report.targetType)}{' '}
+                            <span className="text-xs text-text-subtle" title={report.targetId}>
+                              {shortId(report.targetId)}
+                            </span>
+                          </td>
+                          <td>{humanise(report.reason)}</td>
+                          <td>
+                            {report.withdrawn ? (
+                              <span className="nx-pill-neutral">withdrawn</span>
+                            ) : (
+                              humanise(report.status)
+                            )}
+                          </td>
+                          <td>
+                            {report.caseId ? (
+                              <Link
+                                href={`/cases/${report.caseId}`}
+                                className="nx-focusable rounded-sm text-accent-text underline"
+                                title={report.caseId}
+                              >
+                                {shortId(report.caseId)}
+                              </Link>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="text-xs">{timestamp(report.createdAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <CursorPager
+                  path={`/users/${encodeURIComponent(account.userId)}`}
+                  params={{ reports: 'show', reportsCursor }}
+                  nextCursor={reports.data.nextCursor}
+                  cursorParam="reportsCursor"
+                />
+              </>
             )}
           </Panel>
         </div>

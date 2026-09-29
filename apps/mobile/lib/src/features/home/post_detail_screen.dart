@@ -11,8 +11,10 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/emoji_picker.dart';
 import '../../widgets/reaction_bar.dart';
 import '../../widgets/states.dart';
+import '../../widgets/translatable_text.dart';
 import '../moderation/report_sheet.dart';
 import 'post_card.dart';
 
@@ -152,6 +154,14 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     await _reloadComments();
   }
 
+  /// The in-app emoji grid, inserted at the cursor. Focus goes back to the field so typing carries on.
+  Future<void> _insertEmoji() async {
+    final emoji = await showEmojiPicker(context);
+    if (emoji == null || !mounted) return;
+    insertAtCursor(_composer, emoji);
+    _composerFocus.requestFocus();
+  }
+
   Future<void> _submitComment() async {
     final body = _composer.text.trim();
     if (body.isEmpty || _sending) return;
@@ -277,6 +287,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                                       onReply: _startReply,
                                       onChanged: _reloadComments,
                                       onRevealMuted: _revealMuted,
+                                      postLanguage: post.language,
                                     ),
                                 const SizedBox(height: Space.x24),
                               ],
@@ -378,6 +389,12 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
+                IconButton(
+                  key: const Key('comment-emoji'),
+                  onPressed: _insertEmoji,
+                  icon: const Icon(Icons.emoji_emotions_outlined),
+                  tooltip: l10n.emojiPickerOpen,
+                ),
                 Expanded(
                   child: TextField(
                     controller: _composer,
@@ -420,9 +437,14 @@ class CommentTile extends StatefulWidget {
     required this.onReply,
     required this.onChanged,
     this.onRevealMuted,
+    this.postLanguage,
   });
 
   final Comment comment;
+
+  /// The post's language tag. Comments carry none of their own, so "See translation" on a comment is offered by
+  /// the conversation's language (the provider detects the comment's actual one). Null offers nothing.
+  final String? postLanguage;
   final void Function(Comment comment) onReply;
   final Future<void> Function() onChanged;
 
@@ -691,7 +713,16 @@ class _CommentTileState extends State<CommentTile> {
                           style: TextStyle(color: colors.textSubtle, fontSize: 11),
                         ),
                       ),
-                    Text(_body, style: const TextStyle(fontSize: 14, height: 1.4)),
+                    if (_body.trim().isEmpty)
+                      Text(_body, style: const TextStyle(fontSize: 14, height: 1.4))
+                    else
+                      TranslatableText(
+                        targetType: 'COMMENT',
+                        targetId: _comment.id,
+                        language: widget.postLanguage,
+                        textStyle: const TextStyle(fontSize: 14, height: 1.4),
+                        child: Text(_body, style: const TextStyle(fontSize: 14, height: 1.4)),
+                      ),
                     if (_comment.pendingReview)
                       Padding(
                         padding: const EdgeInsetsDirectional.only(top: Space.x6),
@@ -735,6 +766,7 @@ class _CommentTileState extends State<CommentTile> {
               onReply: widget.onReply,
               onChanged: widget.onChanged,
               onRevealMuted: widget.onRevealMuted,
+              postLanguage: widget.postLanguage,
             ),
           if (replies.length > 2 && !_expanded)
             Padding(

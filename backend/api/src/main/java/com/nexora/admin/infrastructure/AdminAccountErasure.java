@@ -35,8 +35,9 @@ public class AdminAccountErasure implements AccountErasure {
 
     @Override
     public Set<String> tablesCovered() {
+        // admin_incident (V1070) names only the staff who opened and last updated it: attribution, kept.
         return Set.of("admin_announcement_dismissal", "admin_announcement", "admin_staff_invitation",
-                "admin_staff_disablement");
+                "admin_staff_disablement", "admin_incident");
     }
 
     @Override

@@ -1,9 +1,11 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { useActionState, useCallback, useState } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
+import type { StickerPayloadDraft } from '@/lib/story-stickers';
 import { createTextStory, type CreateStoryState } from '../../stories-actions';
+import { StickerComposer } from './StickerComposer';
 
 const BACKGROUNDS = ['#6360E8', '#16A886', '#F85639', '#D97706', '#3D39B4', '#171B27'];
 
@@ -26,6 +28,12 @@ export function CreateStoryForm() {
   const [state, action, pending] = useActionState<CreateStoryState, FormData>(createTextStory, {});
   const [text, setText] = useState('');
   const [background, setBackground] = useState<string>('#6360E8');
+  const [stickers, setStickers] = useState<StickerPayloadDraft[]>([]);
+  const [stickersValid, setStickersValid] = useState(true);
+  const onStickers = useCallback((next: StickerPayloadDraft[], valid: boolean) => {
+    setStickers(next);
+    setStickersValid(valid);
+  }, []);
 
   return (
     <form action={action} className="space-y-16" noValidate>
@@ -35,17 +43,21 @@ export function CreateStoryForm() {
         </p>
       ) : null}
 
-      {/* Live preview of the frame. */}
-      <div
-        className="flex aspect-[9/16] max-h-80 items-center justify-center rounded-xl p-24 text-center"
-        style={{ backgroundColor: background }}
-      >
-        <p className="whitespace-pre-wrap text-xl font-semibold text-text-on-accent">
-          {text || t('stories.yourStory')}
-        </p>
-      </div>
+      {/* Live preview of the frame. Once there are stickers the sticker preview below shows the same frame,
+          with the stickers on it to drag, so this one steps aside rather than showing the story twice. */}
+      {stickers.length === 0 ? (
+        <div
+          className="flex aspect-[9/16] max-h-80 items-center justify-center rounded-xl p-24 text-center"
+          style={{ backgroundColor: background }}
+        >
+          <p className="whitespace-pre-wrap text-xl font-semibold text-text-on-accent">
+            {text || t('stories.yourStory')}
+          </p>
+        </div>
+      ) : null}
 
       <input type="hidden" name="background" value={background} />
+      <input type="hidden" name="stickers" value={JSON.stringify(stickers)} />
 
       <div>
         <label htmlFor="textBody" className="nx-label">
@@ -94,11 +106,16 @@ export function CreateStoryForm() {
         </select>
       </div>
 
+      <StickerComposer
+        onChange={onStickers}
+        backdrop={{ color: background, text: text || t('stories.yourStory') }}
+      />
+
       <div className="flex justify-end">
         <button
           type="submit"
           className="nx-btn-primary"
-          disabled={pending || text.trim().length === 0}
+          disabled={pending || text.trim().length === 0 || !stickersValid}
         >
           {pending ? t('composer.posting') : t('stories.share')}
         </button>

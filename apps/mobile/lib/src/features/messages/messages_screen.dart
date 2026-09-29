@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../core/realtime_client.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/conversation.dart';
+import '../../models/presence.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -38,6 +40,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
   final _search = TextEditingController();
   String _query = '';
+
+  /// True while showing the cached copy because the inbox could not be fetched.
+  bool _offlineCopy = false;
+
+  /// Presence of direct-conversation counterparts, by user id.
+  Map<String, Presence> _presence = const {};
 
   @override
   void initState() {
@@ -81,16 +89,50 @@ class _MessagesScreenState extends State<MessagesScreen> {
         _requestCount = requests;
         _loading = false;
         _error = null;
+        _offlineCopy = false;
       });
+      _loadPresence(conversations);
     } catch (error) {
       if (!mounted) return;
       // A quiet refresh that fails leaves the existing list alone rather than replacing readable content
       // with an error.
       if (quiet) return;
+      // Offline: the last list fetched online, marked as such, beats an error screen.
+      if (error is ApiException && error.isNetwork) {
+        final cached = await services.messages.cachedInbox();
+        if (!mounted) return;
+        if (cached != null && cached.isNotEmpty) {
+          setState(() {
+            _conversations = cached;
+            _hasMore = false;
+            _offlineCopy = true;
+            _loading = false;
+            _error = null;
+          });
+          return;
+        }
+      }
       setState(() {
         _error = error;
         _loading = false;
       });
+    }
+  }
+
+  /// Presence for the other person in each direct conversation, as their own settings allow. One batched
+  /// query per load; the dot is simply absent for anyone who does not share it.
+  Future<void> _loadPresence(List<Conversation> conversations) async {
+    final services = NexoraScope.of(context);
+    final viewerId = services.session.me?.userId ?? '';
+    final ids = [
+      for (final conversation in conversations)
+        if (!conversation.isGroup) conversation.counterpart(viewerId: viewerId)?.userId,
+    ].whereType<String>();
+    try {
+      final presence = await services.presence.query(ids);
+      if (mounted) setState(() => _presence = presence);
+    } catch (_) {
+      // Presence is decoration on the inbox; a failure leaves the dots off.
     }
   }
 
@@ -133,6 +175,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
       appBar: AppBar(
         title: Text(l10n.navMessages),
         actions: [
+          IconButton(
+            key: const Key('message-search-open'),
+            onPressed: () => context.push('/messages/search'),
+            icon: const Icon(Icons.manage_search),
+            tooltip: l10n.messageSearchTitle,
+          ),
           IconButton(
             onPressed: () => context.push('/messages/new'),
             icon: const Icon(Icons.add_comment_outlined),
@@ -178,6 +226,14 @@ class _MessagesScreenState extends State<MessagesScreen> {
                       // The request queue is deliberately prominent rather than tucked behind a filter: a
                       // pending request produces no notification at all, so this row is the only place it
                       // is ever surfaced.
+                      if (_offlineCopy)
+                        NoticeBanner(
+                          key: const Key('inbox-offline-copy'),
+                          message: l10n.messagesInboxOfflineCopy,
+                          icon: Icons.cloud_off_outlined,
+                          onAction: _load,
+                          actionLabel: l10n.actionRetry,
+                        ),
                       if (_requestCount > 0 && !searching) _requestsRow(context, l10n),
                       if (searching && visible.isEmpty)
                         Padding(
@@ -205,7 +261,14 @@ class _MessagesScreenState extends State<MessagesScreen> {
                         )
                       else
                         for (final conversation in visible)
-                          _ConversationRow(conversation: conversation, viewerId: viewerId),
+                          _ConversationRow(
+                            conversation: conversation,
+                            viewerId: viewerId,
+                            online: !conversation.isGroup &&
+                                _presence[conversation.counterpart(viewerId: viewerId ?? '')?.userId]
+                                        ?.online ==
+                                    true,
+                          ),
                       if (_hasMore)
                         Padding(
                           padding: const EdgeInsets.all(Space.x16),
@@ -253,10 +316,13 @@ class _MessagesScreenState extends State<MessagesScreen> {
 }
 
 class _ConversationRow extends StatelessWidget {
-  const _ConversationRow({required this.conversation, required this.viewerId});
+  const _ConversationRow({required this.conversation, required this.viewerId, this.online = false});
 
   final Conversation conversation;
   final String? viewerId;
+
+  /// The other person is online and lets the viewer see it.
+  final bool online;
 
   @override
   Widget build(BuildContext context) {
@@ -276,7 +342,32 @@ class _ConversationRow extends StatelessWidget {
               decoration: BoxDecoration(color: colors.surfaceSunken, shape: BoxShape.circle),
               child: Icon(Icons.groups_outlined, size: 20, color: colors.textMuted),
             )
-          : Avatar(label: title, seed: conversation.counterpart(viewerId: viewerId ?? '')?.userId ?? conversation.id),
+          : Semantics(
+              label: online ? l10n.presenceOnline : null,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Avatar(
+                      label: title,
+                      seed: conversation.counterpart(viewerId: viewerId ?? '')?.userId ?? conversation.id),
+                  if (online)
+                    PositionedDirectional(
+                      end: -1,
+                      bottom: -1,
+                      child: Container(
+                        key: const Key('inbox-online-dot'),
+                        width: 12,
+                        height: 12,
+                        decoration: BoxDecoration(
+                          color: colors.success,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: colors.surface, width: 2),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
       title: Row(
         children: [
           Expanded(

@@ -37,7 +37,9 @@ public class PostAccountExport implements AccountExport {
             "reply_settings", "allow_reshare", "original_post_id", "state", "scheduled_for",
             "location_name", "location_lat", "location_lon", "feeling", "language",
             "reaction_count", "comment_count", "share_count", "impression_count",
-            "edited_at", "created_at", "updated_at", "deleted_at");
+            "edited_at", "created_at", "updated_at", "deleted_at", "archived_at",
+            // V1078: a community's decision about the account holder's own post is theirs to see in an export.
+            "community_removed_at", "community_removal_reason");
 
     private static final List<String> MEDIA_COLUMNS = List.of("post_id", "media_asset_id", "sort_order");
 
@@ -55,6 +57,8 @@ public class PostAccountExport implements AccountExport {
             "id", "body", "audience", "media_ids", "community_id", "payload", "created_at", "updated_at");
 
     private static final List<String> HASHTAG_FOLLOW_COLUMNS = List.of("tag", "created_at");
+
+    private static final List<String> IMPRESSION_DAILY_COLUMNS = List.of("day", "impressions");
 
     private final TableExporter exporter;
 
@@ -81,7 +85,8 @@ public class PostAccountExport implements AccountExport {
                 "posts_tag", TAG_COLUMNS,
                 "posts_bookmark", BOOKMARK_COLUMNS,
                 "posts_draft", DRAFT_COLUMNS,
-                "posts_hashtag_follow", HASHTAG_FOLLOW_COLUMNS);
+                "posts_hashtag_follow", HASHTAG_FOLLOW_COLUMNS,
+                "posts_impression_daily", IMPRESSION_DAILY_COLUMNS);
     }
 
     @Override
@@ -128,6 +133,13 @@ public class PostAccountExport implements AccountExport {
                 "Hashtags you chose to follow.");
         exporter.exportBy("posts_hashtag_follow", HASHTAG_FOLLOW_COLUMNS, "user_id", userId, null,
                 hashtagFollows::row);
+
+        Dataset impressionDaily = sink.dataset("posts_impressions_by_day",
+                "How often your posts were shown, by day",
+                "Times your posts were shown to other people on each day (UTC), summed across all your posts. "
+                        + "A count only: it never records who saw them.");
+        exporter.exportBy("posts_impression_daily", IMPRESSION_DAILY_COLUMNS, "author_id", userId, "day",
+                impressionDaily::row);
 
         sink.omit("The duplicate-detection fingerprint of each post",
                 "It is derived from the post text, which is already here, and publishing it would help "

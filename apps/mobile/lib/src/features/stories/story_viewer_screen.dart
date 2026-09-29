@@ -4,6 +4,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/media.dart';
 import '../../models/story.dart';
@@ -14,6 +15,8 @@ import '../../util/format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
 import '../../widgets/video_view.dart';
+import 'story_interactions.dart';
+import 'story_thumbnail.dart';
 
 /// The full-screen story viewer.
 ///
@@ -23,25 +26,40 @@ import '../../widgets/video_view.dart';
 ///
 /// Tap right to advance, tap left to go back, hold to pause. A view is recorded once per story, on first
 /// display, which is what drives the author's viewer list and the tray's unwatched ring.
+///
+/// Three sources, one player: an author's live stories ([userId]), a highlight ([highlightId] — expired and
+/// archived stories the server re-gated for this viewer, in the owner's order), or one story ([storyId],
+/// opened from a "Replied to your story" message). A single story the viewer may no longer see answers 404,
+/// shown as "unavailable" rather than as an error.
 class StoryViewerScreen extends StatefulWidget {
-  const StoryViewerScreen({super.key, required this.userId});
+  const StoryViewerScreen({super.key, required String this.userId}) : highlightId = null, storyId = null;
 
-  final String userId;
+  const StoryViewerScreen.highlight({super.key, required String this.highlightId}) : userId = null, storyId = null;
+
+  const StoryViewerScreen.single({super.key, required String this.storyId}) : userId = null, highlightId = null;
+
+  final String? userId;
+  final String? highlightId;
+  final String? storyId;
 
   @override
   State<StoryViewerScreen> createState() => _StoryViewerScreenState();
 }
 
-class _StoryViewerScreenState extends State<StoryViewerScreen>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _progress =
-      AnimationController(vsync: this)..addStatusListener(_onProgressStatus);
+class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTickerProviderStateMixin {
+  late final AnimationController _progress = AnimationController(vsync: this)..addStatusListener(_onProgressStatus);
 
   List<Story> _stories = const [];
   int _index = 0;
   bool _loading = true;
   Object? _error;
   final _viewed = <String>{};
+
+  /// The highlight's title, shown above the author's name while playing a highlight.
+  String? _highlightTitle;
+
+  /// A single story that answered 404: expired, deleted, or not shared with this viewer any more.
+  bool _unavailable = false;
 
   @override
   void initState() {
@@ -59,23 +77,41 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     setState(() {
       _loading = true;
       _error = null;
+      _unavailable = false;
     });
+    final service = NexoraScope.of(context).stories;
     try {
-      final stories = await NexoraScope.of(context).stories.byAuthor(widget.userId);
+      final List<Story> stories;
+      if (widget.highlightId != null) {
+        final detail = await service.highlight(widget.highlightId!);
+        _highlightTitle = detail.highlight.title;
+        stories = detail.stories;
+      } else if (widget.storyId != null) {
+        stories = [await service.byId(widget.storyId!)];
+      } else {
+        stories = await service.byAuthor(widget.userId!);
+      }
       if (!mounted) return;
       setState(() {
         _stories = stories;
         _loading = false;
         // Resume at the first unwatched story rather than restarting from the beginning — the tray
-        // promised "3 new", so opening on story one would make that count meaningless.
-        _index = stories.indexWhere((story) => !story.viewerHasViewed).clamp(0, stories.length - 1);
+        // promised "3 new", so opening on story one would make that count meaningless. A highlight is a
+        // curated sequence and always starts at its beginning.
+        _index = widget.userId == null
+            ? 0
+            : stories.indexWhere((story) => !story.viewerHasViewed).clamp(0, stories.length - 1);
         if (_index < 0) _index = 0;
       });
       if (_stories.isNotEmpty) _startCurrent();
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _error = error;
+        if (widget.userId == null && error is ApiException && error.status == 404) {
+          _unavailable = true;
+        } else {
+          _error = error;
+        }
         _loading = false;
       });
     }
@@ -99,22 +135,20 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
 
     if (_viewed.add(story.id)) {
       services.stories.markViewed(story.id);
-      services.analytics.record('story_viewed', properties: {
-        'storyId': story.id,
-        'authorId': story.authorId,
-        'position': _index,
-      });
+      services.analytics.record(
+        'story_viewed',
+        properties: {'storyId': story.id, 'authorId': story.authorId, 'position': _index},
+      );
     }
   }
 
   void _onProgressStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed) {
       final story = _stories[_index];
-      NexoraScope.of(context).analytics.record('story_completed', properties: {
-        'storyId': story.id,
-        'watchedMs': story.displayDuration.inMilliseconds,
-        'segmentIndex': _index,
-      });
+      NexoraScope.of(context).analytics.record(
+        'story_completed',
+        properties: {'storyId': story.id, 'watchedMs': story.displayDuration.inMilliseconds, 'segmentIndex': _index},
+      );
       _advance();
     }
   }
@@ -232,15 +266,16 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         body: ErrorStateView(error: _error!, onRetry: _load),
       );
     }
-    if (_stories.isEmpty) {
+    if (_unavailable || _stories.isEmpty) {
+      final (title, body) = _unavailable
+          ? (l10n.storyUnavailableTitle, l10n.storyUnavailableBody)
+          : widget.highlightId != null
+          ? (_highlightTitle ?? l10n.highlightsTitle, l10n.highlightEmpty)
+          : (l10n.storyViewerEmptyTitle, l10n.storyViewerEmptyBody);
       return Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
-        body: EmptyStateView(
-          title: l10n.storyViewerEmptyTitle,
-          message: l10n.storyViewerEmptyBody,
-          icon: Icons.auto_stories_outlined,
-        ),
+        body: EmptyStateView(title: title, message: body, icon: Icons.auto_stories_outlined),
       );
     }
 
@@ -249,140 +284,165 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
 
     return Scaffold(
       backgroundColor: Colors.black,
-      body: GestureDetector(
-        onTapDown: (details) {
-          final width = MediaQuery.of(context).size.width;
-          // "Back" is the leading edge, which is the right-hand side in a right-to-left language.
-          final rtl = Directionality.of(context) == TextDirection.rtl;
-          final dx = details.globalPosition.dx;
-          if (rtl ? dx > width * 0.7 : dx < width * 0.3) {
-            _back();
-          } else {
-            _advance();
-          }
-        },
-        onLongPressStart: (_) => _progress.stop(),
-        onLongPressEnd: (_) => _progress.forward(),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            _content(story),
-            for (final sticker in story.stickers) _sticker(sticker),
-            SafeArea(
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Space.x8, vertical: Space.x8),
-                    child: Row(
-                      children: [
-                        for (var i = 0; i < _stories.length; i++)
-                          Expanded(
-                            child: Container(
-                              height: 2.5,
-                              margin: const EdgeInsets.symmetric(horizontal: 1.5),
-                              decoration: BoxDecoration(
-                                color: Colors.white24,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: i < _index
-                                  ? Container(
-                                      decoration: BoxDecoration(
-                                        color: Colors.white,
-                                        borderRadius: BorderRadius.circular(999),
-                                      ),
-                                    )
-                                  : i == _index
-                                      ? AnimatedBuilder(
-                                          animation: _progress,
-                                          builder: (context, _) => FractionallySizedBox(
-                                            alignment: AlignmentDirectional.centerStart,
-                                            widthFactor: _progress.value,
-                                            child: Container(
-                                              decoration: BoxDecoration(
-                                                color: Colors.white,
-                                                borderRadius: BorderRadius.circular(999),
-                                              ),
-                                            ),
-                                          ),
-                                        )
-                                      : null,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Space.x12),
-                    child: Row(
-                      children: [
-                        Avatar(label: story.authorTitle, seed: story.authorId, size: 32),
-                        const SizedBox(width: Space.x8),
+      // The frame's own tap zones sit *under* the stickers and the reply bar, so tapping a poll answer, a
+      // mention or the reply field acts on that control and never also skips to the next story.
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) {
+              final width = MediaQuery.of(context).size.width;
+              // "Back" is the leading edge, which is the right-hand side in a right-to-left language.
+              final rtl = Directionality.of(context) == TextDirection.rtl;
+              final dx = details.globalPosition.dx;
+              if (rtl ? dx > width * 0.7 : dx < width * 0.3) {
+                _back();
+              } else {
+                _advance();
+              }
+            },
+            onLongPressStart: (_) => _progress.stop(),
+            onLongPressEnd: (_) => _progress.forward(),
+            child: _content(story),
+          ),
+          StoryStickerLayer(key: ValueKey('stickers-${story.id}'), story: story, onChanged: () => setState(() {})),
+          SafeArea(
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.x8, vertical: Space.x8),
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < _stories.length; i++)
                         Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                story.authorTitle,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 14,
-                                ),
-                              ),
-                              Text(
-                                relativeTime(story.createdAt),
-                                style: const TextStyle(color: Colors.white70, fontSize: 11),
-                              ),
-                            ],
+                          child: Container(
+                            height: 2.5,
+                            margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                            decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(999)),
+                            child: i < _index
+                                ? Container(
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  )
+                                : i == _index
+                                ? AnimatedBuilder(
+                                    animation: _progress,
+                                    builder: (context, _) => FractionallySizedBox(
+                                      alignment: AlignmentDirectional.centerStart,
+                                      widthFactor: _progress.value,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: Colors.white,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                : null,
                           ),
                         ),
-                        if (isOwn) ...[
-                          IconButton(
-                            onPressed: () => _showViewers(story),
-                            icon: const Icon(Icons.visibility_outlined, color: Colors.white),
-                            tooltip: l10n.storiesViewers,
-                          ),
-                          IconButton(
-                            onPressed: () => _delete(story),
-                            icon: const Icon(Icons.delete_outline, color: Colors.white),
-                            tooltip: l10n.actionDelete,
-                          ),
-                        ],
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.x12),
+                  child: Row(
+                    children: [
+                      Avatar(label: story.authorTitle, seed: story.authorId, size: 32),
+                      const SizedBox(width: Space.x8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (_highlightTitle != null)
+                              Text(_highlightTitle!, style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                            Text(
+                              story.authorTitle,
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14),
+                            ),
+                            Text(
+                              relativeTime(story.createdAt),
+                              style: const TextStyle(color: Colors.white70, fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (isOwn) ...[
                         IconButton(
-                          onPressed: () {
-                            if (context.canPop()) {
-                              context.pop();
-                            } else {
-                              context.go('/feed');
-                            }
-                          },
-                          icon: const Icon(Icons.close, color: Colors.white),
-                          tooltip: l10n.actionClose,
+                          onPressed: () => _showViewers(story),
+                          icon: const Icon(Icons.visibility_outlined, color: Colors.white),
+                          tooltip: l10n.storiesViewers,
+                        ),
+                        IconButton(
+                          onPressed: () => _delete(story),
+                          icon: const Icon(Icons.delete_outline, color: Colors.white),
+                          tooltip: l10n.actionDelete,
                         ),
                       ],
-                    ),
+                      IconButton(
+                        onPressed: () {
+                          if (context.canPop()) {
+                            context.pop();
+                          } else {
+                            context.go('/feed');
+                          }
+                        },
+                        icon: const Icon(Icons.close, color: Colors.white),
+                        tooltip: l10n.actionClose,
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            if (isOwn)
-              PositionedDirectional(
-                bottom: 0,
-                start: 0,
-                end: 0,
-                child: SafeArea(
-                  child: Padding(
-                    padding: const EdgeInsets.all(Space.x16),
-                    child: Text(
-                      l10n.storyViewerViewCount(story.viewCount),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
+          ),
+          if (isOwn)
+            PositionedDirectional(
+              bottom: 0,
+              start: 0,
+              end: 0,
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(Space.x16),
+                  child: Text(
+                    l10n.storyViewerViewCount(story.viewCount),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                 ),
               ),
-          ],
-        ),
+            )
+          else
+            PositionedDirectional(
+              bottom: 0,
+              start: 0,
+              end: 0,
+              child: SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    Space.x12,
+                    Space.x8,
+                    Space.x12,
+                    Space.x8 + MediaQuery.of(context).viewInsets.bottom,
+                  ),
+                  child: StoryReplyBar(
+                    story: story,
+                    // Typing or choosing a reaction holds the frame; letting go resumes it.
+                    onFocusChanged: (focused) {
+                      if (focused) {
+                        _progress.stop();
+                      } else if (mounted && !_progress.isAnimating) {
+                        _progress.forward();
+                      }
+                    },
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -449,39 +509,6 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     );
   }
 
-  Widget _sticker(StorySticker sticker) {
-    // Fractional positions, so a sticker lands in the same place on a phone and a tablet.
-    return Align(
-      alignment: Alignment(sticker.x * 2 - 1, sticker.y * 2 - 1),
-      child: Transform.rotate(
-        angle: sticker.rotation ?? 0,
-        child: Transform.scale(
-          scale: sticker.scale ?? 1,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: Space.x8, vertical: Space.x4),
-            decoration: BoxDecoration(
-              color: Colors.black54,
-              borderRadius: BorderRadius.circular(Radii.sm),
-            ),
-            child: Text(
-              sticker.kind == 'MENTION' ? '@${sticker.text ?? ''}' : (sticker.text ?? ''),
-              style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  static Color _backgroundFor(BuildContext context, String? token) {
-    final colors = context.colors;
-    return switch (token) {
-      'ACCENT' => colors.accent,
-      'SUCCESS' => colors.success,
-      'WARNING' => colors.warning,
-      'DANGER' => colors.danger,
-      'INK' => colors.text,
-      _ => colors.accent,
-    };
-  }
+  /// Palette tokens from mobile and `#RRGGBB` from the web — see [storyBackground].
+  static Color _backgroundFor(BuildContext context, String? token) => storyBackground(context, token);
 }

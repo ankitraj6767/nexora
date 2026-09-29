@@ -9,23 +9,34 @@ import 'package:image_picker/image_picker.dart';
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/profile.dart';
+import '../../models/settings.dart';
 import '../../services/media_service.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
+import '../../util/birthday_format.dart';
+import '../../util/profile_link_rules.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
+import 'profile_links_editor.dart';
 
 /// Edits what the API accepts for the caller's own profile.
 ///
-/// `PATCH /users/me/profile` takes bio, pronouns, location, website, workplace and education, plus the
+/// `PATCH /users/me/profile` takes bio, pronouns, location, links, workplace and education, plus the
 /// avatar and cover: an asset uploaded through the media pipeline (`avatarMediaId` / `coverMediaId`) or a
 /// removal (`clearAvatar` / `clearCover`). A photo is applied as soon as its upload lands — the same as
 /// onboarding's photo step — so it never waits on the text form's Save. The handle has its own route
 /// (`PATCH /users/me/handle`, the Username row). The display name travels in the same PATCH, only when it
 /// changed; the server's field codes (`BLANK`, `TOO_LONG`, `INVALID_CHARACTERS`) are shown as localised
 /// errors under the field rather than as the server's English.
+///
+/// **Links** (V1074) replaced the single website: up to five, added, removed and reordered in
+/// [ProfileLinksEditor], checked locally by [ProfileLinkRules] and sent as the whole list only when it
+/// changed (the first is what older clients show as the website). **Birthday**: the date is shown read-only;
+/// whether a visible birthday includes the year (`showBirthYear`) travels in the same PATCH, and who may see it
+/// at all is the privacy setting `privacy.profile.birthday_visibility`, saved through `PATCH /privacy/settings`
+/// only when it moved. For a minor that setting is forced to `NO_ONE`, so the control is replaced by the reason.
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key});
 
@@ -54,7 +65,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late final TextEditingController _bio;
   late final TextEditingController _pronouns;
   late final TextEditingController _location;
-  late final TextEditingController _website;
   late final TextEditingController _workplace;
   late final TextEditingController _education;
 
@@ -65,6 +75,21 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   /// The server's refusal of the display name, localised, until the field is edited again.
   String? _displayNameError;
 
+  /// The links as saved, and as edited.
+  late List<ProfileLink> _savedLinks;
+  late List<ProfileLink> _links;
+
+  /// The server's refusals of the links, mapped to rows; cleared on the next edit.
+  Map<int, ProfileLinkProblem> _linkServerProblems = const {};
+
+  late bool _showBirthYear;
+
+  /// The birthday's privacy setting: loaded after the screen opens, so the rest of the form never waits on it.
+  PrivacySettings? _privacy;
+  Object? _privacyError;
+  bool _privacyLoading = true;
+  String? _birthdayVisibility;
+
   @override
   void initState() {
     super.initState();
@@ -73,9 +98,46 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _bio = TextEditingController(text: me?.bio ?? '');
     _pronouns = TextEditingController(text: me?.pronouns ?? '');
     _location = TextEditingController(text: me?.locationText ?? '');
-    _website = TextEditingController(text: me?.websiteUrl ?? '');
+    // A server that predates links still sends the website; it becomes the first row.
+    _savedLinks = me == null
+        ? const []
+        : me.links.isNotEmpty
+            ? me.links
+            : (me.websiteUrl ?? '').isNotEmpty
+                ? [ProfileLink(url: me.websiteUrl!)]
+                : const [];
+    _links = _savedLinks;
+    _showBirthYear = me?.showBirthYear ?? false;
     _workplace = TextEditingController(text: me?.workplace ?? '');
     _education = TextEditingController(text: me?.education ?? '');
+    _loadPrivacy();
+  }
+
+  static const _birthdayKey = 'privacy.profile.birthday_visibility';
+
+  /// The levels `privacy.profile.birthday_visibility` takes (`PrivacyLevel`), widest first.
+  static const _birthdayLevels = ['EVERYONE', 'FOLLOWERS', 'FRIENDS_OF_FRIENDS', 'FRIENDS', 'CLOSE_FRIENDS', 'NO_ONE'];
+
+  Future<void> _loadPrivacy() async {
+    setState(() {
+      _privacyLoading = true;
+      _privacyError = null;
+    });
+    try {
+      final privacy = await NexoraScope.of(context).account.privacySettings();
+      if (!mounted) return;
+      setState(() {
+        _privacy = privacy;
+        _birthdayVisibility = privacy.byKey(_birthdayKey)?.value;
+        _privacyLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _privacyError = error;
+        _privacyLoading = false;
+      });
+    }
   }
 
   @override
@@ -87,7 +149,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _bio.dispose();
     _pronouns.dispose();
     _location.dispose();
-    _website.dispose();
     _workplace.dispose();
     _education.dispose();
     super.dispose();
@@ -212,40 +273,71 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    final l10n = L10n.of(context);
+    if (!ProfileLinkRules.submittable(_links)) {
+      // The rows' problems are already shown beside them; sending would only get the same answer back.
+      showMessage(context, l10n.editProfileLinksFix, isError: true);
+      return;
+    }
     setState(() {
       _saving = true;
       _displayNameError = null;
+      _linkServerProblems = const {};
     });
     final services = NexoraScope.of(context);
     final name = _displayName.text.trim();
     // Absent leaves the name alone, so it is sent only when it changed — an untouched field never races
     // an edit made from another device.
     final nameChanged = name != (services.session.me?.displayName ?? '');
+    // Links and the year choice are sent only when they changed, like the name: the list replaces the whole
+    // set server-side, so re-sending it untouched would race an edit made on another device.
+    final linksChanged = !ProfileLinkRules.sameAsSaved(_links, _savedLinks);
+    final yearChanged = _showBirthYear != (services.session.me?.showBirthYear ?? false);
+    final saved = _privacy?.byKey(_birthdayKey)?.value;
+    final visibility = _birthdayVisibility;
+    final visibilityChanged = _privacy != null && !_privacy!.minor && visibility != null && visibility != saved;
     try {
       await services.profiles.updateOwn(
         displayName: nameChanged ? name : null,
         bio: _bio.text.trim(),
         pronouns: _pronouns.text.trim(),
         locationText: _location.text.trim(),
-        websiteUrl: _website.text.trim(),
+        links: linksChanged ? ProfileLinkRules.toSave(_links) : null,
         workplace: _workplace.text.trim(),
         education: _education.text.trim(),
+        showBirthYear: yearChanged ? _showBirthYear : null,
       );
+      _savedLinks = _links;
       // The session holds the profile every screen renders from, so it has to be refreshed or the
       // profile screen shows the old bio until the next cold start.
       await services.session.refreshProfile();
+      if (visibilityChanged) {
+        // After the profile, so a refused privacy change never leaves the profile edit unapplied — a retry
+        // then re-sends only this. Only this key is sent: sending an unchanged one would mark it explicit
+        // and opt it out of future defaults.
+        final next = await services.account.updatePrivacy({_birthdayKey: visibility});
+        if (mounted) {
+          setState(() {
+            _privacy = next;
+            _birthdayVisibility = next.byKey(_birthdayKey)?.value;
+          });
+        }
+      }
       if (!mounted) return;
       Navigator.of(context).pop();
       showMessage(context, L10n.of(context).editProfileUpdated);
     } on ApiException catch (error) {
       if (!mounted) return;
       final nameError = _displayNameErrorFor(L10n.of(context), error, services.config.config.displayNameMaxChars);
+      final linkProblems = ProfileLinkRules.serverProblems(error.details, _links);
       setState(() {
         _saving = false;
         _displayNameError = nameError;
+        _linkServerProblems = linkProblems;
       });
-      // A refusal of the name is shown under the field; anything else as the usual message.
-      if (nameError == null) showMessage(context, describeError(error), isError: true);
+      // A refusal of the name or a link is shown under the field; anything else as the usual message.
+      if (nameError == null && linkProblems.isEmpty) showMessage(context, describeError(error), isError: true);
+      if (linkProblems.isNotEmpty) showMessage(context, L10n.of(context).editProfileLinksFix, isError: true);
     } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -358,25 +450,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             ),
             const SizedBox(height: Space.x16),
             TextFormField(
-              controller: _website,
-              maxLength: 200,
-              enabled: !_saving,
-              keyboardType: TextInputType.url,
-              decoration: InputDecoration(labelText: l10n.editProfileWebsite, counterText: ''),
-              validator: (value) {
-                final text = value?.trim() ?? '';
-                if (text.isEmpty) return null;
-                final uri = Uri.tryParse(text);
-                // Scheme required. The server stores what it is given and clients render it as a link, so
-                // a bare "example.com" would resolve as a relative path on the web client.
-                if (uri == null || !uri.hasScheme || (uri.scheme != 'http' && uri.scheme != 'https')) {
-                  return l10n.editProfileWebsiteInvalid;
-                }
-                return null;
-              },
-            ),
-            const SizedBox(height: Space.x16),
-            TextFormField(
               controller: _workplace,
               maxLength: 100,
               enabled: !_saving,
@@ -389,6 +462,18 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               enabled: !_saving,
               decoration: InputDecoration(labelText: l10n.editProfileEducation, counterText: ''),
             ),
+            const SizedBox(height: Space.x16),
+            ProfileLinksEditor(
+              initial: _savedLinks,
+              enabled: !_saving,
+              serverProblems: _linkServerProblems,
+              onChanged: (links) => setState(() {
+                _links = links;
+                _linkServerProblems = const {};
+              }),
+            ),
+            const SizedBox(height: Space.x16),
+            _birthday(context, l10n),
             const SizedBox(height: Space.x24),
             Text(
               l10n.editProfilePrivacyNote,
@@ -399,6 +484,92 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       ),
     );
   }
+
+  /// The birthday: the date read-only, who may see it, and whether the year shows.
+  Widget _birthday(BuildContext context, L10n l10n) {
+    final colors = context.colors;
+    final birthday = NexoraScope.of(context).session.me?.birthday;
+    final privacy = _privacy;
+    final muted = TextStyle(color: colors.textMuted, fontSize: 12, height: 1.4);
+    final Widget control;
+    if (_privacyLoading) {
+      control = const Padding(
+        padding: EdgeInsets.symmetric(vertical: Space.x8),
+        child: LinearProgressIndicator(),
+      );
+    } else if (privacy == null || _privacyError != null) {
+      control = Row(
+        children: [
+          Expanded(child: Text(l10n.editProfileBirthdayUnavailable, style: muted)),
+          TextButton(
+            onPressed: _loadPrivacy,
+            style: TextButton.styleFrom(minimumSize: const Size(0, kTapTarget)),
+            child: Text(l10n.actionRetry),
+          ),
+        ],
+      );
+    } else if (privacy.minor) {
+      control = Text(l10n.editProfileBirthdayMinorLocked, key: const Key('edit-profile-birthday-locked'), style: muted);
+    } else {
+      final current = _birthdayVisibility ?? 'NO_ONE';
+      control = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DropdownButtonFormField<String>(
+            key: const Key('edit-profile-birthday-visibility'),
+            initialValue: current,
+            isExpanded: true,
+            decoration: InputDecoration(labelText: l10n.privacyScreenBirthdayVisibility),
+            items: [
+              // A value this list does not know (a newer server) stays selectable rather than being reset.
+              if (!_birthdayLevels.contains(current)) DropdownMenuItem(value: current, child: Text(current)),
+              for (final level in _birthdayLevels)
+                DropdownMenuItem(value: level, child: Text(_levelLabel(l10n, level))),
+            ],
+            onChanged: _saving ? null : (value) => setState(() => _birthdayVisibility = value),
+          ),
+          const SizedBox(height: Space.x4),
+          Text(l10n.editProfileBirthdayVisibilityHelp, style: muted),
+          SwitchListTile(
+            key: const Key('edit-profile-show-birth-year'),
+            contentPadding: EdgeInsets.zero,
+            value: _showBirthYear,
+            onChanged: _saving ? null : (value) => setState(() => _showBirthYear = value),
+            title: Text(l10n.editProfileBirthdayShowYear, style: const TextStyle(fontSize: 14)),
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(l10n.editProfileBirthdayTitle, style: Theme.of(context).textTheme.titleSmall),
+        ),
+        const SizedBox(height: Space.x4),
+        Text(
+          birthday == null
+              ? l10n.editProfileBirthdayNotRecorded
+              : l10n.editProfileBirthdayDate(formatBirthday(birthday, Localizations.localeOf(context).toLanguageTag())),
+          style: const TextStyle(fontSize: 14),
+        ),
+        Text(l10n.editProfileBirthdayFixed, style: muted),
+        const SizedBox(height: Space.x8),
+        control,
+      ],
+    );
+  }
+
+  static String _levelLabel(L10n l10n, String level) => switch (level) {
+        'EVERYONE' => l10n.privacyScreenValueEveryone,
+        'FOLLOWERS' => l10n.profileFollowers,
+        'FRIENDS_OF_FRIENDS' => l10n.privacyScreenValueFriendsOfFriends,
+        'FRIENDS' => l10n.profileFriends,
+        'CLOSE_FRIENDS' => l10n.privacyScreenValueCloseFriends,
+        'NO_ONE' => l10n.privacyScreenValueNoOne,
+        _ => level,
+      };
 
   /// The cover, with the avatar over its leading edge, and a change/remove control for each.
   Widget _images(BuildContext context, Profile? me) {

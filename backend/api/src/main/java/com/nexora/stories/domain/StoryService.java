@@ -283,26 +283,44 @@ public class StoryService implements StoryAccess {
         List<UUID> notifiable = new ArrayList<>();
         List<StoryStickerEntity> rows = new ArrayList<>(requested.size());
 
+        // Kinds and payloads are validated for the whole set before anything is written — see
+        // StoryStickerRules for why a MENTION or POLL payload is rebuilt rather than stored as sent.
+        List<StoryStickerEntity.StickerKind> kinds = new ArrayList<>(requested.size());
+        List<Map<String, Object>> payloads = new ArrayList<>(requested.size());
         for (StickerCommand sticker : requested) {
-            StoryStickerEntity.StickerKind kind;
-            try {
-                kind = StoryStickerEntity.StickerKind.valueOf(sticker.kind());
-            } catch (IllegalArgumentException | NullPointerException e) {
-                throw NexoraException.validation("stickers.kind", "UNSUPPORTED",
-                        "That sticker type isn't available.");
-            }
-
-            String payload = serialise(sticker.payload());
-            rows.add(StoryStickerEntity.of(Uuid7.generate(), storyId, kind, payload,
+            StoryStickerEntity.StickerKind kind = StoryStickerRules.kindOf(sticker.kind());
+            kinds.add(kind);
+            payloads.add(StoryStickerRules.normalise(kind, sticker.payload(),
                     sticker.positionX(), sticker.positionY()));
+        }
+        StoryStickerRules.checkSet(kinds);
+        Map<UUID, AccountDirectory.Account> mentioned = resolveMentions(author, kinds, payloads);
+
+        for (int i = 0; i < requested.size(); i++) {
+            StickerCommand sticker = requested.get(i);
+            StoryStickerEntity.StickerKind kind = kinds.get(i);
+            Map<String, Object> normalised = payloads.get(i);
 
             if (kind == StoryStickerEntity.StickerKind.MENTION) {
-                UUID mentioned = mentionedUserId(sticker.payload());
-                if (mentioned != null && !mentioned.equals(authorId)
-                        && mentionPermitted(author, mentioned)) {
-                    notifiable.add(mentioned);
+                UUID mentionedId = StoryStickerRules.mentionedUserId(normalised);
+                Map<String, Object> withHandle = new LinkedHashMap<>(normalised);
+                // The display handle comes from the directory, never from the client — so the name drawn on
+                // the frame is always the name of the account the sticker points at.
+                withHandle.put("handle", mentioned.get(mentionedId).handle());
+                normalised = withHandle;
+                if (!mentionedId.equals(authorId) && mentionPermitted(author, mentionedId)) {
+                    notifiable.add(mentionedId);
                 }
             }
+
+            String payload = serialise(normalised);
+            if (kind != StoryStickerEntity.StickerKind.MENTION && kind != StoryStickerEntity.StickerKind.POLL
+                    && payload.length() > StoryStickerRules.OPEN_PAYLOAD_MAX_CHARS) {
+                throw NexoraException.validation("stickers.payload", "TOO_LARGE",
+                        "That sticker is too large.");
+            }
+            rows.add(StoryStickerEntity.of(Uuid7.generate(), storyId, kind, payload,
+                    sticker.positionX(), sticker.positionY()));
         }
         stickers.saveAll(rows);
         return List.copyOf(new LinkedHashSet<>(notifiable));
@@ -337,19 +355,37 @@ public class StoryService implements StoryAccess {
         }
     }
 
-    private static UUID mentionedUserId(Map<String, Object> payload) {
-        if (payload == null) {
-            return null;
+    /**
+     * Resolves every mentioned account in one directory read.
+     *
+     * <p>A mention of an account that does not resolve, or that the author may not see (a block in either
+     * direction, a deactivated account), is refused with a field error rather than stored. Storing it would draw
+     * a name over a frame that links to nothing, and for a block it would put the blocker's handle on the
+     * blocked person's story.
+     */
+    private Map<UUID, AccountDirectory.Account> resolveMentions(NexoraPrincipal author,
+                                                                List<StoryStickerEntity.StickerKind> kinds,
+                                                                List<Map<String, Object>> payloads) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        for (int i = 0; i < kinds.size(); i++) {
+            if (kinds.get(i) == StoryStickerEntity.StickerKind.MENTION) {
+                ids.add(StoryStickerRules.mentionedUserId(payloads.get(i)));
+            }
         }
-        Object value = payload.get("userId");
-        if (value == null) {
-            return null;
+        if (ids.isEmpty()) {
+            return Map.of();
         }
-        try {
-            return UUID.fromString(value.toString());
-        } catch (IllegalArgumentException e) {
-            return null;
+        Map<UUID, AccountDirectory.Account> found = new LinkedHashMap<>();
+        accounts.findAllById(ids).forEach(account -> found.put(account.userId(), account));
+        for (UUID id : ids) {
+            boolean visible = found.containsKey(id)
+                    && (id.equals(author.userId()) || !privacy.canViewProfile(author, id).isDenied());
+            if (!visible) {
+                throw NexoraException.validation("stickers.payload.userId", "NOT_FOUND",
+                        "We couldn't find that account to mention.");
+            }
         }
+        return found;
     }
 
     // ------------------------------------------------------------------ read
@@ -535,7 +571,16 @@ public class StoryService implements StoryAccess {
         boolean more = rows.size() > size;
         List<StoryViewEntity> page = more ? rows.subList(0, size) : rows;
 
-        List<StoryViewerView> items = projector.projectViewers(actor, page);
+        // A block either way removes the viewer from the author's list at read time (PRIVACY_MODEL.md §4.1).
+        // StoryBlockPurgeHandler deletes the rows too, but only once the event drains; this is the control. The
+        // cursor still advances over the raw page, so a filtered row never re-appears on the next one.
+        Set<UUID> blockedViewers = page.isEmpty() ? Set.of() : socialGraph.blockedAmong(actor.userId(),
+                page.stream().map(StoryViewEntity::getViewerId).collect(java.util.stream.Collectors.toSet()));
+        List<StoryViewEntity> shown = blockedViewers.isEmpty() ? page : page.stream()
+                .filter(view -> !blockedViewers.contains(view.getViewerId()))
+                .toList();
+
+        List<StoryViewerView> items = projector.projectViewers(actor, shown);
         if (!more || page.isEmpty()) {
             return Page.last(items);
         }

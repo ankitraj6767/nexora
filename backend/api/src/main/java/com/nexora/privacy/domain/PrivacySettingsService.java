@@ -117,6 +117,13 @@ public class PrivacySettingsService {
                             "That isn't a privacy setting we recognise."));
 
             Object value = parse(setting, change.getValue());
+            Object forced = minor ? setting.minorForcedValue() : null;
+            if (forced != null && !forced.equals(value)) {
+                // A rule, not a default (PrivacySetting#minorForcedValue): refused rather than silently clamped, so
+                // the client learns the value it sent was not stored.
+                throw NexoraException.validation(setting.key(), "MINOR_LOCKED",
+                        "This setting can't be changed on an account for someone under 18.");
+            }
             Object previous = merged.get(setting);
 
             if (java.util.Objects.equals(previous, value) && current.isExplicit(setting)) {

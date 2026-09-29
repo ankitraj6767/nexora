@@ -16,7 +16,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 /**
- * Which feed, and the label and empty-state copy for each tab. `HOME` is ranked; the others never are.
+ * Which feed, and the label and empty-state copy for each tab. `HOME` and `DISCOVER` are ranked; the others are not.
  *
  * `communities` is `GET /feed/communities`: posts from communities the viewer is an active member of, newest
  * first, with memberships resolved per request so leaving a community removes its posts immediately.
@@ -49,6 +49,15 @@ const TABS = [
     path: '/api/v1/feed/communities',
     empty: 'feed.emptyCommunities',
     emptyBody: 'feed.emptyCommunitiesBody',
+  },
+  // Recommended public posts from accounts the viewer does not follow (`GET /feed/discover`). Ranked by its own
+  // formula, never mixed into Following; pages by `before` like the others.
+  {
+    key: 'discover',
+    label: 'feed.discoverTab',
+    path: '/api/v1/feed/discover',
+    empty: 'feed.emptyDiscover',
+    emptyBody: 'feed.emptyDiscoverBody',
   },
 ] as const satisfies readonly {
   key: string;
@@ -111,6 +120,8 @@ export default async function FeedPage({
         pollOptionsMax={meta?.pollOptionsMax ?? 4}
         feelings={feelings}
         canSchedule={canSchedule}
+        gifSearch={Boolean(meta?.capabilities?.gifSearch)}
+        gifProvider={meta?.gifProvider ?? null}
       />
 
       <nav

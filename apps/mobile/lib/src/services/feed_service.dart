@@ -16,6 +16,10 @@ class FeedService {
   Future<FeedPage> communities({DateTime? before, int limit = 20}) =>
       _read('/communities', before, limit);
 
+  /// Recommended public posts from accounts the viewer does not follow, ranked by the discover formula. Pages by
+  /// `before` like the others.
+  Future<FeedPage> discover({DateTime? before, int limit = 20}) => _read('/discover', before, limit);
+
   Future<FeedPage> _read(String suffix, DateTime? before, int limit) async {
     final query = <String>['limit=$limit'];
     if (before != null) query.add('before=${Uri.encodeQueryComponent(before.toUtc().toIso8601String())}');

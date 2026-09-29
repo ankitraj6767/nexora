@@ -43,15 +43,18 @@ public class GraphController {
     private final SocialGraph socialGraph;
     private final com.nexora.socialgraph.domain.GraphListService graphLists;
     private final PrivacyDecisionService privacy;
+    private final com.nexora.socialgraph.domain.OwnGraphListService ownLists;
 
     public GraphController(RelationshipWriteService writes,
                            SocialGraph socialGraph,
                            com.nexora.socialgraph.domain.GraphListService graphLists,
-                           PrivacyDecisionService privacy) {
+                           PrivacyDecisionService privacy,
+                           com.nexora.socialgraph.domain.OwnGraphListService ownLists) {
         this.writes = writes;
         this.socialGraph = socialGraph;
         this.graphLists = graphLists;
         this.privacy = privacy;
+        this.ownLists = ownLists;
     }
 
     // ------------------------------------------------------------------ follow
@@ -176,6 +179,31 @@ public class GraphController {
         writes.unmuteUser(CurrentPrincipal.require(), targetId);
     }
 
+    /**
+     * The caller's muted accounts, with each mute's scope and expiry. Keyword mutes are
+     * {@code GET /muted-keywords}.
+     *
+     * <p>Own-account only: there is no path parameter naming whose list, so there is nothing to check. Gated by
+     * the write permission, as {@code GET /muted-keywords} and {@code GET /follow-requests} are — anybody who may
+     * mute may see what they have muted. A lapsed timed mute is not listed.
+     *
+     * <h2>Paging</h2>
+     * Keyset, newest first: pass the last row's {@code since} as {@code before} and its {@code userId} as
+     * {@code beforeId}. Rows are never dropped — a row whose account the caller may no longer see comes back with
+     * a null {@code handle} and {@code displayName} so it can still be unmuted — so a short page is the last one.
+     */
+    @GetMapping("/mutes")
+    @RequiresPermission(Permission.USERS_MUTE_WRITE_OWN)
+    public List<MutedAccountView> mutes(
+            @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "beforeId", required = false) UUID beforeId,
+            @RequestParam(name = "limit", defaultValue = "50") int limit) {
+        return ownLists.mutedAccounts(CurrentPrincipal.require(), before, beforeId, limit).stream()
+                .map(m -> new MutedAccountView(m.userId(), m.handle(), m.displayName(), m.scope().name(),
+                        m.expiresAt(), m.since()))
+                .toList();
+    }
+
     // ------------------------------------------------------------------ keyword mutes
 
     /**
@@ -260,6 +288,25 @@ public class GraphController {
         writes.unrestrict(CurrentPrincipal.require(), targetId);
     }
 
+    /**
+     * The accounts the caller has restricted.
+     *
+     * <p>The only surface that can name them. Restriction is invisible to its target and
+     * {@code RelationshipResponse} does not report it either, so without this a restriction could only be lifted
+     * by remembering who it was on. Own-account only, with no moderator override. Same paging contract as
+     * {@link #mutes}.
+     */
+    @GetMapping("/restrictions")
+    @RequiresPermission(Permission.USERS_RESTRICT_WRITE_OWN)
+    public List<ListedAccountView> restrictions(
+            @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "beforeId", required = false) UUID beforeId,
+            @RequestParam(name = "limit", defaultValue = "50") int limit) {
+        return ownLists.restrictedAccounts(CurrentPrincipal.require(), before, beforeId, limit).stream()
+                .map(ListedAccountView::of)
+                .toList();
+    }
+
     // ------------------------------------------------------------------ close friends
 
     @PostMapping("/close-friends/{targetId}")
@@ -274,6 +321,21 @@ public class GraphController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void removeCloseFriend(@PathVariable UUID targetId) {
         writes.removeCloseFriend(CurrentPrincipal.require(), targetId);
+    }
+
+    /**
+     * The caller's close friends: the audience of a {@code CLOSE_FRIENDS} post. Own-account only — the list is
+     * one-directional and nobody on it is told they are on it. Same paging contract as {@link #mutes}.
+     */
+    @GetMapping("/close-friends")
+    @RequiresPermission(Permission.USERS_CLOSEFRIENDS_WRITE_OWN)
+    public List<ListedAccountView> closeFriends(
+            @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "beforeId", required = false) UUID beforeId,
+            @RequestParam(name = "limit", defaultValue = "50") int limit) {
+        return ownLists.closeFriends(CurrentPrincipal.require(), before, beforeId, limit).stream()
+                .map(ListedAccountView::of)
+                .toList();
     }
 
     // ------------------------------------------------------------------ reads
@@ -409,6 +471,29 @@ public class GraphController {
      */
     public record GraphMemberView(UUID userId, String handle, String displayName,
                                   Instant since) {
+    }
+
+    /**
+     * One entry in the caller's restricted or close-friends list.
+     *
+     * @param handle      null when the caller may no longer see the account; the row is kept so it can be undone
+     * @param displayName null when withheld or unset
+     * @param since       when the row was created. With {@code userId}, the {@code before}/{@code beforeId} cursor
+     */
+    public record ListedAccountView(UUID userId, String handle, String displayName, Instant since) {
+        static ListedAccountView of(com.nexora.socialgraph.domain.OwnGraphListService.ListedAccount row) {
+            return new ListedAccountView(row.userId(), row.handle(), row.displayName(), row.since());
+        }
+    }
+
+    /**
+     * One entry in the caller's muted-accounts list.
+     *
+     * @param scope     {@code ALL}, {@code FEED} or {@code NOTIFICATIONS}
+     * @param expiresAt null for an open-ended mute
+     */
+    public record MutedAccountView(UUID userId, String handle, String displayName, String scope,
+                                   Instant expiresAt, Instant since) {
     }
 
     /** @param pending true when the target requires approval, so the client says "Requested" */

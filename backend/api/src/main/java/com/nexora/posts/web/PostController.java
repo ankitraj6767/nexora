@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -379,6 +380,33 @@ public class PostController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable UUID postId) {
         posts.delete(CurrentPrincipal.require(), postId);
+    }
+
+    /**
+     * Archives one of the caller's posts: hidden from everybody else, not deleted. Idempotent (PUT). The author's own
+     * update permission, because archiving is the author changing who sees their post — the same kind of act as an
+     * audience change, and reversible. 404 for somebody else's post.
+     */
+    @PutMapping("/{postId}/archive")
+    @RequiresPermission(Permission.POSTS_POST_UPDATE_OWN)
+    public PostView archive(@PathVariable UUID postId) {
+        return posts.archive(CurrentPrincipal.require(), postId);
+    }
+
+    /** Restores an archived post to its audience. Idempotent. */
+    @DeleteMapping("/{postId}/archive")
+    @RequiresPermission(Permission.POSTS_POST_UPDATE_OWN)
+    public PostView unarchive(@PathVariable UUID postId) {
+        return posts.unarchive(CurrentPrincipal.require(), postId);
+    }
+
+    /** The caller's own archived posts, most recently archived first, as a cursor page. */
+    @GetMapping("/archived")
+    @RequiresPermission(Permission.POSTS_POST_READ)
+    public com.nexora.platform.pagination.Page<PostView> archived(
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.archived(CurrentPrincipal.require(), cursor, limit);
     }
 
     // ------------------------------------------------------------------ payloads

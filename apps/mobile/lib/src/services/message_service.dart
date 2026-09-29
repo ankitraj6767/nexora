@@ -1,6 +1,9 @@
 import '../core/api_client.dart';
+import '../core/local_store.dart';
 import '../models/conversation.dart';
+import '../models/cursor_page.dart';
 import '../models/message.dart';
+import '../models/presence.dart';
 
 /// Conversations, messages and the message-request queue.
 ///
@@ -9,19 +12,43 @@ import '../models/message.dart';
 /// frame, and a message sent as a frame is readable over HTTP. So history, membership and receipts are
 /// always read here, and the socket only pushes what changed.
 class MessageService {
-  MessageService(this._api);
+  MessageService(this._api, [this._store]);
 
   final NexoraApiClient _api;
+
+  /// Where the inbox's first page is kept for offline display. Optional so a unit test can build the
+  /// service with only an API client.
+  final LocalStore? _store;
 
   // ----------------------------------------------------------- conversations
 
   /// The inbox. A bare array, so pagination is by passing the oldest row's timestamp as `before`.
+  ///
+  /// The first page is also written to [LocalStore] as it arrived, so [cachedInbox] can show it offline.
   Future<List<Conversation>> inbox({DateTime? before, int limit = 30}) async {
     final json = await _api.get('/api/v1/conversations', query: {
       'limit': limit,
       if (before != null) 'before': before.toUtc().toIso8601String(),
     });
-    return _array(json).map(Conversation.fromJson).toList(growable: false);
+    final rows = _array(json).toList(growable: false);
+    if (before == null) _store?.writeCachedInbox(rows).ignore();
+    return rows.map(Conversation.fromJson).toList(growable: false);
+  }
+
+  /// The last inbox page fetched online, or null when there is none. A row that no longer parses is
+  /// skipped rather than failing the whole list.
+  Future<List<Conversation>?> cachedInbox() async {
+    final raw = await _store?.readCachedInbox();
+    if (raw == null) return null;
+    final result = <Conversation>[];
+    for (final row in raw.whereType<Map<String, dynamic>>()) {
+      try {
+        result.add(Conversation.fromJson(row));
+      } catch (_) {
+        // Yesterday's shape meeting today's parser; the rest of the list is still worth showing.
+      }
+    }
+    return result;
   }
 
   Future<Conversation> byId(String conversationId) async {
@@ -60,6 +87,24 @@ class MessageService {
       // Non-fatal: a badge should not fail a screen.
     }
     return 0;
+  }
+
+  // ----------------------------------------------------------------- search
+
+  /// Searches the text of the caller's own messages, newest first (`GET /messages/search`).
+  ///
+  /// The server decides what is findable: conversations the caller is in, messages from after they joined,
+  /// nothing unsent, hidden, in a block, or in an unaccepted request. The cursor is bound to the caller and the
+  /// query, so it is passed back untouched and never reused for a different query.
+  Future<CursorPage<Message>> search(String query,
+      {String? conversationId, String? cursor, int limit = 20}) async {
+    final json = await _api.get('/api/v1/messages/search', query: {
+      'q': query,
+      'limit': limit,
+      'conversationId': ?conversationId,
+      'cursor': ?cursor,
+    });
+    return CursorPage.fromJson(json as Map<String, dynamic>, Message.fromJson);
   }
 
   // --------------------------------------------------------------- messages
@@ -262,17 +307,23 @@ class MessageService {
   }
 
   /// Presence for a set of accounts, subject to each one's own visibility setting.
-  Future<Map<String, bool>> presenceOf(List<String> userIds) async {
-    if (userIds.isEmpty) return const {};
+  Future<Map<String, bool>> presenceOf(List<String> userIds) async =>
+      (await presence(userIds)).map((id, value) => MapEntry(id, value.online));
+
+  /// Presence with last-seen and visibility (`POST /presence/query`), at most 200 ids per call as the
+  /// server bounds it. Every requested id is answered; one that hides presence maps to [Presence.hidden].
+  Future<Map<String, Presence>> presence(List<String> userIds) async {
+    final unique = userIds.where((id) => id.isNotEmpty).toSet().take(200).toList(growable: false);
+    if (unique.isEmpty) return const {};
     try {
-      final json = await _api.post('/api/v1/presence/query', body: {'userIds': userIds});
+      final json = await _api.post('/api/v1/presence/query', body: {'userIds': unique});
       if (json is Map<String, dynamic>) {
-        final result = <String, bool>{};
+        final result = <String, Presence>{};
         json.forEach((key, value) {
           if (value is Map<String, dynamic>) {
-            result[key] = value['online'] as bool? ?? false;
+            result[key] = Presence.fromJson(value);
           } else if (value is bool) {
-            result[key] = value;
+            result[key] = Presence(online: value, visible: true);
           }
         });
         return result;

@@ -36,7 +36,7 @@ class _FeedScreenState extends State<FeedScreen> {
     final colors = context.colors;
 
     return DefaultTabController(
-      length: 4,
+      length: 5,
       child: Scaffold(
         appBar: AppBar(
           title: Text(
@@ -47,7 +47,7 @@ class _FeedScreenState extends State<FeedScreen> {
             IconButton(
               onPressed: () => context.push('/search'),
               icon: const Icon(Icons.search),
-              tooltip: l10n.emptySearchTitle,
+              tooltip: l10n.emptySearchTitle(Brand.name),
             ),
             IconButton(
               onPressed: () => context.push('/saved'),
@@ -59,11 +59,15 @@ class _FeedScreenState extends State<FeedScreen> {
             const NotificationBell(),
           ],
           bottom: TabBar(
+            // Five feeds do not fit a phone's width at a readable size; scrolling keeps each label whole.
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
             tabs: [
               Tab(text: l10n.feedForYou),
               Tab(text: l10n.feedFollowing),
               Tab(text: l10n.feedFriends),
               Tab(text: l10n.feedCommunities),
+              Tab(text: l10n.feedDiscoverTab),
             ],
           ),
         ),
@@ -77,6 +81,7 @@ class _FeedScreenState extends State<FeedScreen> {
                   _FeedList(kind: _FeedKind.following),
                   _FeedList(kind: _FeedKind.friends),
                   _FeedList(kind: _FeedKind.communities),
+                  _FeedList(kind: _FeedKind.discover),
                 ],
               ),
             ),
@@ -87,7 +92,7 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 }
 
-enum _FeedKind { home, following, friends, communities }
+enum _FeedKind { home, following, friends, communities, discover }
 
 /// Shows what the outbox is holding.
 ///
@@ -187,6 +192,7 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
         _FeedKind.following => 'following',
         _FeedKind.friends => 'friends',
         _FeedKind.communities => 'communities',
+        _FeedKind.discover => 'discover',
       };
 
   Future<PageResult<Post>> _load(Object? cursor) async {
@@ -199,6 +205,7 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
         _FeedKind.following => await services.feed.following(before: before),
         _FeedKind.friends => await services.feed.friends(before: before),
         _FeedKind.communities => await services.feed.communities(before: before),
+        _FeedKind.discover => await services.feed.discover(before: before),
       };
       _scheduleImpressions(page.items);
       _feedKind = page.kind;
@@ -253,6 +260,7 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
         _FeedKind.following => l10n.feedFollowingEmpty,
         _FeedKind.friends => l10n.feedFriendsEmpty,
         _FeedKind.communities => l10n.feedCommunitiesEmpty,
+        _FeedKind.discover => l10n.feedDiscoverEmpty,
       },
       emptyIcon: Icons.dynamic_feed_outlined,
       emptyAction: widget.kind == _FeedKind.communities

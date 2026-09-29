@@ -81,7 +81,7 @@ test.describe('authentication', () => {
     await page.goto('/login');
     await page.getByLabel('Email or username', { exact: true }).fill(account.email);
     await page.getByLabel('Password', { exact: true }).fill('definitely-not-the-password');
-    await page.getByRole('button', { name: /sign in/i }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
     const alert = page.getByRole('alert');
     await expect(alert).toBeVisible();
@@ -99,7 +99,7 @@ test.describe('authentication', () => {
       .getByLabel('Email or username', { exact: true })
       .fill(`never-existed-${Date.now()}@nexora.test`);
     await page.getByLabel('Password', { exact: true }).fill('definitely-not-the-password');
-    await page.getByRole('button', { name: /sign in/i }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
     const unknownAccountMessage = (await page.getByRole('alert').textContent()) ?? '';
     expect(

@@ -72,7 +72,8 @@ class StaffCaseServiceTest {
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
     private final CaseService caseService = new CaseService(cases, Mockito.mock(ReportRepository.class),
-            Mockito.mock(DecisionRepository.class), Mockito.mock(StrikeRepository.class), optOuts, accounts, clock);
+            Mockito.mock(DecisionRepository.class), Mockito.mock(StrikeRepository.class), optOuts, accounts,
+            store, audit, clock);
 
     private final StaffCaseService service = new StaffCaseService(cases, caseService, targets, policies,
             new TriageScorer(), standing, accounts, labels, store, audit, clock);

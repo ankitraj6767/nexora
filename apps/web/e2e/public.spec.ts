@@ -146,7 +146,14 @@ test.describe('public pages for signed-out visitors', () => {
 
     const sitemap = await request.get('/sitemap.xml');
     expect(sitemap.ok()).toBe(true);
-    expect(await sitemap.text()).toContain('<urlset');
+    // A sitemap index of per-type shards (lib/sitemap-index.ts); every shard is a plain urlset.
+    const index = await sitemap.text();
+    expect(index).toContain('<sitemapindex');
+    const shard = /<loc>[^<]*(\/sitemap\/static\.xml)<\/loc>/.exec(index)?.[1];
+    expect(shard).toBeDefined();
+    const staticShard = await request.get(shard ?? '/sitemap/static.xml');
+    expect(staticShard.ok()).toBe(true);
+    expect(await staticShard.text()).toContain('<urlset');
   });
 
   test('a signed-in reader gets the app shell on the same public route', async ({ page }) => {

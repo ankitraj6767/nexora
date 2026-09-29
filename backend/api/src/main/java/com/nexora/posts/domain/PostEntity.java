@@ -78,6 +78,14 @@ public class PostEntity {
     @Column(name = "community_id", updatable = false)
     private UUID communityId;
 
+    /**
+     * The event whose discussion thread this post belongs to (V1062), or null. Raw uuid with no FK, like
+     * {@code community_id}. Mutually exclusive with a community and with a page author
+     * ({@code posts_post_event_exclusive}); gated by the event's own visibility in addition to the audience.
+     */
+    @Column(name = "event_id", updatable = false)
+    private UUID eventId;
+
     @Column(name = "kind", nullable = false, length = 16)
     private String kind = Kind.TEXT.name();
 
@@ -169,6 +177,27 @@ public class PostEntity {
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
+    /**
+     * When the author archived the post (V1060), or null. An archived post is hidden from everybody but its author
+     * without being deleted: {@link PostVisibility} withholds it through the container stage, after the author
+     * short-circuit, and every listing query excludes it so a page is not a page of holes.
+     */
+    @Column(name = "archived_at")
+    private Instant archivedAt;
+
+    /**
+     * When a community moderator removed this published post from its community (V1078), or null. Always set together
+     * with {@link #archivedAt}, which is what hides it — the container stage and every listing query already withhold
+     * an archived post from everybody but its author — and this is what makes the hiding permanent: a removed post
+     * cannot be unarchived. See {@link #removeFromCommunity}.
+     */
+    @Column(name = "community_removed_at")
+    private Instant communityRemovedAt;
+
+    /** {@code CommunityRemovalReason} name, shown to the author; null unless {@link #communityRemovedAt} is set. */
+    @Column(name = "community_removal_reason", length = 24)
+    private String communityRemovalReason;
+
     protected PostEntity() {
         // JPA
     }
@@ -233,6 +262,29 @@ public class PostEntity {
         if (heldForApproval) {
             post.state = State.PENDING_APPROVAL.name();
         }
+        return post;
+    }
+
+    /**
+     * A post written into an event's discussion thread (V1062).
+     *
+     * <p>A separate factory for the reason {@link #publishToCommunity} is one: {@code event_id} is
+     * {@code updatable = false}. Always published immediately — an event has no approval queue; its hosts remove
+     * entries after the fact instead.
+     *
+     * @param eventId the event. Required — an ordinary post uses {@link #publish}
+     */
+    public static PostEntity publishToEvent(UUID id, UUID authorId, Kind kind, String body,
+                                            Audience audience, ReplySettings replySettings,
+                                            boolean allowReshare, String language, Long simhash,
+                                            UUID eventId, Instant now) {
+        if (eventId == null) {
+            throw new IllegalArgumentException(
+                    "publishToEvent() requires an event; use publish() for an ordinary post");
+        }
+        PostEntity post = new PostEntity(id, authorId, kind, body, audience, replySettings,
+                allowReshare, language, simhash, now);
+        post.eventId = eventId;
         return post;
     }
 
@@ -387,6 +439,81 @@ public class PostEntity {
     }
 
     /**
+     * Archives the post. Idempotent: a second call keeps the first timestamp, so the archive list's order (and its
+     * cursor) does not move under a retried request.
+     *
+     * @return whether the post was not archived before this call
+     */
+    public boolean archive(Instant now) {
+        if (this.archivedAt != null) {
+            return false;
+        }
+        this.archivedAt = now;
+        return true;
+    }
+
+    /**
+     * Restores an archived post to its audience. @return whether it was archived before this call
+     *
+     * <p>Never for a post a community moderator removed ({@link #isRemovedByCommunity()}): that archive is theirs, not
+     * the author's, and {@code posts_post_community_removal_consistent} refuses the write. The service refuses first,
+     * with a message; this guard is what stops any other caller reaching the constraint.
+     */
+    public boolean unarchive() {
+        if (this.archivedAt == null || this.communityRemovedAt != null) {
+            return false;
+        }
+        this.archivedAt = null;
+        return true;
+    }
+
+    /**
+     * Removes this published community post from its community on a moderator's decision (V1078).
+     *
+     * <p>Archives it (keeping an archive time the author already set, though a caller never reaches here for an archived
+     * post) and records why. Idempotent: a second removal keeps the first time and reason, so a second moderator's
+     * click neither rewrites the reason the author was told nor raises a second event.
+     *
+     * @return whether the post was not removed before this call
+     */
+    public boolean removeFromCommunity(com.nexora.posts.api.CommunityRemovalReason reason, Instant now) {
+        if (this.communityRemovedAt != null) {
+            return false;
+        }
+        if (this.communityId == null) {
+            throw new IllegalStateException("Only a community post can be removed from a community");
+        }
+        this.communityRemovedAt = now;
+        this.communityRemovalReason = reason.name();
+        if (this.archivedAt == null) {
+            this.archivedAt = now;
+        }
+        return true;
+    }
+
+    public boolean isRemovedByCommunity() {
+        return communityRemovedAt != null;
+    }
+
+    public Instant getCommunityRemovedAt() {
+        return communityRemovedAt;
+    }
+
+    public com.nexora.posts.api.CommunityRemovalReason getCommunityRemovalReason() {
+        return communityRemovalReason == null ? null
+                : com.nexora.posts.api.CommunityRemovalReason.parse(communityRemovalReason).orElse(
+                        com.nexora.posts.api.CommunityRemovalReason.OTHER);
+    }
+
+    public boolean isArchived() {
+        return archivedAt != null;
+    }
+
+    public Instant getArchivedAt() {
+        return archivedAt;
+    }
+
+    /**
      * Sets or clears the location.
      *
      * <h2>Coordinates are rounded here, not trusted to the caller</h2>
@@ -495,6 +622,16 @@ public class PostEntity {
     /** Whether this post belongs to a community. */
     public boolean isInCommunity() {
         return communityId != null;
+    }
+
+    /** Whether this post belongs to an event's discussion thread. */
+    public boolean isInEvent() {
+        return eventId != null;
+    }
+
+    /** The event whose discussion this post is in, or null. */
+    public UUID getEventId() {
+        return eventId;
     }
 
     /**

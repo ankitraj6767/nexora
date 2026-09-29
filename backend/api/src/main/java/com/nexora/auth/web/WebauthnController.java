@@ -28,7 +28,13 @@ import java.util.UUID;
 /**
  * WebAuthn (passkey and security key) ceremonies.
  *
- * <h2>Why the two login routes are anonymous</h2>
+ * <h2>Passwordless sign-in</h2>
+ * {@code /login/options} and {@code /login} are the one pair that takes no ticket: the passkey <em>is</em> the
+ * sign-in. They stay non-oracular by construction — the options route takes no input at all, and every refusal on
+ * the completion route is the same {@code PASSKEY_NOT_ACCEPTED} — and they open the session through the same
+ * {@code LoginService} path as a password.
+ *
+ * <h2>Why the two second-factor routes are anonymous</h2>
  * {@code /assertion/options} and {@code /assertion} are reached between the password step and a session
  * existing, so there is no token to present. They are not unauthenticated in any meaningful sense: both
  * require the single-use, five-minute, device-bound MFA ticket issued by {@code POST /auth/login}, which
@@ -36,7 +42,7 @@ import java.util.UUID;
  * {@code /assertion/options} from becoming an oracle for "does this account have a passkey".
  *
  * <h2>Separate from {@link AuthController} on purpose</h2>
- * The ceremony surface is ten routes with their own vocabulary, and folding it into a controller that is
+ * The ceremony surface is twelve routes with their own vocabulary, and folding it into a controller that is
  * already the largest in the module would bury the anonymous ones. The startup inventory prints every
  * {@link PermitAnonymous} reason, so keeping the passkey routes together makes that audit line readable.
  */
@@ -142,6 +148,45 @@ public class WebauthnController {
 
         return AuthResponses.LoginResponse.authenticated(
                 authenticated.session(), authenticated.newDevice(), authenticated.reactivated());
+    }
+
+    // ------------------------------------------------------------------ passwordless sign-in
+
+    /**
+     * Options for a passwordless sign-in with a passkey: {@code navigator.credentials.get} with an empty
+     * {@code allowCredentials}, so the authenticator offers its own discoverable credentials.
+     *
+     * <p>Takes no body. Nothing about the caller or any account shapes the answer, which is why it cannot be used to
+     * ask whether an account exists or has a passkey.
+     */
+    @PostMapping("/login/options")
+    @PermitAnonymous(reason = "Starts a passwordless passkey sign-in, which by definition has no session yet. "
+            + "Takes no input and returns only a fresh server challenge with an empty allow-list, identical for "
+            + "every caller, so it reveals nothing about any account. The challenge is single-use, expires in "
+            + "5 minutes and is bound to the requesting device. Rate limited per IP+device and per IP, "
+            + "fail-closed.")
+    public WebauthnService.AssertionOptions passkeySignInOptions(HttpServletRequest httpRequest) {
+        return webauthn.beginPasskeySignIn(ClientContexts.from(httpRequest));
+    }
+
+    /**
+     * Completes a passwordless sign-in.
+     *
+     * <p>Returns the same {@code LoginResponse} as {@code POST /auth/login}, so a client has one branch for every
+     * sign-in. Today it is always {@code AUTHENTICATED} with {@code amr = ["webauthn"]}; a
+     * {@code DEVICE_VERIFICATION_REQUIRED} is possible in the contract because the new-device policy is consulted,
+     * though that policy currently challenges password sign-ins only.
+     */
+    @PostMapping("/login")
+    @PermitAnonymous(reason = "A signature, with user verification, over a server-issued challenge from a "
+            + "registered passkey is the credential. The challenge is single-use and spent before the signature "
+            + "is checked; every refusal is the same 401 PASSKEY_NOT_ACCEPTED so credential ids cannot be "
+            + "probed. Rate limited per IP+device and per IP, fail-closed.")
+    public AuthResponses.LoginResponse passkeySignIn(
+            @Valid @RequestBody ResponseOnlyRequest request,
+            HttpServletRequest httpRequest) {
+        return AuthResponses.LoginResponse.of(
+                webauthn.completePasskeySignIn(request.response(), ClientContexts.from(httpRequest)));
     }
 
     // ------------------------------------------------------------------ step-up

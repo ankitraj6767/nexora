@@ -1,3 +1,5 @@
+import '../util/page_contact_rules.dart';
+
 /// A page — the API's `PageView`. Businesses, creators, public figures, organisations and brands.
 ///
 /// Named `PageProfile` rather than `Page` because `Page` is a Flutter widget and a route concept; a
@@ -22,8 +24,9 @@ class PageProfile {
     this.coverMediaId,
     this.contactEmail,
     this.contactPhone,
+    this.contactAddress,
     this.websiteUrl,
-    this.ctaLabel,
+    this.ctaType,
     this.ctaUrl,
     this.createdAt,
     required this.canPublish,
@@ -55,8 +58,17 @@ class PageProfile {
   final String? coverMediaId;
   final String? contactEmail;
   final String? contactPhone;
+
+  /// A free-text address (V1064), withheld exactly like the email and phone.
+  final String? contactAddress;
   final String? websiteUrl;
-  final String? ctaLabel;
+
+  /// One of [PageContactRules.ctaTypes], or null. `CALL` / `EMAIL` carry no [ctaUrl] and use the contact
+  /// phone / email; every other type carries an `https` [ctaUrl].
+  ///
+  /// The server sends a type rather than a label, so the button text is the client's localised copy. This
+  /// model used to read a `ctaLabel` the server never sent, so no page ever showed its button.
+  final String? ctaType;
   final String? ctaUrl;
   final DateTime? createdAt;
 
@@ -78,7 +90,34 @@ class PageProfile {
   /// Everybody with any role reads insights. Mirrors `PageRole.canReadInsights`.
   bool get canSeeInsights => viewerRole != null;
 
-  bool get hasCta => ctaLabel != null && ctaLabel!.isNotEmpty && ctaUrl != null && ctaUrl!.isNotEmpty;
+  /// Where the call-to-action goes: `tel:` for `CALL`, `mailto:` for `EMAIL`, otherwise the `https` link — or
+  /// null when the button has nowhere real to go (no type, a withheld contact detail, or a link that would not
+  /// pass the server's own rule). A button without a target is not drawn.
+  Uri? get ctaTarget {
+    final type = ctaType;
+    if (type == null || type.isEmpty) return null;
+    switch (type) {
+      case 'CALL':
+        final phone = contactPhone;
+        return phone != null && PageContactRules.isValidPhone(phone.trim())
+            ? PageContactRules.telUri(phone)
+            : null;
+      case 'EMAIL':
+        final email = contactEmail;
+        return email != null && PageContactRules.isValidEmail(email.trim())
+            ? PageContactRules.mailtoUri(email)
+            : null;
+      default:
+        final url = ctaUrl;
+        return url != null && PageContactRules.isValidCtaUrl(url) ? Uri.parse(url.trim()) : null;
+    }
+  }
+
+  bool get hasCta => ctaTarget != null;
+
+  /// Whether any contact detail is present, so an empty Contact card is never drawn.
+  bool get hasContact => [contactPhone, contactEmail, contactAddress, websiteUrl]
+      .any((value) => value != null && value.trim().isNotEmpty);
 
   factory PageProfile.fromJson(Map<String, dynamic> json) => PageProfile(
         id: json['id'] as String,
@@ -95,8 +134,9 @@ class PageProfile {
         coverMediaId: json['coverMediaId'] as String?,
         contactEmail: json['contactEmail'] as String?,
         contactPhone: json['contactPhone'] as String?,
+        contactAddress: json['contactAddress'] as String?,
         websiteUrl: json['websiteUrl'] as String?,
-        ctaLabel: json['ctaLabel'] as String?,
+        ctaType: json['ctaType'] as String?,
         ctaUrl: json['ctaUrl'] as String?,
         createdAt: _date(json['createdAt']),
         // Defaults to false, which is the safe direction: a missing field hides a composer rather than

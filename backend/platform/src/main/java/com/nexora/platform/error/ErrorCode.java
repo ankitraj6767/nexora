@@ -39,6 +39,12 @@ public enum ErrorCode {
     OTP_EXPIRED(HttpStatus.UNAUTHORIZED, "That code has expired. We can send a new one."),
     /** A Google or Apple response we could not verify: a bad or foreign ID token, a spent nonce, a refused code. */
     OAUTH_FAILED(HttpStatus.UNAUTHORIZED, "We couldn't confirm that sign-in. Please try again."),
+    /**
+     * A passwordless passkey sign-in that did not verify, for any reason: an unknown, spent or expired ceremony, a
+     * credential this deployment does not hold, a user handle that does not match, a bad signature or a counter that
+     * went backwards. One code for all of them, so the route cannot be used to learn which credentials exist.
+     */
+    PASSKEY_NOT_ACCEPTED(HttpStatus.UNAUTHORIZED, "That passkey couldn't be used to sign in."),
 
     // ---------------------------------------------------------------- 403 authorization
     FORBIDDEN(HttpStatus.FORBIDDEN, "You don't have permission to do that."),
@@ -78,6 +84,8 @@ public enum ErrorCode {
     FRIENDS_LIST_PRIVATE(HttpStatus.FORBIDDEN, "This person's friends list is private."),
     FOLLOWING_LIST_PRIVATE(HttpStatus.FORBIDDEN, "This person's following list is private."),
     FOLLOWERS_LIST_PRIVATE(HttpStatus.FORBIDDEN, "This person's followers list is private."),
+    /** {@code PROFILE_COMMUNITIES_VISIBILITY} withholds the profile's Communities tab from this viewer. */
+    COMMUNITIES_LIST_PRIVATE(HttpStatus.FORBIDDEN, "This person's communities are private."),
     AGE_RESTRICTED(HttpStatus.FORBIDDEN, "This content is limited to adult accounts."),
     LINK_NOT_PERMITTED_YET(HttpStatus.FORBIDDEN, "Verify your email or phone to include links."),
     /**

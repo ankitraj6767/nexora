@@ -264,10 +264,24 @@ public class CommunityContentService {
      */
     @Transactional(readOnly = true)
     public List<LogEntryView> moderationLog(NexoraPrincipal actor, UUID communityId, Integer limit) {
+        return moderationLog(actor, communityId, limit, null, null);
+    }
+
+    /**
+     * One page of the moderation log, older than a keyset position.
+     *
+     * <p>A bare array paged by {@code (before, beforeId)} — the last entry's {@code createdAt} and {@code id} —
+     * rather than a signed cursor, matching the community timeline and keeping the response shape every client
+     * already reads. Both halves are required together; either alone reads the first page, because a timestamp
+     * without the id cannot break a tie between two entries written in the same instant.
+     */
+    @Transactional(readOnly = true)
+    public List<LogEntryView> moderationLog(NexoraPrincipal actor, UUID communityId, Integer limit,
+                                            Instant before, UUID beforeId) {
         authority.requireModerator(actor, communityId);
         int size = Math.min(limit == null || limit <= 0 ? 20 : limit, LOG_PAGE_MAX);
 
-        return moderationLogEntries.findForCommunity(communityId, null, null, Limit.of(size)).stream()
+        return moderationLogEntries.findForCommunity(communityId, before, beforeId, Limit.of(size)).stream()
                 .map(entry -> new LogEntryView(
                         entry.getId(),
                         entry.getActorId(),

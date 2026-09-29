@@ -103,6 +103,24 @@ public record RateLimitPolicy(
             closed("password.confirm", 5, Duration.ofMinutes(15));
     public static final RateLimitPolicy MFA_VERIFY =
             closed("mfa.verify", 5, Duration.ofMinutes(10));
+    /**
+     * Passwordless passkey sign-in ({@code POST /auth/webauthn/login/options} and {@code /login}), per address and
+     * device together.
+     *
+     * <p>Both routes are anonymous and the first writes a ceremony row, so neither may be unmetered. Ten per ten
+     * minutes covers a login page that starts a conditional-UI request on every load, a retry after a cancelled
+     * sheet, and the completion itself, several times over. Separate from the login buckets so a household
+     * signing in with passkeys does not spend the password budget, and the reverse.
+     */
+    public static final RateLimitPolicy PASSKEY_SIGN_IN =
+            closed("passkey.signin", 10, Duration.ofMinutes(10));
+    /**
+     * The per-address backstop for {@link #PASSKEY_SIGN_IN}. The device id is client-supplied, so rotating it would
+     * otherwise mint a fresh bucket per request; this bounds one address whatever it claims to be. Higher than the
+     * per-device budget because a carrier NAT or an office shares one address.
+     */
+    public static final RateLimitPolicy PASSKEY_SIGN_IN_PER_IP =
+            closed("passkey.signin.ip", 60, Duration.ofMinutes(10));
     public static final RateLimitPolicy OTP_SEND =
             closed("otp.send", 5, Duration.ofHours(1));
     public static final RateLimitPolicy OTP_VERIFY =
@@ -162,6 +180,27 @@ public record RateLimitPolicy(
             open("report.create", 30, Duration.ofDays(1));
     public static final RateLimitPolicy SEARCH =
             open("search", 1_000, Duration.ofDays(1));
+    /**
+     * GIF picker searches and trending pages, per account per hour ({@code GET /media/gifs/*}).
+     *
+     * <p>Separate from {@link #SEARCH} because every call spends the deployment's quota with a third-party
+     * provider (Tenor or Giphy) under one server-side key, so one account paging a picker in a loop must not be
+     * able to exhaust it for everybody. 300 an hour is a picker opened and scrolled many times over; imports are
+     * bounded separately by {@link #UPLOAD_TICKET}, because an import creates an asset like an upload does.
+     */
+    public static final RateLimitPolicy GIF_SEARCH =
+            open("gif.search", 300, Duration.ofHours(1));
+    /**
+     * "See translation", per account per hour ({@code POST /translations}).
+     *
+     * <p>Same shape as {@link #GIF_SEARCH} and for the same reason: every uncached call spends the deployment's quota
+     * with one third-party translation provider under one server-side key. 300 an hour covers a reader with automatic
+     * translation on scrolling a long feed (clients translate only what is on screen) several times over. Fails open
+     * like the other product budgets — a limiter outage costs provider quota, which is bounded and visible, not
+     * access to anybody's account.
+     */
+    public static final RateLimitPolicy TRANSLATION =
+            open("translation", 300, Duration.ofHours(1));
     public static final RateLimitPolicy COMMUNITY_CREATE =
             open("community.create", 5, Duration.ofDays(1));
     /**

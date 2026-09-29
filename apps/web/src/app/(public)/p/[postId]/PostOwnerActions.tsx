@@ -6,7 +6,7 @@ import type { FeelingOption } from '@/lib/types';
 import { feelingLabelKey } from '@/lib/feelings';
 import { useT } from '@/i18n/client';
 import { Dialog } from '@/app/_ui/Dialog';
-import { editPost } from '@/app/_post/post-actions';
+import { editPost, setPostArchived } from '@/app/_post/post-actions';
 import { deletePost } from './comment-actions';
 
 /**
@@ -33,6 +33,8 @@ export function PostOwnerActions({
   feeling,
   feelings,
   editable = true,
+  archived = false,
+  removedByCommunity = false,
 }: {
   postId: string;
   body: string;
@@ -42,13 +44,36 @@ export function PostOwnerActions({
   feelings: FeelingOption[];
   /** False for a plain repost, which has no words of its own. */
   editable?: boolean;
+  /** `PostView.archivedAt` is set: hidden from everybody but the author. */
+  archived?: boolean;
+  /**
+   * `PostView.communityRemoval` is set (V1078): the community's moderators removed it. It is archived and the server
+   * refuses an unarchive, so the archive toggle is not offered.
+   */
+  removedByCommunity?: boolean;
 }) {
   const t = useT();
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+
+  /** Not optimistic: the label flips once the server has agreed, and the page re-renders from it. */
+  function toggleArchive() {
+    setError(null);
+    setNotice(null);
+    startTransition(async () => {
+      const result = await setPostArchived(postId, !archived);
+      if (result.ok) {
+        setNotice(archived ? t('post.unarchived') : t('post.archived'));
+        router.refresh();
+      } else {
+        setError(result.error ?? t('post.errors.archiveFailed'));
+      }
+    });
+  }
 
   function remove() {
     setError(null);
@@ -109,6 +134,17 @@ export function PostOwnerActions({
             {t('editPost.open')}
           </button>
         ) : null}
+        {removedByCommunity ? null : (
+          <button
+            type="button"
+            onClick={toggleArchive}
+            disabled={isPending}
+            className="nx-btn-ghost px-12 text-xs"
+            aria-describedby={`${postId}-archive-help`}
+          >
+            {archived ? t('post.unarchive') : t('post.archive')}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setConfirming(true)}
@@ -117,6 +153,14 @@ export function PostOwnerActions({
           {t('post.delete')}
         </button>
       </div>
+      <p id={`${postId}-archive-help`} className="sr-only">
+        {archived ? t('post.unarchiveHelp') : t('post.archiveHelp')}
+      </p>
+      {notice ? (
+        <p aria-live="polite" className="text-xs text-text-muted">
+          {notice}
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-danger">
           {error}

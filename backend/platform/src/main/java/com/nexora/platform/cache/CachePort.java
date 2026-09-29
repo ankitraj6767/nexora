@@ -2,6 +2,9 @@ package com.nexora.platform.cache;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -51,6 +54,26 @@ public interface CachePort {
 
     /** As {@link #get(CacheNamespace, CacheKey, Class)}, for generic types such as {@code List<T>}. */
     <T> Optional<T> get(CacheNamespace namespace, CacheKey key, TypeReference<T> type);
+
+    /**
+     * Reads several keys of one namespace, for batch hydration.
+     *
+     * <p>Returns only the keys that hit; a caller loads the rest from the source of truth in one batch and
+     * {@link #put}s them. Fails open like {@link #get}: an outage returns an empty map, so every key is a
+     * miss and the caller's batch load answers the whole request. Implementations that can do it in one
+     * round trip should — {@link RedisCache} uses one {@code MGET} — because a page of fifty ids read with
+     * fifty {@code GET}s is slower than the database query it is meant to save.
+     *
+     * <p>Absence sentinels are reported as misses here. The only namespaces read in batch do not cache
+     * absence, and a caller that needed the distinction would use {@link #getOrLoad} per key.
+     */
+    default <T> Map<CacheKey, T> getAll(CacheNamespace namespace, Collection<CacheKey> keys, Class<T> type) {
+        Map<CacheKey, T> found = new LinkedHashMap<>();
+        for (CacheKey key : keys) {
+            get(namespace, key, type).ifPresent(value -> found.put(key, value));
+        }
+        return found;
+    }
 
     /**
      * Returns the cached value, or loads it, caches it and returns it.

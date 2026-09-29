@@ -114,4 +114,33 @@ public class PostImpressionStore {
                    SET registers = EXCLUDED.registers, updated_at = EXCLUDED.updated_at
                 """, sketches);
     }
+
+    /**
+     * Adds a batch's impressions to each author's row for the UTC day of {@code now} ({@code posts_impression_daily},
+     * V1071). The day is the batch's, not each view's: the batch carries no per-view time, and the aggregator runs
+     * about a minute behind the markers, so only views in the last minute before midnight can land a day late.
+     */
+    public void addAuthorDaily(Map<UUID, Long> impressionsByAuthor, Instant now) {
+        if (impressionsByAuthor.isEmpty()) {
+            return;
+        }
+        java.sql.Date day = java.sql.Date.valueOf(now.atOffset(ZoneOffset.UTC).toLocalDate());
+        var at = now.atOffset(ZoneOffset.UTC);
+        // Ordered by author so concurrent writers take row locks in one order.
+        List<Object[]> rows = new ArrayList<>(impressionsByAuthor.size());
+        impressionsByAuthor.entrySet().stream()
+                .filter(entry -> entry.getValue() != null && entry.getValue() > 0)
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(entry -> rows.add(new Object[]{entry.getKey(), day, entry.getValue(), at}));
+        if (rows.isEmpty()) {
+            return;
+        }
+        jdbc.batchUpdate("""
+                INSERT INTO posts_impression_daily (author_id, day, impressions, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (author_id, day) DO UPDATE
+                   SET impressions = posts_impression_daily.impressions + EXCLUDED.impressions,
+                       updated_at = EXCLUDED.updated_at
+                """, rows);
+    }
 }

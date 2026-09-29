@@ -96,6 +96,11 @@ export interface PostView {
    * post is held has no way to tell "under review" from "lost".
    */
   pendingApproval: boolean;
+  /**
+   * `PostView.pendingReviewUnavailable`: held, and no moderator can review it because the author has blocked
+   * every moderator of the community. Author only; absent or false everywhere else.
+   */
+  pendingReviewUnavailable?: boolean;
   /** Attachments in the author's order. An asset still processing is present with empty renditions. */
   media?: MediaView[];
   /** A poll attached to the post — `PostView.PollView`. A poll and media are mutually exclusive. */
@@ -118,6 +123,29 @@ export interface PostView {
    * Absent until the fetch has run (or when it found nothing). Every text field is third-party plain text.
    */
   linkPreview?: LinkPreview;
+  /**
+   * When the author archived the post (V1060). Only ever present on the author's own view — an archived post is
+   * readable by nobody else. Absent when not archived.
+   */
+  archivedAt?: string;
+  /**
+   * `PostView.communityRemoval` (V1078): the community's moderators removed this post from the community. Author
+   * only — nobody else can read it any more. The post is also archived and cannot be unarchived. Never names the
+   * moderator.
+   */
+  communityRemoval?: CommunityRemoval;
+}
+
+/** Why a community's moderators removed a post (`posts.api.CommunityRemovalReason`). */
+export type CommunityRemovalReason = 'BREAKS_RULES' | 'OFF_TOPIC' | 'SPAM' | 'HARASSMENT' | 'OTHER';
+
+/**
+ * `PostView.CommunityRemoval`. `reason` is a {@link CommunityRemovalReason} today, typed as a plain string because
+ * the server's set may grow ahead of this client.
+ */
+export interface CommunityRemoval {
+  reason: string;
+  removedAt: string;
 }
 
 /**
@@ -186,6 +214,33 @@ export interface HashtagFollowState {
 export interface SelfProfileFlags {
   canSchedulePosts?: boolean;
 }
+/** `ProfileView.Link` (V1074). `label` is absent when the owner gave none. */
+export interface ProfileLink {
+  url: string;
+  label?: string;
+}
+/** `ProfileView.Birthday` (V1074). `year` is present only when the viewer may see it. */
+export interface ProfileBirthday {
+  month: number;
+  day: number;
+  year?: number;
+}
+/**
+ * `ProfileView` fields added in V1074 that the generated contract does not carry yet. `links` is present on every
+ * profile (possibly empty); `birthday` only when the gate admits this viewer; `showBirthYear` on self-reads only.
+ */
+export interface ProfileLinkFields {
+  links?: ProfileLink[];
+  birthday?: ProfileBirthday;
+  showBirthYear?: boolean;
+}
+/**
+ * `ProfileView` with the V1074 fields typed exactly. The generated contract now carries them too, but with every
+ * property optional (springdoc marks nothing required), so these replace the generated ones rather than intersect
+ * with them — `url` is always present on a link.
+ */
+export type ProfileViewWithLinks = Omit<ContractProfileView, keyof ProfileLinkFields> &
+  ProfileLinkFields;
 
 /** `PostView.Location` — a name, coordinates, or both. */
 export interface PostLocation {
@@ -344,6 +399,7 @@ export type {
   VerificationPendingResponse,
   ProfileView,
 } from '@nexora/contracts';
+import type { ProfileView as ContractProfileView } from '@nexora/contracts';
 
 export interface NotificationView {
   id: string;
@@ -356,6 +412,19 @@ export interface NotificationView {
   targetId?: string;
   read: boolean;
   createdAt: string;
+}
+
+/** `GET /notifications/groups/{groupId}` — `NotificationController.GroupView`. */
+export interface NotificationGroupView {
+  id: string;
+  category: string;
+  targetType?: string;
+  targetId?: string;
+  /** Total distinct actors, which can exceed `recentActorIds`. */
+  actorCount: number;
+  /** Up to three, newest first. */
+  recentActorIds: string[];
+  lastAt: string;
 }
 
 /**
@@ -449,7 +518,46 @@ export interface MetaConfig {
      * derivation `GET /auth/mfa` reports as `webauthnAvailable`.
      */
     webauthn?: boolean;
+    /**
+     * A GIF search provider is configured (`nexora.gif.provider`), so the picker can search. False or absent: the
+     * GIF picker offers file upload only.
+     */
+    gifSearch?: boolean;
+    /**
+     * Passwordless "Sign in with a passkey" (`POST /auth/webauthn/login/options` and `/login`) works here. Same
+     * derivation as `webauthn`; absent on a server that only knows passkeys as a second factor.
+     */
+    passkeySignIn?: boolean;
+    /**
+     * A machine-translation provider is configured (`nexora.translation.provider`), so "See translation" works.
+     * False or absent: no translation control is offered anywhere.
+     */
+    translation?: boolean;
   };
+  /** `tenor` or `giphy` when `capabilities.gifSearch`, for the attribution the provider requires. */
+  gifProvider?: string | null;
+  /** `libretranslate`, `deepl` or `google` when `capabilities.translation`, for the "Translated by" label. */
+  translationProvider?: string | null;
+}
+
+/** `TranslationService.Translation` — `POST /api/v1/translations`. */
+export interface TranslationView {
+  text: string;
+  /** ISO-639-1 code the provider detected (else the post's stored language); null when unknown. */
+  sourceLanguage?: string | null;
+  targetLanguage: string;
+  provider: string;
+}
+
+/** `GifService.Gif` — one GIF in the picker. `previewUrl` is on the provider's own media CDN. */
+export interface GifResult {
+  id: string;
+  title?: string | null;
+  previewUrl: string;
+  previewWidth: number;
+  previewHeight: number;
+  width: number;
+  height: number;
 }
 
 // ---------------------------------------------------------------------------- social graph
@@ -535,6 +643,27 @@ export interface MutedKeywordView {
   scope: MuteScope;
   expiresAt?: string | null;
   createdAt: string;
+}
+
+/**
+ * One entry in the caller's own restricted or close-friends list — `GraphController.ListedAccountView`.
+ *
+ * `handle` and `displayName` are null when the profile gate now withholds the account (for instance it has
+ * blocked the caller). The row is still returned so it can be undone; render it as unavailable.
+ * With `userId`, `since` is the `before`/`beforeId` cursor for the next page.
+ */
+export interface ListedAccountView {
+  userId: string;
+  handle?: string | null;
+  displayName?: string | null;
+  since: string;
+}
+
+/** One entry in the caller's muted-accounts list — `GraphController.MutedAccountView`. */
+export interface MutedAccountView extends ListedAccountView {
+  scope: MuteScope;
+  /** Absent for an open-ended mute. */
+  expiresAt?: string | null;
 }
 
 /** A surface interaction limits can cover — `InteractionLimits.Surface`. */
@@ -682,6 +811,13 @@ export interface SearchHit {
   matchedTerms: string[];
   verified: boolean;
   popularity: number;
+  /**
+   * `POST` hits only: `SHORT_VIDEO` for a short video's companion post, `VIDEO`, `IMAGE`, or absent for a post
+   * without media. The id is still the post id; `/p/{id}` renders it.
+   */
+  mediaKind?: 'SHORT_VIDEO' | 'VIDEO' | 'IMAGE' | null;
+  /** `USER` hits only: `CREATOR`, `BUSINESS`, or absent for a personal account. */
+  accountKind?: 'CREATOR' | 'BUSINESS' | null;
 }
 
 /**
@@ -822,6 +958,12 @@ export interface ConversationView {
   /** The `before` cursor for the next inbox page. Absent when there are no messages. */
   lastMessageAt?: string;
   createdAt: string;
+  /**
+   * A direct conversation with a block between the two people, either way. History stays readable and nothing
+   * can be sent, so the composer is replaced by a notice. Deliberately does not say who blocked whom. Optional:
+   * absent from servers that predate it.
+   */
+  readOnly?: boolean;
 }
 
 /**
@@ -899,6 +1041,14 @@ export interface MessageView {
   pendingReview: boolean;
   /** The `before` cursor for the next history page. */
   sentAt: string;
+  /** For a `STORY_REPLY`, the story it answers. Only the id — whether it is still watchable is the story gate's call. */
+  storyId?: string | null;
+  /**
+   * In a group, the viewer has blocked this message's sender. Render collapsed with a "Show" control that
+   * reveals it for this session only, and no reply or reaction actions while collapsed. Optional so an older
+   * server's response still parses; always false in a direct conversation.
+   */
+  fromBlockedAccount?: boolean;
 }
 
 /**
@@ -1472,6 +1622,8 @@ export interface PageView {
   coverMediaId?: string;
   contactEmail?: string;
   contactPhone?: string;
+  /** Free text, at most 300 characters. Same visibility as the other contact fields. */
+  contactAddress?: string;
   websiteUrl?: string;
   ctaType?: string;
   ctaUrl?: string;
@@ -1482,6 +1634,55 @@ export interface PageView {
   viewerFollows: boolean;
   canPublish: boolean;
   createdAt: string;
+}
+
+/**
+ * The fixed call-to-action set — `pages/domain/PageEntity.CallToAction`. `CALL` and `EMAIL` carry no url: they
+ * use the page's contact phone and email. Every other type needs an https `ctaUrl`.
+ */
+export type PageCtaType =
+  | 'LEARN_MORE'
+  | 'SHOP_NOW'
+  | 'SIGN_UP'
+  | 'CONTACT_US'
+  | 'BOOK_NOW'
+  | 'DOWNLOAD'
+  | 'WATCH_VIDEO'
+  | 'CALL'
+  | 'EMAIL';
+
+/** `pages/api/PageMemberView` — one row of `GET /api/v1/pages/{pageId}/roles`. */
+export interface PageMemberView {
+  userId: string;
+  handle?: string;
+  displayName?: string;
+  avatarMediaId?: string;
+  role: Exclude<PageRole, 'OWNER'>;
+  grantedBy?: string;
+  since: string;
+}
+
+/**
+ * `pages/api/PageInsights` — `GET /api/v1/pages/{pageId}/insights?days=` (1–90, default 28).
+ *
+ * `followersGained` and `series` are gross additions: unfollows leave no trace, so while `netGrowthOnly` is
+ * true a client must not present them as net growth.
+ */
+export interface PageInsights {
+  pageId: string;
+  from: string;
+  to: string;
+  followerCount: number;
+  followersGained: number;
+  netGrowthOnly: boolean;
+  /** Oldest first. `date` is an ISO calendar date. */
+  series: { date: string; gained: number }[];
+}
+
+/** `POST /api/v1/pages/{pageId}/insights/reconcile`. */
+export interface PageReconcileReceipt {
+  drift: number;
+  alreadyCorrect: boolean;
 }
 
 // ---------------------------------------------------------------------------- short video
@@ -1551,11 +1752,69 @@ export interface StoryView {
   textBody?: string;
   background?: string;
   audience: Audience;
+  stickers?: StoryStickerView[];
   viewerHasViewed: boolean;
   viewCount?: number;
+  reactionCount?: number;
+  viewerReaction?: string | null;
   createdAt: string;
   expiresAt: string;
   archivedAt?: string;
+}
+
+/**
+ * `stories/api/StoryPollResults`. `counts`/`totalVotes` are present only for the author and for somebody who
+ * has voted — the server decides, so a client never has to hide a tally it was sent.
+ */
+export interface StoryPollResults {
+  options: string[];
+  counts?: number[] | null;
+  totalVotes?: number | null;
+  viewerVote?: number | null;
+  canVote: boolean;
+}
+
+/** `stories/api/StoryStickerView`. Positions are fractions (0..1) of the frame. */
+export interface StoryStickerView {
+  id: string;
+  kind: 'MENTION' | 'HASHTAG' | 'POLL' | 'LOCATION' | 'TIME' | 'MUSIC_PLACEHOLDER';
+  payload: {
+    userId?: string;
+    handle?: string;
+    question?: string;
+    options?: string[];
+    name?: string;
+    tag?: string;
+    [key: string]: unknown;
+  };
+  positionX: number;
+  positionY: number;
+  poll?: StoryPollResults | null;
+}
+
+/** `stories/api/StoryHighlightView` — one ring on a profile's highlights row. */
+export interface StoryHighlightView {
+  id: string;
+  ownerId: string;
+  title: string;
+  position: number;
+  /** Owner only. */
+  audience?: Audience | null;
+  storyCount: number;
+  cover?: {
+    storyId: string;
+    kind: StoryKind;
+    media?: MediaView | null;
+    background?: string | null;
+  } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** `stories/api/StoryHighlightDetail`. */
+export interface StoryHighlightDetail {
+  highlight: StoryHighlightView;
+  stories: StoryView[];
 }
 
 // ---------------------------------------------------------------------------- invite links

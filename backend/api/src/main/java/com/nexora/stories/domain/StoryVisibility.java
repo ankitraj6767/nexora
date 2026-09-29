@@ -137,6 +137,67 @@ public class StoryVisibility {
     }
 
     /**
+     * Filters a highlight's stories to those this viewer may see <em>through the highlight</em>.
+     *
+     * <h2>Expiry is not applied, and that is the whole feature</h2>
+     * A highlight exists to keep a story visible after its day. So the time stage {@link #visible} applies is
+     * skipped here — and only here. Everything else is applied, at read time, every time:
+     *
+     * <ul>
+     *   <li>deleted stories are dropped;</li>
+     *   <li>the viewer must pass the <b>highlight's</b> audience <em>and</em> the <b>story's own</b> audience.
+     *       The narrower wins: a close-friends story put in a public highlight stays close-friends. Widening an
+     *       old story's audience is an explicit act, and adding it to a highlight is not that act;</li>
+     *   <li>blocks, account state and safety labels, through the same port call as every other read.</li>
+     * </ul>
+     *
+     * <p>The port decision for {@code (viewer, owner, audience, label)} does not depend on the story, so it is
+     * memoised per distinct pair within this call. A profile row with a hundred items therefore costs a handful
+     * of gate evaluations, not two hundred.
+     *
+     * @param ownerId the highlight's owner, who is also the author of every item (enforced on write)
+     */
+    @Transactional(readOnly = true)
+    public List<StoryEntity> visibleInHighlight(NexoraPrincipal viewer, UUID ownerId,
+                                                com.nexora.privacy.api.Audience highlightAudience,
+                                                List<StoryEntity> stories) {
+        if (stories.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, ContentLabel> labels =
+                labelsFor(stories.stream().map(StoryEntity::getId).toList(), countryOf(viewer));
+        Map<String, Boolean> memo = new java.util.HashMap<>();
+
+        List<StoryEntity> allowed = new ArrayList<>(stories.size());
+        for (StoryEntity story : stories) {
+            if (story.isDeleted() || !story.getAuthorId().equals(ownerId)) {
+                continue;
+            }
+            ContentLabel label = labels.get(story.getId());
+            if (gate(viewer, ownerId, highlightAudience, label, memo)
+                    && gate(viewer, ownerId, story.getAudience(), label, memo)) {
+                allowed.add(story);
+            }
+        }
+        return List.copyOf(allowed);
+    }
+
+    /** Whether the viewer may see the owner's content at this audience; the highlight row's own gate. */
+    @Transactional(readOnly = true)
+    public boolean audienceAdmits(NexoraPrincipal viewer, UUID ownerId,
+                                  com.nexora.privacy.api.Audience audience) {
+        return privacy.canViewContent(viewer, ownerId, audience, false, null, ErrorCode.STORY_NOT_FOUND)
+                .isAllowed();
+    }
+
+    private boolean gate(NexoraPrincipal viewer, UUID ownerId, com.nexora.privacy.api.Audience audience,
+                         ContentLabel label, Map<String, Boolean> memo) {
+        String key = audience.name() + '|' + label;
+        return memo.computeIfAbsent(key, ignored -> privacy.canViewContent(viewer, ownerId, audience, false,
+                label, ErrorCode.STORY_NOT_FOUND).isAllowed());
+    }
+
+    /**
      * Translates a moderation label into the shape the privacy port takes.
      *
      * <p>The translation exists so {@code privacy} does not import {@code moderation}, which would be a cycle.

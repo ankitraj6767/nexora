@@ -1,0 +1,355 @@
+name: Mobile release
+
+# Signed store builds of apps/mobile, uploaded for internal testing.
+# ------------------------------------------------------------------
+#
+#   secrets    probes which platforms have their signing and upload secrets set.
+#              A platform whose secrets are absent is SKIPPED, not failed — the
+#              same stance as deploy.yml with vars.AWS_DEPLOY_ROLE_ARN, so the
+#              workflow is a clean no-op until someone wires a store account.
+#   android    signed release App Bundle → Google Play internal track
+#              (r0adkll/upload-google-play, pinned by commit SHA).
+#   ios        release archive signed with the App Store Connect API key
+#              (xcodebuild automatic signing) → exported straight to App Store
+#              Connect, where it appears in TestFlight after processing.
+#
+# Secrets and variables are repository-level (no GitHub environment), because the
+# probe job has to see the same secrets as the build jobs it gates.
+#
+# Nothing sensitive is ever committed or kept: the keystore and the .p8 key are
+# base64-decoded from secrets into $RUNNER_TEMP at run time and deleted at the end
+# of the job, whatever its outcome. docs/operations/DEPLOYMENT.md §7a lists every
+# secret and variable; apps/mobile/README.md ("Release builds") says how to create
+# them.
+#
+# Versioning (DEPLOYMENT.md §7): the build name is the tag without its prefix
+# (mobile-v1.4.0 → 1.4.0), or pubspec.yaml's for a manual run; the build number is
+# the workflow run number, which is monotonic.
+#
+# Not verified end to end: no Play Console or App Store Connect account is wired to
+# this repository yet, so the upload steps have not run against a real store.
+
+on:
+  push:
+    tags: ['mobile-v*']
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Which store build to produce
+        type: choice
+        options: [both, android, ios]
+        default: both
+
+# One release at a time per ref; never cancelled mid-upload.
+concurrency:
+  group: mobile-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Same pin as ci.yml's FLUTTER_VERSION. Keep the two in step: a store build from a
+  # different SDK than the one CI tested is an untested build.
+  FLUTTER_VERSION: '3.44.2'
+  BUILD_NUMBER: ${{ github.run_number }}
+
+jobs:
+  # --------------------------------------------------------------------------
+  secrets:
+    name: Which platforms are configured?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      android: ${{ steps.probe.outputs.android }}
+      ios: ${{ steps.probe.outputs.ios }}
+      build_name: ${{ steps.version.outputs.build_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe
+        # Secrets cannot appear in a job-level `if`, so presence is decided here and
+        # passed on as outputs. Only presence leaves this step, never a value.
+        id: probe
+        env:
+          PLATFORM: ${{ github.event_name == 'workflow_dispatch' && inputs.platform || 'both' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+          IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}
+        run: |
+          android=false
+          ios=false
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] \
+              && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ] \
+              && [ -n "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            android=true
+          else
+            echo "::notice::Android signing or Play upload secrets are not all set; skipping the Android release"
+          fi
+          if [ -n "$APP_STORE_CONNECT_KEY_ID" ] && [ -n "$APP_STORE_CONNECT_ISSUER_ID" ] \
+              && [ -n "$APP_STORE_CONNECT_KEY_BASE64" ] && [ -n "$IOS_TEAM_ID" ]; then
+            ios=true
+          else
+            echo "::notice::App Store Connect secrets or vars.IOS_TEAM_ID are not all set; skipping the iOS release"
+          fi
+          [ "$PLATFORM" = ios ] && android=false
+          [ "$PLATFORM" = android ] && ios=false
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+
+      - name: Build name
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/mobile-v* ]]; then
+            name="${GITHUB_REF#refs/tags/mobile-v}"
+          else
+            name="$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' apps/mobile/pubspec.yaml)"
+          fi
+          if ! [[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::build name '$name' is not major.minor.patch (tag mobile-vX.Y.Z)"
+            exit 1
+          fi
+          echo "build_name=$name" >> "$GITHUB_OUTPUT"
+          echo "build $name+$BUILD_NUMBER"
+
+  # --------------------------------------------------------------------------
+  android:
+    name: Android → Play internal track
+    needs: secrets
+    if: needs.secrets.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      BUILD_NAME: ${{ needs.secrets.outputs.build_name }}
+      PACKAGE_NAME: ${{ vars.ANDROID_PACKAGE_NAME || 'com.nexora.nexora_mobile' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require the API address
+        # A release build without it would talk to http://localhost:8080.
+        env:
+          MOBILE_API_URL: ${{ vars.MOBILE_API_URL }}
+        run: |
+          if [ -z "$MOBILE_API_URL" ]; then
+            echo "::error::vars.MOBILE_API_URL is not set; refusing to build a release that points at localhost"
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: Install Flutter
+        # The same pinned clone as ci.yml's mobile jobs.
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$FLUTTER_VERSION" \
+            https://github.com/flutter/flutter.git "$HOME/flutter"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Resolve dependencies
+        working-directory: apps/mobile
+        run: |
+          flutter --version
+          flutter pub get
+
+      - name: Decode the upload keystore
+        # Into the runner's temp directory, outside the checkout, so no later step can
+        # pick it up as a build input or an artifact.
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+          echo "NEXORA_ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+
+      - name: Build the signed App Bundle
+        # android/app/build.gradle.kts signs with these when NEXORA_ANDROID_KEYSTORE_PATH is set.
+        working-directory: apps/mobile
+        env:
+          NEXORA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          NEXORA_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NEXORA_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          MOBILE_API_URL: ${{ vars.MOBILE_API_URL }}
+          MOBILE_REALTIME_URL: ${{ vars.MOBILE_REALTIME_URL }}
+          MOBILE_WEB_URL: ${{ vars.MOBILE_WEB_URL }}
+          MOBILE_EXTRA_DART_DEFINES: ${{ vars.MOBILE_EXTRA_DART_DEFINES }}
+        run: |
+          set -euo pipefail
+          defines=(--dart-define="NEXORA_API_URL=$MOBILE_API_URL"
+                   --dart-define="NEXORA_APP_VERSION=$BUILD_NAME")
+          [ -n "$MOBILE_REALTIME_URL" ] && defines+=(--dart-define="NEXORA_REALTIME_URL=$MOBILE_REALTIME_URL")
+          [ -n "$MOBILE_WEB_URL" ] && defines+=(--dart-define="NEXORA_WEB_URL=$MOBILE_WEB_URL")
+          # Whitespace-separated KEY=VALUE pairs (Firebase, Google, passkey defines; README).
+          # set -f: split on whitespace without glob-expanding a value.
+          set -f
+          for pair in $MOBILE_EXTRA_DART_DEFINES; do
+            defines+=(--dart-define="$pair")
+          done
+          flutter build appbundle --release \
+            --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" "${defines[@]}"
+
+      - name: The bundle is signed with the upload key, not the debug key
+        # Play would reject a debug-signed bundle anyway; failing here says why.
+        run: |
+          set -euo pipefail
+          aab=apps/mobile/build/app/outputs/bundle/release/app-release.aab
+          jarsigner -verify "$aab" > /dev/null
+          if keytool -printcert -jarfile "$aab" | grep -q 'CN=Android Debug'; then
+            echo "::error::the bundle is signed with the debug key; the release signing config was not applied"
+            exit 1
+          fi
+          keytool -printcert -jarfile "$aab" | grep -E 'Owner:|SHA256:' | head -2
+
+      - name: Upload to the Play internal track
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: ${{ env.PACKAGE_NAME }}
+          releaseFiles: apps/mobile/build/app/outputs/bundle/release/app-release.aab
+          track: internal
+          # `draft` until the app has completed its first Play Console review; then
+          # set vars.PLAY_RELEASE_STATUS=completed.
+          status: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}
+
+      - name: Keep the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-app-bundle-${{ env.BUILD_NAME }}-${{ env.BUILD_NUMBER }}
+          path: apps/mobile/build/app/outputs/bundle/release/app-release.aab
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"
+
+  # --------------------------------------------------------------------------
+  ios:
+    name: iOS → TestFlight
+    needs: secrets
+    if: needs.secrets.outputs.ios == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    env:
+      BUILD_NAME: ${{ needs.secrets.outputs.build_name }}
+      IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require the API address
+        env:
+          MOBILE_API_URL: ${{ vars.MOBILE_API_URL }}
+        run: |
+          if [ -z "$MOBILE_API_URL" ]; then
+            echo "::error::vars.MOBILE_API_URL is not set; refusing to build a release that points at localhost"
+            exit 1
+          fi
+
+      - name: Install Flutter
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$FLUTTER_VERSION" \
+            https://github.com/flutter/flutter.git "$HOME/flutter"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Resolve dependencies
+        working-directory: apps/mobile
+        run: |
+          flutter --version
+          xcodebuild -version
+          flutter pub get
+
+      - name: Decode the App Store Connect API key
+        env:
+          APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$APP_STORE_CONNECT_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8" >> "$GITHUB_ENV"
+
+      - name: Flutter release build (unsigned)
+        # Compiles the Dart side and writes Generated.xcconfig (version, build number,
+        # dart-defines) for the archive below, which does the signing.
+        working-directory: apps/mobile
+        env:
+          MOBILE_API_URL: ${{ vars.MOBILE_API_URL }}
+          MOBILE_REALTIME_URL: ${{ vars.MOBILE_REALTIME_URL }}
+          MOBILE_WEB_URL: ${{ vars.MOBILE_WEB_URL }}
+          MOBILE_EXTRA_DART_DEFINES: ${{ vars.MOBILE_EXTRA_DART_DEFINES }}
+        run: |
+          set -euo pipefail
+          defines=(--dart-define="NEXORA_API_URL=$MOBILE_API_URL"
+                   --dart-define="NEXORA_APP_VERSION=$BUILD_NAME")
+          [ -n "$MOBILE_REALTIME_URL" ] && defines+=(--dart-define="NEXORA_REALTIME_URL=$MOBILE_REALTIME_URL")
+          [ -n "$MOBILE_WEB_URL" ] && defines+=(--dart-define="NEXORA_WEB_URL=$MOBILE_WEB_URL")
+          set -f
+          for pair in $MOBILE_EXTRA_DART_DEFINES; do
+            defines+=(--dart-define="$pair")
+          done
+          flutter build ios --release --no-codesign \
+            --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" "${defines[@]}"
+
+      - name: Archive, signed with the API key
+        # Automatic signing with -allowProvisioningUpdates: Xcode fetches or creates the
+        # distribution certificate (cloud-managed) and the App Store profile through
+        # the API key, so no .p12 or .mobileprovision has to live in secrets.
+        working-directory: apps/mobile/ios
+        run: |
+          set -euo pipefail
+          xcodebuild -workspace Runner.xcworkspace -scheme Runner -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$IOS_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            archive
+
+      - name: Export and upload to App Store Connect
+        # destination=upload sends the build to App Store Connect from xcodebuild
+        # itself; it shows in TestFlight once Apple has processed it.
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${IOS_TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Remove the API key
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8

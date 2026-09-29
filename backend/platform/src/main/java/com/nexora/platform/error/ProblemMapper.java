@@ -9,8 +9,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -228,6 +231,49 @@ public class ProblemMapper {
     @ExceptionHandler(OptimisticLockingFailureException.class)
     public ResponseEntity<ErrorResponse> handleOptimisticLock(OptimisticLockingFailureException ex) {
         return respond(ErrorCode.CONFLICT, localise(ErrorCode.CONFLICT, null), List.of(), Map.of());
+    }
+
+    /**
+     * The database is unreachable, out of connections, timing out a query, or deadlocked: a dependency failure, not
+     * a bug, so {@code 503} with {@code Retry-After} rather than a {@code 500} (brief §50, {@code SYSTEM_ARCHITECTURE.md}
+     * degradation table). A search route answers {@code SEARCH_UNAVAILABLE}, which clients render as "search is
+     * unavailable, everything else works" ({@code RUNBOOKS.md} RB-33).
+     *
+     * <p>{@link DataIntegrityViolationException} and {@link OptimisticLockingFailureException} keep their own,
+     * more specific handlers above: those are conflicts the caller caused, not an outage.
+     */
+    @ExceptionHandler({DataAccessResourceFailureException.class, TransientDataAccessException.class})
+    public ResponseEntity<ErrorResponse> handleDatabaseUnavailable(DataAccessException ex,
+                                                                   HttpServletRequest request) {
+        log.error("Database unavailable route={} type={}", route(request), ex.getClass().getName(), ex);
+        ErrorCode code = isSearchRoute(request) ? ErrorCode.SEARCH_UNAVAILABLE : ErrorCode.DEPENDENCY_UNAVAILABLE;
+        return respond(code, localise(code, null), List.of(), Map.of("retryAfterSeconds", 5));
+    }
+
+    /**
+     * {@code /api/v1/search/**} and the module-owned searches ({@code /communities/search}, {@code /pages/search},
+     * {@code /events/search}). Package-private for the test.
+     */
+    static boolean isSearchRoute(HttpServletRequest request) {
+        if (request == null || request.getRequestURI() == null) {
+            return false;
+        }
+        String path = request.getRequestURI();
+        return path.startsWith("/api/v1/search/") || path.equals("/api/v1/search") || path.endsWith("/search");
+    }
+
+    /**
+     * A write refused because its cache eviction could not be confirmed ({@code CachePort#evict} fails loud, and the
+     * caller let it roll the change back). The cache is a dependency and it is down: {@code 503} with
+     * {@code Retry-After}, the same as the database, not a {@code 500} that reads as a bug.
+     */
+    @ExceptionHandler(com.nexora.platform.cache.CachePort.CacheEvictionFailedException.class)
+    public ResponseEntity<ErrorResponse> handleCacheEvictionFailed(
+            com.nexora.platform.cache.CachePort.CacheEvictionFailedException ex, HttpServletRequest request) {
+        log.error("Cache eviction failed; write refused route={}", route(request), ex);
+        return respond(ErrorCode.DEPENDENCY_UNAVAILABLE,
+                localise(ErrorCode.DEPENDENCY_UNAVAILABLE, null), List.of(),
+                Map.of("retryAfterSeconds", 5));
     }
 
     @ExceptionHandler(TimeoutException.class)

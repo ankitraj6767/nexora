@@ -14,6 +14,8 @@ import '../../widgets/avatar.dart';
 import '../../widgets/captions.dart';
 import '../../widgets/states.dart';
 import '../moderation/report_sheet.dart';
+import 'reel_comments_sheet.dart';
+import 'reel_edit_sheet.dart';
 
 /// The immersive short-video feed.
 ///
@@ -143,8 +145,23 @@ class _ReelsScreenState extends State<ReelsScreen> {
                         if (index >= _items.length - 2) _loadMore();
                       },
                       itemBuilder: (context, index) => _ReelPage(
+                        key: ValueKey(_items[index].id),
                         video: _items[index],
                         isActive: index == _index,
+                        onOwnerChange: (outcome) => setState(() {
+                          switch (outcome) {
+                            case ReelEdited(:final video):
+                              _items = [
+                                for (final item in _items) item.id == video.id ? video : item,
+                              ];
+                            case ReelDeleted():
+                              _items = [
+                                for (final item in _items)
+                                  if (item.id != _items[index].id) item,
+                              ];
+                              if (_index >= _items.length && _index > 0) _index = _items.length - 1;
+                          }
+                        }),
                       ),
                     ),
     );
@@ -156,10 +173,18 @@ class _ReelsScreenState extends State<ReelsScreen> {
 enum _PlayerError { processing, unplayable }
 
 class _ReelPage extends StatefulWidget {
-  const _ReelPage({required this.video, required this.isActive});
+  const _ReelPage({
+    super.key,
+    required this.video,
+    required this.isActive,
+    required this.onOwnerChange,
+  });
 
   final ShortVideo video;
   final bool isActive;
+
+  /// The owner edited or deleted this reel from its sheet; the list replaces or drops it.
+  final ValueChanged<ReelEditOutcome> onOwnerChange;
 
   @override
   State<_ReelPage> createState() => _ReelPageState();
@@ -535,8 +560,16 @@ class _ReelPageState extends State<_ReelPage> {
                       _OverlayAction(
                         icon: Icons.mode_comment_outlined,
                         label: compactCount(_video.commentCount),
-                        // Straight to the post's own comment thread — one thread, not a reel-specific copy.
-                        onTap: () => context.push('/p/${_video.postId}'),
+                        semanticLabel: l10n.postCommentsTitle,
+                        // The post's own comment thread, in a sheet over the player — one thread, not a
+                        // reel-specific copy (see reel_comments_sheet.dart).
+                        onTap: () => showReelCommentsSheet(
+                          context,
+                          postId: _video.postId,
+                          onCountChanged: (added) {
+                            if (mounted) setState(() => _video.commentCount += added);
+                          },
+                        ),
                       ),
                       _OverlayAction(
                         icon: _video.viewerBookmarked ? Icons.bookmark : Icons.bookmark_border,
@@ -565,6 +598,16 @@ class _ReelPageState extends State<_ReelPage> {
                         label: '',
                         onTap: () async {
                           player?.pause();
+                          final viewerId = NexoraScope.of(context).session.me?.userId;
+                          if (viewerId != null && viewerId == _video.authorId) {
+                            final outcome = await showReelEditSheet(context, _video);
+                            if (outcome != null) {
+                              widget.onOwnerChange(outcome);
+                              if (outcome is ReelDeleted) return;
+                            }
+                            if (mounted && widget.isActive) player?.play();
+                            return;
+                          }
                           await showReportSheet(
                             context,
                             targetType: 'POST',

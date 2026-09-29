@@ -53,12 +53,23 @@ public class ModerationLogEntity {
         ANNOUNCEMENT_POSTED,
         ANNOUNCEMENT_REMOVED,
         SETTINGS_UPDATED,
-        OWNERSHIP_TRANSFERRED
+        OWNERSHIP_TRANSFERRED,
+        /** A moderator pinned a post to the top of the community (V1063). Recorded by {@code posts}. */
+        POST_PINNED,
+        /** A moderator unpinned a post. */
+        POST_UNPINNED,
+        /**
+         * A moderator removed a published post from the community (V1078). Recorded by {@code posts}; the reason is
+         * the removal reason plus the moderator's optional note.
+         */
+        POST_REMOVED
     }
 
     /** What the action was aimed at, for rendering and filtering. */
     public enum TargetType {
-        MEMBER, JOIN_REQUEST, RULE, ANNOUNCEMENT, COMMUNITY
+        MEMBER, JOIN_REQUEST, RULE, ANNOUNCEMENT, COMMUNITY,
+        /** A post in the community, by id. The row itself belongs to {@code posts}. */
+        POST
     }
 
     @Id

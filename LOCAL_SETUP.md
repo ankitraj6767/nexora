@@ -170,7 +170,7 @@ fails registration outright.
 | `dara`  | Dara Ó Súilleabháin | `USER`             | Friend of `amara`; member of the group conversation                                               |
 | `eshe`  | Eshe Ndiaye         | `USER`             | Friend of `chen`                                                                                  |
 | `farid` | Farid Haddad        | `USER`             | Follower only — the plain stranger-ish case                                                       |
-| `gita`  | Gita Raman          | `USER`             | Filed the seeded moderation report                                                                |
+| `gita`  | Gita Raman          | `CREATOR`          | Filed the seeded moderation report; owns the page `bridgeworks-studio`                            |
 | `hana`  | Hana Yoshida        | `USER`             | Subject of the seeded report                                                                      |
 | `nadia` | Nadia Farrell       | `SENIOR_MODERATOR` | The staff account, for `apps/admin`. **Enrol TOTP before using it**                               |
 
@@ -281,3 +281,49 @@ pnpm infra:up && pnpm backend:run
 
 Add `nexora-workers` when touching media, feeds, notifications or retention; add `nexora-realtime`
 when touching messaging or presence. `scripts/dev.sh` starts all three with prefixed logs.
+
+## Everything in containers (`apps` profile)
+
+For a production-shaped stack without a JDK or Node on the host — reviewing a branch, reproducing an image-only
+bug, demoing — the compose file has an opt-in `apps` profile that builds and runs `api`, `realtime`, `workers`,
+`web`, `admin` and `creator-studio` from the same Dockerfiles CI uses. Plain `docker compose up` is unchanged and
+starts none of them.
+
+```bash
+cp -n .env.example .env                       # optional; read by every app container when present
+docker compose -f infrastructure/docker/docker-compose.yml --profile apps up -d --build
+docker compose -f infrastructure/docker/docker-compose.yml --profile apps ps    # wait for backend-ready: healthy
+docker compose -f infrastructure/docker/docker-compose.yml logs -f api > /tmp/nexora-api.log &
+scripts/seed-dev.sh http://localhost:8080 /tmp/nexora-api.log
+docker compose -f infrastructure/docker/docker-compose.yml --profile apps down  # stop (volumes kept)
+```
+
+How it starts: PostgreSQL, Redis and MinIO become healthy → `migrate` applies the migrations as the schema owner
+and exits → `api`, `realtime` and `workers` start with `NEXORA_FLYWAY_ENABLED=false` and the `nexora_api` login →
+`backend-ready` (a probe container, because the JVM images are distroless and cannot run a healthcheck themselves)
+turns healthy once all three readiness endpoints answer → the three Next.js apps start.
+
+| Container        | Host port | Notes                                                                 |
+| ---------------- | --------- | --------------------------------------------------------------------- |
+| `api`            | 8080      | Outbox drain and media processing off, as in Kubernetes               |
+| `realtime`       | 8081      |                                                                       |
+| `workers`        | 8082      | Actuator only (container port 8090); 8082 is where Prometheus scrapes |
+| `web`            | 3000      |                                                                       |
+| `admin`          | 3200      |                                                                       |
+| `creator-studio` | 3300      |                                                                       |
+
+Things to know:
+
+- **It uses the compose defaults, 5432 and 6379**, not `dev-up.sh`'s 55432/56379 — read the port-collision
+  section above. Inside the network the apps reach `postgres:5432` and `redis:6379` directly, so a host server on
+  those ports does not capture them, but it will stop the containers from publishing.
+- **An existing Postgres volume needs the `nexora_api` role once** (`infrastructure/docker/postgres/ensure-app-role.sh`,
+  see "Database roles"). Without it `api` fails to connect.
+- **The host-run and containerised stacks share ports**, so stop one before starting the other.
+- **Browser uploads need `minio` to resolve on the host.** Presigned upload URLs are signed for
+  `http://minio:9000`, the address the API uses. Add `127.0.0.1 minio` to `/etc/hosts`, or run the API on the host
+  for media work.
+- **Images are production builds.** No hot reload; rebuild with `--build` after a change. The web images send the
+  `NEXORA_EDGE_BFF_SHARED_SECRET` the API expects (the local default unless `.env` sets one) and set
+  `NEXORA_COOKIE_SECURE=false` because they are served over plain HTTP.
+- ClamAV stays opt-in: add `--profile scanning` and set `NEXORA_MALWARE_SCANNER=clamav` in `.env`.

@@ -385,3 +385,197 @@ export interface JoinRequestView {
   state: string;
   createdAt: string;
 }
+
+// ---------------------------------------------------------------- engagement
+
+/** One UTC day of `creators/api/CreatorEngagementSeries.Point`; `date` is absent on the window's `totals`. */
+export interface EngagementPoint {
+  date?: string;
+  /** Reactions given that day and not since removed. */
+  reactions: number;
+  /** Published, live comments and replies written that day. */
+  comments: number;
+  /** Live reposts and quotes published that day. */
+  shares: number;
+  /** Times the account's posts were shown to somebody else, counted that day. Zero before V1071. */
+  impressions: number;
+}
+
+/**
+ * `GET /api/v1/creators/me/engagement/series?days=` — engagement on the caller's own posts, one point per UTC day,
+ * oldest first, no gaps. `days` defaults to 30 and is clamped to 1..90. Counts only. Needs
+ * `analytics:creator-insights:read:own` (CREATOR, BUSINESS).
+ *
+ * Reactions, comments and shares cover the most recent `postsCovered` posts; `postsTruncated` is true at the
+ * server's ceiling (500), so activity on older posts is not in those three. Impressions cover every post.
+ */
+export interface CreatorEngagementSeries {
+  from: string;
+  to: string;
+  postsCovered: number;
+  postsTruncated: boolean;
+  totals: EngagementPoint;
+  days: (EngagementPoint & { date: string })[];
+}
+
+// ---------------------------------------------------------------- comments
+
+/** `comments/api/CommentView` — the fields the studio reads. */
+export interface CommentView {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorHandle?: string;
+  authorDisplayName?: string;
+  parentCommentId?: string;
+  depth: number;
+  /** Absent when the comment is collapsed by the viewer's muted keywords. */
+  body?: string;
+  reactionCount: number;
+  replyCount: number;
+  state: 'PUBLISHED' | 'HELD' | 'HIDDEN';
+  pinned: boolean;
+  isOwn: boolean;
+  /** True when the viewer wrote the post, which is what every moderation route checks. */
+  canModerate: boolean;
+  editedAt?: string;
+  createdAt: string;
+  replies: CommentView[];
+}
+
+/** Why a comment is held. The commenter is never told `RESTRICTED` or `LIMITED`. */
+export type HeldReason = 'CONTROLS' | 'RESTRICTED' | 'LIMITED';
+
+/** `GET /api/v1/creators/me/comments/held` — `creators/api/CreatorHeldComment`, in a `Page` envelope. */
+export interface CreatorHeldComment {
+  commentId: string;
+  postId: string;
+  authorId: string;
+  authorHandle?: string;
+  authorDisplayName?: string;
+  parentCommentId?: string;
+  depth: number;
+  body: string;
+  heldReason: HeldReason;
+  createdAt: string;
+  editedAt?: string;
+  /** Absent for a media-only post, or when the post can no longer be read. */
+  postExcerpt?: string;
+  /** The page the post was published as; absent for a post by the account itself. */
+  postPageName?: string;
+}
+
+/** Mirrors `privacy/api/PrivacyLevel`. */
+export type PrivacyLevel =
+  | 'EVERYONE'
+  | 'FOLLOWERS'
+  | 'FRIENDS'
+  | 'FRIENDS_OF_FRIENDS'
+  | 'CLOSE_FRIENDS'
+  | 'NO_ONE';
+
+/**
+ * `GET/PATCH /api/v1/comments/controls` — per account, covering every post the account writes.
+ *
+ * `holdForReviewFrom` names who is **trusted** to comment without review; `NO_ONE` means nobody is held. The
+ * editor phrases it as "hold comments from people outside…" so nobody has to reason about the enum.
+ */
+export interface CommentControls {
+  whoCanComment: PrivacyLevel;
+  holdForReviewFrom: PrivacyLevel;
+  blockedKeywords: string[];
+}
+
+/** `GET /api/v1/graph/restrictions` — `GraphController.ListedAccountView`. */
+export interface ListedAccount {
+  userId: string;
+  handle?: string;
+  displayName?: string;
+  since?: string;
+}
+
+// ---------------------------------------------------------------- media
+
+/** `media/api/MediaView.Rendition`. Signed for minutes; never cache past `expiresAt`. */
+export interface MediaRendition {
+  variant: string;
+  url: string;
+  expiresAt?: string;
+  width?: number;
+  height?: number;
+  byteSize?: number;
+  contentType?: string;
+}
+
+/** `media/api/MediaView`. `renditions` is empty unless `status` is `READY`. */
+export interface MediaView {
+  id: string;
+  /** `IMAGE`, `VIDEO`, `GIF`, `AUDIO` or `DOCUMENT`; a string so a new kind renders rather than breaks. */
+  kind: string;
+  /** `PENDING`, `UPLOADED`, `PROCESSING`, `READY`, `FAILED` or `REJECTED`. */
+  status: string;
+  contentType?: string;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  altText?: string;
+  blurhash?: string;
+  renditions: MediaRendition[];
+  failureCode?: string;
+}
+
+/** `GET /api/v1/media/mine` — `media/domain/MediaLibraryService.LibraryItem`, in a `Page` envelope. */
+export interface MediaLibraryItem {
+  media: MediaView;
+  /**
+   * What claims the asset: `POST`, `COMMENT`, `MESSAGE`, `STORY`, `PROFILE_AVATAR`, `PROFILE_COVER`,
+   * `PAGE_AVATAR` or `COMMUNITY_BANNER`. Absent when nothing does (an unattached upload is reaped after a day).
+   */
+  attachedToType?: string;
+  attachedToId?: string;
+  byteSize?: number;
+  createdAt: string;
+}
+
+/** `POST /api/v1/media/tickets` — `MediaService.UploadTicket`. `headers` must be sent exactly. */
+export interface UploadTicket {
+  assetId: string;
+  ticketId: string;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  expiresAt: string;
+}
+
+// ---------------------------------------------------------------- monetization
+
+export type ReadinessKey =
+  | 'PROFESSIONAL_ACCOUNT'
+  | 'ACCOUNT_AGE'
+  | 'FOLLOWERS'
+  | 'VERIFIED_EMAIL'
+  | 'VERIFIED_PHONE'
+  | 'SECOND_FACTOR'
+  | 'GOOD_STANDING'
+  | 'COMMUNITY_GUIDELINES';
+
+export interface ReadinessCheck {
+  /** A {@link ReadinessKey}; typed as a string so a check added on the server still renders. */
+  key: string;
+  status: 'MET' | 'NOT_MET' | 'NOT_TRACKED';
+  required: boolean;
+  /** Days old, or followers, for the two numeric checks. */
+  current?: number;
+  threshold?: number;
+}
+
+/**
+ * `GET /api/v1/creators/me/monetization-readiness`. `available` is always false: there is no monetization
+ * programme, no payouts and no earnings. Render it as a checklist of account facts and nothing more.
+ */
+export interface MonetizationReadiness {
+  available: false;
+  ready: boolean;
+  checks: ReadinessCheck[];
+  evaluatedAt: string;
+}

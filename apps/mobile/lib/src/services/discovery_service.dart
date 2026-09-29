@@ -2,6 +2,7 @@ import '../core/api_client.dart';
 import '../core/local_store.dart';
 import '../models/bookmark.dart';
 import '../models/cursor_page.dart';
+import '../models/event.dart';
 import '../models/post.dart';
 import '../models/search.dart';
 
@@ -31,12 +32,58 @@ class DiscoveryService {
   Future<List<SearchResult>> suggestUsers(String query, {int limit = 8}) =>
       _results('/api/v1/search/users/suggest', query, limit);
 
-  /// Post search: `GET /search/posts`. Hits, not posts — each carries the post id, the author's handle and a
-  /// matched snippet, and opening one fetches the post through its own gate. One page: the endpoint has no
-  /// cursor, only `hasMore`.
-  Future<SearchResponse> searchPosts(String query, {int limit = 20}) async {
-    final json = await _api.get('/api/v1/search/posts', query: {'q': query, 'limit': limit});
+  /// People search with its envelope: `GET /search/users`, or `GET /search/creators` for creator and business
+  /// accounts only. Same profile gate and `PROFILE_SEARCHABILITY` either way. One page by design: the response
+  /// carries `hasMore` and no cursor.
+  Future<SearchResponse> searchPeople(String query,
+      {bool creatorsOnly = false, bool verifiedOnly = false, int limit = 20}) async {
+    final json = await _api.get(
+      creatorsOnly ? '/api/v1/search/creators' : '/api/v1/search/users',
+      query: {'q': query, 'limit': limit, 'verified': verifiedOnly ? true : null},
+    );
     return SearchResponse.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Hashtag search with its envelope, for the search screen's Hashtags tab. One page.
+  Future<SearchResponse> searchHashtagResults(String query, {int limit = 20}) async {
+    final json = await _api.get('/api/v1/search/hashtags', query: {'q': query, 'limit': limit});
+    return SearchResponse.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Post search: `GET /search/posts`. Hits, not posts — each carries the post id, the author's handle and a
+  /// matched snippet, and opening one fetches the post through its own gate.
+  ///
+  /// Filtered server-side ([SearchPostFilters]) and cursor-paged. The cursor is bound to this account, the
+  /// query and the filters, so it is only ever passed back with the same three.
+  Future<SearchResponse> searchPosts(String query,
+      {SearchPostFilters filters = SearchPostFilters.none, String? cursor, int limit = 20}) async {
+    final json = await _api.get('/api/v1/search/posts',
+        query: {'q': query, 'limit': limit, 'cursor': cursor, ...filters.toQuery()});
+    return SearchResponse.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Video search: `GET /search/videos` — posts carrying a video, including short videos through their
+  /// companion post. `POST` hits whose `mediaKind` is `VIDEO` or `SHORT_VIDEO`; same gate as post search.
+  Future<SearchResponse> searchVideos(String query,
+      {SearchPostFilters filters = SearchPostFilters.none, String? cursor, int limit = 20}) async {
+    final json = await _api.get('/api/v1/search/videos',
+        query: {'q': query, 'limit': limit, 'cursor': cursor, ...filters.toQuery(videos: true)});
+    return SearchResponse.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Event search: `GET /events/search`, the events module's own search, gated per event (host audience,
+  /// blocks, community membership, the invite list). [upcoming] (the default) is scheduled events that have
+  /// not ended, soonest first; false includes past events, most recent first.
+  Future<CursorPage<Event>> searchEvents(String query,
+      {bool upcoming = true, String? cursor, int limit = 20}) async {
+    final json = await _api.get('/api/v1/events/search', query: {
+      'q': query,
+      'limit': limit,
+      'cursor': cursor,
+      'upcoming': upcoming ? null : false,
+    });
+    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Event.fromJson);
+    return CursorPage.fromArray(json, Event.fromJson);
   }
 
   /// Trending terms.
@@ -68,7 +115,8 @@ class DiscoveryService {
           : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
       final terms = items
           .map((entry) =>
-              entry is Map<String, dynamic> ? (entry['term'] as String? ?? '') : '$entry')
+              // `query` is the API's field (SearchService.Recent); `term` is kept for an older payload.
+              entry is Map<String, dynamic> ? ((entry['query'] ?? entry['term']) as String? ?? '') : '$entry')
           .where((term) => term.isNotEmpty)
           .toList(growable: false);
       await _store.writeRecentSearches(terms);

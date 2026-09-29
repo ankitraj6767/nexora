@@ -5,6 +5,7 @@ import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.PermitAnonymous;
 import com.nexora.platform.security.RequiresPermission;
 import com.nexora.search.api.SearchResults;
+import com.nexora.search.domain.SearchFilters;
 import com.nexora.search.domain.SearchService;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -72,8 +73,32 @@ public class SearchController {
             + "anonymous and authenticated callers alike.",
             enrichedWhenAuthenticated = true)
     public SearchResults searchUsers(@RequestParam("q") String query,
-                                     @RequestParam(name = "limit", defaultValue = "20") int limit) {
-        return search.searchUsers(CurrentPrincipal.get(), query, limit);
+                                     @RequestParam(name = "limit", defaultValue = "20") int limit,
+                                     @RequestParam(name = "verified", required = false) Boolean verified,
+                                     @RequestParam(name = "kind", required = false) String kind) {
+        return search.searchUsers(CurrentPrincipal.get(), query, limit,
+                SearchFilters.PeopleFilters.parse(verified, kind, false));
+    }
+
+    /**
+     * Creators and businesses: people search restricted to accounts holding a {@code CREATOR} or
+     * {@code BUSINESS} grant (or declared account type). {@code kind} narrows to one of the two.
+     *
+     * <p>Not a separate discovery surface with separate rules: the same candidate query, the same profile gate,
+     * the same {@code PROFILE_SEARCHABILITY} check. A creator who has opted out of being found is absent here
+     * exactly as from people search.
+     */
+    @GetMapping("/creators")
+    @PermitAnonymous(reason = "People search narrowed to creator and business accounts. The same profile gate "
+            + "and PROFILE_SEARCHABILITY check run per candidate, so an account that has opted out of being "
+            + "found is absent for anonymous and authenticated callers alike.",
+            enrichedWhenAuthenticated = true)
+    public SearchResults searchCreators(@RequestParam("q") String query,
+                                        @RequestParam(name = "limit", defaultValue = "20") int limit,
+                                        @RequestParam(name = "verified", required = false) Boolean verified,
+                                        @RequestParam(name = "kind", required = false) String kind) {
+        return search.searchUsers(CurrentPrincipal.get(), query, limit,
+                SearchFilters.PeopleFilters.parse(verified, kind, true));
     }
 
     /**
@@ -97,8 +122,37 @@ public class SearchController {
             + "gate then runs per candidate, so a FRIENDS post is returned only to a friend.",
             enrichedWhenAuthenticated = true)
     public SearchResults searchPosts(@RequestParam("q") String query,
-                                     @RequestParam(name = "limit", defaultValue = "20") int limit) {
-        return search.searchPosts(CurrentPrincipal.get(), query, limit);
+                                     @RequestParam(name = "limit", defaultValue = "20") int limit,
+                                     @RequestParam(name = "cursor", required = false) String cursor,
+                                     @RequestParam(name = "since", required = false) String since,
+                                     @RequestParam(name = "until", required = false) String until,
+                                     @RequestParam(name = "hasMedia", required = false) Boolean hasMedia,
+                                     @RequestParam(name = "sort", required = false) String sort) {
+        return search.searchPosts(CurrentPrincipal.get(), query, limit, cursor,
+                SearchFilters.PostFilters.parse(since, until, hasMedia, sort, false));
+    }
+
+    /**
+     * Short videos and posts carrying a video, by caption and text.
+     *
+     * <p>Post search with the media filter fixed to video: a short video's caption is its companion post's body,
+     * so both kinds are found, pre-filtered and gated by the one post path. Each hit is a {@code POST} hit whose
+     * {@code mediaKind} says {@code SHORT_VIDEO} or {@code VIDEO}.
+     */
+    @GetMapping("/videos")
+    @PermitAnonymous(reason = "Post search restricted to posts with video media, including short videos' "
+            + "companion posts. The same audience pre-filter and per-candidate content gate as /search/posts, "
+            + "so a FRIENDS video is returned only to a friend.",
+            enrichedWhenAuthenticated = true)
+    public SearchResults searchVideos(@RequestParam("q") String query,
+                                      @RequestParam(name = "limit", defaultValue = "20") int limit,
+                                      @RequestParam(name = "cursor", required = false) String cursor,
+                                      @RequestParam(name = "since", required = false) String since,
+                                      @RequestParam(name = "until", required = false) String until,
+                                      @RequestParam(name = "hasMedia", required = false) Boolean hasMedia,
+                                      @RequestParam(name = "sort", required = false) String sort) {
+        return search.searchVideos(CurrentPrincipal.get(), query, limit, cursor,
+                SearchFilters.PostFilters.parse(since, until, hasMedia, sort, true));
     }
 
     /**

@@ -1,13 +1,14 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
-import type { CommunityView, RecommendationView, Trending } from '@/lib/types';
+import type { CommunityView, FeedResponse, RecommendationView, Trending } from '@/lib/types';
 import { hydratePeople } from '@/lib/people';
 import { worthShowing } from '@/lib/recommendations';
 import { compactCount } from '@/lib/format';
 import { getT } from '@/i18n/server';
 import { PersonSuggestion } from './PersonSuggestion';
 import { CommunitySuggestion } from './CommunitySuggestion';
+import { RecommendedPost } from './RecommendedPost';
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
@@ -15,7 +16,11 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 /**
- * Discover: trending hashtags, people, creators and communities.
+ * Discover: trending hashtags, people, creators, communities and recommended posts.
+ *
+ * Recommended posts are `GET /feed/discover` — the recommendations module's POSTS pipeline (friends-of-follows,
+ * followed and engaged hashtags, the viewer's communities, and globally engaging posts as the fallback), hydrated
+ * through the privacy gate. Ranked by a heuristic formula, not a model, and not chronological.
  *
  * <h2>Every panel is allowed to be empty, and an empty panel is not an error</h2>
  * This is the single most important thing about this screen. The recommenders generate candidates from the
@@ -49,7 +54,7 @@ const PER_SECTION = 6;
 
 export default async function DiscoverPage() {
   const t = await getT();
-  const [trending, people, creators, communityPicks] = await Promise.all([
+  const [trending, people, creators, communityPicks, recommended] = await Promise.all([
     api<Trending>('/api/v1/search/trending?limit=10').catch(() => null),
     api<RecommendationView[]>(`/api/v1/recommendations/people?limit=${PER_SECTION}`).catch(
       () => null,
@@ -60,6 +65,9 @@ export default async function DiscoverPage() {
     api<RecommendationView[]>(`/api/v1/recommendations/communities?limit=${PER_SECTION}`).catch(
       () => null,
     ),
+    // Recommended posts, already hydrated and privacy-gated. `'error'` rather than null, because unlike the
+    // suggestion panels this section has an error state with a retry: it is the page's main content.
+    api<FeedResponse>(`/api/v1/feed/discover?limit=${PER_SECTION}`).catch(() => 'error' as const),
   ]);
 
   /*
@@ -104,7 +112,13 @@ export default async function DiscoverPage() {
   const showCreators = worthShowing(creatorPicks) && summaries.size > 0;
   const showCommunities =
     worthShowing(resolvedCommunities.map((entry) => entry.pick)) && resolvedCommunities.length > 0;
-  const anything = trendingTerms.length > 0 || showPeople || showCreators || showCommunities;
+  const recommendedPosts = recommended === 'error' ? [] : recommended.items;
+  const anything =
+    trendingTerms.length > 0 ||
+    showPeople ||
+    showCreators ||
+    showCommunities ||
+    recommendedPosts.length > 0;
 
   return (
     <section aria-labelledby="discover-heading" className="space-y-24">
@@ -230,9 +244,52 @@ export default async function DiscoverPage() {
         </section>
       ) : null}
 
+      {/* ------------------------------------------------------------- recommended posts */}
+
+      {/*
+        `GET /feed/discover`: the recommended-posts pipeline, hydrated. The note under the heading says how it is
+        chosen, in plain words and without claiming a model — it is a weighted formula over public posts, and the
+        personal sources only run when personalised recommendations are on. Rendered whenever it has posts or
+        failed; when it is merely empty it says so only if something else is on the page, because the page-level
+        empty state below already covers a new account.
+      */}
+      {recommended === 'error' || recommendedPosts.length > 0 || anything ? (
+        <section aria-labelledby="recommended-posts-heading" className="space-y-8">
+          <h2 id="recommended-posts-heading" className="text-base font-semibold text-text">
+            {t('discover.recommendedPosts')}
+          </h2>
+          <p className="text-xs text-text-muted">{t('discover.recommendedPostsNote')}</p>
+          {recommended === 'error' ? (
+            <div role="alert" className="nx-card p-24 text-center">
+              <p className="text-sm text-text">{t('discover.recommendedPostsError')}</p>
+              <Link href="/discover" className="nx-btn-secondary mt-16">
+                {t('common.retry')}
+              </Link>
+            </div>
+          ) : recommendedPosts.length === 0 ? (
+            <div className="nx-card p-24 text-center">
+              <p className="text-sm text-text">{t('discover.recommendedPostsEmpty')}</p>
+            </div>
+          ) : (
+            <>
+              <ul className="space-y-16">
+                {recommendedPosts.map((post) => (
+                  <li key={post.id}>
+                    <RecommendedPost post={post} />
+                  </li>
+                ))}
+              </ul>
+              <Link href="/feed?tab=discover" className="nx-btn-secondary">
+                {t('discover.recommendedPostsMore')}
+              </Link>
+            </>
+          )}
+        </section>
+      ) : null}
+
       {/* ------------------------------------------------------------- empty */}
 
-      {!anything ? (
+      {!anything && recommended !== 'error' ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg text-text">{t('discover.emptyTitle')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">

@@ -66,3 +66,19 @@ String audienceLabel(String audience) {
       return audience;
   }
 }
+
+/// The zone an event should be labelled with, as a fixed UTC offset at the event's own start: `+05:30`, `-07:00`.
+///
+/// Dart exposes no IANA zone id — `DateTime.timeZoneName` is an abbreviation such as `IST` or `PDT`, which
+/// `ZoneId.of` on the server refuses, so sending it made every event created from the app fail with a 400. An offset
+/// taken at the start instant is exact for that moment (including daylight saving), is accepted by `ZoneId.of`, and
+/// renders correctly through `Intl` on the web. What it cannot do is follow a DST change *between* the start and a
+/// later reschedule, which is why an edit that moves the time sends a fresh one.
+String eventZoneOffset(DateTime localStart) {
+  final offset = localStart.toLocal().timeZoneOffset;
+  final sign = offset.isNegative ? '-' : '+';
+  final minutes = offset.inMinutes.abs();
+  final hh = (minutes ~/ 60).toString().padLeft(2, '0');
+  final mm = (minutes % 60).toString().padLeft(2, '0');
+  return '$sign$hh:$mm';
+}

@@ -82,6 +82,13 @@ class Event {
 
   bool get isCancelled => state == 'CANCELLED';
   bool get isGoing => viewerRsvp == 'GOING';
+
+  /// Whether this viewer may post in the event's discussion — the server's `EventDiscussionStanding`, derived
+  /// from this view as `EventDiscussionController` documents: a host or co-host always; otherwise somebody
+  /// invited or who answered `GOING` / `INTERESTED`, and nobody but the hosts once the event is cancelled.
+  bool get canDiscuss =>
+      canManage ||
+      (!isCancelled && (viewerInvited || viewerRsvp == 'GOING' || viewerRsvp == 'INTERESTED'));
   bool get hasEnded =>
       state == 'ENDED' || (endsAt ?? startsAt).isBefore(DateTime.now().toUtc());
 
@@ -136,14 +143,19 @@ class EventAttendee {
     this.avatarMediaId,
     required this.rsvp,
     this.respondedAt,
+    this.invited = false,
   });
 
   final String userId;
   final String? handle;
   final String? displayName;
   final String? avatarMediaId;
+  /// `GOING` | `INTERESTED` | `NOT_GOING`, from the view's `status`.
   final String rsvp;
   final DateTime? respondedAt;
+
+  /// Whether the host or a co-host invited them, as opposed to them finding the event.
+  final bool invited;
 
   String get title => (displayName != null && displayName!.isNotEmpty)
       ? displayName!
@@ -154,8 +166,11 @@ class EventAttendee {
         handle: json['handle'] as String?,
         displayName: json['displayName'] as String?,
         avatarMediaId: json['avatarMediaId'] as String?,
-        rsvp: json['rsvp'] as String? ?? 'INTERESTED',
+        // `status` is what `EventAttendeeView` sends. This read `rsvp`, which never exists, so every attendee
+        // rendered as INTERESTED whatever they had answered.
+        rsvp: json['status'] as String? ?? json['rsvp'] as String? ?? 'INTERESTED',
         respondedAt: _date(json['respondedAt']),
+        invited: json['invited'] as bool? ?? false,
       );
 }
 

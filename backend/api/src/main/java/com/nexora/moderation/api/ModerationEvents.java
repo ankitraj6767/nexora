@@ -73,6 +73,11 @@ public final class ModerationEvents {
      *                       than making the recipient discover it
      * @param strikeApplied  whether this cost a strike. Distinguishes "your post was removed" from "your post
      *                       was removed and your account now has a mark on it", which are different messages
+     * @param targetType     the case's target type ({@code POST}, {@code COMMENT}, …), or null for a case with no
+     *                       content target. Additive (schema version unchanged): lets {@code search} drop a removed
+     *                       post's document instead of leaving it to occupy a candidate slot until the read-time
+     *                       label filter discards it
+     * @param targetId       the case's target id, paired with {@code targetType}
      */
     public record EnforcementApplied(
             UUID eventId,
@@ -84,6 +89,8 @@ public final class ModerationEvents {
             Instant expiresAt,
             boolean appealable,
             boolean strikeApplied,
+            String targetType,
+            UUID targetId,
             Instant occurredAt
     ) implements DomainEvent {
 
@@ -129,6 +136,10 @@ public final class ModerationEvents {
      * @param strikeExpunged whether a strike was struck from the record rather than merely expired. The
      *                       distinction is the whole point of a successful appeal: expired says we were right and
      *                       it aged out, expunged says we were wrong
+     * @param targetType     the content type of a safety label this reversal lifted ({@code POST}, …), or null
+     *                       when none was lifted. Additive: lets {@code search} re-index a post whose removal was
+     *                       overturned, which it had dropped on {@link EnforcementApplied}
+     * @param targetId       the lifted label's content id, paired with {@code targetType}
      */
     public record EnforcementReversed(
             UUID eventId,
@@ -136,6 +147,8 @@ public final class ModerationEvents {
             UUID decisionId,
             String action,
             boolean strikeExpunged,
+            String targetType,
+            UUID targetId,
             Instant occurredAt
     ) implements DomainEvent {
 
@@ -159,6 +172,65 @@ public final class ModerationEvents {
         @Override
         public UUID actorId() {
             return subjectUserId;
+        }
+    }
+
+    /**
+     * A report was filed and attached to a case (new or existing).
+     *
+     * <h2>No reporter, anywhere in the envelope</h2>
+     * Not in the payload, and {@link #actorId()} is null rather than the reporter. Who reported whom is the most
+     * sensitive fact moderation holds — the subject of a harassment report must never be able to learn it — and it
+     * already lives in exactly one place, {@code moderation_report.reporter_id}, behind staff permissions. An outbox
+     * row is replayed, dead-lettered and logged, and is not reached by the deletion saga, so a reporter id on it
+     * would be a second, unerased, less-guarded copy. A consumer that genuinely needs the reporter (there is none
+     * today) reads it from {@code moderation} through a staff-gated port.
+     *
+     * <p>No reason detail either: the free text a reporter typed is user content. {@code reason} is the
+     * {@link ReportReason} name, an enum.
+     *
+     * <p>Triage is synchronous in {@code ReportService.file} (the case is scored and queued in the same
+     * transaction), so there is no polling loop for this to replace. It exists for the analytics and security
+     * consumers the catalogue designs, and so report volume is observable without reading the reports table.
+     *
+     * @param caseId     the case the report joined or opened
+     * @param targetType {@code POST}, {@code COMMENT}, {@code USER}, {@code MESSAGE}, …
+     * @param newCase    true when this report opened the case rather than joining an open one
+     * @param severity   the case severity after this report (1–5)
+     */
+    public record ReportCreated(
+            UUID eventId,
+            UUID reportId,
+            UUID caseId,
+            String reason,
+            String targetType,
+            UUID targetId,
+            boolean newCase,
+            int severity,
+            Instant occurredAt
+    ) implements DomainEvent {
+
+        public static final String TYPE = "moderation.ReportCreated";
+
+        @Override
+        public String eventType() {
+            return TYPE;
+        }
+
+        @Override
+        public UUID aggregateId() {
+            return reportId;
+        }
+
+        @Override
+        public String aggregateType() {
+            return "report";
+        }
+
+        /** Null by design: see the record comment. The report is not attributed in the outbox. */
+        @Override
+        public UUID actorId() {
+            return null;
         }
     }
 }

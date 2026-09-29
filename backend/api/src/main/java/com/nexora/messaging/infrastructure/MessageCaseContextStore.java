@@ -40,6 +40,31 @@ public class MessageCaseContextStore {
                 mapper(), conversationId, Timestamp.from(at), id, limit);
     }
 
+    /**
+     * The conversation a message is in, from its id alone. {@code messaging_message} is partitioned by
+     * conversation, so this probes every partition's primary key; for the audited, human-initiated case read only.
+     */
+    public Optional<UUID> conversationOf(UUID messageId) {
+        return jdbc.queryForList("SELECT conversation_id FROM messaging_message WHERE id = ?", UUID.class,
+                messageId).stream().findFirst();
+    }
+
+    /** {@link #before}, not earlier than {@code notBefore}. */
+    public List<Row> before(UUID conversationId, Instant at, UUID id, Instant notBefore, int limit) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM messaging_message WHERE conversation_id = ?"
+                        + " AND (created_at, id) < (?, ?) AND created_at >= ?"
+                        + " ORDER BY created_at DESC, id DESC LIMIT ?",
+                mapper(), conversationId, Timestamp.from(at), id, Timestamp.from(notBefore), limit);
+    }
+
+    /** {@link #after}, not later than {@code notAfter}. */
+    public List<Row> after(UUID conversationId, Instant at, UUID id, Instant notAfter, int limit) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM messaging_message WHERE conversation_id = ?"
+                        + " AND (created_at, id) > (?, ?) AND created_at <= ?"
+                        + " ORDER BY created_at ASC, id ASC LIMIT ?",
+                mapper(), conversationId, Timestamp.from(at), id, Timestamp.from(notAfter), limit);
+    }
+
     private static RowMapper<Row> mapper() {
         return (rs, i) -> new Row(rs.getObject("id", UUID.class), rs.getObject("sender_id", UUID.class),
                 rs.getString("kind"), rs.getString("body"), rs.getTimestamp("created_at").toInstant(),

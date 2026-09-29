@@ -84,6 +84,10 @@ public class RecommendationService {
     private final com.nexora.profiles.api.InterestProfile interests;
     /** Followed hashtags, the strongest signal for which topic to suggest next. */
     private final com.nexora.posts.api.HashtagFollows hashtagFollows;
+    /** The POSTS pipeline. Computed per page rather than cached — see {@link #posts}. */
+    private final PostCandidateGenerator postGenerator;
+    /** Where a POSTS dismissal lands as well: feed's "not interested", so Discover honours it too. */
+    private final com.nexora.feed.api.FeedNegativeSignals feedSignals;
 
     public RecommendationService(CandidateRepository candidates,
                                  ImpressionRepository impressions,
@@ -95,7 +99,11 @@ public class RecommendationService {
                                  java.time.Clock clock,
                                  com.nexora.moderation.api.ReachLimits reachLimits,
                                  com.nexora.profiles.api.InterestProfile interests,
-                                 com.nexora.posts.api.HashtagFollows hashtagFollows) {
+                                 com.nexora.posts.api.HashtagFollows hashtagFollows,
+                                 PostCandidateGenerator postGenerator,
+                                 com.nexora.feed.api.FeedNegativeSignals feedSignals) {
+        this.postGenerator = postGenerator;
+        this.feedSignals = feedSignals;
         this.reachLimits = reachLimits;
         this.interests = interests;
         this.hashtagFollows = hashtagFollows;
@@ -129,6 +137,10 @@ public class RecommendationService {
             // inputs are the viewer's own choices, so there is nothing expensive to cache and a cached set would
             // keep suggesting a topic for up to a week after the viewer chose it.
             return topics(viewerId, size);
+        }
+        if (domain == RecommendationDomain.POSTS) {
+            // Its own pipeline, paged by a time cursor like a feed; this is its first page.
+            return posts(viewer, null, size).items();
         }
 
         if (candidates.countLive(viewerId, domain.name(), now) == 0) {
@@ -170,6 +182,48 @@ public class RecommendationService {
         return List.copyOf(out);
     }
 
+    /**
+     * One page of recommended posts ({@code GET /recommendations/posts}).
+     *
+     * <h2>Paged, not cached</h2>
+     * Unlike the account and community domains, a POSTS set is not stored in {@code recommendations_candidate}: posts
+     * are fresh by nature, a cached set would page badly against new arrivals, and every page is a bounded window of
+     * reads ({@link PostCandidateGenerator}). The cursor is an instant — the same {@code before} Discover uses — so
+     * a client can move between this route and {@code GET /feed/discover} without translating cursors.
+     *
+     * <p>Impressions are recorded for what this route returns, so the POSTS accept and dismiss rates in
+     * {@link #quality} have a denominator. Discover pages record none here: the feed's own seen markers cover them.
+     */
+    @Transactional
+    public PostPage posts(NexoraPrincipal viewer, java.time.Instant before, Integer limit) {
+        int size = Math.min(limit == null || limit <= 0 ? 10 : limit, PAGE_MAX);
+        PostCandidateGenerator.Result result = postGenerator.page(viewer, before, size);
+        List<RecommendationView> items = new ArrayList<>(result.picks().size());
+        List<ImpressionEntity> shown = new ArrayList<>(result.picks().size());
+        Instant now = clock.instant();
+        for (int position = 0; position < result.picks().size(); position++) {
+            PostCandidateGenerator.Pick pick = result.picks().get(position);
+            items.add(new RecommendationView(pick.postId(), RecommendationDomain.POSTS, pick.score(),
+                    pick.reasonCode(), pick.reasonDetail()));
+            shown.add(ImpressionEntity.of(Uuid7.generate(), viewer.userId(), RecommendationDomain.POSTS,
+                    pick.postId(), position, ImpressionEntity.Outcome.SHOWN, now));
+        }
+        if (!shown.isEmpty()) {
+            impressions.saveAll(shown);
+        }
+        return new PostPage(List.copyOf(items), result.nextCursor(), result.personalised());
+    }
+
+    /**
+     * @param items        post ids with their reasons, best first. Hydrate through the posts routes; an id the
+     *                     viewer may not see is simply absent there
+     * @param nextCursor   pass as {@code before} for the next page; null when the window is exhausted
+     * @param personalised false when the viewer's personalisation setting (or age) limits the page to global
+     *                     candidates — so a client can say so rather than imply tailoring
+     */
+    public record PostPage(List<RecommendationView> items, java.time.Instant nextCursor, boolean personalised) {
+    }
+
     // ------------------------------------------------------------------ stage 1: generate
 
     /**
@@ -193,8 +247,9 @@ public class RecommendationService {
             case PEOPLE, CREATORS -> people.generate(viewerId, suppressed, GENERATE_TARGET);
             case COMMUNITIES -> communityGenerator.generate(viewerId, suppressed, GENERATE_TARGET);
             case SHORT_VIDEOS -> shortVideoCandidates(viewerId, suppressed, GENERATE_TARGET, now);
-            case POSTS -> List.of();
-            case TOPICS -> List.of();
+            // Neither is cached: POSTS is paged per request by PostCandidateGenerator (see posts()), and TOPICS is
+            // computed directly (see topics()). forDomain never reaches generate() for either.
+            case POSTS, TOPICS -> List.of();
         };
 
         candidates.deleteForDomain(viewerId, domain.name());
@@ -393,8 +448,9 @@ public class RecommendationService {
      * Caps how many entries one owner may contribute.
      *
      * <p>For {@code USER}-typed domains the owner <em>is</em> the candidate, so the cap is trivially satisfied and
-     * the stage is a no-op — which is why it is expressed as a general rule rather than skipped: the day a
-     * {@code POSTS} domain lands, the cap already applies.
+     * the stage is a no-op. {@code POSTS} does not come through here: its owner is the post's author, which the
+     * candidate row does not carry, so {@link PostCandidateGenerator#diversify} applies the per-author cap (and the
+     * source mix) itself.
      */
     private List<CandidateEntity> diversify(RecommendationDomain domain,
                                             List<CandidateEntity> permitted, int size) {
@@ -466,6 +522,12 @@ public class RecommendationService {
      */
     @Transactional
     public void dismiss(NexoraPrincipal viewer, RecommendationDomain domain, UUID candidateId) {
+        if (domain == RecommendationDomain.POSTS && candidateId != null) {
+            // A post dismissal is also feed's "not interested" (feedKind DISCOVER): the author stops being
+            // recommended on Discover and here, and Home demotes them. Resolved through the privacy gate first, so a
+            // post the viewer cannot see is a 404 rather than a recorded signal.
+            feedSignals.recordNotInterested(viewer, candidateId);
+        }
         resolve(viewer, domain, candidateId, ImpressionEntity.Outcome.DISMISSED);
         // Removed from the live set immediately, not only from the next generation. A dismissal that took effect on
         // the next cache cycle would leave the card there for up to a day.

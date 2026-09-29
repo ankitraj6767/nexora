@@ -100,14 +100,18 @@ public class FeedController {
     }
 
     /**
-     * Recommended public posts from accounts the viewer does not follow, ranked by engagement velocity with a
-     * boost for the viewer's followed hashtags and interests.
+     * Recommended public posts from accounts the viewer does not follow.
      *
-     * <p>Excludes the viewer's own posts, followed and befriended authors, blocked (either way) and muted authors,
-     * hidden posts and authors, authors the viewer marked "not interested" in the last 90 days, and anything
-     * carrying a moderation label or a reach limit. Pages are successive
-     * time windows: pass {@code nextCursor} as {@code before}. {@code followedSharePercent} is always {@code 0} and
-     * {@code rankingVersion} identifies the discover formula, not the home feed's weights.
+     * <p>Served by recommendations' POSTS pipeline ({@code rankingVersion} 3): friends-of-follows, followed and
+     * engaged hashtags, the viewer's communities and globally engaging posts, heuristically ranked (see
+     * {@code GET /recommendations/posts}). If that pipeline fails, the page is the public velocity window
+     * ({@code rankingVersion} 2) instead. Either way it excludes the viewer's own posts, followed and befriended
+     * authors, blocked (either way) and muted authors (the pipeline also restricted ones), hidden posts and authors,
+     * authors the viewer
+     * marked "not interested" in the last 90 days, reach-limited posts, and labelled posts beyond what the viewer's
+     * settings admit. Pages are successive time windows: pass {@code nextCursor} as {@code before}.
+     * {@code followedSharePercent} is always {@code 0} and {@code rankingVersion} identifies the discover formula,
+     * not the home feed's weights.
      */
     @GetMapping("/discover")
     @RequiresPermission(Permission.FEED_READ_OWN)

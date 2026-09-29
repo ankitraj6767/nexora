@@ -55,6 +55,20 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
     private final SocialGraph socialGraph;
     private final com.nexora.media.api.MediaAccess media;
     private final Clock clock;
+    /** Null only for unit tests built with the legacy constructor; see {@link #publishChanges}. */
+    private final com.nexora.platform.event.DomainEventPublisher events;
+    /**
+     * The viewer-independent profile hot cache. Consulted for the row data only — every gate below still runs per
+     * read. {@link ProfileCache#uncached()} for the legacy constructors.
+     */
+    private final ProfileCache cache;
+    /**
+     * Profile links (V1074). Null only for unit tests built with a constructor that predates them: links are then
+     * empty and {@code websiteUrl} is written as it was before. Read per view, not cached in {@link ProfileProjection}.
+     */
+    private final com.nexora.profiles.infrastructure.ProfileLinkRepository links;
+    /** The birthday's source (V1074). Null as for {@link #links}; no birthday is then shown to anybody. */
+    private final com.nexora.identity.api.BirthDates birthDates;
 
     public ProfileService(ProfileRepository profiles,
                           AccountDirectory accounts,
@@ -62,6 +76,45 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                           SocialGraph socialGraph,
                           com.nexora.media.api.MediaAccess media,
                           Clock clock) {
+        this(profiles, accounts, privacy, socialGraph, media, clock, null, ProfileCache.uncached());
+    }
+
+    public ProfileService(ProfileRepository profiles,
+                          AccountDirectory accounts,
+                          PrivacyDecisionService privacy,
+                          SocialGraph socialGraph,
+                          com.nexora.media.api.MediaAccess media,
+                          Clock clock,
+                          com.nexora.platform.event.DomainEventPublisher events) {
+        this(profiles, accounts, privacy, socialGraph, media, clock, events, ProfileCache.uncached());
+    }
+
+    public ProfileService(ProfileRepository profiles,
+                          AccountDirectory accounts,
+                          PrivacyDecisionService privacy,
+                          SocialGraph socialGraph,
+                          com.nexora.media.api.MediaAccess media,
+                          Clock clock,
+                          com.nexora.platform.event.DomainEventPublisher events,
+                          ProfileCache cache) {
+        this(profiles, accounts, privacy, socialGraph, media, clock, events, cache, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ProfileService(ProfileRepository profiles,
+                          AccountDirectory accounts,
+                          PrivacyDecisionService privacy,
+                          SocialGraph socialGraph,
+                          com.nexora.media.api.MediaAccess media,
+                          Clock clock,
+                          com.nexora.platform.event.DomainEventPublisher events,
+                          ProfileCache cache,
+                          com.nexora.profiles.infrastructure.ProfileLinkRepository links,
+                          com.nexora.identity.api.BirthDates birthDates) {
+        this.links = links;
+        this.birthDates = birthDates;
+        this.cache = cache;
+        this.events = events;
         this.profiles = profiles;
         this.accounts = accounts;
         this.privacy = privacy;
@@ -78,16 +131,63 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
      */
     @Transactional(readOnly = true)
     public ProfileView byHandle(NexoraPrincipal viewer, String handle) {
-        AccountDirectory.Account account = accounts.findByHandle(handle)
+        ProfileProjection projection = resolveHandle(handle)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
-        return view(viewer, account);
+        return view(viewer, projection);
     }
 
     @Transactional(readOnly = true)
     public ProfileView byId(NexoraPrincipal viewer, UUID userId) {
-        AccountDirectory.Account account = accounts.findById(userId)
+        ProfileProjection projection = projection(userId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
-        return view(viewer, account);
+        return view(viewer, projection);
+    }
+
+    /**
+     * Handle → projection, through {@code HANDLE_TO_ID} then {@code PROFILE}.
+     *
+     * <p>The resolved projection must still carry the handle that was asked for. If it does not, the mapping is
+     * stale — an eviction was lost, or the handle was released and claimed by somebody else — and the lookup is
+     * redone against identity, uncached, and the cache corrected. Without that check a lost eviction would route
+     * a handle to its previous owner for up to the {@code HANDLE_TO_ID} TTL.
+     */
+    private Optional<ProfileProjection> resolveHandle(String handle) {
+        Optional<UUID> id = cache.idForHandle(handle,
+                () -> accounts.findByHandle(handle).map(AccountDirectory.Account::userId));
+        if (id.isEmpty()) {
+            // HANDLE_TO_ID does not cache absence, so empty is always identity's own answer.
+            return Optional.empty();
+        }
+        String wanted = ProfileCache.normaliseHandle(handle);
+        Optional<ProfileProjection> cached = projection(id.get());
+        if (cached.isPresent() && (wanted == null || wanted.equals(cached.get().handle()))) {
+            // wanted is null only for a shape the cache never keys, so id came straight from identity.
+            return cached;
+        }
+        Optional<ProfileProjection> fresh = accounts.findByHandle(handle)
+                .map(account -> ProfileProjection.of(account, profiles.findById(account.userId()).orElse(null)));
+        fresh.ifPresent(projection -> {
+            cache.remember(projection);
+            cache.rememberHandle(handle, projection.userId());
+        });
+        return fresh;
+    }
+
+    /** One account's projection, read through {@code PROFILE}. */
+    private Optional<ProfileProjection> projection(UUID userId) {
+        return cache.byId(userId, () -> accounts.findById(userId)
+                .map(account -> ProfileProjection.of(account, profiles.findById(userId).orElse(null))));
+    }
+
+    /** The batch loader for {@link ProfileCache#byIds}: two queries for the whole set, as before the cache. */
+    private List<ProfileProjection> loadProjections(Set<UUID> userIds) {
+        Map<UUID, ProfileEntity> rows = profiles.findAllById(userIds).stream()
+                .collect(java.util.stream.Collectors.toMap(ProfileEntity::getUserId, row -> row));
+        List<ProfileProjection> loaded = new ArrayList<>(userIds.size());
+        for (AccountDirectory.Account account : accounts.findAllById(userIds)) {
+            loaded.add(ProfileProjection.of(account, rows.get(account.userId())));
+        }
+        return loaded;
     }
 
     /** The viewer's own profile. Never gated: an account can always see itself. */
@@ -143,20 +243,17 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
             return List.of();
         }
 
-        // Two batch loads for the whole page: accounts for handle and display name, profiles for the
-        // avatar and the verified flag. Neither is per-id.
-        Map<UUID, ProfileEntity> profileRows = profiles.findAllById(visible).stream()
-                .collect(java.util.stream.Collectors.toMap(ProfileEntity::getUserId, row -> row));
+        // The rows come through the PROFILE cache: one batch read for the page, then two batch loads (accounts for
+        // handle and display name, profiles for the avatar and the verified flag) for whatever missed. Neither is
+        // per-id. Only ids that passed the gate above are ever looked up, so the cache cannot widen what is shown.
+        Map<UUID, ProfileProjection> projections = cache.byIds(visible, this::loadProjections);
 
         List<ProfileSummary> summaries = new ArrayList<>(visible.size());
-        for (AccountDirectory.Account account : accounts.findAllById(visible)) {
-            ProfileEntity row = profileRows.get(account.userId());
-            summaries.add(new ProfileSummary(
-                    account.userId(),
-                    account.handle(),
-                    account.displayName(),
-                    row == null ? null : row.getAvatarMediaId(),
-                    row != null && row.isVerified()));
+        for (UUID id : visible) {
+            ProfileProjection projection = projections.get(id);
+            if (projection != null) {
+                summaries.add(projection.toSummary());
+            }
         }
 
         if (summaries.size() < distinct.size()) {
@@ -194,7 +291,8 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
      * <p>Loads the relationship and settings once and reuses them for every field check. Asking the gate
      * per field would re-resolve both, turning one profile read into a dozen relationship lookups.
      */
-    private ProfileView view(NexoraPrincipal viewer, AccountDirectory.Account account) {
+    private ProfileView view(NexoraPrincipal viewer, ProfileProjection account) {
+        // Uncached, every read: the projection says what the row holds, never who may see it.
         PrivacyDecision gate = privacy.canViewProfile(viewer, account.userId());
         if (gate.isDenied()) {
             log.debug("Profile {} withheld from viewer {} by rule {}",
@@ -207,7 +305,7 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
 
         Relationship relationship = privacy.relationshipFor(viewer, account.userId());
         PrivacySettings settings = privacy.settingsOf(account.userId());
-        Optional<ProfileEntity> profile = profiles.findById(account.userId());
+        ProfileProjection profile = account;
 
         // One query, both directions, and skipped entirely for an anonymous viewer or a self-read — see
         // SocialGraphService.pendingFriendRequests. Pending requests are deliberately not part of
@@ -228,28 +326,30 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
         boolean friendsVisible = visible(settings, PrivacySetting.FRIENDS_LIST_VISIBILITY,
                 relationship, isSelf);
 
-        UUID avatarId = profile.map(ProfileEntity::getAvatarMediaId).orElse(null);
-        UUID coverId = profile.map(ProfileEntity::getCoverMediaId).orElse(null);
+        UUID avatarId = profile.avatarMediaId();
+        UUID coverId = profile.coverMediaId();
         Map<UUID, com.nexora.media.api.MediaView> rendered = renderImages(avatarId, coverId);
+        // The owner's showBirthYear, for the edit form; not in the cached projection, so read on self-reads only.
+        Boolean ownShowBirthYear = isSelf && links != null ? showBirthYearOf(account.userId()) : null;
 
         return new ProfileView(
                 account.userId(),
                 account.handle(),
                 account.displayName(),
-                field(profile.map(ProfileEntity::getBio), settings,
+                field(Optional.ofNullable(profile.bio()), settings,
                         PrivacySetting.PROFILE_BIO_VISIBILITY, relationship, isSelf),
-                profile.map(ProfileEntity::getPronouns).orElse(null),
-                field(profile.map(ProfileEntity::getLocationText), settings,
+                profile.pronouns(),
+                field(Optional.ofNullable(profile.locationText()), settings,
                         PrivacySetting.PROFILE_LOCATION_VISIBILITY, relationship, isSelf),
-                profile.map(ProfileEntity::getWebsiteUrl).orElse(null),
-                field(profile.map(ProfileEntity::getWorkplace), settings,
+                profile.websiteUrl(),
+                field(Optional.ofNullable(profile.workplace()), settings,
                         PrivacySetting.PROFILE_WORK_EDUCATION_VISIBILITY, relationship, isSelf),
-                field(profile.map(ProfileEntity::getEducation), settings,
+                field(Optional.ofNullable(profile.education()), settings,
                         PrivacySetting.PROFILE_WORK_EDUCATION_VISIBILITY, relationship, isSelf),
-                profile.map(ProfileEntity::getAvatarMediaId).orElse(null),
-                profile.map(ProfileEntity::getAvatarBlurhash).orElse(null),
-                profile.map(ProfileEntity::getCoverMediaId).orElse(null),
-                profile.map(ProfileEntity::isVerified).orElse(false),
+                profile.avatarMediaId(),
+                profile.avatarBlurhash(),
+                profile.coverMediaId(),
+                profile.verified(),
                 null,
                 followersVisible ? counts.followers() : null,
                 followingVisible ? counts.following() : null,
@@ -261,8 +361,93 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                 isSelf,
                 avatarId == null ? null : rendered.get(avatarId),
                 coverId == null ? null : rendered.get(coverId),
-                indexable(account, settings),
-                canSchedulePosts(viewer, isSelf));
+                indexable(account.state(), account.ageBand(), settings),
+                canSchedulePosts(viewer, isSelf),
+                linksOf(account.userId()),
+                birthdayFor(account, settings, relationship, isSelf, ownShowBirthYear),
+                ownShowBirthYear);
+    }
+
+    /** The profile's links in order (V1074). Not in the cached projection: one indexed read of at most five rows. */
+    private List<ProfileView.Link> linksOf(UUID userId) {
+        if (links == null) {
+            return List.of();
+        }
+        return links.findByUserIdOrderBySortOrderAsc(userId).stream()
+                .map(link -> new ProfileView.Link(link.getUrl(), link.getLabel()))
+                .toList();
+    }
+
+    /** Replaces the whole list: at most five short rows, and the order is the point. */
+    private void replaceLinks(UUID userId, List<ProfileView.Link> next) {
+        links.deleteAllOfUser(userId);
+        java.time.Instant now = clock.instant();
+        List<ProfileLinkEntity> rows = new ArrayList<>(next.size());
+        for (int i = 0; i < next.size(); i++) {
+            ProfileView.Link link = next.get(i);
+            rows.add(new ProfileLinkEntity(com.nexora.platform.id.Uuid7.generate(), userId, link.url(), link.label(),
+                    i, now));
+        }
+        links.saveAll(rows);
+    }
+
+    /** Whether a submitted {@code websiteUrl} is what is already stored (blank matching none). */
+    private static boolean sameAsStored(String submitted, String stored) {
+        String value = submitted == null ? "" : submitted.strip();
+        return stored == null ? value.isEmpty() : value.equals(stored);
+    }
+
+    private boolean showBirthYearOf(UUID userId) {
+        return profiles.findById(userId).map(ProfileEntity::isShowBirthYear).orElse(false);
+    }
+
+    private ProfileView.Birthday birthdayFor(ProfileProjection account, PrivacySettings settings,
+                                             Relationship relationship, boolean isSelf, Boolean ownShowBirthYear) {
+        if (birthDates == null) {
+            return null;
+        }
+        return birthday(isSelf, account.ageBand(), settings, relationship,
+                () -> birthDates.birthDateOf(account.userId()),
+                () -> ownShowBirthYear != null ? ownShowBirthYear : showBirthYearOf(account.userId()));
+    }
+
+    /**
+     * {@link ProfileView#birthday()}: the gate, as a pure function so owner, other viewer and minor are pinned
+     * directly.
+     *
+     * <ul>
+     *   <li>The owner always sees their own, year included — it is their data, and the edit form needs it.</li>
+     *   <li>A minor's birthday is never shown to anybody else, whatever {@code birthday_visibility} holds. Checked
+     *       here explicitly, like {@link #indexable}, rather than trusted to the settings write refusing it: a rule
+     *       that lives only on the write path is one migration away from not holding. An unknown age band is treated
+     *       as a minor's, the protective reading.</li>
+     *   <li>Anybody else needs {@code privacy.profile.birthday_visibility} to admit their relationship; the default
+     *       {@code NO_ONE} admits nobody. The year needs {@code showBirthYear} as well.</li>
+     * </ul>
+     *
+     * <p>The date is read only after the gate passes, so a denied view never touches it.
+     */
+    static ProfileView.Birthday birthday(boolean isSelf,
+                                         com.nexora.platform.security.NexoraPrincipal.AgeBand ageBand,
+                                         PrivacySettings settings,
+                                         Relationship relationship,
+                                         java.util.function.Supplier<Optional<java.time.LocalDate>> birthDate,
+                                         java.util.function.BooleanSupplier showBirthYear) {
+        if (!isSelf) {
+            if (ageBand == null || ageBand.isMinor()) {
+                return null;
+            }
+            if (!settings.level(PrivacySetting.PROFILE_BIRTHDAY_VISIBILITY).satisfiedBy(relationship)) {
+                return null;
+            }
+        }
+        Optional<java.time.LocalDate> date = birthDate.get();
+        if (date == null || date.isEmpty()) {
+            return null;
+        }
+        java.time.LocalDate value = date.get();
+        Integer year = isSelf || showBirthYear.getAsBoolean() ? value.getYear() : null;
+        return new ProfileView.Birthday(value.getMonthValue(), value.getDayOfMonth(), year);
     }
 
     /**
@@ -286,9 +471,15 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
      * {@code search_engine_indexing} off, but a default is a starting point, and "never index a minor" is a rule.
      */
     static boolean indexable(AccountDirectory.Account account, PrivacySettings settings) {
-        return account.state() == com.nexora.platform.security.NexoraPrincipal.AccountState.ACTIVE
-                && account.ageBand() != null
-                && !account.ageBand().isMinor()
+        return indexable(account.state(), account.ageBand(), settings);
+    }
+
+    /** {@link #indexable(AccountDirectory.Account, PrivacySettings)} from the fields a projection carries. */
+    static boolean indexable(NexoraPrincipal.AccountState state, NexoraPrincipal.AgeBand ageBand,
+                             PrivacySettings settings) {
+        return state == com.nexora.platform.security.NexoraPrincipal.AccountState.ACTIVE
+                && ageBand != null
+                && !ageBand.isMinor()
                 && settings.flag(PrivacySetting.SEARCH_ENGINE_INDEXING)
                 && settings.level(PrivacySetting.PROFILE_VISIBILITY) == com.nexora.privacy.api.PrivacyLevel.EVERYONE;
     }
@@ -391,17 +582,86 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                               Optional<String> education,
                               ImageChange avatar,
                               ImageChange cover) {
-        displayName.ifPresent(name -> accounts.changeDisplayName(viewer.userId(), name));
+        return update(viewer, displayName, bio, pronouns, location, website, workplace, education, avatar, cover,
+                Optional.empty(), Optional.empty());
+    }
+
+    /**
+     * The full edit, including profile links and {@code showBirthYear} (V1074).
+     *
+     * <h2>Links and the legacy {@code websiteUrl}</h2>
+     * {@code links} present replaces the whole list (validated by {@link ProfileLinkRules#normalise}) and
+     * {@code website} is ignored. Otherwise a {@code website} that differs from the stored one is an edit of the
+     * first link ({@link ProfileLinkRules#withWebsite}) — which is how a client that predates links keeps working. A
+     * {@code website} equal to what is stored is a no-op and is not re-validated, so a client re-sending a value saved
+     * before the URL rule existed is not refused for a field it did not touch. {@code profiles_profile.website_url}
+     * always mirrors the first link after a links change.
+     *
+     * @param newLinks      absent leaves the links alone; an empty list clears them
+     * @param showBirthYear absent leaves it alone
+     */
+    @Transactional
+    public ProfileView update(NexoraPrincipal viewer,
+                              Optional<String> displayName,
+                              Optional<String> bio,
+                              Optional<String> pronouns,
+                              Optional<String> location,
+                              Optional<String> website,
+                              Optional<String> workplace,
+                              Optional<String> education,
+                              ImageChange avatar,
+                              ImageChange cover,
+                              Optional<List<ProfileLinkRules.LinkInput>> newLinks,
+                              Optional<Boolean> showBirthYear) {
+        // Validated before anything is written, so a refused link list leaves the rest of the PATCH unapplied too.
+        Optional<List<ProfileView.Link>> requestedLinks = links == null
+                ? Optional.empty()
+                : newLinks.map(ProfileLinkRules::normalise);
+
+        String displayNameBefore = displayName.isEmpty() ? null
+                : accounts.findById(viewer.userId()).map(AccountDirectory.Account::displayName).orElse(null);
+        String displayNameAfter = displayName
+                .map(name -> {
+                    AccountDirectory.Account changed = accounts.changeDisplayName(viewer.userId(), name);
+                    // The normalised name identity stored; the raw input when a stub returns nothing.
+                    return changed == null ? name : changed.displayName();
+                })
+                .orElse(displayNameBefore);
 
         ProfileEntity profile = profiles.findById(viewer.userId())
                 .orElseGet(() -> new ProfileEntity(viewer.userId(), clock.instant()));
+        List<ProfileView.Link> linksBefore = linksOf(viewer.userId());
+        FieldSnapshot before = FieldSnapshot.of(profile, linksBefore);
+        List<ProfileView.Link> linksAfter = linksBefore;
 
-        profile.apply(bio, pronouns, location, website, workplace, education);
+        if (links == null) {
+            // Built without the link store (a unit test predating V1074): the website is written as before.
+            profile.apply(bio, pronouns, location, website, workplace, education);
+        } else {
+            profile.apply(bio, pronouns, location, Optional.empty(), workplace, education);
+            boolean websiteEdit = requestedLinks.isEmpty() && website.isPresent()
+                    && !sameAsStored(website.get(), profile.getWebsiteUrl());
+            if (requestedLinks.isPresent() || websiteEdit) {
+                linksAfter = requestedLinks.orElseGet(() -> ProfileLinkRules.withWebsite(linksBefore, website.get()));
+                profile.setWebsiteUrl(ProfileLinkRules.firstUrl(linksAfter).orElse(null));
+                if (!linksAfter.equals(linksBefore)) {
+                    replaceLinks(viewer.userId(), linksAfter);
+                }
+            }
+        }
+        showBirthYear.ifPresent(profile::setShowBirthYear);
         applyImage(viewer, avatar, com.nexora.media.api.MediaAccess.AttachmentTarget.PROFILE_AVATAR,
                 profile);
         applyImage(viewer, cover, com.nexora.media.api.MediaAccess.AttachmentTarget.PROFILE_COVER,
                 profile);
         profiles.save(profile);
+        // Before the read-back below, and loud: an unreachable cache fails the edit rather than reporting success
+        // while the old avatar or bio keeps being served for the TTL. Repeated after the transaction completes, so
+        // the own() read-back cannot leave this transaction's rows cached if it rolls back.
+        cache.evict(viewer.userId());
+
+        publishChanges(viewer.userId(), changedFields(before, FieldSnapshot.of(profile, linksAfter),
+                !java.util.Objects.equals(displayNameBefore, displayNameAfter)));
 
         log.info("Profile updated for {}", viewer.userId());
         return own(viewer);
@@ -442,6 +702,96 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
         } else {
             profile.setCover(change.mediaId());
         }
+    }
+
+    // ------------------------------------------------------------------ ProfileUpdated
+
+    /**
+     * The values {@code ProfileUpdated} compares, taken before and after an edit.
+     *
+     * <p>Held in memory for the length of one request and never logged or published — {@code toString} is
+     * overridden for that reason. Only the <em>names</em> of the fields that differ leave this method.
+     */
+    record FieldSnapshot(String bio, String pronouns, String location, String website, String workplace,
+                         String education, UUID avatar, UUID cover, List<ProfileView.Link> links,
+                         boolean showBirthYear) {
+
+        /** Without the V1074 fields: no links, year hidden. */
+        FieldSnapshot(String bio, String pronouns, String location, String website, String workplace,
+                      String education, UUID avatar, UUID cover) {
+            this(bio, pronouns, location, website, workplace, education, avatar, cover, List.of(), false);
+        }
+
+        static FieldSnapshot of(ProfileEntity profile) {
+            return of(profile, List.of());
+        }
+
+        static FieldSnapshot of(ProfileEntity profile, List<ProfileView.Link> links) {
+            return new FieldSnapshot(profile.getBio(), profile.getPronouns(), profile.getLocationText(),
+                    profile.getWebsiteUrl(), profile.getWorkplace(), profile.getEducation(),
+                    profile.getAvatarMediaId(), profile.getCoverMediaId(), List.copyOf(links),
+                    profile.isShowBirthYear());
+        }
+
+        @Override
+        public String toString() {
+            return "FieldSnapshot[redacted]";
+        }
+    }
+
+    /**
+     * Which fields an edit changed, in the stable order {@link com.nexora.profiles.api.ProfileEvents.ProfileUpdated}
+     * documents. Empty when the PATCH re-sent the current values.
+     */
+    static List<String> changedFields(FieldSnapshot before, FieldSnapshot after, boolean displayNameChanged) {
+        List<String> changed = new ArrayList<>(9);
+        if (displayNameChanged) {
+            changed.add("displayName");
+        }
+        if (!java.util.Objects.equals(before.bio(), after.bio())) {
+            changed.add("bio");
+        }
+        if (!java.util.Objects.equals(before.pronouns(), after.pronouns())) {
+            changed.add("pronouns");
+        }
+        if (!java.util.Objects.equals(before.location(), after.location())) {
+            changed.add("location");
+        }
+        if (!java.util.Objects.equals(before.website(), after.website())) {
+            changed.add("website");
+        }
+        if (!java.util.Objects.equals(before.workplace(), after.workplace())) {
+            changed.add("workplace");
+        }
+        if (!java.util.Objects.equals(before.education(), after.education())) {
+            changed.add("education");
+        }
+        if (!java.util.Objects.equals(before.avatar(), after.avatar())) {
+            changed.add("avatar");
+        }
+        if (!java.util.Objects.equals(before.cover(), after.cover())) {
+            changed.add("cover");
+        }
+        if (!java.util.Objects.equals(before.links(), after.links())) {
+            changed.add("links");
+        }
+        if (before.showBirthYear() != after.showBirthYear()) {
+            changed.add("showBirthYear");
+        }
+        return List.copyOf(changed);
+    }
+
+    /**
+     * Appends {@code ProfileUpdated} in this transaction, so the event exists exactly when the edit does.
+     *
+     * <p>{@code events} is null only for a unit test built with the six-argument constructor; the Spring bean is
+     * always built with the publisher.
+     */
+    private void publishChanges(UUID userId, List<String> changed) {
+        if (changed.isEmpty() || events == null) {
+            return;
+        }
+        events.publish(com.nexora.profiles.api.ProfileEvents.ProfileUpdated.of(userId, changed, clock.instant()));
     }
 
     // ------------------------------------------------------------------ helpers

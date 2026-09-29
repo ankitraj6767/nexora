@@ -77,6 +77,37 @@ public enum MetricKey {
      */
     WEIGHTED_VIDEO_WATCH_MINUTES_PER_VIEWER("weighted_video_watch_minutes_per_viewer", Kind.CONTEXT),
 
+    /**
+     * {@link #DAU} ÷ {@link #MAU} for the day, 0 to 1 — how much of the month's audience came back that day.
+     * {@code sample_size} is the DAU, so a quiet day is refused under the minimum-bucket rule like DAU itself.
+     */
+    DAU_MAU_RATIO("dau_mau_ratio", Kind.PRIMARY),
+
+    // ------------------------------------------------------------------ volume
+    // Daily counts from the owning modules (platform DailyVolumeSource), not from analytics events: a count of
+    // posts_post rows is complete whatever anybody's analytics consent, where post_created is consent-gated and
+    // would under-count opt-in regions. Counts only — nothing about any item. sample_size is null (a raw count is
+    // not actor-scoped; see MetricPoint), so the minimum-bucket rule does not refuse them.
+    /** Posts created that day, every kind except {@code SHORT_VIDEO}. */
+    POSTS_CREATED("posts_created", Kind.VOLUME),
+    COMMENTS_CREATED("comments_created", Kind.VOLUME),
+    SHORT_VIDEOS_CREATED("short_videos_created", Kind.VOLUME),
+    /** Messages people sent that day; a count only, never content. */
+    MESSAGES_SENT("messages_sent", Kind.VOLUME),
+    REPORTS_FILED("reports_filed", Kind.VOLUME),
+    /** Moderation decisions taken that day, including ones later reversed: the moderation workload. */
+    MODERATION_DECISIONS("moderation_decisions", Kind.VOLUME),
+    FOLLOWS_CREATED("follows_created", Kind.VOLUME),
+    FRIENDSHIPS_CREATED("friendships_created", Kind.VOLUME),
+    /**
+     * Per-active-account ratios: a volume above ÷ {@link #DAU}. {@code sample_size} is the DAU, so these are
+     * refused on any day with fewer than {@link #MINIMUM_BUCKET_SIZE} active accounts — a "per active account"
+     * figure over a handful of people describes those people.
+     */
+    POSTS_PER_DAU("posts_per_dau", Kind.PRIMARY),
+    COMMENTS_PER_DAU("comments_per_dau", Kind.PRIMARY),
+    MESSAGES_PER_DAU("messages_per_dau", Kind.PRIMARY),
+
     // ------------------------------------------------------------------ counter-metrics
     /**
      * {@code (post_hidden + post_not_interested) per 1 000 post_impression}.
@@ -96,7 +127,12 @@ public enum MetricKey {
          * Reported for context and never as a target. Treated like a primary by every read surface — served only
          * with the counter-metrics beside it — so it cannot be charted alone either.
          */
-        CONTEXT
+        CONTEXT,
+        /**
+         * A raw daily count of activity (posts, messages, reports…), read for capacity and workload rather than as a
+         * target. Served like a primary — with the counter-metrics beside it.
+         */
+        VOLUME
     }
 
     /**

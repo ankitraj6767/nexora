@@ -367,6 +367,91 @@ opens any backup taken before the re-seal finished, so it stays SEV1 until the b
 
 ---
 
+## RB-32 — Rotating the analytics salt
+
+`analytics_event.actor_key` is `HMAC-SHA256(userId, salt)` (`ActorKeyDeriver`), so analysts can count people without
+being able to name them. The salt is versioned (V1051): the single `NEXORA_ANALYTICS_SALT` is always version 1, and
+each event records the version it was keyed under in `analytics_event.salt_version`. Rotation is **add, switch,
+link, then retire**. Replacing the salt in place would split every person into two actors across the rotation and
+leave erasure unable to find the rows written before it.
+
+Scheduled (annual) or on suspected exposure of the salt. On exposure, the old salt can re-identify every row keyed
+under it, so treat those rows as exposed until they age out (13 months, `PartitionRetentionWorker`).
+
+```
+1. Generate:     openssl rand -base64 48
+   Store it in Secrets Manager beside the current salt; pick the next version number (2, 3, ...).
+2. Add it and switch new events to it, in one deploy:
+     NEXORA_SECRETS_ANALYTICSSALTS_0_VERSION=2
+     NEXORA_SECRETS_ANALYTICSSALTS_0_SALT=<salt>
+     NEXORA_ANALYTICS_SALT_ACTIVE_VERSION=2
+   Keep NEXORA_ANALYTICS_SALT set: it is version 1 and every older row is keyed under it.
+   Every configured version other than the active one is now IN TRANSITION:
+     - ActorKeyLinker writes old key -> new key into analytics_actor_key_link the first time an account is seen
+       under the new version, and the rollups map old-version rows forward through it, so one person stays one actor;
+     - AnalyticsAccountErasure derives the key under every configured version, so erasure still reaches old rows.
+3. Wait. The window stays open until the rows keyed under the old version have aged out: 13 months after the switch
+   (analytics_event partitions are dropped by PartitionRetentionWorker at that age). Check:
+     SELECT salt_version, count(*) FROM analytics_event GROUP BY 1;
+4. Close the window once the old version has no rows left:
+     DELETE FROM analytics_actor_key_link WHERE old_version = 1;   -- ActorKeyLinkStore.dropLinksFrom; nothing calls it
+   then remove the old salt from configuration and deploy. For version 1 that means NEXORA_ANALYTICS_SALT stays set
+   (it is required at boot) but nothing new is keyed under it.
+```
+
+**Never** close a window while rows under the old version remain: once the salt is gone, erasure cannot find them,
+and `AnalyticsAccountErasure` would no longer be able to say it removed everything. If a window must close early
+(salt exposure), drop the remaining old-version partitions first, and record in the incident that the analytics
+history before the switch was deleted.
+
+---
+
+## RB-33 — Search unavailable
+
+**Means:** people cannot find accounts, posts or hashtags. Nothing else should be affected: feed, messaging and
+posting do not read the search index (`../architecture/SYSTEM_ARCHITECTURE.md` §6). If they are failing too, this is
+not a search incident — go to RB-01 or RB-03.
+
+**Designed behaviour:** search routes (`/api/v1/search/**`) return `503 SEARCH_UNAVAILABLE` ("Search is temporarily
+unavailable. Everything else is working.") and clients render a friendly empty state with a retry; autocomplete
+(`/api/v1/search/users/suggest`) falls back to a handle-prefix query on the primary.
+
+**Today** (Phase 1–6, `NEXORA_SEARCH_ENGINE=postgres`): the index is the `search_document` table in the primary
+database, so search shares PostgreSQL's fate. The designed behaviour is wired:
+
+- A database-unavailable failure (`DataAccessResourceFailureException`, `TransientDataAccessException`) on a search
+  route — `/api/v1/search/**` and the module searches ending in `/search` — answers `503 SEARCH_UNAVAILABLE` with
+  `Retry-After` (`ProblemMapper`); elsewhere it is `503 DEPENDENCY_UNAVAILABLE`.
+- `/api/v1/search/users/suggest` retries a failed `search_document` query as a handle-prefix lookup through identity
+  (`AccountDirectory.findActiveByHandlePrefix`), in its own read-only transaction, with the same profile, block and
+  searchability gates. The response has `degraded: true`, no snippet or verified badge, and handle order. Only if
+  identity fails too does suggest answer `SEARCH_UNAVAILABLE`.
+- `GET /api/v1/meta/status` adds `search` to `degraded` while this instance's index queries are failing
+  (`SearchHealth`: at least 3 infrastructure failures in the last 60 s, and at least half of the queries in that
+  window). It is per instance and clears by itself once failures age out; validation errors and rate limits never
+  count. Log lines: `Search reported degraded` (WARN) and `Search no longer degraded` (INFO).
+- `GET /api/v1/search/trending` is served from the `TRENDING` cache (10 min) when it is warm, so it can keep
+  answering through a short outage (`CACHE_DESIGN.md` §2.1).
+
+**Check:** `http_server_requests_seconds_count{uri=~"/api/v1/search.*",status=~"5.."}` against the other routes (only
+search failing, or everything) · `ERROR` logs grouped by `logger = com.nexora.search.*` · a slow or locked
+`search_document` (`pg_stat_activity`, GIN index bloat after a bulk reindex) · a running `SearchReconciliationWorker`
+or backfill competing for the same rows · deploy markers.
+
+**Do:**
+
+1. Deploy within 30 minutes and search is the only thing failing → roll back.
+2. Everything is failing → this is the database: RB-03 / RB-04. Search recovers with it.
+3. Search queries alone are slow or timing out → pause the reconciliation worker
+   (`nexora.search.reconciliation.enabled=false`) and any backfill first, then cancel the runaway query. Search load
+   must never be allowed to starve the primary that feed and messaging depend on.
+4. Post an honest status note: search is temporarily unavailable, everything else works.
+5. After recovery, confirm the indexer has caught up (RB-15 if the outbox is behind) — anything written during the
+   outage is indexed from the outbox, nothing is lost. Never "fix" missing results by truncating and rebuilding
+   `search_document` during the incident.
+
+---
+
 ## Post-incident
 
 Every SEV1 and SEV2 gets a blameless written post-mortem within 5 business days

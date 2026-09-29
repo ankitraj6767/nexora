@@ -113,11 +113,23 @@ public class TrendingWorker {
      */
     private final TransactionTemplate computeTransaction;
     private final Clock clock;
+    /** Where {@code SearchService#trending} caches the list; null means nothing to refresh. */
+    private final com.nexora.platform.cache.CachePort cache;
 
     public TrendingWorker(HashtagInsights hashtags,
                           TrendingRepository trending,
                           PlatformTransactionManager transactions,
                           Clock clock) {
+        this(hashtags, trending, transactions, clock, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TrendingWorker(HashtagInsights hashtags,
+                          TrendingRepository trending,
+                          PlatformTransactionManager transactions,
+                          Clock clock,
+                          com.nexora.platform.cache.CachePort cache) {
+        this.cache = cache;
         this.hashtags = hashtags;
         this.trending = trending;
         this.computeTransaction = new TransactionTemplate(transactions);
@@ -140,6 +152,29 @@ public class TrendingWorker {
             // Failing leaves the previous list in place, which is the right degradation: a stale trending list is a
             // minor inaccuracy and an empty one is a visibly broken surface.
             log.warn("Trending computation failed; the previous list stands: {}", e.toString());
+            return;
+        }
+        refreshCache();
+    }
+
+    /**
+     * Drops every cached {@code GET /search/trending} page ({@code CacheNamespace.TRENDING}) once the replacement has
+     * committed, so the next read loads the new list rather than serving the old one for the rest of its 10-minute
+     * TTL. After the commit, never before: evicting first would let a read in between re-cache the old rows.
+     *
+     * <p>A namespace scan, which is right here and nowhere near a request: one small namespace, every fifteen minutes.
+     * A failure is logged and left to the TTL — trending that is ten minutes stale is not a defect, and there is no
+     * write left to fail.
+     */
+    private void refreshCache() {
+        if (cache == null) {
+            return;
+        }
+        try {
+            cache.evictNamespace(com.nexora.platform.cache.CacheNamespace.TRENDING);
+        } catch (RuntimeException e) {
+            log.warn("Trending recomputed but the cached lists could not be evicted; they expire within {}: {}",
+                    com.nexora.platform.cache.CacheNamespace.TRENDING.ttl(), e.toString());
         }
     }
 

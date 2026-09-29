@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { Page, ShortVideoView } from '@/lib/types';
+import type { Page, ProfileView, ShortVideoView } from '@/lib/types';
 import { ReelCard } from './ReelCard';
 import { videoUploadAvailable } from '@/lib/capabilities';
 import { brand } from '@nexora/design-tokens';
@@ -29,11 +29,19 @@ export default async function ReelsPage({
 
   let page: Page<ShortVideoView> | null = null;
   let error: string | null = null;
+  let viewerId: string | undefined;
 
   try {
     const query = new URLSearchParams({ limit: '12' });
     if (cursor) query.set('cursor', cursor);
-    page = await api<Page<ShortVideoView>>(`/api/v1/shortvideos/feed?${query.toString()}`);
+    [page, viewerId] = await Promise.all([
+      api<Page<ShortVideoView>>(`/api/v1/shortvideos/feed?${query.toString()}`),
+      // Only to show "Edit" on the viewer's own reels; a failure here costs the link, not the page.
+      api<ProfileView>('/api/v1/users/me').then(
+        (me) => me.userId,
+        () => undefined,
+      ),
+    ]);
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('reels.loadError');
   }
@@ -75,7 +83,7 @@ export default async function ReelsPage({
           <ul className="grid gap-16 sm:grid-cols-2">
             {page.items.map((video) => (
               <li key={video.id}>
-                <ReelCard video={video} />
+                <ReelCard video={video} viewerId={viewerId} />
               </li>
             ))}
           </ul>

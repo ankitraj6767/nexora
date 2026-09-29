@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../l10n/generated/app_localizations.dart';
+import '../../models/community.dart';
 import '../../models/post.dart';
 import '../../models/search.dart';
 import '../../models/user_summary.dart';
@@ -13,12 +14,17 @@ import '../../widgets/paged_list.dart';
 import '../../widgets/states.dart';
 import '../home/post_card.dart';
 import '../home/post_extras.dart';
+import '../../theme/brand.dart';
 
-/// Discover: trending topics, people worth following, and recent public posts.
+/// Discover: trending topics, people worth following, communities, and recommended posts.
 ///
-/// The header is where the recommendations live and the list underneath is deliberately **chronological
-/// public posts**, not a second ranked feed. Calling it a recommendation surface when it is a reverse-
-/// chronological query would misdescribe it; the ranked surface is Home.
+/// The list underneath is `GET /feed/discover`: the recommendations module's POSTS pipeline — public posts from
+/// people the viewer does not follow, drawn from who their follows follow, hashtags they follow or engage with,
+/// their communities, and globally engaging posts as the fallback — ranked by a heuristic formula (not a model,
+/// and not chronological), hydrated through the privacy gate. With personalised recommendations off it is the
+/// global candidates only; the note under the heading says so in plain words. "Not interested" is the post
+/// card's own menu action (`POST /feed/signals/NOT_INTERESTED`), which removes the card here and keeps that
+/// author out of recommended posts.
 class DiscoverScreen extends StatefulWidget {
   const DiscoverScreen({super.key});
 
@@ -41,25 +47,33 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           IconButton(
             onPressed: () => context.push('/search'),
             icon: const Icon(Icons.search),
-            tooltip: l10n.emptySearchTitle,
+            tooltip: l10n.emptySearchTitle(Brand.name),
           ),
         ],
       ),
       body: PagedListView<Post>(
         key: _listKey,
-        header: const _DiscoverHeader(),
+        header: const Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [_DiscoverHeader(), _RecommendedPostsHeading()],
+        ),
         loader: (cursor) async {
-          final before = cursor is DateTime ? cursor : null;
-          final posts = await services.posts.publicRecent(before: before, limit: 20);
-          // A bare array with no cursor, so the next page is keyed on the oldest row we hold. A short
-          // page still may not be the end, so the cursor is null only when the page is truly empty.
-          return PageResult(
-            posts,
-            nextCursor: posts.isEmpty ? null : posts.last.createdAt,
-          );
+          var before = cursor is DateTime ? cursor : null;
+          // A page can be empty and still not be the end: the privacy gate and the server's exclusions drop
+          // candidates, and `nextCursor` — not a short page — is the only end signal. A few empty windows are
+          // stepped over here, so an empty first window does not read as "nothing to recommend".
+          for (var attempt = 0; attempt < 3; attempt++) {
+            final page = await services.feed.discover(before: before, limit: 20);
+            if (page.items.isNotEmpty || page.nextCursor == null || attempt == 2) {
+              return PageResult(page.items, nextCursor: page.nextCursor);
+            }
+            before = page.nextCursor;
+          }
+          return const PageResult(<Post>[]);
         },
-        emptyTitle: l10n.discoverEmptyTitle,
-        emptyMessage: l10n.discoverEmptyBody,
+        emptyTitle: l10n.discoverRecommendedEmptyTitle,
+        emptyMessage: l10n.discoverRecommendedEmptyBody,
         emptyIcon: Icons.explore_outlined,
         itemBuilder: (context, post, index) => PostCard(
           post: post,
@@ -82,6 +96,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   List<TrendingTerm> _trending = const [];
   List<Recommendation> _people = const [];
   Map<String, UserSummary> _profiles = const {};
+  List<Community> _communities = const [];
   bool _loaded = false;
 
   @override
@@ -99,14 +114,40 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
     final profiles = people.isEmpty
         ? <String, UserSummary>{}
         : await services.profiles.summaries(people.map((r) => r.candidateId));
+    final communities = await _suggestedCommunities(services);
 
     if (!mounted) return;
     setState(() {
       _trending = trending;
       _people = people;
       _profiles = profiles;
+      _communities = communities;
       _loaded = true;
     });
+  }
+
+  /// Communities recommended for the viewer, falling back to the public directory when the recommender has none
+  /// yet (a new account). Each candidate is re-read through `GET /communities/{id}`, which applies the viewer's
+  /// visibility; one that is refused is dropped rather than shown by id. Communities the viewer already belongs
+  /// to are not suggestions.
+  Future<List<Community>> _suggestedCommunities(Services services) async {
+    const shown = 4;
+    final recommended =
+        await services.discovery.communities(limit: shown).catchError((_) => <Recommendation>[]);
+    List<Community> found;
+    if (recommended.isNotEmpty) {
+      final loaded = await Future.wait(recommended.map((r) => services.communities
+          .byId(r.candidateId)
+          .then<Community?>((community) => community)
+          .catchError((_) => null)));
+      found = loaded.whereType<Community>().toList();
+    } else {
+      found = await services.communities
+          .discover(limit: shown * 2)
+          .then((page) => page.items)
+          .catchError((_) => <Community>[]);
+    }
+    return found.where((community) => community.viewerRole == null).take(shown).toList();
   }
 
   Future<void> _follow(Recommendation recommendation) async {
@@ -151,7 +192,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     if (!_loaded) return const SizedBox.shrink();
-    if (_trending.isEmpty && _people.isEmpty) return const SizedBox.shrink();
+    if (_trending.isEmpty && _people.isEmpty && _communities.isEmpty) return const SizedBox.shrink();
 
     return Container(
       decoration: BoxDecoration(
@@ -208,6 +249,37 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
               ),
             ),
           ],
+          if (_communities.isNotEmpty) ...[
+            _SectionLabel(l10n.discoverCommunities),
+            for (final community in _communities)
+              ListTile(
+                key: ValueKey('discover-community-${community.id}'),
+                onTap: () => context.push('/c/${community.id}'),
+                leading: Container(
+                  width: 40,
+                  height: 40,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: colors.surfaceSunken, shape: BoxShape.circle),
+                  child: Icon(Icons.groups_outlined, size: 19, color: colors.textMuted),
+                ),
+                title: Text(community.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                  l10n.discoverCommunityMembers(community.memberCount),
+                  style: TextStyle(color: colors.textMuted, fontSize: 12),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+              ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                onPressed: () => context.push('/communities'),
+                child: Text(l10n.discoverCommunitiesBrowse),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -226,6 +298,42 @@ class _SectionLabel extends StatelessWidget {
       child: Text(
         label,
         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+      ),
+    );
+  }
+}
+
+/// "Recommended posts" and one line saying how they are chosen — honestly: a simple formula, personal signals
+/// only when personalised recommendations are on. Part of the list header, so it frames the loading, empty and
+/// error states too.
+class _RecommendedPostsHeading extends StatelessWidget {
+  const _RecommendedPostsHeading();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final colors = context.colors;
+    return Semantics(
+      container: true,
+      child: Padding(
+        padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x16, Space.x16, Space.x8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                l10n.discoverRecommendedPosts,
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+              ),
+            ),
+            const SizedBox(height: Space.x4),
+            Text(
+              l10n.discoverRecommendedPostsNote,
+              style: TextStyle(fontSize: 12, color: colors.textMuted),
+            ),
+          ],
+        ),
       ),
     );
   }

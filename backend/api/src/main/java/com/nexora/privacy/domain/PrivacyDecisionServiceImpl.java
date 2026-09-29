@@ -309,6 +309,7 @@ public class PrivacyDecisionServiceImpl implements PrivacyDecisionService {
             case FRIENDS_LIST_VISIBILITY -> ErrorCode.FRIENDS_LIST_PRIVATE;
             case FOLLOWING_LIST_VISIBILITY -> ErrorCode.FOLLOWING_LIST_PRIVATE;
             case FOLLOWERS_LIST_VISIBILITY -> ErrorCode.FOLLOWERS_LIST_PRIVATE;
+            case PROFILE_COMMUNITIES_VISIBILITY -> ErrorCode.COMMUNITIES_LIST_PRIVATE;
             default -> ErrorCode.FORBIDDEN;
         };
 

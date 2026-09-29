@@ -1,5 +1,164 @@
 {
   "@@locale": "en",
+  "presenceOnline": "Online",
+  "presenceLastSeen": "Last seen {time}",
+  "@presenceLastSeen": {
+    "description": "Conversation header. {time} is a short relative time such as '5m' or 'now'.",
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "messagesQueuedOffline": "Will send when you’re back online",
+  "messagesInboxOfflineCopy": "You’re offline. These are the conversations saved on this device.",
+  "notificationsOfflineCopy": "You’re offline. This is the activity saved on this device.",
+  "emojiPickerOpen": "Add emoji",
+  "emojiPickerTitle": "Emoji",
+  "emojiRecent": "Recently used",
+  "emojiRecentEmpty": "Emoji you pick show up here.",
+  "emojiSmileys": "Smileys",
+  "emojiPeople": "People and gestures",
+  "emojiNature": "Animals and nature",
+  "emojiFood": "Food and drink",
+  "emojiActivities": "Activities",
+  "emojiTravel": "Travel and places",
+  "emojiObjects": "Objects",
+  "emojiSymbols": "Symbols",
+  "languageRegionTitle": "Language and region",
+  "languageRegionRowSubtitle": "Account language and time zone",
+  "languageRegionLanguage": "Account language",
+  "languageRegionLanguageHelp": "Used for emails, notifications, dates and numbers. The app itself has screens in English, Hindi and Arabic; other languages show the app in English.",
+  "languageRegionAppLanguageLink": "Change the app’s language on this device",
+  "languageRegionTimezone": "Time zone",
+  "languageRegionTimezoneHelp": "Used for event reminders and quiet hours.",
+  "languageRegionSaved": "Language and region saved",
+  "languageRegionRegionTitle": "Country and privacy region",
+  "languageRegionCountry": "Country",
+  "languageRegionNotProvided": "Not provided",
+  "languageRegionPrivacyRegion": "Privacy region",
+  "languageRegionRegionHelp": "Your region decides which privacy protections apply by default. It can’t be changed here, so it can’t be used to switch those protections off. If you have moved, contact support.",
+  "languageRegionRegionEuUk": "European Union / United Kingdom",
+  "languageRegionRegionIn": "India",
+  "languageRegionRegionUs": "United States",
+  "languageRegionRegionRow": "Rest of world",
+  "contentLanguagesTitle": "Languages you read",
+  "contentLanguagesHelp": "Discover suggests posts in these languages first. Posts in other languages are never hidden. Put the one you read most at the top.",
+  "contentLanguagesOnboardingHelp": "Choose the languages you’d like to read posts in, most preferred first. Discover suggests those first and never hides the rest. You can change this in Settings.",
+  "contentLanguagesEmpty": "No languages chosen yet. Discover treats every language the same.",
+  "contentLanguagesAdd": "Add a language",
+  "contentLanguagesChoose": "Choose a language",
+  "contentLanguagesMax": "You’ve chosen {max} languages, the most you can. Remove one to add another.",
+  "@contentLanguagesMax": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "contentLanguagesMoveUp": "Move {language} up",
+  "@contentLanguagesMoveUp": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "contentLanguagesMoveDown": "Move {language} down",
+  "@contentLanguagesMoveDown": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "contentLanguagesRemove": "Remove {language}",
+  "@contentLanguagesRemove": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "contentLanguagesTranslate": "Translate posts automatically",
+  "contentLanguagesTranslateHelp": "Translation isn’t set up on this server. Your choice is saved, and nothing is translated unless it is.",
+  "contentLanguagesTranslateHelpAvailable": "Posts in languages you don’t read are translated by {provider} as they come into view. You can always see the original. Text is sent to {provider} only when you ask for a translation or have this on.",
+  "@contentLanguagesTranslateHelpAvailable": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      }
+    }
+  },
+  "translationSee": "See translation",
+  "translationSeeOriginal": "See original",
+  "translationTranslating": "Translating…",
+  "translationFromBy": "Translated from {language} by {provider}",
+  "@translationFromBy": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      },
+      "provider": {
+        "type": "String"
+      }
+    }
+  },
+  "translationBy": "Translated by {provider}",
+  "@translationBy": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      }
+    }
+  },
+  "translationFailed": "We couldn’t translate this right now.",
+  "accountScreenTitle": "Account details",
+  "accountRowSubtitle": "Email, phone, your data, deactivate or delete",
+  "accountSignInDetails": "Sign-in details",
+  "accountEmail": "Email address",
+  "accountEmailSubtitle": "Change the address you sign in with",
+  "accountPhone": "Phone number",
+  "accountPhoneManage": "Manage in Security",
+  "accountPhoneLoading": "Checking…",
+  "accountDownloadData": "Download your data",
+  "accountLeaving": "Leaving",
+  "accountLeavingSubtitle": "Take a break, or delete your account",
+  "accountEmailChangeTitle": "Change email address",
+  "accountEmailChangeBody": "We’ll send a code to the new address. Your current address is told about the change either way.",
+  "accountEmailNew": "New email address",
+  "accountEmailInvalid": "Enter the new email address.",
+  "accountEmailCode": "Code from the email",
+  "accountEmailCodeRequired": "Enter the code we sent to the new address.",
+  "accountEmailSignsOut": "Confirming the change signs you out on your other devices.",
+  "accountEmailChanged": "{count, plural, =0{Email address changed.} =1{Email address changed. 1 other device was signed out.} other{Email address changed. {count} other devices were signed out.}}",
+  "@accountEmailChanged": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "recoverTitle": "Secure your account",
+  "recoverHeading": "Didn’t make that change?",
+  "recoverBody": "Reset your password using the email address that received our alert. Resetting signs out every device, including one that isn’t yours, and your address can then be restored from Settings.",
+  "recoverResetPassword": "Reset my password",
+  "recoverDevicesBody": "Signed in on a device you trust? Change your password — that signs out every other device — and check which devices are signed in.",
+  "recoverChangePassword": "Change my password",
+  "recoverReviewDevices": "Review your devices",
+  "loginScreenUsePasskey": "Use a passkey",
+  "loginScreenOrUseCode": "or enter a code",
+  "loginScreenPasskeyTicketExpired": "That sign-in has expired. Enter your password again.",
+  "passkeySignInNoneOnDevice": "There’s no passkey for this account on this device. Use a code instead.",
+  "passkeySignInFailed": "The passkey didn’t work. Try again, or use a code.",
+  "loginScreenSignInWithPasskey": "Sign in with a passkey",
+  "passkeyLoginNoneOnDevice": "There’s no passkey for this app on this device. Sign in with your password instead.",
+  "passkeyLoginFailed": "The passkey didn’t work. Try again, or sign in with your password.",
+  "onboardingStepOf": "Step {step} of {total}",
+  "@onboardingStepOf": {
+    "placeholders": {"step": {"type": "int"}, "total": {"type": "int"}}
+  },
+  "onboardingSkipForNow": "Skip for now",
+  "onboardingNameTitle": "What should people call you?",
+  "onboardingNameBody": "This is the name shown beside your username. You can change it any time.",
+  "onboardingLanguagesTitle": "Your language",
+  "onboardingLanguagesBody": "We’ll use it for emails and notifications. English, Hindi and Arabic also switch the app.",
+  "onboardingCommunitiesBody": "Communities are the quickest way to find people who share what you’re into.",
+  "onboardingCommunitiesEmpty": "There are no communities to suggest yet. You can browse them any time from Discover.",
+  "onboardingJoined": "Joined",
+  "onboardingGoToFeed": "Go to your feed",
   "appTagline": "People, communities and conversations.",
   "@appTagline": {
     "description": "Shown under the wordmark on the welcome screen."
@@ -56,7 +215,14 @@
   "emptyMessagesBody": "Start one from somebody’s profile.",
   "emptySavedTitle": "Nothing saved",
   "emptySavedBody": "Save a post and it waits for you here.",
-  "emptySearchTitle": "Search Nexora",
+  "emptySearchTitle": "Search {productName}",
+  "@emptySearchTitle": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "emptySearchBody": "Find people, posts, hashtags and communities.",
   "emptySearchNoResults": "No results for “{query}”",
   "@emptySearchNoResults": {
@@ -86,6 +252,10 @@
   "composerUploadFailed": "Upload failed",
   "composerQueuedOffline": "Saved. It will post when you’re back online.",
   "postUnderReview": "Under review",
+  "postReviewUnavailable": "No moderator can review this post, because you've blocked all of this community's moderators. It stays pending and only you can see it. Unblock a moderator or delete the post.",
+  "@postReviewUnavailable": {
+    "description": "Shown on the author's own held community post when every moderator of the community is someone the author has blocked, so nobody can approve it."
+  },
   "postEdited": "Edited",
   "postMediaProcessing": "Media still processing",
   "postRepliesOff": "Replies are off for this post",
@@ -249,7 +419,14 @@
   "authMfaTitle": "Two-factor code",
   "authMfaBody": "Enter the code from your authenticator app.",
   "authResetSent": "If that address has an account, a reset link is on its way.",
-  "onboardingWelcomeTitle": "Welcome to Nexora",
+  "onboardingWelcomeTitle": "Welcome to {productName}",
+  "@onboardingWelcomeTitle": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "onboardingWelcomeBody": "A few quick things and you’re set.",
   "onboardingProfileTitle": "Set up your profile",
   "onboardingInterestsTitle": "What are you into?",
@@ -272,11 +449,32 @@
       }
     }
   },
-  "blockConfirmBody": "You won’t see each other anywhere on Nexora. This also removes any follows between you, and unblocking does not restore them.",
+  "blockConfirmBody": "You won’t see each other anywhere on {productName}. This also removes any follows between you, and unblocking does not restore them.",
+  "@blockConfirmBody": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "deleteConfirmTitle": "Delete this?",
   "deleteConfirmBody": "This can’t be undone.",
-  "updateRequiredTitle": "Update Nexora",
-  "updateRequiredBody": "This version is no longer supported. Update to keep using Nexora.",
+  "updateRequiredTitle": "Update {productName}",
+  "@updateRequiredTitle": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
+  "updateRequiredBody": "This version is no longer supported. Update to keep using {productName}.",
+  "@updateRequiredBody": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "accountRestrictedTitle": "Your account is limited",
   "accountAppeal": "Appeal",
   "badgeUnread": "{count} unread",
@@ -296,7 +494,14 @@
       }
     }
   },
-  "networkServerUnreachable": "Can’t reach Nexora right now. We’ll keep trying.",
+  "networkServerUnreachable": "Can’t reach {productName} right now. We’ll keep trying.",
+  "@networkServerUnreachable": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "navCreateHint": "Create a post",
   "notificationsBellUnread": "{count, plural, =1{Notifications, 1 unread} other{Notifications, {count} unread}}",
   "@notificationsBellUnread": {
@@ -801,6 +1006,170 @@
   "pageDetailNoPostsVisitor": "When this page posts, it will show up here.",
   "pageDetailCopied": "Copied",
   "pageDetailCopy": "Copy",
+  "eventDiscussionTitle": "Discussion",
+  "eventDiscussionComposerLabel": "Post to the discussion",
+  "eventDiscussionComposerHint": "Ask a question or share an update",
+  "eventDiscussionPosted": "Posted to the discussion",
+  "eventDiscussionCancelledNotice": "This event was cancelled, so only its hosts can post here. Earlier posts stay readable.",
+  "eventDiscussionNoStakeNotice": "Answer Going or Interested to post here. Anyone who can see this event can read the discussion.",
+  "eventDiscussionEmptyTitle": "No posts yet",
+  "eventDiscussionEmptyCanPost": "Start the conversation: ask a question or share what you’re bringing.",
+  "eventDiscussionEmptyReadOnly": "Nobody has posted in this discussion yet.",
+  "eventDiscussionLoadMore": "Load older posts",
+  "eventDiscussionRemoveTitle": "Remove this post?",
+  "eventDiscussionRemoveBody": "It will be removed from the discussion for everyone. This can’t be undone.",
+  "eventDiscussionRemoved": "Post removed",
+  "eventDiscussionDeleteOwnLabel": "Delete your post from the discussion",
+  "eventDiscussionRemoveLabel": "Remove {name}’s post from the discussion",
+  "@eventDiscussionRemoveLabel": {
+    "description": "Screen-reader label for a host's Remove button on somebody else's discussion post.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "eventCreateInCommunity": "This event is for a community. Only people who can see that community will see it.",
+  "eventCreateInNamedCommunity": "This event is for {community}. Only people who can see that community will see it.",
+  "@eventCreateInNamedCommunity": {
+    "placeholders": {
+      "community": {
+        "type": "String"
+      }
+    }
+  },
+  "communityEventsTitle": "Upcoming events",
+  "communityEventsCreate": "Create event",
+  "communityEventsError": "Couldn’t load this community’s events.",
+  "communityEventsEmpty": "No upcoming events.",
+  "communityEventsEmptyMember": "No upcoming events. Create one for the community.",
+  "communityPinnedLabel": "Pinned",
+  "communityPinnedSemantics": "Pinned post",
+  "communityPin": "Pin",
+  "communityUnpin": "Unpin",
+  "communityPinLabel": "Pin {name}’s post to the top of the community",
+  "@communityPinLabel": {
+    "description": "Screen-reader label for a moderator's Pin button.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "communityUnpinLabel": "Unpin {name}’s post",
+  "@communityUnpinLabel": {
+    "description": "Screen-reader label for a moderator's Unpin button.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "communityPinPinning": "Pinning…",
+  "communityPinUnpinning": "Unpinning…",
+  "communityPinPinned": "Post pinned",
+  "communityPinUnpinned": "Post unpinned",
+  "communityPinLimit": "This community already has the most pinned posts it can have. Unpin one first.",
+  "communityRemovePost": "Remove from community",
+  "communityRemovePostLabel": "Remove {name}’s post from the community",
+  "@communityRemovePostLabel": {
+    "description": "Screen-reader label for a moderator's Remove action on a community post.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "communityRemoveTitle": "Remove this post from the community?",
+  "communityRemoveLead": "Everyone except the author stops seeing it here, in feeds and in search. The author keeps the post, sees that community moderators removed it and why, and is notified. This can’t be undone.",
+  "communityRemoveReasonHeading": "Reason — the author sees this",
+  "communityRemoveNote": "Note for moderators (optional)",
+  "communityRemoveNoteHelp": "Saved in the moderation log for your co-moderators. The author never sees it.",
+  "communityRemoveSubmit": "Remove post",
+  "communityRemoved": "Post removed from the community",
+  "communityRemoveReasonBreaksRules": "Breaks community rules",
+  "communityRemoveReasonOffTopic": "Off-topic",
+  "communityRemoveReasonSpam": "Spam",
+  "communityRemoveReasonHarassment": "Harassment",
+  "communityRemoveReasonOther": "Other",
+  "notificationCommunityPostRemoved": "Community moderators removed one of your posts",
+  "notificationSettingsScreenCatCommunityPostRemoved": "Your posts removed by community moderators",
+  "pageCtaLearnMore": "Learn more",
+  "pageCtaShopNow": "Shop now",
+  "pageCtaSignUp": "Sign up",
+  "pageCtaContactUs": "Contact us",
+  "pageCtaBookNow": "Book now",
+  "pageCtaDownload": "Download",
+  "pageCtaWatchVideo": "Watch video",
+  "pageCtaCall": "Call",
+  "pageCtaEmail": "Email",
+  "pageCtaSheetLinkBody": "This button goes to the address below, outside the app. Open it in your browser, copy it, or share it.",
+  "pageCtaSheetContactBody": "Call or write to the page from your phone or mail app, or copy the detail below.",
+  "pageContactPhoneLabel": "Phone: {value}",
+  "@pageContactPhoneLabel": {
+    "description": "Screen-reader label for a page's contact phone row.",
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "pageContactEmailLabel": "Email: {value}",
+  "@pageContactEmailLabel": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "pageContactAddressLabel": "Address: {value}",
+  "@pageContactAddressLabel": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "pageContactWebsiteLabel": "Website: {value}",
+  "@pageContactWebsiteLabel": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "pageEditAction": "Edit contact details and button",
+  "pageEditTitle": "Contact and button",
+  "pageEditPhone": "Phone",
+  "pageEditPhoneHelper": "With the country code, like +91 98765 43210",
+  "pageEditEmail": "Email",
+  "pageEditAddress": "Address",
+  "pageEditWebsite": "Website",
+  "pageEditCtaSection": "Action button",
+  "pageEditCtaSectionBody": "Shown next to Follow on your page. Links must be https:// addresses.",
+  "pageEditCtaType": "Button",
+  "pageEditCtaNone": "No button",
+  "pageEditCtaUrl": "Button link",
+  "pageEditCtaUrlHelper": "A full address starting with https://",
+  "pageEditCtaUsesPhone": "The Call button uses the phone number above.",
+  "pageEditCtaUsesEmail": "The Email button uses the email address above.",
+  "pageEditPhoneInvalid": "Enter a phone number with its country code, like +91 98765 43210.",
+  "pageEditEmailInvalid": "Enter an email address like name@example.com.",
+  "pageEditAddressTooLong": "An address is at most {max} characters.",
+  "@pageEditAddressTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "pageEditWebsiteInvalid": "Enter the full address, starting with https:// or http://.",
+  "pageEditCtaUrlRequired": "This button needs a link, or nobody can use it.",
+  "pageEditCtaUrlInvalid": "Button links must be a full https:// address.",
+  "pageEditCtaNeedsPhone": "Add a contact phone number to use a Call button.",
+  "pageEditCtaNeedsEmail": "Add a contact email address to use an Email button.",
+  "pageEditCtaUnsupported": "That button type isn’t available.",
+  "pageEditSaved": "Page updated",
   "pageCreateCategoryBusiness": "Business",
   "pageCreateCategoryCreator": "Creator",
   "pageCreateCategoryPublicFigure": "Public figure",
@@ -847,11 +1216,22 @@
   "pageListFollowingEmptyTitle": "Not following any pages",
   "pageListFollowingEmptyBody": "Pages you follow appear here.",
   "discoverEmptyTitle": "Nothing public yet",
-  "discoverEmptyBody": "Public posts from across Nexora will appear here.",
+  "discoverEmptyBody": "Public posts from across {productName} will appear here.",
+  "@discoverEmptyBody": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "discoverTrending": "Trending",
   "discoverPeople": "People you may know",
   "discoverNotInterested": "Not interested",
   "discoverSuggested": "Suggested for you",
+  "discoverRecommendedPosts": "Recommended posts",
+  "discoverRecommendedPostsNote": "Public posts from people you don't follow, picked by a simple formula from what is engaging now and, when personalised recommendations are on, from people your follows follow, hashtags you follow or engage with, and your communities.",
+  "discoverRecommendedEmptyTitle": "No recommended posts right now",
+  "discoverRecommendedEmptyBody": "Check back later, or follow a few hashtags to shape what appears here.",
   "searchNothingToOpen": "Nothing to open for this result yet.",
   "searchDegraded": "Search is running in a reduced mode, so these results may be incomplete.",
   "searchNoResultsBody": "Try a different spelling, or search for something else.",
@@ -870,6 +1250,47 @@
   "searchFilterAll": "All",
   "searchFilterPeople": "People",
   "searchFilterHashtags": "Hashtags",
+  "searchTabs": "Search in",
+  "searchTabCreators": "Creators",
+  "searchTabVideos": "Videos",
+  "searchFilterAnyDate": "Any date",
+  "searchFilterPickDates": "Choose a date range",
+  "searchFilterDateRange": "{from} – {to}",
+  "@searchFilterDateRange": {
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFilterClearDates": "Clear dates",
+  "searchFilterWithMedia": "With photos or videos",
+  "searchFilterTextOnly": "Text only",
+  "searchSortRelevant": "Most relevant",
+  "searchSortRecent": "Most recent",
+  "searchFilterClear": "Clear filters",
+  "searchIncludePast": "Include past events",
+  "searchLoadMore": "More results",
+  "searchLoadMoreFailed": "Couldn't load more results.",
+  "searchMoreExist": "More results exist than are shown here. Add more words to narrow the search.",
+  "searchEndOfResults": "No more results.",
+  "searchSuggestedPeople": "People",
+  "searchFor": "Search for “{query}”",
+  "@searchFor": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "searchVideoLabel": "Video",
+  "searchShortVideoLabel": "Short video",
+  "searchCreatorLabel": "Creator",
+  "searchBusinessLabel": "Business",
+  "searchVerified": "Verified",
   "aboutScreenTitle": "About",
   "aboutScreenThisBuild": "This build",
   "aboutScreenAppVersion": "App version",
@@ -884,7 +1305,14 @@
   "aboutScreenPush": "Push notifications",
   "aboutScreenPushNote": "Not built yet — in-app notifications work",
   "aboutScreenE2ee": "End-to-end encrypted messages",
-  "aboutScreenE2eeNote": "Messages use transport encryption; Nexora can read them",
+  "aboutScreenE2eeNote": "Messages use transport encryption; {productName} can read them",
+  "@aboutScreenE2eeNote": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "blockedScreenUnblockTitle": "Unblock {name}?",
   "@blockedScreenUnblockTitle": {
     "placeholders": {
@@ -898,6 +1326,132 @@
   "blockedScreenEmptyTitle": "Nobody blocked",
   "blockedScreenEmptyBody": "Accounts you block will be listed here.",
   "blockedScreenExplainer": "Blocked accounts can’t see your profile, posts or comments, and you won’t see theirs. Neither of you can message the other.",
+  "settingsMutedAccounts": "Muted accounts",
+  "settingsMutedAccountsSubtitle": "People you’ve muted, where, and for how long",
+  "settingsRestrictedAccounts": "Restricted accounts",
+  "settingsRestrictedAccountsSubtitle": "People whose comments and messages wait for you",
+  "settingsCloseFriends": "Close friends",
+  "settingsCloseFriendsSubtitle": "Who sees what you share with close friends",
+  "mutedAccountsLead": "You don’t see posts or notifications from these accounts, depending on where you muted them. They aren’t told. Muted words are listed separately.",
+  "mutedAccountsEmptyTitle": "No muted accounts",
+  "mutedAccountsEmptyBody": "Accounts you mute from a profile or a post will be listed here.",
+  "mutedAccountsUnmuteTitle": "Unmute {name}?",
+  "@mutedAccountsUnmuteTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mutedAccountsUnmuteBody": "Their posts and notifications will start reaching you again. They aren’t told.",
+  "mutedAccountsUnmuted": "Unmuted {name}",
+  "@mutedAccountsUnmuted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "restrictedAccountsLead": "New comments from these accounts on your posts wait for your approval, their messages go to your requests, and they can’t see when you’re online. They aren’t told, and this is the only place they’re listed.",
+  "restrictedAccountsEmptyTitle": "No restricted accounts",
+  "restrictedAccountsEmptyBody": "Accounts you restrict from a profile will be listed here.",
+  "restrictedAccountsUnrestrictTitle": "Unrestrict {name}?",
+  "@restrictedAccountsUnrestrictTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "restrictedAccountsUnrestrictBody": "Their new comments will appear on your posts straight away and their messages will reach your inbox. They aren’t told.",
+  "restrictedAccountsUnrestricted": "Unrestricted {name}",
+  "@restrictedAccountsUnrestricted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "closeFriendsLead": "Posts and stories you share with close friends are shown only to the people here. Nobody is told they’re on this list.",
+  "closeFriendsEmptyTitle": "No close friends yet",
+  "closeFriendsEmptyBody": "Search above for friends to add.",
+  "closeFriendsRemoveTitle": "Remove {name} from close friends?",
+  "@closeFriendsRemoveTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "closeFriendsRemoveBody": "They’ll stop seeing anything you share with close friends from now on. They aren’t told.",
+  "closeFriendsRemoved": "Removed {name} from close friends",
+  "@closeFriendsRemoved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "closeFriendsAddTitle": "Add close friends",
+  "closeFriendsAddHint": "Only friends can be close friends. Search for someone you’re friends with.",
+  "closeFriendsSearchLabel": "Search people",
+  "closeFriendsSearchAction": "Search",
+  "closeFriendsSearchFailed": "Search didn’t work. Check your connection and try again.",
+  "closeFriendsNoResults": "Nobody found for “{query}”.",
+  "@closeFriendsNoResults": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "closeFriendsAdd": "Add",
+  "closeFriendsAdded": "Added",
+  "closeFriendsAddedMessage": "Added {name} to close friends",
+  "@closeFriendsAddedMessage": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "closeFriendsNotFriend": "You and {name} aren’t friends, so they can’t be a close friend.",
+  "@closeFriendsNotFriend": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ownListUnavailable": "Account unavailable",
+  "ownListSince": "Since {date}",
+  "@ownListSince": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "ownListActionLabel": "{action}: {name}",
+  "@ownListActionLabel": {
+    "placeholders": {
+      "action": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ownListLoadMore": "Load more",
+  "profileTabCommunities": "Communities",
+  "profileCommunitiesWithheldTitle": "Communities are private",
+  "profileCommunitiesWithheldBody": "This person has chosen who can see the communities they’re in.",
+  "profileCommunitiesOwnNote": "You see all of your communities. Others see public ones, and restricted ones they’re also in; private ones never appear to anyone else.",
+  "profileCommunitiesEmptyTitle": "No communities to show",
+  "profileCommunitiesEmptyOwn": "Communities you join will appear here.",
+  "profileCommunitiesEmptyOther": "No communities they’re in that you can see.",
+  "privacyScreenCommunitiesVisibility": "Who can see your communities",
   "appearanceScreenSystemSubtitle": "Follows your phone’s light or dark setting",
   "appearanceScreenMoreLanguages": "More languages are on the way.",
   "accessibilityScreenTextSizeFootnote": "This adds to your phone’s own text size setting rather than replacing it.",
@@ -937,7 +1491,14 @@
   "accountDataScreenGetLink": "Get link",
   "accountDataScreenNoLink": "No download link was returned. Try again.",
   "accountDataScreenLinkCopied": "Download link copied. Paste it into a browser — it expires shortly.",
-  "accountDataScreenIntro": "You can download a copy of your Nexora data: your profile, posts, comments, reactions, messages, communities and settings. We build it in the background and it takes a few minutes.",
+  "accountDataScreenIntro": "You can download a copy of your {productName} data: your profile, posts, comments, reactions, messages, communities and settings. We build it in the background and it takes a few minutes.",
+  "@accountDataScreenIntro": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "accountDataScreenRequesting": "Requesting…",
   "accountDataScreenYourRequests": "Your requests",
   "accountDataScreenRequestsFootnote": "A finished archive stays available for a limited time, then is deleted.",
@@ -1008,7 +1569,6 @@
   "privacyScreenGroupPresence": "Activity status",
   "privacyScreenGroupGeneral": "General",
   "privacyScreenDefault": "Default",
-  "privacyScreenManagedOnWeb": "Managed on the web app",
   "privacyScreenProfileVisibility": "Who can see your profile",
   "privacyScreenProfileSearchability": "Who can find you in search",
   "privacyScreenBirthdayVisibility": "Who can see your birthday",
@@ -1036,9 +1596,26 @@
   "privacyScreenValueEveryone": "Everyone",
   "privacyScreenValueCloseFriends": "Close friends",
   "privacyScreenValueNoOne": "No one",
+  "privacyScreenValueFriendsOfFriends": "Friends of friends",
   "privacyScreenValueOnlyMe": "Only me",
   "privacyScreenValueOn": "On",
   "privacyScreenValueOff": "Off",
+  "privacyScreenValueFollowers": "Followers",
+  "privacyScreenValueFriends": "Friends",
+  "privacyScreenBioVisibility": "Who can see your bio",
+  "privacyScreenLocationVisibility": "Who can see your location",
+  "privacyScreenWorkEducationVisibility": "Who can see your work and education",
+  "privacyScreenFollowersVisibility": "Who can see your followers",
+  "privacyScreenWhoCanShare": "Who can share your posts",
+  "privacyScreenWhoCanAddToGroup": "Who can add you to group chats",
+  "privacyScreenContactSync": "Use your contacts to suggest people",
+  "privacyScreenPersonalisedRecommendations": "Personalised recommendations",
+  "privacyScreenAnalyticsTelemetry": "Share usage analytics to improve the app",
+  "privacyScreenSensitiveContentFilter": "Filter sensitive content",
+  "privacyScreenGroupContent": "Posts and sharing",
+  "privacyScreenGroupData": "Data and personalisation",
+  "privacyScreenMinorLocked": "Can’t be changed while you’re under 18.",
+  "privacyScreenSaving": "Saving",
   "notificationSettingsScreenUnavailableBody": "Notification settings could not be loaded.",
   "notificationSettingsScreenChannelApp": "App",
   "notificationSettingsScreenChannelPush": "Push",
@@ -1299,7 +1876,14 @@
   "storyCreateVideoUnavailable": "Video stories aren’t available on this server yet.",
   "storyCreateWhoCanSee": "Who can see this",
   "storyCreateAudiencePublic": "Public",
-  "storyCreateAudiencePublicBody": "Anyone on Nexora",
+  "storyCreateAudiencePublicBody": "Anyone on {productName}",
+  "@storyCreateAudiencePublicBody": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "storyCreateAudienceFollowersBody": "People who follow you",
   "storyCreateAudienceFriendsBody": "Your friends only",
   "storyCreateAudienceCloseFriendsBody": "Your close friends list",
@@ -1341,6 +1925,205 @@
       }
     }
   },
+  "storyReplyHint": "Reply to {name}",
+  "@storyReplyHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "storyReplySent": "Reply sent",
+  "storyReplyViewChat": "View chat",
+  "storyReactLabel": "React to this story",
+  "highlightPlay": "Play",
+  "storyMentionOpen": "Open @{handle}’s profile",
+  "@storyMentionOpen": {
+    "placeholders": {
+      "handle": {
+        "type": "String"
+      }
+    }
+  },
+  "storyPollVotes": "{count, plural, =1{1 vote} other{{count} votes}}",
+  "@storyPollVotes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "storyPollOptionResult": "{option}, {percent}%",
+  "@storyPollOptionResult": {
+    "placeholders": {
+      "option": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "storyPollVoteFor": "Vote for {option}",
+  "@storyPollVoteFor": {
+    "placeholders": {
+      "option": {
+        "type": "String"
+      }
+    }
+  },
+  "storyPollYourVote": "Your vote",
+  "storyPollClosed": "This poll has closed.",
+  "storyUnavailableTitle": "This story isn’t available",
+  "storyUnavailableBody": "It may have expired, been deleted, or you may not be able to see it.",
+  "storyStickersTitle": "Stickers",
+  "storyStickerMention": "Mention someone",
+  "storyStickerAlreadyMentioned": "You have already mentioned them.",
+  "storyStickerRemove": "Remove {label}",
+  "@storyStickerRemove": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "storyStickerLimit": "A story can carry up to {max} stickers.",
+  "@storyStickerLimit": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "storyStickerAddPoll": "Add a poll",
+  "storyStickerRemovePoll": "Remove poll",
+  "storyStickerPollQuestion": "Question",
+  "storyStickerPollOption": "Answer {number}",
+  "@storyStickerPollOption": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "storyStickerAddOption": "Add an answer",
+  "storyStickerPollIncomplete": "Give the poll a question and 2 to 4 different answers, or remove it.",
+  "storyStickerPositionHint": "Drag a sticker to place it on your story.",
+  "@storyStickerPositionHint": {
+    "description": "Under the story preview when it carries stickers, and the screen-reader hint on each sticker."
+  },
+  "storyStickerMoveLabel": "Move {name}. Now {x}% from the left, {y}% from the top.",
+  "@storyStickerMoveLabel": {
+    "description": "Screen-reader label of a draggable sticker on the story preview.",
+    "placeholders": {
+      "name": {"type": "String"},
+      "x": {"type": "int"},
+      "y": {"type": "int"}
+    }
+  },
+  "storyStickerMoved": "{name} is now {x}% from the left, {y}% from the top.",
+  "@storyStickerMoved": {
+    "description": "Announced after a sticker is moved on the story preview.",
+    "placeholders": {
+      "name": {"type": "String"},
+      "x": {"type": "int"},
+      "y": {"type": "int"}
+    }
+  },
+  "storyStickerMoveLeft": "Move left",
+  "storyStickerMoveRight": "Move right",
+  "storyStickerMoveUp": "Move up",
+  "storyStickerMoveDown": "Move down",
+  "storyStickerPollName": "Poll",
+  "storyStickerPollNamed": "Poll: {question}",
+  "@storyStickerPollNamed": {
+    "placeholders": {
+      "question": {"type": "String"}
+    }
+  },
+  "storyArchiveTitle": "Story archive",
+  "storyArchiveLead": "Only you can see your archive. Select stories to add them to a highlight.",
+  "storyArchiveEmptyTitle": "No archived stories yet",
+  "storyArchiveEmptyBody": "Stories you share move here once they expire, so you can add them to a highlight later.",
+  "storyArchiveSelected": "{count, plural, =1{1 selected} other{{count} selected}}",
+  "@storyArchiveSelected": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "storyArchiveAddToHighlight": "Add to highlight",
+  "storyArchiveStoryLabel": "Story from {date}",
+  "@storyArchiveStoryLabel": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "storyArchiveLoadMore": "Load more",
+  "highlightsTitle": "Highlights",
+  "highlightsNew": "New",
+  "highlightsManage": "Manage highlights",
+  "highlightsLoadError": "Couldn’t load highlights.",
+  "highlightsOpenLabel": "{count, plural, =1{{title}, 1 story} other{{title}, {count} stories}}",
+  "@highlightsOpenLabel": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "highlightsEmptyManage": "You have no highlights yet. Select stories in your archive to create one.",
+  "highlightEmpty": "There are no stories you can see in this highlight.",
+  "highlightChooseTitle": "Add to a highlight",
+  "highlightNewTitle": "New highlight",
+  "highlightName": "Highlight name",
+  "highlightNameRequired": "Give the highlight a name.",
+  "highlightCreate": "Create highlight",
+  "highlightCreated": "Highlight created",
+  "highlightAdded": "Added to {title}",
+  "@highlightAdded": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "highlightRename": "Rename",
+  "highlightSaved": "Highlight saved",
+  "highlightMoveEarlier": "Move {title} earlier",
+  "@highlightMoveEarlier": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "highlightMoveLater": "Move {title} later",
+  "@highlightMoveLater": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "highlightEditStories": "Edit stories",
+  "highlightMakeCover": "Make cover",
+  "highlightIsCover": "Cover",
+  "highlightRemoveStory": "Remove from highlight",
+  "highlightRemoved": "Removed from highlight",
+  "highlightDelete": "Delete highlight",
+  "highlightDeleteTitle": "Delete this highlight?",
+  "highlightDeleteBody": "The stories in it stay in your archive.",
+  "highlightDeleted": "Highlight deleted",
+  "messagesRepliedToYourStory": "Replied to your story",
+  "messagesYouRepliedToStory": "You replied to their story",
+  "messagesOpenRepliedStory": "Open the story this replies to",
   "loginScreenProviderFailed": "That sign-in did not complete. Please try again.",
   "loginScreenMissingCredentials": "Enter your email or username and your password.",
   "loginScreenMfaCodeRequired": "Enter the code from your authenticator.",
@@ -1380,22 +2163,39 @@
   "registerScreenEmail": "Email",
   "registerScreenBirthDate": "Date of birth",
   "registerScreenTapToChoose": "Tap to choose",
-  "registerScreenAgeNote": "You must be old enough to use Nexora in your country. We’ll send a code to your email to confirm it’s you.",
+  "registerScreenAgeNote": "You must be old enough to use {productName} in your country. We’ll send a code to your email to confirm it’s you.",
+  "@registerScreenAgeNote": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "oauthSignupHandleInvalid": "Use 3–24 lower-case letters, numbers, dots or underscores.",
   "oauthSignupNameRequired": "Enter the name to show on your profile.",
   "oauthSignupCreatedSignIn": "Your account was created. Sign in to continue.",
   "oauthSignupExpired": "That sign-up expired. Start again from the sign-in screen.",
   "oauthSignupBackToSignIn": "Back to sign in",
-  "oauthSignupCreatingFor": "Creating a Nexora account for {email}.",
+  "oauthSignupCreatingFor": "Creating a {productName} account for {email}.",
   "@oauthSignupCreatingFor": {
     "placeholders": {
       "email": {
+        "type": "String"
+      },
+      "productName": {
         "type": "String"
       }
     }
   },
   "oauthSignupCreating": "Creating…",
-  "oauthSignupAgeNote": "You must be old enough to use Nexora in your country. To add a password later, use “Forgot password?” with this email address.",
+  "oauthSignupAgeNote": "You must be old enough to use {productName} in your country. To add a password later, use “Forgot password?” with this email address.",
+  "@oauthSignupAgeNote": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "verifyScreenMissingFields": "Enter your email and the 6-digit code.",
   "verifyScreenEmailFirst": "Enter your email first.",
   "verifyScreenResent": "If that address needs a code, we’ve sent one.",
@@ -1429,7 +2229,14 @@
   "reelCreateFinishing": "Finishing upload…",
   "reelCreateCaptionLabel": "Caption (optional)",
   "reelCreateAudienceHeading": "Who can see this",
-  "reelCreatePublicBody": "Anyone on Nexora, and the reels feed",
+  "reelCreatePublicBody": "Anyone on {productName}, and the reels feed",
+  "@reelCreatePublicBody": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "reelCreateDurationNote": "{count, plural, =1{Up to 1 minute. Vertical clips fill the screen.} other{Up to {count} minutes. Vertical clips fill the screen.}}",
   "@reelCreateDurationNote": {
     "placeholders": {
@@ -1469,7 +2276,14 @@
       }
     }
   },
-  "groupDetailsPrivacyFootnote": "Nexora protects messages in transit with TLS and stores them encrypted at rest. They are not end-to-end encrypted, which means Nexora can read them — for example when you report one for review.",
+  "groupDetailsPrivacyFootnote": "{productName} protects messages in transit with TLS and stores them encrypted at rest. They are not end-to-end encrypted, which means {productName} can read them — for example when you report one for review.",
+  "@groupDetailsPrivacyFootnote": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "groupDetailsLeaveTitle": "Leave this group?",
   "groupDetailsLeaveBody": "You stop receiving its messages. Somebody would have to add you back.",
   "newConversationNameRequired": "Give the group a name.",
@@ -1495,6 +2309,106 @@
   "editProfileLocation": "Location",
   "editProfileWebsite": "Website",
   "editProfileWebsiteInvalid": "Start with http:// or https://",
+  "editProfileLinksTitle": "Links",
+  "editProfileLinksHelp": "Up to {max} links, in the order you want them shown. Older versions of the app show the first one as your website.",
+  "@editProfileLinksHelp": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "editProfileLinkRow": "Link {n}",
+  "@editProfileLinkRow": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "editProfileLinkUrl": "Address",
+  "editProfileLinkLabel": "Label (optional)",
+  "editProfileLinkAdd": "Add a link",
+  "editProfileLinkRemove": "Remove link {n}",
+  "@editProfileLinkRemove": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "editProfileLinkMoveUp": "Move link {n} up",
+  "@editProfileLinkMoveUp": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "editProfileLinkMoveDown": "Move link {n} down",
+  "@editProfileLinkMoveDown": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "editProfileLinksEmpty": "No links yet.",
+  "editProfileLinksMax": "You’ve added {max} links, the most you can.",
+  "@editProfileLinksMax": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "editProfileLinkRequired": "Add the address.",
+  "editProfileLinkInvalid": "Enter the full address, starting with https://.",
+  "editProfileLinkDuplicate": "That link is already on your profile.",
+  "editProfileLinkLabelTooLong": "Keep the label to {max} characters.",
+  "@editProfileLinkLabelTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "editProfileLinksFix": "Fix the links marked below, then save again.",
+  "editProfileLinkLabelInvalid": "Use letters, numbers and punctuation in the label.",
+  "editProfileBirthdayTitle": "Birthday",
+  "editProfileBirthdayDate": "Your birthday: {date}",
+  "@editProfileBirthdayDate": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "editProfileBirthdayNotRecorded": "There’s no date of birth on your account.",
+  "editProfileBirthdayFixed": "This is the date of birth you gave when you signed up. It can’t be changed here.",
+  "editProfileBirthdayVisibilityHelp": "People you allow see the month and day. The year is shown only if you choose it below.",
+  "editProfileBirthdayShowYear": "Also show the year I was born",
+  "editProfileBirthdayMinorLocked": "Only you can see your birthday. This can’t be changed while you’re under 18.",
+  "editProfileBirthdayUnavailable": "We couldn’t load who can see your birthday.",
+  "profileBirthday": "Birthday {date}",
+  "@profileBirthday": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "profileLinkSemantics": "Link: {label}, {url}",
+  "@profileLinkSemantics": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      },
+      "url": {
+        "type": "String"
+      }
+    }
+  },
   "editProfileWorkplace": "Workplace",
   "editProfileEducation": "Education",
   "editProfilePrivacyNote": "Who can see each of these is controlled in Settings → Privacy.",
@@ -1598,7 +2512,14 @@
       }
     }
   },
-  "postBlockBody": "You won’t see each other anywhere on Nexora. This also removes any follows between you, and unblocking does not restore them.",
+  "postBlockBody": "You won’t see each other anywhere on {productName}. This also removes any follows between you, and unblocking does not restore them.",
+  "@postBlockBody": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "postBlocked": "Blocked",
   "postMenuEdit": "Edit",
   "postMenuChangeAudience": "Change who can see this",
@@ -1744,6 +2665,144 @@
   "composerQuoteTitle": "Quote post",
   "composerAddGif": "Add a GIF",
   "composerGifBadge": "GIF",
+  "reelCommentsOpenPost": "Open post",
+  "reelCommentsLoading": "Loading comments…",
+  "reelCommentsLoadMore": "Load more comments",
+  "profileTabReels": "Reels",
+  "profileReelsLoading": "Loading reels…",
+  "profileReelsEmptyTitle": "No reels yet",
+  "profileReelsEmptyOwn": "Reels you publish appear here.",
+  "profileReelsEmptyOther": "No reels you can see yet.",
+  "profileReelsTileLabel": "Reel: {caption}",
+  "@profileReelsTileLabel": {
+    "placeholders": {
+      "caption": {
+        "type": "String"
+      }
+    }
+  },
+  "profileReelsTileUntitled": "Reel from {time}",
+  "@profileReelsTileUntitled": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "postMenuArchive": "Archive",
+  "postMenuArchiveBody": "Hide it from everyone but you, without deleting it",
+  "postMenuUnarchive": "Restore from archive",
+  "postMenuUnarchiveBody": "Show it to its audience again",
+  "postArchivedDone": "Archived. Only you can see this post now.",
+  "postUnarchivedDone": "Restored. This post is visible to its audience again.",
+  "postArchivedBadge": "Archived · only you",
+  "postRemovedByCommunityBadge": "Removed by community moderators · only you",
+  "postRemovedByCommunity": "Removed by community moderators: {reason}. Only you can see this post, and it can’t be restored.",
+  "@postRemovedByCommunity": {
+    "description": "Screen-reader text on the author's own post that its community's moderators removed.",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "archivedPostsTitle": "Archived posts",
+  "archivedPostsLead": "Only you can see these. They stay off your profile, feeds and search until you restore them.",
+  "archivedPostsEmptyTitle": "Nothing archived",
+  "archivedPostsEmptyBody": "Choose Archive in one of your posts' menus to hide it from everyone else without deleting it.",
+  "archivedPostsRowSubtitle": "Posts you have hidden from everyone else",
+  "gifPickerTitle": "Add a GIF",
+  "gifPickerChooseFile": "Choose a GIF file",
+  "gifPickerSearchHint": "Search GIFs",
+  "gifPickerTrending": "Trending",
+  "gifPickerResults": "Results",
+  "gifPickerLoading": "Loading GIFs…",
+  "gifPickerEmptyTitle": "No GIFs found",
+  "gifPickerEmptyBody": "Try a different word.",
+  "gifPickerSelect": "Add GIF: {title}",
+  "@gifPickerSelect": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "gifPickerPoweredBy": "Powered by {provider}",
+  "@gifPickerPoweredBy": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      }
+    }
+  },
+  "composerDraftRestoredMissing": "{count, plural, =1{Draft restored. One attachment was no longer available and was removed.} other{Draft restored. {count} attachments were no longer available and were removed.}}",
+  "@composerDraftRestoredMissing": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerAttachmentMoved": "Moved to position {position} of {count}",
+  "@composerAttachmentMoved": {
+    "placeholders": {
+      "position": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerAttachmentPosition": "Attachment {position} of {count}",
+  "@composerAttachmentPosition": {
+    "placeholders": {
+      "position": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerAttachmentDrag": "Drag to reorder",
+  "composerAttachmentMoveEarlier": "Move earlier",
+  "composerAttachmentMoveLater": "Move later",
+  "composerCustomAudienceLabel": "{count, plural, =0{Custom · only you} =1{Custom · 1 person} other{Custom · {count} people}}",
+  "@composerCustomAudienceLabel": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerCustomAudienceEmpty": "No one chosen yet. Until you add people, only you can see this post.",
+  "composerCustomAudienceMore": " and {count} more",
+  "@composerCustomAudienceMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerCustomAudienceEdit": "Edit people",
+  "audienceCustomBody": "Only the people you choose",
+  "customAudienceTitle": "Choose who can see this",
+  "customAudienceDone": "Done",
+  "customAudienceNoneChosen": "No one chosen. The post will be visible only to you.",
+  "customAudienceChosen": "{count, plural, =1{1 person chosen} other{{count} people chosen}}",
+  "@customAudienceChosen": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "customAudienceFilterHint": "Filter by name or @handle",
+  "customAudienceLoading": "Loading your friends and followers…",
+  "customAudienceEmptyTitle": "No one to choose yet",
+  "customAudienceEmptyBody": "Custom audiences are picked from your friends and followers.",
+  "customAudienceNoMatch": "No one matches that.",
   "composerAddVideo": "Add video",
   "composerPoll": "Poll",
   "composerVideoUnavailable": "Video posting isn’t available on this server yet.",
@@ -1782,7 +2841,14 @@
   "composerAltTextAdded": "Alt text added",
   "composerMentionSuggestions": "People you can mention",
   "composerHashtagSuggestions": "Suggested hashtags",
-  "audiencePublicBody": "Anyone on Nexora",
+  "audiencePublicBody": "Anyone on {productName}",
+  "@audiencePublicBody": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "audienceFollowersBody": "People who follow you",
   "audienceFriendsBody": "Your friends only",
   "audienceCloseFriendsBody": "Your close friends list",
@@ -1823,7 +2889,14 @@
   "onboardingProfileBody": "A line about yourself helps people know they’ve found the right person.",
   "onboardingPeopleBody": "Your feed fills up as you follow people.",
   "onboardingNothingToSuggest": "Nothing to suggest yet",
-  "onboardingNothingToSuggestBody": "Nexora needs a little activity before it can recommend anyone. Search for people you know instead.",
+  "onboardingNothingToSuggestBody": "{productName} needs a little activity before it can recommend anyone. Search for people you know instead.",
+  "@onboardingNothingToSuggestBody": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "onboardingPrivacyBody": "This is the default for new posts. You can change it per post, and change this any time in Settings.",
   "onboardingPhotoTitle": "Add a profile photo",
   "onboardingPhotoBody": "A photo helps friends recognise you. It’s shown wherever your name is.",
@@ -1835,7 +2908,14 @@
   "onboardingPhotoSet": "Profile photo set",
   "onboardingNotificationsBody": "We can tell you when someone messages you, replies, mentions you or follows you. Pick what you want — you can change it any time in Settings.",
   "onboardingNotificationsInAppOnly": "Choose what shows up in your Activity. Push notifications aren’t available in this version of the app.",
-  "onboardingNotificationsPromptNext": "After you tap Turn on, your phone will ask whether Nexora may send notifications.",
+  "onboardingNotificationsPromptNext": "After you tap Turn on, your phone will ask whether {productName} may send notifications.",
+  "@onboardingNotificationsPromptNext": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "onboardingNotificationsTurnOn": "Turn on",
   "onboardingNotificationsOn": "Notifications are on",
   "onboardingNotificationsDeclined": "Notifications are off. You can turn them on later in your phone’s settings.",
@@ -2316,7 +3396,14 @@
   },
   "voiceDiscard": "Discard recording",
   "voiceSend": "Send voice note",
-  "voiceMicDenied": "Nexora can’t use the microphone. Allow it in your phone’s settings to record voice notes.",
+  "voiceMicDenied": "{productName} can’t use the microphone. Allow it in your phone’s settings to record voice notes.",
+  "@voiceMicDenied": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "voiceCouldNotRecord": "The recording didn’t work. Try again.",
   "voiceTooShort": "Hold a little longer to record a voice note.",
   "voiceTooLarge": "That voice note is too large to send.",
@@ -2497,7 +3584,14 @@
   "linkPreviewHint": "Copies the link",
   "notificationDataRequestReady": "Your data export is ready to download",
   "invitesTitle": "Invite friends",
-  "invitesRowSubtitle": "Share a link to join Nexora",
+  "invitesRowSubtitle": "Share a link to join {productName}",
+  "@invitesRowSubtitle": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "invitesExplainer": "Anyone with one of your links can create an account. Once they verify their email they follow you, or send a request if your account needs approval.",
   "invitesCreate": "Create invite link",
   "invitesCreateTitle": "New invite link",
@@ -2562,10 +3656,13 @@
   "invitesRevokeBody": "Nobody will be able to join with it any more. People who already joined stay connected. This can't be undone.",
   "invitesRevoked": "Link revoked",
   "joinTitle": "You're invited",
-  "joinInvitedBy": "{name} invited you to join Nexora",
+  "joinInvitedBy": "{name} invited you to join {productName}",
   "@joinInvitedBy": {
     "placeholders": {
       "name": {
+        "type": "String"
+      },
+      "productName": {
         "type": "String"
       }
     }
@@ -2580,10 +3677,13 @@
   },
   "joinHaveAccount": "I already have an account",
   "joinSignedInTitle": "You're already signed in",
-  "joinSignedInBody": "Invite links are for creating a new account. You can still find {name} on Nexora.",
+  "joinSignedInBody": "Invite links are for creating a new account. You can still find {name} on {productName}.",
   "@joinSignedInBody": {
     "placeholders": {
       "name": {
+        "type": "String"
+      },
+      "productName": {
         "type": "String"
       }
     }
@@ -2618,7 +3718,14 @@
       }
     }
   },
-  "registerScreenAgeNotePhone": "You must be old enough to use Nexora in your country. We’ll text a code to your number to confirm it’s you.",
+  "registerScreenAgeNotePhone": "You must be old enough to use {productName} in your country. We’ll text a code to your number to confirm it’s you.",
+  "@registerScreenAgeNotePhone": {
+    "placeholders": {
+      "productName": {
+        "type": "String"
+      }
+    }
+  },
   "forgotPasswordPhoneIntro": "Enter the mobile number on your account and we’ll text a reset code.",
   "forgotPasswordPhoneSentTitle": "Check your messages",
   "forgotPasswordPhoneSent": "If that number is on an account, a six-digit reset code is on its way.",
@@ -2952,5 +4059,107 @@
   "interactionLimitsRemoved": "Limits turned off",
   "interactionLimitsErrorSurface": "Choose at least one thing to limit.",
   "interactionLimitsErrorAudience": "Choose who to limit: accounts that don’t follow you, recent followers, or both.",
-  "interactionLimitsErrorRange": "Limits can last from 1 to 28 days."
+  "interactionLimitsErrorRange": "Limits can last from 1 to 28 days.",
+  "messagesReadOnlyBody": "One of you has blocked the other. The history stays here, but no new messages can be sent.",
+  "messageSearchTitle": "Search messages",
+  "messageSearchHint": "Search the text of messages in conversations you’re part of.",
+  "messageSearchPlaceholder": "Search message text",
+  "messageSearchNoMatches": "Try different words. Messages you’ve hidden or that were unsent aren’t searchable.",
+  "messageSearchMediaOnly": "Photo, video or attachment",
+  "loginDeviceTitle": "Confirm this device",
+  "loginDeviceLeadEmail": "Your password was right, but we don’t recognise this device. We emailed a six-digit code to {destination}.",
+  "@loginDeviceLeadEmail": {
+    "placeholders": {
+      "destination": {
+        "type": "String"
+      }
+    }
+  },
+  "loginDeviceLeadSms": "Your password was right, but we don’t recognise this device. We texted a six-digit code to {destination}.",
+  "@loginDeviceLeadSms": {
+    "placeholders": {
+      "destination": {
+        "type": "String"
+      }
+    }
+  },
+  "loginDeviceCodeLabel": "Verification code",
+  "loginDeviceCodeRequired": "Enter the six-digit code we sent you.",
+  "loginDeviceResend": "Send a new code",
+  "loginDeviceResent": "A new code is on its way.",
+  "loginDeviceExpired": "That sign-in attempt has expired. Enter your password again to start a new one.",
+  "reelEditTitle": "Edit reel",
+  "reelEditLead": "Captions can be edited for 24 hours after posting, and edited reels are marked as edited.",
+  "reelEditCaption": "Caption",
+  "reelEditAltText": "Video description (alt text)",
+  "reelEditCaptionRequired": "A caption can be changed but not removed.",
+  "reelEditSave": "Save changes",
+  "reelEditDelete": "Delete reel",
+  "reelEditDeleteTitle": "Delete this reel?",
+  "reelEditDeleteBody": "The video, its caption, comments and reactions are removed. This cannot be undone.",
+  "eventEditTitle": "Edit event",
+  "eventEditSave": "Save",
+  "eventEditSaved": "Event updated. Anyone who answered is told if the time or place changed.",
+  "eventCancelReasonLabel": "Reason (shown to everyone who answered)",
+  "eventAttendeesTitle": "Attendees",
+  "eventAttendeesEveryone": "Everyone",
+  "eventAttendeesSeeAll": "See everyone who answered",
+  "eventAttendeesInvited": "Invited",
+  "eventAttendeesEmptyTitle": "No answers here",
+  "eventAttendeesEmptyBody": "Nobody has given this answer yet.",
+  "feedDiscoverTab": "Discover",
+  "feedDiscoverEmpty": "Recommended public posts from people you don’t follow appear here. Check back soon.",
+  "discoverCommunities": "Communities for you",
+  "discoverCommunitiesBrowse": "Browse all communities",
+  "discoverCommunityMembers": "{count, plural, =1{1 member} other{{count} members}}",
+  "@discoverCommunityMembers": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "messagesFromBlockedAccount": "Message from an account you blocked",
+  "messagesFromBlockedShow": "Show",
+  "messagesFromBlockedShowLabel": "Show this message from an account you blocked",
+  "messagesAttachmentNeedsConnection": "Photos, videos and GIFs need a connection to send. Your text is still here.",
+  "notificationSettingsScreenCatEventDiscussion": "Event discussions",
+  "notificationEventDiscussion": "{name} posted in an event you host",
+  "@notificationEventDiscussion": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "notificationEventDiscussionIn": "{name} posted in {event}",
+  "@notificationEventDiscussionIn": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "event": {
+        "type": "String"
+      }
+    }
+  },
+  "notificationEventDiscussionGrouped": "{count, plural, =1{{name} and 1 other posted in {event}} other{{name} and {count} others posted in {event}}}",
+  "@notificationEventDiscussionGrouped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      },
+      "event": {
+        "type": "String"
+      }
+    }
+  },
+  "externalLinkOpen": "Open link",
+  "externalLinkCall": "Call",
+  "externalLinkEmail": "Send email",
+  "externalLinkFailed": "That couldn’t be opened on this device. You can copy it instead.",
+  "externalLinkOpenHint": "Opens in another app"
 }

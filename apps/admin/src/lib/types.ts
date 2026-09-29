@@ -148,6 +148,35 @@ export interface DashboardOverview {
 /** `AdminDashboardService.MetricSource`: read from a rollup row, or computed from the owning table. */
 export type MetricSource = 'ROLLUP' | 'LIVE';
 
+/** `IncidentService.View` severity and status (`admin_incident`, V1070). */
+export type IncidentSeverity = 'SEV1' | 'SEV2' | 'SEV3' | 'SEV4';
+export type IncidentStatus = 'OPEN' | 'MITIGATED' | 'RESOLVED';
+
+/** `IncidentService.View`. Times are ISO instants; the mitigation and resolution times follow the status. */
+export interface Incident {
+  id: string;
+  title: string;
+  severity: IncidentSeverity;
+  status: IncidentStatus;
+  startedAt: string;
+  mitigatedAt: string | null;
+  resolvedAt: string | null;
+  summary: string | null;
+  /** `RB-NN` from docs/operations/RUNBOOKS.md. */
+  runbookId: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+/** `IncidentService.Summary`: unresolved incidents; `bySeverity` has every severity, zeros included. */
+export interface IncidentSummary {
+  open: number;
+  mitigated: number;
+  bySeverity: Record<IncidentSeverity, number>;
+}
+
 export interface AuditEntry {
   id: string;
   occurredAt: string;
@@ -241,7 +270,8 @@ export interface CaseDetail {
   policyVersion?: number;
   minimumRole?: string;
   reports: ReportedDetail[];
-  subject: SubjectContext;
+  /** Absent for a case about content with no resolvable author (`CaseService.detail`). */
+  subject?: SubjectContext;
   assignedToYou: boolean;
   priorDecisions: PriorDecision[];
 }
@@ -310,8 +340,7 @@ export interface RoleRevoked {
 /**
  * `FeatureFlagController.FlagView`.
  *
- * Carries the rule *count*, not the rules: there is no endpoint that returns a flag's targeting rules, so
- * the console can say whether targeting explains a flag's answer but not what the targeting is.
+ * Carries the rule *count*; the rules themselves are `GET /admin/flags/{key}/rules` (`FlagRules`).
  */
 export interface FlagView {
   key: string;
@@ -321,6 +350,35 @@ export interface FlagView {
   killSwitch: boolean;
   ruleCount: number;
   fullyRolledOut: boolean;
+}
+
+/** `featureflags.api.RuleDimension`. */
+export type FlagRuleDimension =
+  | 'USER_ID'
+  | 'PLATFORM'
+  | 'COUNTRY'
+  | 'APP_VERSION'
+  | 'ROLE'
+  | 'TRUST_LEVEL'
+  | 'REGION';
+
+/** `featureflags.api.RuleOperator`. `GTE`/`LT` only for app version and trust level. */
+export type FlagRuleOperator = 'IN' | 'NOT_IN' | 'GTE' | 'LT';
+
+/** `FeatureFlagController.RuleView`: one rule, in evaluation order. */
+export interface FlagRule {
+  dimension: FlagRuleDimension;
+  operator: FlagRuleOperator;
+  values: string[];
+  /** What the flag answers when this rule matches. */
+  result: boolean;
+}
+
+/** `FeatureFlagController.RulesView`. `evaluable` is false for a kill switch, which ignores targeting. */
+export interface FlagRules {
+  flagKey: string;
+  evaluable: boolean;
+  rules: FlagRule[];
 }
 
 /** `featureflags.api.StaleFlag`. `fullyRolledOutAt` is an ISO instant sent as a string. */
@@ -739,10 +797,25 @@ export const LIST_TARGET_TYPES = [
   'PAGE',
 ] as const;
 /**
- * `StaffTargetResolver.SUPPORTED`, with `USER` as the server's alias for `PROFILE`. What the content lookup
- * and a staff-raised case accept; `MESSAGE` is always a `403` there and is not offered.
+ * `StaffTargetResolver.LOOKUP_SUPPORTED`, with `USER` as the server's alias for `PROFILE`. What the content
+ * lookup accepts; `MESSAGE` is always a `403` there and is not offered.
  */
 export const LOOKUP_TARGET_TYPES = [
+  'POST',
+  'COMMENT',
+  'STORY',
+  'SHORT_VIDEO',
+  'MEDIA',
+  'PAGE',
+  'COMMUNITY',
+  'PROFILE',
+] as const;
+export type LookupTargetType = (typeof LOOKUP_TARGET_TYPES)[number];
+/**
+ * `StaffTargetResolver.SUPPORTED`: what a staff-raised case accepts. Short videos and media assets are
+ * lookup-only — a case is opened on the post they belong to, which is also what users report.
+ */
+export const CASE_TARGET_TYPES = [
   'POST',
   'COMMENT',
   'STORY',
@@ -750,7 +823,7 @@ export const LOOKUP_TARGET_TYPES = [
   'COMMUNITY',
   'PROFILE',
 ] as const;
-export type LookupTargetType = (typeof LOOKUP_TARGET_TYPES)[number];
+export type CaseTargetType = (typeof CASE_TARGET_TYPES)[number];
 /** `ReportController.ReasonOption` — `GET /api/v1/reports/reasons`. */
 export interface ReasonOption {
   reason: string;
@@ -826,6 +899,87 @@ export interface ContentSnapshot {
   content?: Record<string, unknown>;
   labels: SafetyLabel[];
   openCases: CaseSummary[];
+  readAt: string;
+  /** `StaffTargetResolver.ContentContext`: a comment's post, parent and depth, or a repost's original. */
+  context?: ContentContext;
+  /** The target's own media with short-lived signed URLs, in author order. */
+  media?: MediaView[];
+  /** The target has media and the caller lacks `media:asset:read:case`. */
+  mediaWithheld?: boolean;
+}
+/** `StaffTargetResolver.ContentContext`. Snapshots are untrusted JSON, rendered field by field. */
+export interface ContentContext {
+  parentPost?: Record<string, unknown>;
+  parentComment?: Record<string, unknown>;
+  /** 0 top-level, 1 a reply, 2 a reply to a reply… */
+  threadDepth?: number;
+  /** The walk stopped early, so `threadDepth` is a floor. */
+  threadDepthCapped?: boolean;
+  originalPost?: Record<string, unknown>;
+}
+/** `media.api.MediaView.Rendition`. `url` is signed and expires at `expiresAt`. */
+export interface MediaRendition {
+  variant: string;
+  url: string;
+  expiresAt: string;
+  width?: number;
+  height?: number;
+  contentType?: string;
+}
+/** `media.api.MediaView`. */
+export interface MediaView {
+  id: string;
+  kind: string;
+  status: string;
+  contentType?: string;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  altText?: string;
+  renditions: MediaRendition[];
+  failureCode?: string;
+}
+/**
+ * `CaseNoteService.NoteView` — `GET /moderation/cases/{id}/notes`. Append-only: there is no edit or delete.
+ * `kind` is `COMMENT` (a reviewer's note, or a staff-raised case's reason) or `ESCALATION`.
+ */
+export interface CaseNote {
+  noteId: string;
+  authorId: string;
+  authorHandle?: string;
+  byYou: boolean;
+  kind: string;
+  body: string;
+  fromQueue?: string;
+  toQueue?: string;
+  createdAt: string;
+}
+/**
+ * `CaseMessageService.CaseMessage`. `senderId` is present only on the subject's messages: in a one-to-one
+ * conversation the other participant is the reporter, so everybody else is a per-response label (`OTHER_1`…).
+ */
+export interface CaseMessage {
+  messageId: string;
+  senderId?: string;
+  sender: string;
+  bySubject: boolean;
+  kind: string;
+  body?: string;
+  reported: boolean;
+  unsent: boolean;
+  sentAt: string;
+  editedAt?: string;
+}
+/** `CaseMessageService.CaseMessages` — `GET /moderation/cases/{id}/messages`. */
+export interface CaseMessages {
+  caseId: string;
+  group: boolean;
+  before: number;
+  after: number;
+  windowFrom: string;
+  windowTo: string;
+  reportedAt: string;
+  messages: CaseMessage[];
   readAt: string;
 }
 /**
@@ -1004,6 +1158,18 @@ export type DashboardSeriesMetric =
   | 'feed_composition_page_share'
   | 'feed_composition_recommendation_share'
   | 'weighted_video_watch_minutes_per_viewer'
+  | 'dau_mau_ratio'
+  | 'posts_created'
+  | 'comments_created'
+  | 'short_videos_created'
+  | 'messages_sent'
+  | 'reports_filed'
+  | 'moderation_decisions'
+  | 'follows_created'
+  | 'friendships_created'
+  | 'posts_per_dau'
+  | 'comments_per_dau'
+  | 'messages_per_dau'
   | 'retention_d1'
   | 'retention_d7'
   | 'retention_d30';

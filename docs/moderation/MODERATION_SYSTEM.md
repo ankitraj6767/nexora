@@ -242,7 +242,9 @@ priorityScore = clamp(0, 100,
 
 routedQueue   = queueFor(reason, severity, subjectFlags)      # deterministic, §6.2
 effectiveSLA  = min(slaFor(severity), slaModifiers(subjectFlags))
-orderInQueue  = (escalationFlag DESC, priorityScore DESC, slaDeadline ASC, createdAt ASC)
+orderInQueue  = (escalationRank ASC, priorityScore DESC, slaDeadline ASC, createdAt ASC, id ASC)
+               # escalationRank: IMMEDIATE 0, NONE 1 (generated column, V1076). Never sort the
+               # flag itself: it is text, and 'NONE' > 'IMMEDIATE', so DESC put ordinary cases first.
 ```
 
 `CHILD_SAFETY` and `TERRORISM_OR_VIOLENT_EXTREMISM` skip scoring entirely
@@ -439,7 +441,7 @@ report and review:
 
 | Queue                  | Contents                                                                                                                                                           | Reviewer floor                                                  | SLA (p95)                      | Priority ordering                                                                 | Notes                                                                                            |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `SEV_CRITICAL`         | Severity 5: child safety, terrorism, NCII, violent threat, human exploitation, self-harm; plus escalated brigading and `sensitive_account` cases                   | `SENIOR_MODERATOR`                                              | 15–30 min                      | `escalationFlag DESC, priorityScore DESC, slaDeadline ASC`                        | Paged. Child-safety and terrorism decisions need `TRUST_SAFETY_ADMIN` confirmation               |
+| `SEV_CRITICAL`         | Severity 5: child safety, terrorism, NCII, violent threat, human exploitation, self-harm; plus escalated brigading and `sensitive_account` cases                   | `SENIOR_MODERATOR`                                              | 15–30 min                      | `escalationRank ASC, priorityScore DESC, slaDeadline ASC`                         | Paged. Child-safety and terrorism decisions need `TRUST_SAFETY_ADMIN` confirmation               |
 | `MINOR_SAFETY`         | Any case where the subject of abuse or the reporter is a minor account; `UNDERAGE_USER`                                                                            | `SENIOR_MODERATOR`                                              | Half the base SLA, floor 1 h   | Same                                                                              | Restricted visibility; every access audited with the minor flag                                  |
 | `SEV_HIGH`             | Severity 4: hate speech, harassment, graphic violence, phishing/malware, scam, privacy violation, CIB, block evasion, account compromise triage                    | `MODERATOR`                                                     | 1–4 h                          | `priorityScore DESC, slaDeadline ASC`                                             | Suspension requires `SENIOR_MODERATOR`                                                           |
 | `SEV_STANDARD`         | Severity 3: adult content, regulated goods, impersonation, animal abuse, eating-disorder promotion, harmful misinformation, civic integrity, platform manipulation | `MODERATOR`                                                     | 12 h                           | Same                                                                              |                                                                                                  |
@@ -485,8 +487,26 @@ END FUNCTION
 
 Community-scoped severity-1 cases go to the **community's own** moderators first
 (`communities:report:read:moderator`, `communities:post:moderate:moderator`). They reach platform
-staff only on escalation, or when the community has no active moderator, or when the acting
-community moderator is blocked by the subject (`CommunityModerationRouter` re-routes).
+staff only on escalation, or when the community has no active moderator. A moderator in a block
+with the subject (either direction) is refused as `404 NOT_FOUND` and another moderator decides.
+When every moderator and the owner is in such a block, a held post stays pending: there is no
+platform-queue fallback, because that needs a new report reason (a new `moderation_policy`
+version) and a staff action that can publish a held community post. `CommunityModerationRouter`
+detects the case; the author is told only when every block is their own
+(`PostView.pendingReviewUnavailable`), and otherwise it is logged for operators.
+
+**Community-scoped removal of a published post** (V1078) is
+`DELETE /api/v1/communities/{communityId}/posts/{postId}` (`communities:post:moderate:moderator`,
+`CommunityPostRemovalService`). The moderator picks a reason from a closed set shown to the author
+(`BREAKS_RULES`, `OFF_TOPIC`, `SPAM`, `HARASSMENT`, `OTHER`) and may add a note for co-moderators, which goes
+to the community moderation log (`POST_REMOVED`) and never to the author. Rules: the moderator must outrank
+the author in the community (no removing a fellow moderator's or the owner's post); only a live, published,
+unarchived post of that community; a block either way is `404 POST_NOT_FOUND`, the same answer as a missing
+post; idempotent. It is not a delete and not a platform enforcement: the post is archived and marked removed,
+so only the author can read it ("Removed by community moderators" and the reason), they cannot unarchive it,
+and it has no effect on their standing (no strike, no case). `posts.PostRemovedByCommunity` purges timelines
+and the search document and notifies the author (`COMMUNITY_POST_REMOVED`, no actor: the team decided, not a
+named moderator). Content that breaks platform policy rather than community rules is still for a report.
 
 ### 6.3 Assignment and locking — two moderators never review the same case
 
@@ -505,7 +525,7 @@ WITH claimed AS (
     AND  subject_user_id <> :actorId                       -- never review yourself
     AND  NOT EXISTS (SELECT 1 FROM moderation_conflict
                      WHERE case_id = moderation_case.id AND user_id = :actorId)
-  ORDER BY escalation_flag DESC, priority_score DESC, sla_deadline ASC, created_at ASC
+  ORDER BY escalation_rank ASC, priority_score DESC, sla_deadline ASC, created_at ASC, id ASC
   FOR UPDATE SKIP LOCKED                                   -- concurrent claimers skip, never block
   LIMIT 1
 )
@@ -890,9 +910,10 @@ over-reach as much as it protects users.
 | Decision list `GET /moderation/decisions`            | `moderation:case:read`                                                                                                         | Rationale. The deciding reviewer on others' decisions, and filtering by a colleague, unless the caller holds `audit:log:search` — the list must not become the audit search `MODERATOR` is deliberately denied |
 | Cases by target `GET /moderation/cases`              | `moderation:case:read`                                                                                                         | —                                                                                                                                                                                                              |
 | Content lookup `GET /moderation/content/{type}/{id}` | `posts:post:read:case` + justification header (+ `pages:page:read` / `communities:community:read` / `admin:user:read` by type) | Messages — always `403`. An account target shows handle, display name, state and staff flag only; no age band, region or contact point                                                                         |
+| Content browser `GET /moderation/content/{type}`     | `posts:post:read:case` + justification header (+ `pages:page:read` / `communities:community:read` for those types)             | Every body, caption, story text, page/community name and description, media and contact point — rows are metadata only; messages, accounts and media assets are not browsable                                  |
 | Staff-raised case `POST /moderation/cases`           | `moderation:case:create` (`MODERATOR`, `SENIOR_MODERATOR`, `TRUST_SAFETY_ADMIN`)                                               | Messages — always `403`: a staff-raised case has no participant and so no evidence window                                                                                                                      |
 
-Rules common to all five:
+Rules common to all six:
 
 - **Exclusions in the predicate.** Specialist queues the caller's roles do not admit and their wellbeing opt-outs
   (§6.5) are excluded in SQL, including for counts and for the open-case list on a content snapshot. An opted-out
@@ -915,6 +936,81 @@ raised above the reason's policy value, re-routing the case, and never lowered.
 **The content lookup is case-agnostic, and that is why it is narrow.** It exists so a reviewer can look at what a
 ticket, an appeal or a colleague names without opening a case first. It is the one staff read of content outside a
 case, so it requires a stated reason, records exactly which fields were shown, and cannot reach messages at all.
+
+The lookup also resolves `SHORT_VIDEO` (to its companion post, with the video's own facts) and `MEDIA` (the asset's
+upload facts, behind `media:asset:read:case`); both are lookup-only, and a case is opened on the post. Every snapshot
+carries its **context** — a comment's post, the comment it replies to and its thread depth; a repost's original — and
+the target's own **media** as short-lived signed URLs, rendered only for a caller holding `media:asset:read:case`
+(otherwise the snapshot says media was withheld). The console blurs media until the reviewer asks to see it; that
+unblur happens in the browser and is not a separate audit event — the snapshot read that minted the URLs is, with
+`media` in its `fields_accessed`. The case page uses this same read for its "reported content" panel, with a reason
+that names the case.
+
+**The content browser lists metadata and nothing else.** `GET /moderation/content/{type}` (`ContentBrowseService`)
+lists posts, comments, short videos, stories, pages and communities newest first, in every audience and state,
+deleted included — the rows the product's own reads deliberately hide are the ones a sweep needs. Each owning module
+exposes a narrow `*StaffListing` port in its `api` package that returns ids, owner, time, state, audience, kind and
+(for pages and communities) slug; no body, caption, story text, name, description or media id crosses it, which a
+unit test asserts over every row record. Moderation joins its own facts per batch — active safety labels, live
+report count and the newest open case, the last two with the caller's queue and opt-out exclusions in SQL
+(`ContentBrowseStore`) — and the owner's handle from `AccountDirectory`. A short video's facts are its companion
+post's, because that is what users report and where the case and label live. Reading a row is the lookup above,
+with its own justification and field-level audit; opening a case is `POST /moderation/cases` on the row's
+`caseTarget`.
+
+- **Gate and audit.** The lookup's permission and justification header (plus `pages:page:read` /
+  `communities:community:read` for those tabs), because reaching every audience and state is the same kind of
+  access. One `moderation.content.listed` row per page, in the transaction: type, filters, first/next page, rows
+  returned and scanned, the justification — no content ids, since the row records the question, not the answer.
+- **Filters.** State (per type: a stored state or a derived one such as a story's `EXPIRED` / `ARCHIVED` or a
+  community's `QUARANTINED`), owner and a creation date range are applied by the owning module in SQL.
+  "Has an open case" and "labelled" are moderation's facts and applied after the join, with a 500-row scan budget
+  per page: when it runs out first, the page is returned short with `scanLimited` and a cursor after the last row
+  scanned, so "nothing more" and "nothing found yet" are distinguishable.
+- **Keyset.** `(created_at DESC, id DESC)`, signed cursor bound to the caller and the whole filter set. Posts,
+  comments and short videos use their `V1069` `created_at` indexes (and the author-led ones for an owner filter);
+  stories, pages and communities got full `(created_at DESC, id DESC)` indexes in `V1081`.
+- **Not browsable.** Messages (`403`, as everywhere here), accounts and media assets (lookup-only).
+
+### 11.6 Case work: queue filters, notes and case-bound message reads (IMPLEMENTED)
+
+`ModerationController.peek`, `ModerationCaseWorkController`; `QueueBrowseService`, `CaseNoteService`,
+`CaseMessageService`. Routes and shapes in `API_SPEC.md` §2.13. Every per-case route goes through
+`CaseService.readable`, so the queue-role and wellbeing opt-out checks are the same everywhere.
+
+- **Server-side queue filters.** `GET /moderation/queues/{name}/cases` filters in SQL (minimum severity, reason,
+  target type, subject language, subject country, past-SLA / escalated) and pages by a signed keyset cursor in
+  claim order. Country and language are copied onto the case from the subject's own declared settings when it is
+  opened (`V1067`, `SubjectLocale`) — a snapshot, so routing does not change mid-review; cases opened earlier carry
+  neither. The country filter needs `users:pii:read:case` and is audited, because a matching case is an answer
+  about the subject's country; neither value is returned in a `CaseSummary`.
+- **Reviewer notes.** Attributed, visible to anybody who can read the case and never to the subject or a reporter.
+  Append-only in the database (`V1066`: `INSERT_ONLY` for the application role, an always-raising `BEFORE UPDATE`
+  trigger): a note is what a reviewer knew at the time, and a correction is a new note. Adding one is audited with
+  its length, not its text.
+- **Reports against an account.** `GET /moderation/reports?subjectUserId=` — the account screen's panel, loaded on
+  request because it is an audited list read. Metadata only, like the unfiltered browser.
+- **Case-bound message reads** — see below.
+
+**`GET /moderation/cases/{id}/messages`, against §11.2's conditions.** What the implementation enforces, and where it
+differs from the full design:
+
+| §11.2 condition                          | As implemented                                                                                                                                                                                                |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Permission held                          | `moderation:message:read:case` on the route; `SUPER_ADMIN` never holds it                                                                                                                                     |
+| Case from a participant report           | Target `MESSAGE` (or `CONVERSATION` with a reported anchor), `source_type = USER_REPORT`, at least one report on the case. Any other case is `403` — the refusal is about the type                            |
+| Case assigned to the reader, live lock   | Assignee is the caller and the lock has not expired, else `403 CASE_NOT_ASSIGNED`                                                                                                                             |
+| Only messages inside the window          | The reported message plus at most `nexora.moderation.message-context-window` around it (default 5: 3 before, 2 after; each side ≤ 5), within 24 h before / 1 h after it and **never after the latest report** |
+| Step-up within 15 minutes                | `stepUpMinutes = 15` on the route                                                                                                                                                                             |
+| Justification ≥ 20 characters            | `requiresJustification` on the route; the console pre-fills a reason naming the case                                                                                                                          |
+| Audit in the same transaction            | `moderation.case.messages.read`: conversation, anchor, first/last message id, count, window bounds, configured window, justification. A failed write returns nothing                                          |
+| Attachments blurred, each reveal audited | **Not implemented**: attachments are not returned at all; a media-only message says so                                                                                                                        |
+
+The window is narrower than the stored evidence window (`messaging_conversation_report`, 50 messages over 25 hours),
+on purpose: a reviewer sees the reported message and its immediate neighbours, and nothing a request can change
+widens it. Only the subject's messages carry a sender id; every other sender is `OTHER_n`, because in a one-to-one
+conversation the other participant is the reporter and a reviewer must never learn who reported. The response is
+`Cache-Control: no-store`, and the console keeps it in component state only.
 
 ---
 
@@ -1203,3 +1299,4 @@ so taking care never looks like underperformance.
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2026-08-27 | Initial baseline: 32-reason taxonomy with severity/SLA/auto-action/escalation, immediate-escalation path for child safety and terrorism, 10-signal deterministic triage formula with worked examples, 12 queues with SQL-level exclusive locking, 15-rung enforcement ladder, weighted strike model with decay, appeals with `NotOriginalDecider`, honest IMPLEMENTED-NOW vs PLANNED detection split (no classifiers in production), case-type data manifests, nine-condition DM access path, hash-chained append-only audit log, transparency metric list, quality metrics including Cohen's κ and reversal rate |
 | 2026-09-18 | §11.5: staff report browser, decision list, cases-by-target, case-agnostic content lookup (messages refused) and staff-raised cases (`moderation:case:create`, `STAFF_RAISED`, idempotent per target), all audited in-transaction and keyset-paged with queue and opt-out exclusions in SQL.                                                                                                                                                                                                                                                                                                                      |
+| 2026-09-29 | §11.5: staff content browser `GET /moderation/content/{type}` over posts, comments, short videos, stories, pages and communities — metadata rows only through per-module `*StaffListing` ports, moderation facts joined with exclusions in SQL, bounded scan for open-case/labelled filters, audited per page as `moderation.content.listed`; `V1081` indexes.                                                                                                                                                                                                                                                    |

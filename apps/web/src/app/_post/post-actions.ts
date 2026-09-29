@@ -390,3 +390,45 @@ export async function deleteScheduledPost(postId: string): Promise<ActionResult>
     return failure(error, (await getT())('post.errors.deleteFailed'));
   }
 }
+
+// ------------------------------------------------------------------ archive
+
+/**
+ * Archives or restores the viewer's own post — `PUT` / `DELETE /posts/{postId}/archive`. Archiving hides it from
+ * everybody else without deleting it; the server answers 404 for somebody else's post. Idempotent both ways.
+ */
+export async function setPostArchived(
+  postId: string,
+  archived: boolean,
+): Promise<ActionResult & { post?: PostView }> {
+  if (!UUID.test(postId)) {
+    return { ok: false, error: (await getT())('post.errors.archiveFailed') };
+  }
+  try {
+    const post = await api<PostView>(`/api/v1/posts/${postId}/archive`, {
+      method: archived ? 'PUT' : 'DELETE',
+    });
+    revalidatePath(`/p/${postId}`);
+    revalidatePath('/archive');
+    revalidatePath('/feed');
+    return { ok: true, post };
+  } catch (error) {
+    return failure(error, (await getT())('post.errors.archiveFailed'));
+  }
+}
+
+/** One page of the viewer's own archive, most recently archived first — `GET /posts/archived`. */
+export async function archivedPosts(
+  cursor?: string | null,
+): Promise<ActionResult & { page?: Page<PostView> }> {
+  const params = new URLSearchParams({ limit: '20' });
+  if (cursor) {
+    params.set('cursor', cursor);
+  }
+  try {
+    const page = await api<Page<PostView>>(`/api/v1/posts/archived?${params.toString()}`);
+    return { ok: true, page };
+  } catch (error) {
+    return failure(error, (await getT())('archive.loadError'));
+  }
+}

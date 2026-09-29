@@ -25,11 +25,31 @@ android {
         versionName = flutter.versionName
     }
 
+    // Release signing comes from the environment, never from a file in the repository.
+    // .github/workflows/mobile-release.yml decodes the upload keystore from a secret into
+    // the runner's temp directory and sets these four variables; anywhere they are unset
+    // (a laptop, the CI size-budget build) the release build falls back to the debug keys
+    // so `flutter run --release` keeps working. Play rejects a debug-signed bundle, so the
+    // fallback cannot reach a store by accident.
+    val releaseKeystore = System.getenv("NEXORA_ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("NEXORA_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("NEXORA_ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("NEXORA_ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseKeystore != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

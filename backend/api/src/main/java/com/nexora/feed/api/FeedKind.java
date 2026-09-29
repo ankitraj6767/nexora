@@ -33,9 +33,10 @@ public enum FeedKind {
     COMMUNITIES,
 
     /**
-     * Recommended public posts from accounts the viewer does not follow, ranked by engagement velocity and
-     * interest. The one feed made entirely of content the viewer did not choose, so it excludes anything under a
-     * moderation label or a reach limit rather than demoting it.
+     * Recommended public posts from accounts the viewer does not follow — recommendations' POSTS pipeline when it
+     * is available ({@link DiscoverCandidates}), else ranked by engagement velocity and interest. The one feed made
+     * entirely of content the viewer did not choose, so it excludes moderation-labelled and reach-limited content
+     * rather than demoting it.
      */
     DISCOVER
 }

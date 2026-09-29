@@ -12,9 +12,8 @@ import { ConversationRow } from './ConversationRow';
  * <h2>A filter, not a search</h2>
  * This narrows the conversations already on this page by name — the conversation's title, or its members'
  * names and handles — entirely in the browser. It does not look inside messages and it does not reach older
- * pages, and the placeholder and empty state say "filter" for exactly that reason. Server-side message search
- * is being added to the API; until it exists, a box that implied it searched message text would be a promise
- * this screen cannot keep.
+ * pages, and the placeholder and empty state say "filter" for exactly that reason. Searching message text is a
+ * separate screen, `/messages/search`, backed by `GET /api/v1/messages/search`; the header links to it.
  *
  * Matching is case- and accent-insensitive (`localeCompare` base sensitivity is not usable for substring
  * matching, so both sides are NFD-normalised with combining marks stripped), so "jose" finds "José".

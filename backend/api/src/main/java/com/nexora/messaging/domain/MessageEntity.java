@@ -82,6 +82,13 @@ public class MessageEntity {
     private UUID mediaAssetId;
 
     /**
+     * The story a {@code STORY_REPLY} answers (V1058). A bare id — messaging never reads the story, so it cannot
+     * leak one — and {@code updatable = false} because a reply cannot be re-pointed at a different story.
+     */
+    @Column(name = "story_id", updatable = false)
+    private UUID storyId;
+
+    /**
      * Client-generated correlation id, echoed on the realtime frame.
      *
      * <p>Lets an optimistic bubble reconcile with the server-assigned id instead of the sender seeing their own
@@ -149,6 +156,20 @@ public class MessageEntity {
         MessageEntity message = new MessageEntity(id, conversationId, senderId, kind, body, null, mediaAssetId,
                 null, simhash, now);
         message.forwardedFromMessageId = forwardedFromMessageId;
+        return message;
+    }
+
+    /**
+     * A reply to somebody's story, sent into the direct conversation with its author.
+     *
+     * <p>Kind {@code STORY_REPLY}, which {@code messaging_message_kind_valid} has allowed since V1007 and nothing
+     * wrote until {@code POST /stories/{id}/replies}. Text only: a story reply is a line typed under a frame.
+     */
+    public static MessageEntity storyReply(UUID id, UUID conversationId, UUID senderId, String body,
+                                           UUID storyId, String clientId, Long simhash, Instant now) {
+        MessageEntity message = new MessageEntity(id, conversationId, senderId, Kind.STORY_REPLY, body, null,
+                null, clientId, simhash, now);
+        message.storyId = storyId;
         return message;
     }
 
@@ -251,6 +272,10 @@ public class MessageEntity {
 
     public UUID getReplyToMessageId() {
         return replyToMessageId;
+    }
+
+    public UUID getStoryId() {
+        return storyId;
     }
 
     public UUID getForwardedFromMessageId() {

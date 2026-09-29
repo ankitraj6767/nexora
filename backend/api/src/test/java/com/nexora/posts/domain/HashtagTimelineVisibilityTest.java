@@ -106,6 +106,14 @@ class HashtagTimelineVisibilityTest {
                     .forEach(p -> gates.put(p.getId(), CommunityGate.NOT_APPLICABLE));
             return gates;
         });
+        // PostService.project reads containerGatesFor (community + event stages, V1062). No post here is in a
+        // container, so every gate is NOT_APPLICABLE and the audience, block and label stages decide.
+        when(visibility.containerGatesFor(anyCollection(), any())).thenAnswer(call -> {
+            Map<UUID, CommunityGate> gates = new HashMap<>();
+            ((Collection<PostEntity>) call.getArgument(0))
+                    .forEach(p -> gates.put(p.getId(), CommunityGate.NOT_APPLICABLE));
+            return gates;
+        });
 
         service = new PostService(
                 posts,

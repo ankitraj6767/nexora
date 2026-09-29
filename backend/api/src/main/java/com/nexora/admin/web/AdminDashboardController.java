@@ -24,7 +24,9 @@ public class AdminDashboardController {
     }
 
     /**
-     * {@code ?metric=dau|wau|mau|new_registrations|report_rate_per_1k|activation_rate|feed_ctr|time_spent_minutes_per_actor|retention_d1|retention_d7|retention_d30&days=30}
+     * {@code ?metric=<AdminDashboardSeriesService.SeriesMetric key>&days=30} — audience ({@code dau}, {@code wau},
+     * {@code mau}, {@code dau_mau_ratio}), registrations and retention, the event-derived rates, and the daily volumes
+     * ({@code posts_created}, {@code messages_sent}, … and the {@code *_per_dau} ratios)
      * → {@code {metric, source, from, to, points: [{date, value, sampleSize}], withheldDays, caveats}}.
      *
      * <p>Not audited, like {@code /admin/dashboard}: platform-wide aggregates under the analytics minimum-bucket rule,

@@ -15,8 +15,13 @@ import java.util.UUID;
  *
  * @param results  in rank order, already gated
  * @param hasMore  whether a further page exists. Derived from over-fetching by one, so it is a fact rather
- *                 than an estimate
- * @param nextCursor opaque continuation, or null at the end of the results
+ *                 than an estimate — with one stated exception on the cursor-paged surfaces (posts, videos):
+ *                 when the gate withheld enough of a full candidate batch that the page came up short, the
+ *                 index still has rows beyond it, so {@code hasMore} is true and the next page may be short
+ *                 too. See {@code SearchPaging}
+ * @param nextCursor opaque continuation for {@code /search/posts} and {@code /search/videos}, bound to the
+ *                 viewer, the query and every filter; null at the end, and always null on the unpaginated
+ *                 surfaces (people, hashtags, combined)
  * @param degraded true when the search ran without part of its index — for example if the trending
  *                 computation has never run. Surfaced so a client can say "showing partial results" instead
  *                 of implying the index is complete
@@ -37,6 +42,15 @@ public record SearchResults(
     }
 
     /**
+     * Results produced without the search index — handle autocomplete's fallback when the index query fails
+     * ({@code RUNBOOKS.md} RB-33). Unpaginated, and the index-only fields of each hit (snippet, verified,
+     * popularity, account kind) are absent rather than guessed.
+     */
+    public static SearchResults degraded(List<Hit> hits, boolean hasMore) {
+        return new SearchResults(List.copyOf(hits), hasMore, null, true);
+    }
+
+    /**
      * One result.
      *
      * <p>Intentionally thin. A hit carries an id, a type and enough to render one row; a client that needs
@@ -51,6 +65,13 @@ public record SearchResults(
      * @param snippet a short excerpt. Not highlighted with markup — clients receive plain text and the
      *                matched terms separately, for the same reason post bodies carry no markup
      * @param matchedTerms the query terms that matched, so a client can highlight without guessing
+     * @param verified the profile's verified flag for a {@code USER} hit (from the index, refreshed by the
+     *                 reconciliation loop); false for every other type
+     * @param mediaKind {@code POST} only: {@code SHORT_VIDEO} for a short video's companion post,
+     *                 {@code VIDEO}, {@code IMAGE}, or null for a post without media. Lets a client label a
+     *                 result as a video without fetching it. The id is still the post id, and the post's own
+     *                 endpoint is what renders it
+     * @param accountKind {@code USER} only: {@code CREATOR}, {@code BUSINESS}, or null for a personal account
      */
     public record Hit(
             String type,
@@ -60,7 +81,9 @@ public record SearchResults(
             String snippet,
             List<String> matchedTerms,
             boolean verified,
-            long popularity
+            long popularity,
+            String mediaKind,
+            String accountKind
     ) {
     }
 }

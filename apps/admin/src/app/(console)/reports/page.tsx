@@ -30,7 +30,7 @@ function statusPill(status: string): string {
   }
 }
 
-/** Whether the content lookup can open this target. `MESSAGE` and `SHORT_VIDEO` are not resolvable there. */
+/** Whether the content lookup can open this target. `MESSAGE` is never resolvable there. */
 function lookupable(targetType: string): boolean {
   return (LOOKUP_TARGET_TYPES as readonly string[]).includes(targetType);
 }

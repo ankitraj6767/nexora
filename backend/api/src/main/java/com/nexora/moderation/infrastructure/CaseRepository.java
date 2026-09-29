@@ -27,14 +27,16 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
      * on the first's row and then receives the case the first is already working — two people reviewing the
      * same content, reaching possibly different conclusions, one of them wasting their time.
      *
-     * <p>Ordering matches {@code moderation_case_claim_idx} exactly, so this is an index scan.
+     * <p>Ordering matches {@code moderation_case_claim_rank_idx} (V1076) exactly, so this is an index scan.
      * That is not an optimisation: under lock, a sequential scan means every moderator's "next case" click
      * serialises behind every other one.
      *
-     * <p>The ordering itself encodes policy. {@code escalation_flag DESC} puts {@code IMMEDIATE} first
+     * <p>The ordering itself encodes policy. {@code escalation_rank ASC} puts {@code IMMEDIATE} (rank 0) first
      * unconditionally, ahead of any priority score, because a triage heuristic must never be able to delay a
      * child-safety case. Then priority, then the SLA deadline — so a case about to breach beats a newer one
-     * with the same score.
+     * with the same score — then age, then id. The rank is a generated column, not {@code escalation_flag DESC}:
+     * the flag is text and {@code 'NONE' > 'IMMEDIATE'}, so sorting it put ordinary cases first. {@link #peekQueue}
+     * and {@code ModerationQueryStore}'s queue pages use this exact order, so a peek shows what a claim hands over.
      *
      * @param excludedReasons reasons the reviewer has opted out of. Applied <b>in the predicate</b>, so an
      *                        opted-out reviewer never sees the case at all — not even a redacted title.
@@ -48,7 +50,7 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
             WHERE c.queueName = :queueName
               AND c.status IN ('OPEN', 'REOPENED')
               AND c.reason NOT IN :excludedReasons
-            ORDER BY c.escalationFlag DESC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC
+            ORDER BY c.escalationRank ASC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC, c.id ASC
             """)
     List<CaseEntity> claimNext(@Param("queueName") String queueName,
                               @Param("excludedReasons") java.util.Collection<String> excludedReasons,
@@ -66,7 +68,7 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
             WHERE c.queueName = :queueName
               AND c.status IN ('OPEN', 'REOPENED')
               AND c.reason NOT IN :excludedReasons
-            ORDER BY c.escalationFlag DESC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC
+            ORDER BY c.escalationRank ASC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC, c.id ASC
             """)
     List<CaseEntity> peekQueue(@Param("queueName") String queueName,
                               @Param("excludedReasons") java.util.Collection<String> excludedReasons,

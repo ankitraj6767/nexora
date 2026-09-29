@@ -117,6 +117,11 @@ interface RequestOptions {
   cache?: RequestCache;
   /** Suppresses the refresh-and-retry on 401. Set internally to stop recursion. */
   noRetry?: boolean;
+  /**
+   * Receives the headers of a successful response. For the few lists whose body must stay a bare array and whose
+   * next-page cursor therefore travels in `X-Next-Cursor` (a post's comment thread).
+   */
+  onHeaders?: (headers: Headers) => void;
 }
 
 /**
@@ -221,6 +226,8 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     }
     throw new ApiError(response.status, parsed, `Request failed with status ${response.status}`);
   }
+
+  options.onHeaders?.(response.headers);
 
   if (response.status === 204 || response.status === 205) {
     return undefined as T;

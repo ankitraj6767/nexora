@@ -3,6 +3,7 @@ package com.nexora.featureflags.web;
 import com.nexora.featureflags.api.FeatureFlags;
 import com.nexora.featureflags.api.FlagDefinition;
 import com.nexora.featureflags.domain.FeatureFlagService;
+import com.nexora.featureflags.domain.FlagRuleValidator;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.NexoraPrincipal;
@@ -65,11 +66,14 @@ public class FeatureFlagController {
 
     private final FeatureFlags featureFlags;
     private final FeatureFlagService service;
+    private final com.nexora.platform.security.audit.AuditRecorder audit;
 
     public FeatureFlagController(FeatureFlags featureFlags,
-                                 FeatureFlagService service) {
+                                 FeatureFlagService service,
+                                 com.nexora.platform.security.audit.AuditRecorder audit) {
         this.featureFlags = featureFlags;
         this.service = service;
+        this.audit = audit;
     }
 
     // ------------------------------------------------------------------ client read
@@ -179,7 +183,117 @@ public class FeatureFlagController {
         return ResponseEntity.ok(FlagView.of(after == null ? existing : after));
     }
 
+    /**
+     * A flag's targeting rules, in evaluation order.
+     *
+     * <p>{@code flags:read}, like the list: an on-call engineer answering "why is this off for her" needs the rules,
+     * not the right to change them.
+     */
+    @GetMapping("/admin/flags/{flagKey}/rules")
+    @RequiresPermission(Permission.FLAGS_READ)
+    public ResponseEntity<RulesView> rules(@PathVariable String flagKey) {
+        FlagDefinition existing = service.definition(flagKey)
+                .orElseThrow(() -> new NexoraException(ErrorCode.NOT_FOUND, "No such flag: " + flagKey));
+        return ResponseEntity.ok(RulesView.of(existing));
+    }
+
+    /**
+     * Replaces a flag's targeting rules. The list is the unit: its order is the evaluation order, and the first rule
+     * that matches decides ({@code FlagEvaluator}).
+     *
+     * <p>{@code flags:targeting:write}, audited with the rule list before and after. A kill switch refuses targeting
+     * with {@code 422}: {@code isSubsystemAvailable} reads only the master switch, so a rule on one would be saved and
+     * then ignored. A release flag marked {@code is_kill_switch} additionally needs {@code flags:killswitch:write},
+     * as its rollout does. Like the rollout route, the cache is invalidated before the response, and a change that
+     * could not be published fails the request.
+     */
+    @PutMapping("/admin/flags/{flagKey}/rules")
+    @RequiresPermission(value = Permission.FLAGS_TARGETING_WRITE, audited = true)
+    public ResponseEntity<RulesView> replaceRules(
+            @PathVariable String flagKey,
+            @Valid @RequestBody RulesRequest request,
+            @org.springframework.web.bind.annotation.RequestHeader(
+                    name = com.nexora.platform.web.RequestContext.HEADER_JUSTIFICATION, required = false)
+            String justification,
+            NexoraPrincipal principal) {
+        FlagDefinition existing = service.definition(flagKey)
+                .orElseThrow(() -> new NexoraException(ErrorCode.NOT_FOUND, "No such flag: " + flagKey));
+        if (existing.type().isOperational()) {
+            throw new NexoraException(ErrorCode.UNPROCESSABLE,
+                    "A kill switch is on or off for everybody; targeting rules are not evaluated for it.");
+        }
+        if (existing.isOperationalSwitch()
+                && !principal.hasPermission(Permission.FLAGS_KILLSWITCH_WRITE)) {
+            throw new NexoraException(ErrorCode.FORBIDDEN,
+                    "Changing a kill switch requires " + Permission.FLAGS_KILLSWITCH_WRITE);
+        }
+
+        List<com.nexora.featureflags.api.TargetingRule> rules = FlagRuleValidator.validate(
+                request.rules() == null ? List.of() : request.rules().stream()
+                        .map(rule -> rule == null ? null : new FlagRuleValidator.RuleInput(
+                                rule.dimension(), rule.operator(), rule.values(), rule.result()))
+                        .toList());
+
+        if (!service.replaceRules(flagKey, rules, principal.userId())) {
+            throw new NexoraException(ErrorCode.NOT_FOUND, "No such flag: " + flagKey);
+        }
+        service.invalidate();
+
+        FlagDefinition after = service.definition(flagKey).orElse(existing);
+        audit.record(com.nexora.platform.security.audit.AuditRecorder.Entry.write(principal,
+                "flags.rules.replaced", "FEATURE_FLAG", null, null,
+                justification == null || justification.isBlank() ? null : justification.strip(),
+                Map.of("flagKey", flagKey, "rules", RuleView.all(existing.rules())),
+                Map.of("flagKey", flagKey, "rules", RuleView.all(after.rules()))));
+        log.info("Flag '{}' targeting replaced with {} rule(s) by {}", flagKey, after.rules().size(),
+                principal.userId());
+        return ResponseEntity.ok(RulesView.of(after));
+    }
+
     // ------------------------------------------------------------------ payloads
+
+    /**
+     * @param rules the whole list, in evaluation order; empty clears targeting
+     */
+    public record RulesRequest(@jakarta.validation.constraints.NotNull
+                               @jakarta.validation.constraints.Size(max = FlagRuleValidator.MAX_RULES)
+                               List<RuleRequest> rules) {
+    }
+
+    /**
+     * @param dimension USER_ID, PLATFORM, COUNTRY, APP_VERSION, ROLE, TRUST_LEVEL or REGION
+     * @param operator  IN, NOT_IN, GTE or LT
+     * @param result    what the flag answers when this rule matches
+     */
+    public record RuleRequest(@jakarta.validation.constraints.Size(max = 24) String dimension,
+                              @jakarta.validation.constraints.Size(max = 16) String operator,
+                              @jakarta.validation.constraints.Size(max = FlagRuleValidator.MAX_ACCOUNT_IDS)
+                              List<@jakarta.validation.constraints.Size(max = 64) String> values,
+                              Boolean result) {
+    }
+
+    /** One stored rule. */
+    public record RuleView(String dimension, String operator, List<String> values, boolean result) {
+
+        static RuleView of(com.nexora.featureflags.api.TargetingRule rule) {
+            return new RuleView(rule.dimension().name(), rule.operator().name(), rule.values(), rule.result());
+        }
+
+        static List<RuleView> all(List<com.nexora.featureflags.api.TargetingRule> rules) {
+            return rules.stream().map(RuleView::of).toList();
+        }
+    }
+
+    /**
+     * @param evaluable false for a kill switch, whose rules would never be read
+     */
+    public record RulesView(String flagKey, boolean evaluable, List<RuleView> rules) {
+
+        static RulesView of(FlagDefinition definition) {
+            return new RulesView(definition.key(), !definition.type().isOperational(),
+                    RuleView.all(definition.rules()));
+        }
+    }
 
     /**
      * @param enabled        the master switch

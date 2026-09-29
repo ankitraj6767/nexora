@@ -110,6 +110,9 @@ public class NotificationEventHandler implements DomainEventHandler {
     /** Page role holders told about one follow. A page's roster is small by construction. */
     private static final int MAX_PAGE_ADMINS_NOTIFIED = 10;
 
+    /** Host plus co-hosts told about one discussion entry: one host and at most twenty co-hosts. */
+    static final int MAX_EVENT_HOSTS_NOTIFIED = 21;
+
     private final NotificationService notifications;
 
     public NotificationEventHandler(NotificationService notifications) {
@@ -134,6 +137,8 @@ public class NotificationEventHandler implements DomainEventHandler {
                 com.nexora.events.api.EventEvents.EventCancelled.TYPE,
                 com.nexora.events.api.EventEvents.EventRescheduled.TYPE,
                 com.nexora.events.api.EventEvents.EventReminderDue.TYPE,
+                com.nexora.posts.api.PostEvents.EventDiscussionPosted.TYPE,
+                com.nexora.posts.api.PostEvents.PostRemovedByCommunity.TYPE,
                 com.nexora.pages.api.PageEvents.PageFollowed.TYPE,
                 com.nexora.pages.api.PageEvents.VerificationDecided.TYPE,
                 com.nexora.auth.api.SecurityEvents.AccountSecurityChanged.TYPE,
@@ -155,6 +160,10 @@ public class NotificationEventHandler implements DomainEventHandler {
                     onEventRescheduled(payload);
             case com.nexora.events.api.EventEvents.EventReminderDue.TYPE ->
                     onEventReminderDue(payload);
+            case com.nexora.posts.api.PostEvents.EventDiscussionPosted.TYPE ->
+                    onEventDiscussionPosted(payload);
+            case com.nexora.posts.api.PostEvents.PostRemovedByCommunity.TYPE ->
+                    onPostRemovedByCommunity(payload);
             case com.nexora.pages.api.PageEvents.PageFollowed.TYPE -> onPageFollowed(payload);
             case com.nexora.pages.api.PageEvents.VerificationDecided.TYPE ->
                     onVerificationDecided(payload);
@@ -457,6 +466,51 @@ public class NotificationEventHandler implements DomainEventHandler {
         }
         safely(() -> notifications.notify(NotificationService.Notify.system(
                 userId, NotificationCategory.EVENT_REMINDER, TARGET_EVENT, eventRef)));
+    }
+
+    /**
+     * Tells an event's host and co-hosts somebody wrote in its discussion thread.
+     *
+     * <p>{@code notifyUserIds} is resolved by {@code posts} at write time (host and co-hosts, author excluded). The
+     * author is skipped here as well rather than trusted to be absent, and {@code NotificationService.notify}
+     * applies the self and block gates a third time — the block gate is the one that matters, because a block
+     * placed between the write and the drain is only visible here.
+     *
+     * <p>The target is the <b>event</b>, so several people writing in one thread group onto one row per host. The
+     * entry itself is not named: the row opens the event's discussion, and the entry may be removed by then.
+     */
+    private void onEventDiscussionPosted(JsonNode payload) {
+        UUID eventRef = uuid(payload, "eventRef");
+        UUID authorId = uuid(payload, "authorId");
+        if (eventRef == null || authorId == null) {
+            return;
+        }
+        for (UUID recipientId : uuids(payload, "notifyUserIds", MAX_EVENT_HOSTS_NOTIFIED)) {
+            if (recipientId.equals(authorId)) {
+                continue;
+            }
+            safely(() -> notifications.notify(NotificationService.Notify.of(
+                    recipientId, NotificationCategory.EVENT_DISCUSSION, authorId, TARGET_EVENT, eventRef)));
+        }
+    }
+
+    /**
+     * Tells an author their post was removed from a community by its moderators (V1078).
+     *
+     * <p>{@code COMMUNITY_POST_REMOVED} with no actor ({@code Notify.system}), deliberately: the author learns the
+     * community's moderators decided, not which moderator — the event's {@code removedBy} is for audit, and naming them
+     * here would put a person's name on the decision the team took. The target is the post, which the author can still
+     * open and which says why. A redelivery is caught by the duplicate guard on (recipient, category, target).
+     */
+    private void onPostRemovedByCommunity(JsonNode payload) {
+        UUID postId = uuid(payload, "postId");
+        UUID authorId = uuid(payload, "authorId");
+        if (postId == null || authorId == null) {
+            log.warn("PostRemovedByCommunity with no post or author id; no notification written");
+            return;
+        }
+        safely(() -> notifications.notify(NotificationService.Notify.system(
+                authorId, NotificationCategory.COMMUNITY_POST_REMOVED, TARGET_POST, postId)));
     }
 
     // ------------------------------------------------------------------ pages

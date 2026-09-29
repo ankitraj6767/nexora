@@ -342,6 +342,21 @@ public final class Permission {
      */
     public static final String ADMIN_TRANSPARENCY_REPORT_WRITE = "admin:transparency-report:write";
 
+    /**
+     * Read the system incident log ({@code admin_incident}, V1070): title, severity, status, times, staff summary.
+     *
+     * <p>Every staff role holds it. An incident record is about the platform, not a person — whoever is on call, in
+     * whichever function, needs to know "is something already declared" before starting to diagnose it.
+     */
+    public static final String ADMIN_INCIDENT_READ = "admin:incident:read";
+
+    /**
+     * Open, update and resolve incidents. {@code OPERATIONS_ADMIN}, {@code ADMIN} and {@code SUPER_ADMIN}: the roles
+     * that run the platform during one. Distinct from {@code security:incident:declare}, which raises a
+     * <em>security</em> incident to the security team and is held far more widely.
+     */
+    public static final String ADMIN_INCIDENT_WRITE = "admin:incident:write";
+
     // ------------------------------------------------------------------ flags / config
     public static final String FLAGS_READ = "flags:read";
     public static final String FLAGS_WRITE = "flags:write";

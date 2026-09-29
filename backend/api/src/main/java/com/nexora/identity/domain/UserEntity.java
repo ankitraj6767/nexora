@@ -73,6 +73,18 @@ public class UserEntity {
     @Column(name = "timezone", nullable = false, length = 64)
     private String timezone = "Asia/Kolkata";
 
+    /**
+     * The languages this person reads posts in, most preferred first, comma-separated ISO-639-1 codes
+     * ({@code hi,en}); null for no preference (V1073). A delimited string rather than an array because it is at
+     * most ten two-letter codes, read whole and written whole, and the CHECK in V1073 pins the shape.
+     */
+    @Column(name = "content_languages", length = 29)
+    private String contentLanguages;
+
+    /** Stored for clients; nothing on the server translates yet (V1073). */
+    @Column(name = "translate_automatically", nullable = false)
+    private boolean translateAutomatically;
+
     /** Cross-module reference. Bare UUID with no FK by design ({@code MODULE_BOUNDARIES.md} rule 3). */
     @Column(name = "registration_cluster_id")
     private UUID registrationClusterId;
@@ -216,6 +228,33 @@ public class UserEntity {
             this.timezone = newTimezone;
         }
         this.updatedAt = now;
+    }
+
+    /**
+     * Changes the reading-language preferences. Null leaves a value alone; an empty list clears the languages.
+     *
+     * @param languages already normalised by {@code ContentLanguages.normalise}
+     */
+    public void changeContentLanguagePreferences(java.util.List<String> languages, Boolean translate, Instant now) {
+        if (languages != null) {
+            this.contentLanguages = languages.isEmpty() ? null : String.join(",", languages);
+        }
+        if (translate != null) {
+            this.translateAutomatically = translate;
+        }
+        this.updatedAt = now;
+    }
+
+    /** Most preferred first; empty for no preference. */
+    public java.util.List<String> getContentLanguages() {
+        if (contentLanguages == null || contentLanguages.isBlank()) {
+            return java.util.List.of();
+        }
+        return java.util.List.of(contentLanguages.split(","));
+    }
+
+    public boolean isTranslateAutomatically() {
+        return translateAutomatically;
     }
 
     public void promoteAccountType(String newType, Instant now) {

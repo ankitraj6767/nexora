@@ -1,3 +1,5 @@
+import '../theme/brand.dart';
+
 /// A failed API call, carrying the server's own error code and message.
 ///
 /// The shape mirrors `ProblemMapper` on the server: `{ error: { code, message, requestId } }`. The
@@ -61,7 +63,7 @@ class ApiException implements Exception {
   factory ApiException.network() => ApiException(
         status: 0,
         code: 'NETWORK',
-        message: 'We could not reach Nexora. Check your connection and try again.',
+        message: 'We could not reach ${Brand.name}. Check your connection and try again.',
       );
 
   @override

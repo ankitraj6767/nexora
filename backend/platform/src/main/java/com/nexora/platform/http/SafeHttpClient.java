@@ -214,6 +214,176 @@ public final class SafeHttpClient {
                 "more than " + MAX_REDIRECTS + " redirects");
     }
 
+    /**
+     * POSTs a JSON body to an operator-configured API endpoint and reads the response as text.
+     *
+     * <p>For a third-party API that only accepts POST (a translation provider, for instance). The URL is run through
+     * every control {@link #getText} applies — scheme, userinfo, port, every resolved address — and the response is
+     * read through the same byte ceiling. Two differences, both deliberate:
+     * <ul>
+     *   <li><b>Redirects are not followed.</b> Re-sending a body to wherever a {@code Location} points is how a
+     *       request carrying an API key ends up somewhere else; a redirect is answered as a non-2xx.</li>
+     *   <li><b>Headers are the caller's.</b> An API key belongs in a header rather than the URL, so it cannot end up
+     *       in a log line that prints the URL. {@code Accept-Encoding} cannot be set, as for {@link #getText}.</li>
+     * </ul>
+     *
+     * @return the body, or empty when the response was not a 2xx (including a redirect)
+     * @throws BlockedRequestException when the URL fails a control
+     * @throws IOException on a transport failure
+     */
+    public Optional<String> postJson(String url, Map<String, String> headers, String jsonBody)
+            throws IOException, InterruptedException {
+        java.util.Objects.requireNonNull(jsonBody, "jsonBody");
+        Map<String, String> extra = headers == null ? Map.of() : headers;
+        String userAgent = "Nexora-Api/1.0";
+        for (Map.Entry<String, String> header : extra.entrySet()) {
+            if ("accept-encoding".equalsIgnoreCase(header.getKey())) {
+                throw new IllegalArgumentException("Accept-Encoding is fixed to identity");
+            }
+            if ("user-agent".equalsIgnoreCase(header.getKey())) {
+                userAgent = header.getValue();
+            }
+        }
+        URI target = parse(url);
+        validate(target);
+
+        HttpRequest.Builder request = HttpRequest.newBuilder(target)
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
+                .timeout(settings.requestTimeout())
+                .header("Accept-Encoding", "identity")
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .header("Accept", "application/json")
+                .header("User-Agent", userAgent);
+        extra.forEach((name, value) -> {
+            if (!"user-agent".equalsIgnoreCase(name) && !"content-type".equalsIgnoreCase(name)) {
+                request.header(name, value);
+            }
+        });
+        HttpResponse<InputStream> response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+
+        count("completed", String.valueOf(response.statusCode() / 100) + "xx");
+        if (response.statusCode() / 100 != 2) {
+            drain(response);
+            return Optional.empty();
+        }
+        return Optional.of(readBounded(response));
+    }
+
+    /**
+     * A binary body and the type the server declared for it.
+     *
+     * @param contentType the declared {@code Content-Type}, parameters stripped and lower-cased
+     */
+    public record FetchedBytes(byte[] bytes, String contentType) {
+        /** Never prints the bytes. */
+        @Override
+        public String toString() {
+            return "FetchedBytes[%d bytes, %s]".formatted(bytes == null ? 0 : bytes.length, contentType);
+        }
+    }
+
+    /**
+     * Fetches a binary body from a host allow-list — for importing a file from a known CDN, never for a URL a
+     * user typed.
+     *
+     * <p>Every control {@link #getText} applies, plus three that a binary import needs:
+     * <ul>
+     *   <li><b>Host allow-list, on every hop.</b> {@code hostAllowed} is asked about the original host and about
+     *       each redirect target <em>before</em> resolution, so a CDN that redirects anywhere else is refused
+     *       rather than followed. A public host is not enough here: the caller is vouching for where the bytes
+     *       come from, and the SSRF address check only says where they do not.</li>
+     *   <li><b>Declared type.</b> The response's {@code Content-Type} must be one of {@code contentTypes}. The
+     *       caller must still sniff the bytes — a declared type is the server's claim, not a fact.</li>
+     *   <li><b>A caller-chosen ceiling</b>, enforced on the declared length and while streaming, refusing rather
+     *       than truncating, like the text ceiling.</li>
+     * </ul>
+     *
+     * @return the body, or empty when the response was not a 2xx
+     * @throws BlockedRequestException when the URL or any redirect target fails a control, the host is not
+     *         allowed, the type is not accepted, or the body is over {@code maxBytes}
+     */
+    public Optional<FetchedBytes> getBytes(String url,
+                                           long maxBytes,
+                                           java.util.function.Predicate<String> hostAllowed,
+                                           Set<String> contentTypes) throws IOException, InterruptedException {
+        if (maxBytes <= 0) {
+            throw new IllegalArgumentException("maxBytes must be positive");
+        }
+        java.util.Objects.requireNonNull(hostAllowed, "hostAllowed");
+        java.util.Objects.requireNonNull(contentTypes, "contentTypes");
+        URI current = parse(url);
+        Set<URI> visited = new java.util.LinkedHashSet<>();
+
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            if (!visited.add(current)) {
+                throw new BlockedRequestException("redirect loop", "the redirect chain revisits a URL");
+            }
+            String host = current.getHost() == null ? "" : current.getHost().toLowerCase(Locale.ROOT);
+            if (!hostAllowed.test(host)) {
+                // Checked before validate(), so a disallowed host is not even resolved.
+                refuse("host-not-allowed", "the host is not on this caller's allow-list");
+            }
+            validate(current);
+
+            HttpRequest request = HttpRequest.newBuilder(current)
+                    .GET()
+                    .timeout(settings.requestTimeout())
+                    .header("Accept-Encoding", "identity")
+                    .header("User-Agent", "Nexora-Import/1.0")
+                    .build();
+            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+
+            if (REDIRECT_STATUSES.contains(response.statusCode())) {
+                current = redirectTarget(current, response);
+                continue;
+            }
+
+            count("completed", String.valueOf(response.statusCode() / 100) + "xx");
+            if (response.statusCode() / 100 != 2) {
+                drain(response);
+                return Optional.empty();
+            }
+            String declared = response.headers().firstValue("Content-Type").orElse("");
+            int semicolon = declared.indexOf(';');
+            String type = (semicolon < 0 ? declared : declared.substring(0, semicolon))
+                    .strip().toLowerCase(Locale.ROOT);
+            if (!contentTypes.contains(type)) {
+                drain(response);
+                refuse("content-type", "the response type is not one this caller accepts");
+            }
+            return Optional.of(new FetchedBytes(readBoundedBytes(response, maxBytes), type));
+        }
+
+        throw new BlockedRequestException("too many redirects",
+                "more than " + MAX_REDIRECTS + " redirects");
+    }
+
+    private byte[] readBoundedBytes(HttpResponse<InputStream> response, long maxBytes) throws IOException {
+        Optional<String> declared = response.headers().firstValue("Content-Length");
+        if (declared.isPresent()) {
+            try {
+                if (Long.parseLong(declared.get()) > maxBytes) {
+                    drain(response);
+                    refuse("too-large", "the declared body exceeds " + maxBytes + " bytes");
+                }
+            } catch (NumberFormatException e) {
+                log.debug("Ignoring an unparseable Content-Length");
+            }
+        }
+        try (InputStream stream = response.body()) {
+            byte[] buffer = new byte[8192];
+            java.io.ByteArrayOutputStream collected = new java.io.ByteArrayOutputStream();
+            int read;
+            while ((read = stream.read(buffer)) != -1) {
+                if ((long) collected.size() + read > maxBytes) {
+                    refuse("too-large", "the body exceeded " + maxBytes + " bytes while reading");
+                }
+                collected.write(buffer, 0, read);
+            }
+            return collected.toByteArray();
+        }
+    }
+
     private URI redirectTarget(URI from, HttpResponse<InputStream> response) {
         drain(response);
         String location = response.headers().firstValue("Location")

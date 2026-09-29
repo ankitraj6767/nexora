@@ -4,6 +4,7 @@ import { cookies, headers } from 'next/headers';
 import { DATA_SAVER_COOKIE, readDataSaver, saveDataRequested } from '@/lib/data-saver';
 import { getT } from '@/i18n/server';
 import { DataSaverForm } from './DataSaverForm';
+import { brand } from '@nexora/design-tokens';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('dataSaver.title') };
@@ -34,7 +35,7 @@ export default async function DataSaverSettingsPage() {
           {t('settings.back')}
         </Link>
         <h1 className="mt-4 text-xl">{t('dataSaver.title')}</h1>
-        <p className="mt-4 text-sm text-text-muted">{t('dataSaver.lead')}</p>
+        <p className="mt-4 text-sm text-text-muted">{t('dataSaver.lead', { brand: brand.name })}</p>
       </div>
       <DataSaverForm initial={initial} browserAsks={browserAsks} />
       <section className="nx-card p-16" aria-labelledby="data-saver-effects">

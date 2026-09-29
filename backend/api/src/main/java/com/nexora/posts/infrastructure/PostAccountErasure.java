@@ -68,7 +68,9 @@ public class PostAccountErasure implements AccountErasure {
                 "posts_bookmark",
                 "posts_draft",
                 "posts_hashtag_follow",
-                "posts_custom_audience_member");
+                "posts_custom_audience_member",
+                "posts_community_pin",
+                "posts_impression_daily");
     }
 
     @Override
@@ -79,6 +81,8 @@ public class PostAccountErasure implements AccountErasure {
         // Their own content. Cascades through media, entities, tags, polls, bookmarks and audience members.
         removed += eraser.eraseBy("posts_post", "author_id", userId);
         removed += eraser.eraseBy("posts_draft", "author_id", userId);
+        // The per-day impression counts over their posts (V1071). Keyed by them, so it goes with the posts.
+        removed += eraser.eraseBy("posts_impression_daily", "author_id", userId);
 
         // Their traces on other people's content.
         removed += eraser.eraseBy("posts_bookmark", "user_id", userId);
@@ -91,6 +95,10 @@ public class PostAccountErasure implements AccountErasure {
 
         // Mentions of them in other people's posts: unlink rather than delete. See the class comment.
         removed += eraser.nullifyBy("posts_entity", "target_user_id", userId);
+
+        // Pins they placed as a community moderator (V1063): the pin is the community's, so it stays and only the
+        // attribution goes. Pins on their own posts cascade with posts_post above.
+        removed += eraser.nullifyBy("posts_community_pin", "pinned_by", userId);
 
         return Result.of(removed);
     }

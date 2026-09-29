@@ -3,6 +3,8 @@ import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type {
   CommunityView,
+  EventView,
+  Page,
   PageView,
   RecentSearch,
   SearchHit,
@@ -19,6 +21,7 @@ import { SearchBox } from './SearchBox';
 import { ClearHistory } from './ClearHistory';
 import { SearchResultClicks, TrackEvent } from '@/app/_analytics/TrackEvent';
 import { isUuid } from '@/lib/analytics/catalogue';
+import { EventCard } from '../events/EventCard';
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
@@ -36,16 +39,32 @@ export async function generateMetadata(): Promise<Metadata> {
  * `/search`, `/search/users`, `/search/posts` and `/search/hashtags` are four different queries with four
  * different gates — post search pre-filters the index to non-private audiences, people search applies
  * `PROFILE_SEARCHABILITY` per candidate, and hashtag search is ungated because a hashtag document has no
- * author. Communities and Pages are their own modules' searches (`/communities/search`, `/pages/search`),
- * each returning whole views through that module's own gate. Fetching everything and filtering in the browser
- * would collapse correct queries into one wrong one.
+ * author. Communities, Pages and Events are their own modules' searches (`/communities/search`,
+ * `/pages/search`, `/events/search`), each returning whole views through that module's own gate — for events
+ * that is `EventGate`, so a community or invite-only event is found only by somebody entitled to it. Fetching
+ * everything and filtering in the browser would collapse correct queries into one wrong one.
  *
- * <h2>Which tabs exist</h2>
- * Universal search declares `COMMUNITY`, `PAGE` and `EVENT` hit types, but its indexer only writes posts,
- * people and hashtags today. So Communities and Pages get tabs because their modules have search endpoints;
- * Events and Videos do not, because nothing can search them — a tab that always said "no results" would be a
- * lie about the content rather than about the query. Any `PAGE`/`EVENT`/`COMMUNITY` hit the universal index
- * does return is rendered and linked (see `SearchRow`), rather than being shown as unbrowsable text.
+ * <h2>Videos and Creators are narrowed searches, not new indexes</h2>
+ * `/search/videos` is post search restricted to posts carrying a video, which includes short videos through
+ * their companion post — same audience pre-filter, same per-post gate, and each hit is a `POST` hit whose
+ * `mediaKind` says `VIDEO` or `SHORT_VIDEO`. `/search/creators` is people search restricted to creator and
+ * business accounts, with the same `PROFILE_SEARCHABILITY` and block checks.
+ *
+ * <h2>Filters are server-side and live in the URL</h2>
+ * Posts and Videos take `since`/`until` (a UTC calendar day; `until` includes that whole day), `sort`
+ * (`relevant` | `recent`) and, for Posts, a media filter; Events take `upcoming=false` to include past events.
+ * They are query parameters, so a filtered search is a link that can be shared or reloaded, and the filter bar
+ * is a plain GET form that works before any script loads. The server validates them and a bad value is an
+ * error the page shows, not a silently ignored filter.
+ *
+ * <h2>Paging</h2>
+ * Posts, Videos and Events return a signed `nextCursor` bound to this viewer, the query and every filter, so
+ * "More results" passes it through untouched; changing a filter starts again from the first page. People, tags
+ * and Top are single pages by design, and say so when more exist. Pages are not appended: each "More results"
+ * is the next page, with a link back to the first.
+ *
+ * Any `PAGE`/`EVENT`/`COMMUNITY` hit the universal index does return is rendered and linked (see `SearchRow`),
+ * rather than being shown as unbrowsable text.
  *
  * <h2>No result count</h2>
  * The API deliberately omits a total, because the number of index matches is not the number of results
@@ -57,31 +76,136 @@ export async function generateMetadata(): Promise<Metadata> {
  * product stores and erasing it must not require erasing the account.
  */
 
-type TabKey = 'all' | 'people' | 'posts' | 'tags' | 'communities' | 'pages';
+type TabKey =
+  | 'all'
+  | 'people'
+  | 'creators'
+  | 'posts'
+  | 'videos'
+  | 'events'
+  | 'tags'
+  | 'communities'
+  | 'pages';
 
 const TABS = [
   { key: 'all', label: 'search.top', path: '/api/v1/search' },
   { key: 'people', label: 'search.people', path: '/api/v1/search/users' },
+  { key: 'creators', label: 'search.creators', path: '/api/v1/search/creators' },
   { key: 'posts', label: 'search.posts', path: '/api/v1/search/posts' },
+  { key: 'videos', label: 'search.videos', path: '/api/v1/search/videos' },
+  { key: 'events', label: 'search.events', path: '/api/v1/events/search' },
   { key: 'tags', label: 'search.tags', path: '/api/v1/search/hashtags' },
   { key: 'communities', label: 'search.communities', path: '/api/v1/communities/search' },
   { key: 'pages', label: 'search.pages', path: '/api/v1/pages/search' },
 ] as const satisfies readonly { key: TabKey; label: MessageKey; path: string }[];
 
+const PAGE_SIZE = 25;
+
 type Outcome =
   | { kind: 'hits'; results: SearchResults; communities: Map<string, CommunityView> }
   | { kind: 'communities'; items: CommunityView[] }
-  | { kind: 'pages'; items: PageView[] };
+  | { kind: 'pages'; items: PageView[] }
+  | { kind: 'events'; page: Page<EventView> };
 
-export default async function SearchPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ q?: string; tab?: string }>;
-}) {
-  const { q, tab } = await searchParams;
+type RawParams = {
+  q?: string;
+  tab?: string;
+  cursor?: string;
+  since?: string;
+  until?: string;
+  media?: string;
+  sort?: string;
+  upcoming?: string;
+};
+
+/**
+ * The filters as the URL carries them, blanks dropped. Values are passed to the server as typed — it validates
+ * them — except the two closed choices, where an unknown value is simply not a filter.
+ */
+interface Filters {
+  since?: string;
+  until?: string;
+  media?: 'with' | 'without';
+  sort?: 'relevant' | 'recent';
+  /** Events only: `false` includes past events. */
+  upcoming?: 'false';
+}
+
+function readFilters(params: RawParams): Filters {
+  const text = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : undefined;
+  };
+  return {
+    since: text(params.since),
+    until: text(params.until),
+    media: params.media === 'with' || params.media === 'without' ? params.media : undefined,
+    sort: params.sort === 'recent' || params.sort === 'relevant' ? params.sort : undefined,
+    upcoming: params.upcoming === 'false' ? 'false' : undefined,
+  };
+}
+
+/** Which filters a tab understands. Carried across tab switches only where the target understands them. */
+function filtersFor(tab: TabKey, filters: Filters): Filters {
+  if (tab === 'posts') {
+    return { since: filters.since, until: filters.until, media: filters.media, sort: filters.sort };
+  }
+  if (tab === 'videos') {
+    return { since: filters.since, until: filters.until, sort: filters.sort };
+  }
+  if (tab === 'events') {
+    return { upcoming: filters.upcoming };
+  }
+  return {};
+}
+
+/** A `/search` link for this query, tab, filters and (optionally) a page cursor. */
+function searchHref(query: string, tab: TabKey, filters: Filters, cursor?: string | null): string {
+  const params = new URLSearchParams({ q: query, tab });
+  const own = filtersFor(tab, filters);
+  for (const key of ['since', 'until', 'media', 'sort', 'upcoming'] as const) {
+    const value = own[key];
+    if (value) {
+      params.set(key, value);
+    }
+  }
+  if (cursor) {
+    params.set('cursor', cursor);
+  }
+  return `/search?${params}`;
+}
+
+/** The API query string for a tab: the text, page size, cursor and the filters that tab takes. */
+function apiQuery(
+  query: string,
+  tab: TabKey,
+  filters: Filters,
+  cursor: string | undefined,
+): string {
+  const params = new URLSearchParams({ q: query, limit: String(PAGE_SIZE) });
+  const own = filtersFor(tab, filters);
+  if (own.since) params.set('since', own.since);
+  if (own.until) params.set('until', own.until);
+  if (own.media) params.set('hasMedia', own.media === 'with' ? 'true' : 'false');
+  if (own.sort) params.set('sort', own.sort);
+  if (own.upcoming) params.set('upcoming', own.upcoming);
+  // Only the cursor-paged surfaces accept one; anywhere else it would be a stale parameter from another tab.
+  if (cursor && (tab === 'posts' || tab === 'videos' || tab === 'events')) {
+    params.set('cursor', cursor);
+  }
+  return params.toString();
+}
+
+export default async function SearchPage({ searchParams }: { searchParams: Promise<RawParams> }) {
+  const params = await searchParams;
+  const { q, tab } = params;
   const [t, locale] = await Promise.all([getT(), getFormatLocale()]);
   const query = (q ?? '').trim();
   const active = TABS.find((candidate) => candidate.key === tab) ?? TABS[0];
+  const filters = readFilters(params);
+  const pageable = active.key === 'posts' || active.key === 'videos' || active.key === 'events';
+  const rawCursor = params.cursor?.trim();
+  const cursor = pageable && rawCursor ? rawCursor : undefined;
 
   // No query: the discovery surface. Recent searches and trending, both allowed to fail alone.
   if (query === '') {
@@ -168,20 +292,25 @@ export default async function SearchPage({
 
   let outcome: Outcome | null = null;
   let error: string | null = null;
-  const encoded = encodeURIComponent(query);
+  const apiParams = apiQuery(query, active.key, filters, cursor);
   try {
     if (active.key === 'communities') {
       outcome = {
         kind: 'communities',
-        items: await api<CommunityView[]>(`${active.path}?q=${encoded}&limit=25`),
+        items: await api<CommunityView[]>(`${active.path}?${apiParams}`),
       };
     } else if (active.key === 'pages') {
       outcome = {
         kind: 'pages',
-        items: await api<PageView[]>(`${active.path}?q=${encoded}&limit=25`),
+        items: await api<PageView[]>(`${active.path}?${apiParams}`),
+      };
+    } else if (active.key === 'events') {
+      outcome = {
+        kind: 'events',
+        page: await api<Page<EventView>>(`${active.path}?${apiParams}`),
       };
     } else {
-      const results = await api<SearchResults>(`${active.path}?q=${encoded}&limit=25`);
+      const results = await api<SearchResults>(`${active.path}?${apiParams}`);
       // A community hit carries an id and no slug, and the community page routes on the slug — so the few
       // community hits are resolved through the community's own endpoint (which re-applies its gate). One read
       // per hit, bounded by the page size; a hit that does not resolve is dropped, which is what the gate says.
@@ -205,9 +334,22 @@ export default async function SearchPage({
     error = caught instanceof Error ? caught.message : t('search.failed');
   }
 
-  const empty =
-    outcome !== null &&
-    (outcome.kind === 'hits' ? outcome.results.results.length === 0 : outcome.items.length === 0);
+  const resultCount =
+    outcome === null
+      ? 0
+      : outcome.kind === 'hits'
+        ? outcome.results.results.length
+        : outcome.kind === 'events'
+          ? outcome.page.items.length
+          : outcome.items.length;
+  const empty = outcome !== null && resultCount === 0;
+  // A signed continuation from a cursor-paged surface; null everywhere else and at the end.
+  const nextCursor =
+    outcome?.kind === 'hits'
+      ? (outcome.results.nextCursor ?? null)
+      : outcome?.kind === 'events'
+        ? (outcome.page.nextCursor ?? null)
+        : null;
 
   return (
     <div className="space-y-16">
@@ -215,17 +357,17 @@ export default async function SearchPage({
 
       <SearchBox initialQuery={query} tab={active.key} />
 
-      {outcome ? (
-        // The query's length and the result count, never the query.
+      {outcome && !cursor ? (
+        // The query's length and the result count, never the query. Only the first page: paging through
+        // results is not a new search, which is also how the server's own history treats it.
         <TrackEvent
           name="search_performed"
           properties={{
             queryLength: Array.from(query).length,
             type: active.key.toUpperCase(),
-            resultCount:
-              outcome.kind === 'hits' ? outcome.results.results.length : outcome.items.length,
+            resultCount,
           }}
-          onceKey={`${active.key}:${query}`}
+          onceKey={`${active.key}:${query}:${JSON.stringify(filtersFor(active.key, filters))}`}
         />
       ) : null}
 
@@ -238,7 +380,7 @@ export default async function SearchPage({
           return (
             <Link
               key={candidate.key}
-              href={`/search?q=${encoded}&tab=${candidate.key}`}
+              href={searchHref(query, candidate.key, filters)}
               aria-current={isActive ? 'page' : undefined}
               className={`nx-focusable -mb-1 flex min-h-tap shrink-0 items-center rounded-t-md border-b-2 px-16 text-sm font-medium transition-colors duration-fast ${
                 isActive
@@ -252,12 +394,29 @@ export default async function SearchPage({
         })}
       </nav>
 
+      {active.key === 'posts' || active.key === 'videos' ? (
+        <PostFilterBar query={query} tab={active.key} filters={filters} t={t} />
+      ) : null}
+
+      {active.key === 'events' ? <EventsWhen query={query} filters={filters} t={t} /> : null}
+
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
-          <Link href={`/search?q=${encoded}&tab=${active.key}`} className="nx-btn-secondary mt-16">
-            {t('common.retry')}
-          </Link>
+          <div className="mt-16 flex flex-wrap justify-center gap-8">
+            <Link
+              href={searchHref(query, active.key, filters, cursor)}
+              className="nx-btn-secondary"
+            >
+              {t('common.retry')}
+            </Link>
+            {hasActiveFilters(active.key, filters) || cursor ? (
+              // A rejected filter or an expired page link retries into the same error; this is the way out.
+              <Link href={searchHref(query, active.key, {})} className="nx-btn-secondary">
+                {t('search.clearFilters')}
+              </Link>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -266,13 +425,35 @@ export default async function SearchPage({
         <p className="nx-card p-12 text-xs text-warning">{t('search.partial')}</p>
       ) : null}
 
-      {empty ? (
+      {empty && !cursor ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t('search.noResults', { query })}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
             {t('search.noResultsBody')}
           </p>
         </div>
+      ) : null}
+
+      {empty && cursor && !nextCursor ? (
+        // A later page can come back empty when everything past the last one was withheld by the gate.
+        <p className="nx-card p-24 text-center text-sm text-text-muted">{t('common.endOfList')}</p>
+      ) : null}
+
+      {outcome?.kind === 'events' && outcome.page.items.length > 0 ? (
+        <SearchResultClicks>
+          <ul className="nx-card divide-y divide-border">
+            {outcome.page.items.map((event, position) => (
+              <li
+                key={event.id}
+                data-track-id={event.id}
+                data-track-type="EVENT"
+                data-track-position={position}
+              >
+                <EventCard event={event} />
+              </li>
+            ))}
+          </ul>
+        </SearchResultClicks>
       ) : null}
 
       {outcome?.kind === 'hits' && outcome.results.results.length > 0 ? (
@@ -351,12 +532,152 @@ export default async function SearchPage({
         </SearchResultClicks>
       ) : null}
 
-      {outcome?.kind === 'hits' && outcome.results.hasMore ? (
-        // `hasMore` is a fact (the server over-fetches by one), but the search endpoints return `nextCursor`
-        // and accept no cursor parameter yet, so a "More" button would have nowhere to send it.
+      {nextCursor || cursor ? (
+        // The cursor is signed and bound to this viewer, query and filter set, so it is passed through
+        // untouched. End of results is `nextCursor == null`, never a short page: the gate drops rows after the
+        // window is cut, so a page can hold fewer results than it fetched and still have more behind it.
+        <nav
+          aria-label={t('search.pagination')}
+          className="flex flex-wrap justify-center gap-8 pb-24"
+        >
+          {cursor ? (
+            <Link href={searchHref(query, active.key, filters)} className="nx-btn-secondary">
+              {t('search.firstPage')}
+            </Link>
+          ) : null}
+          {nextCursor ? (
+            <Link
+              href={searchHref(query, active.key, filters, nextCursor)}
+              className="nx-btn-secondary"
+            >
+              {t('search.moreResults')}
+            </Link>
+          ) : null}
+        </nav>
+      ) : outcome?.kind === 'hits' && outcome.results.hasMore ? (
+        // People, tags and Top are single pages by design (the server returns no cursor for them), so there is
+        // nothing to page to — the honest thing is to say more exist.
         <p className="pb-24 text-center text-xs text-text-subtle">{t('search.moreExist')}</p>
       ) : null}
     </div>
+  );
+}
+
+function hasActiveFilters(tab: TabKey, filters: Filters): boolean {
+  return Object.values(filtersFor(tab, filters)).some(Boolean);
+}
+
+/**
+ * The Posts and Videos filter bar: a plain GET form back to `/search`, so it works without script and the
+ * result is a link. Dates are `<input type="date">`, which submits the `YYYY-MM-DD` the API takes; the server
+ * reads `until` as including that whole day. Submitting drops any cursor, since a new filter is a new search.
+ */
+function PostFilterBar({
+  query,
+  tab,
+  filters,
+  t,
+}: {
+  query: string;
+  tab: 'posts' | 'videos';
+  filters: Filters;
+  t: Translator;
+}) {
+  const own = filtersFor(tab, filters);
+  // A hand-typed instant in the URL is still applied by the server; the date input can only show a date.
+  const asDate = (value: string | undefined) =>
+    value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined;
+  const field = 'flex min-w-0 flex-col gap-4 text-xs font-medium text-text-muted';
+  return (
+    <form
+      method="get"
+      action="/search"
+      aria-label={t('search.filterBar')}
+      className="nx-card flex flex-wrap items-end gap-12 p-12"
+    >
+      <input type="hidden" name="q" value={query} />
+      <input type="hidden" name="tab" value={tab} />
+      <label className={field}>
+        {t('search.filterFrom')}
+        <input
+          type="date"
+          name="since"
+          defaultValue={asDate(own.since)}
+          className="nx-input min-h-tap"
+        />
+      </label>
+      <label className={field}>
+        {t('search.filterTo')}
+        <input
+          type="date"
+          name="until"
+          defaultValue={asDate(own.until)}
+          className="nx-input min-h-tap"
+        />
+      </label>
+      {tab === 'posts' ? (
+        <label className={field}>
+          {t('search.filterMedia')}
+          <select name="media" defaultValue={own.media ?? ''} className="nx-input min-h-tap">
+            <option value="">{t('search.mediaAny')}</option>
+            <option value="with">{t('search.mediaWith')}</option>
+            <option value="without">{t('search.mediaWithout')}</option>
+          </select>
+        </label>
+      ) : null}
+      <label className={field}>
+        {t('search.sortLabel')}
+        <select name="sort" defaultValue={own.sort ?? 'relevant'} className="nx-input min-h-tap">
+          <option value="relevant">{t('search.sortRelevant')}</option>
+          <option value="recent">{t('search.sortRecent')}</option>
+        </select>
+      </label>
+      <div className="flex items-center gap-8">
+        <button type="submit" className="nx-btn-primary min-h-tap px-16">
+          {t('search.applyFilters')}
+        </button>
+        {hasActiveFilters(tab, filters) ? (
+          <Link
+            href={searchHref(query, tab, {})}
+            className="nx-focusable flex min-h-tap items-center px-8 text-sm text-accent-text"
+          >
+            {t('search.clearFilters')}
+          </Link>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+/** Upcoming (the default, soonest first) or all events including past ones (most recent first). */
+function EventsWhen({ query, filters, t }: { query: string; filters: Filters; t: Translator }) {
+  const includePast = filters.upcoming === 'false';
+  const options = [
+    { key: 'upcoming', label: t('search.upcomingOnly'), active: !includePast, filters: {} },
+    {
+      key: 'past',
+      label: t('search.includePast'),
+      active: includePast,
+      filters: { upcoming: 'false' as const },
+    },
+  ];
+  return (
+    <nav aria-label={t('search.eventsWhen')} className="flex flex-wrap gap-8">
+      {options.map((option) => (
+        <Link
+          key={option.key}
+          href={searchHref(query, 'events', option.filters)}
+          aria-current={option.active ? 'true' : undefined}
+          className={`nx-focusable flex min-h-tap items-center rounded-full border px-16 text-sm font-medium ${
+            option.active
+              ? 'border-accent bg-accent text-text-on-accent'
+              : 'border-border text-text-muted hover:text-text'
+          }`}
+        >
+          {option.label}
+        </Link>
+      ))}
+    </nav>
   );
 }
 
@@ -413,7 +734,14 @@ function SearchRow({
               </span>
             ) : null}
           </p>
-          <p className="truncate text-xs text-text-muted">@{hit.handle}</p>
+          <p className="truncate text-xs text-text-muted">
+            @{hit.handle}
+            {hit.accountKind === 'CREATOR'
+              ? ` · ${t('search.creatorLabel')}`
+              : hit.accountKind === 'BUSINESS'
+                ? ` · ${t('search.businessLabel')}`
+                : ''}
+          </p>
           {hit.snippet ? (
             <p className="mt-2 line-clamp-2 text-xs text-text-muted">{hit.snippet}</p>
           ) : null}
@@ -446,15 +774,22 @@ function SearchRow({
     return (
       <Link href={`/p/${hit.id}`} className="nx-focusable block p-12 hover:bg-surface-hover">
         <p className="line-clamp-3 text-sm text-text">{hit.snippet ?? t('search.noPreview')}</p>
-        <p className="mt-4 text-xs text-text-muted">{t('search.postLabel')}</p>
+        <p className="mt-4 text-xs text-text-muted">
+          {hit.mediaKind === 'SHORT_VIDEO'
+            ? t('search.shortVideoLabel')
+            : hit.mediaKind === 'VIDEO'
+              ? t('search.videoLabel')
+              : t('search.postLabel')}
+        </p>
       </Link>
     );
   }
 
   /*
-   * PAGE, EVENT and COMMUNITY: declared hit types that the universal index does not write today (see the page
-   * comment). When one does appear it is linked to its real route — `/pages/{id}` and `/e/{id}` take the id
-   * the hit carries; a community needs its slug, resolved above through the community's own gated read.
+   * PAGE, EVENT and COMMUNITY: declared hit types that the universal index does not write today — events,
+   * communities and pages are searched by their own modules (the tabs above). When one does appear it is linked
+   * to its real route — `/pages/{id}` and `/e/{id}` take the id the hit carries; a community needs its slug,
+   * resolved above through the community's own gated read.
    */
   if (hit.type === 'COMMUNITY') {
     return community ? (

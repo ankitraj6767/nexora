@@ -47,7 +47,7 @@ import type {
  *
  * <h2>The index</h2>
  * Next 15 serves only the shards (`/sitemap/<id>.xml`) once `generateSitemaps` exists; it does not generate
- * `/sitemap.xml` or a `<sitemapindex>`. `robots.ts` points crawlers at `/sitemap.xml`, so that URL needs its
+ * `/sitemap.xml` or a `<sitemapindex>`. `robots.ts` points crawlers at `/sitemap.xml`, which is served by its
  * own route handler (`app/sitemap.xml/route.ts`) listing `generateSitemaps()` as a `<sitemapindex>`.
  */
 export const dynamic = 'force-dynamic';

@@ -2,21 +2,37 @@
 
 import { useEffect, useState, useTransition } from 'react';
 import type { Option } from '@/lib/locale-options';
+import { sameList } from '@/lib/content-languages';
+import { providerDisplayName } from '@/lib/translation';
 import { saveLocalePreferences, type AccountPreferences } from '../preferences-actions';
 import { useT } from '@/i18n/client';
+import { ContentLanguagesField } from './ContentLanguagesField';
 
 export function LanguageForm({
   initial,
   languages,
   timezones,
+  contentLanguages: contentOptions,
+  displayLocale,
+  translationProvider = null,
 }: {
   initial: AccountPreferences;
   languages: Option[];
   timezones: Option[];
+  /** The closed list the server accepts, labelled for this reader. */
+  contentLanguages: Option[];
+  displayLocale: string;
+  /**
+   * The provider's name when the server can translate (`capabilities.translation`), else null — in which case the
+   * help text says translation is not set up here rather than implying it works.
+   */
+  translationProvider?: string | null;
 }) {
   const t = useT();
   const [locale, setLocale] = useState(initial.locale);
   const [timezone, setTimezone] = useState(initial.timezone);
+  const [reading, setReading] = useState<string[]>(initial.contentLanguages ?? []);
+  const [translate, setTranslate] = useState(initial.translateAutomatically ?? false);
   const [saved, setSaved] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -43,7 +59,10 @@ export function LanguageForm({
     }
   }, []);
 
-  const dirty = locale !== saved.locale || timezone !== saved.timezone;
+  const readingChanged = !sameList(reading, saved.contentLanguages ?? []);
+  const translateChanged = translate !== (saved.translateAutomatically ?? false);
+  const dirty =
+    locale !== saved.locale || timezone !== saved.timezone || readingChanged || translateChanged;
 
   const save = (event: React.FormEvent) => {
     event.preventDefault();
@@ -53,6 +72,8 @@ export function LanguageForm({
       const result = await saveLocalePreferences({
         ...(locale !== saved.locale ? { locale } : {}),
         ...(timezone !== saved.timezone ? { timezone } : {}),
+        ...(readingChanged ? { contentLanguages: reading } : {}),
+        ...(translateChanged ? { translateAutomatically: translate } : {}),
       });
       if (!result.ok) {
         setError(result.error ?? t('settings.languagePage.saveFailed'));
@@ -62,6 +83,8 @@ export function LanguageForm({
         setSaved(result.view);
         setLocale(result.view.locale);
         setTimezone(result.view.timezone);
+        setReading(result.view.contentLanguages ?? []);
+        setTranslate(result.view.translateAutomatically ?? false);
       }
       setNotice(t('common.saved'));
     });
@@ -124,6 +147,38 @@ export function LanguageForm({
             </>
           ) : null}
         </p>
+      </div>
+
+      <ContentLanguagesField
+        value={reading}
+        onChange={setReading}
+        options={contentOptions}
+        disabled={pending}
+        displayLocale={displayLocale}
+      />
+
+      <div className="flex items-start gap-12">
+        <input
+          id="translate-automatically"
+          type="checkbox"
+          className="nx-focusable mt-2 size-20 shrink-0"
+          checked={translate}
+          onChange={(event) => setTranslate(event.target.checked)}
+          disabled={pending}
+          aria-describedby="translate-automatically-help"
+        />
+        <div>
+          <label htmlFor="translate-automatically" className="text-sm font-medium text-text">
+            {t('settings.languagePage.content.translate')}
+          </label>
+          <p id="translate-automatically-help" className="mt-2 text-xs text-text-muted">
+            {translationProvider
+              ? t('settings.languagePage.content.translateHelpAvailable', {
+                  provider: providerDisplayName(translationProvider),
+                })
+              : t('settings.languagePage.content.translateHelp')}
+          </p>
+        </div>
       </div>
 
       <div aria-live="polite" className="text-sm">

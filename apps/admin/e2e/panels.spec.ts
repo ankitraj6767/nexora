@@ -154,16 +154,16 @@ test.describe('moderation panels', () => {
     await expect(page.getByText('appeals:appeal:read:any')).toBeVisible();
   });
 
-  test('queue filters say they apply to the peeked window', async ({ page }) => {
+  test('queue filters say the server applied them to the whole queue', async ({ page }) => {
     const senior = await staff('csqfl', 'SENIOR_MODERATOR');
     await signIn(page, senior);
     await page.goto('/queues?queue=SEV_STANDARD&severity=3');
     await expect(page.getByRole('heading', { name: 'SEV_STANDARD — open cases' })).toBeVisible();
-    // Either the queue has cases, in which case the filter form states its window, or it is empty.
+    // Either the filtered queue has cases, and the panel says the server filtered it, or none match.
     await expect(
       page
-        .getByText(/The queue API has no filter parameters/)
-        .or(page.getByText('This queue has nothing open.')),
+        .getByText(/Filtered by the server across the whole queue/)
+        .or(page.getByText('No open case in this queue matches these filters.')),
     ).toBeVisible();
   });
 });

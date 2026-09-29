@@ -59,14 +59,14 @@ class PhoneFirstProvisioningTest {
     private final HandleHistoryStore history = Mockito.mock(HandleHistoryStore.class);
     private final SignupClusterDetector clusters = Mockito.mock(SignupClusterDetector.class);
 
-    @SuppressWarnings("unchecked")
     private final com.nexora.platform.event.DomainEventPublisher events =
             Mockito.mock(com.nexora.platform.event.DomainEventPublisher.class);
+    /** Mockito.mock() infers the type from the field, so no raw ObjectProvider is passed. */
+    private final ObjectProvider<com.nexora.platform.config.EffectiveLimits> effectiveLimits = Mockito.mock();
     private final AccountDirectoryService directory = new AccountDirectoryService(users, emails, roles, reserved,
             attempts, Mockito.mock(ContactChangeRepository.class), phones, Mockito.mock(PrincipalLoader.class),
             Clock.fixed(NOW, ZoneOffset.UTC), PropertiesFixture.defaults(), history,
-            new HandlePolicy(Duration.ofDays(14), Duration.ofDays(30)), clusters, Mockito.mock(ObjectProvider.class),
-            events);
+            new HandlePolicy(Duration.ofDays(14), Duration.ofDays(30)), clusters, effectiveLimits, events);
 
     PhoneFirstProvisioningTest() {
         when(users.saveAndFlush(any(UserEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));

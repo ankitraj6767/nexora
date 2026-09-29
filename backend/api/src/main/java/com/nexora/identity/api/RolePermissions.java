@@ -234,6 +234,8 @@ public final class RolePermissions {
                 Permission.ANALYTICS_DASHBOARD_READ,
                 Permission.FLAGS_READ, Permission.CONFIG_READ,
                 Permission.SECURITY_INCIDENT_DECLARE,
+                // The incident log is about the platform, not a person: every staff role reads it.
+                Permission.ADMIN_INCIDENT_READ,
                 // Container reads only. Staff can open a page or an event to see what a report is about; they
                 // hold no write, no roster read and no insights. RBAC_MATRIX.md §4.7, §4.8.
                 Permission.COMMUNITIES_COMMUNITY_READ, Permission.PAGES_PAGE_READ,
@@ -269,6 +271,7 @@ public final class RolePermissions {
                 Permission.ANALYTICS_DASHBOARD_READ,
                 Permission.FLAGS_READ, Permission.CONFIG_READ,
                 Permission.SECURITY_INCIDENT_DECLARE,
+                Permission.ADMIN_INCIDENT_READ,
                 Permission.COMMUNITIES_COMMUNITY_READ, Permission.PAGES_PAGE_READ,
                 Permission.EVENTS_EVENT_READ
         ));
@@ -328,7 +331,8 @@ public final class RolePermissions {
                 Permission.ANALYTICS_METRIC_READ_AGGREGATE,
                 Permission.ANALYTICS_COHORT_READ_AGGREGATE,
                 Permission.FLAGS_READ, Permission.CONFIG_READ,
-                Permission.SECURITY_INCIDENT_DECLARE
+                Permission.SECURITY_INCIDENT_DECLARE,
+                Permission.ADMIN_INCIDENT_READ
         ));
 
         // ------------------------------------------------------------------ OPERATIONS_ADMIN
@@ -352,7 +356,9 @@ public final class RolePermissions {
                 // The dead-letter queue is transport health, which is what this role is on call for. It
                 // discloses event types, handler names and opaque aggregate ids — and this role holds no
                 // admin:user:read, so it cannot turn one into a person. See Permission.ADMIN_DEAD_LETTER_READ.
-                Permission.ADMIN_DEAD_LETTER_READ, Permission.ADMIN_DEAD_LETTER_RESOLVE
+                Permission.ADMIN_DEAD_LETTER_READ, Permission.ADMIN_DEAD_LETTER_RESOLVE,
+                // The system incident log: this role runs the platform during one.
+                Permission.ADMIN_INCIDENT_READ, Permission.ADMIN_INCIDENT_WRITE
         ));
 
         // ------------------------------------------------------------------ ADMIN
@@ -374,6 +380,7 @@ public final class RolePermissions {
                 Permission.ADMIN_PERMISSION_READ, Permission.ADMIN_ANNOUNCEMENT_WRITE,
                 Permission.ADMIN_APPROVAL_GRANT, Permission.ADMIN_DATA_REQUEST_EXECUTE,
                 Permission.ADMIN_DEAD_LETTER_READ, Permission.ADMIN_DEAD_LETTER_RESOLVE,
+                Permission.ADMIN_INCIDENT_READ, Permission.ADMIN_INCIDENT_WRITE,
                 Permission.FLAGS_READ, Permission.FLAGS_WRITE,
                 Permission.FLAGS_TARGETING_WRITE, Permission.FLAGS_KILLSWITCH_WRITE,
                 Permission.CONFIG_READ, Permission.CONFIG_WRITE, Permission.CONFIG_RATELIMIT_WRITE,

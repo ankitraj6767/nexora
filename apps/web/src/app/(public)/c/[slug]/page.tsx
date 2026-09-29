@@ -33,6 +33,8 @@ import { CommunityComposer } from './CommunityComposer';
 import { AnnouncementComposer } from './AnnouncementComposer';
 import { AnnouncementActions } from './AnnouncementActions';
 import { EventCard } from '@/app/(app)/events/EventCard';
+import { PinButton } from './PinButton';
+import { RemovePostButton } from './RemovePostButton';
 
 export async function generateMetadata({
   params,
@@ -128,7 +130,7 @@ export default async function CommunityPage({
    * Announcements and the roster are only requested when the server has already said they will succeed, so a
    * failure there is genuinely unexpected and still must not take the page down.
    */
-  const [rules, announcements, roster, posts, meta, events] = await Promise.all([
+  const [rules, announcements, roster, posts, meta, events, pins] = await Promise.all([
     api<CommunityRuleView[]>(`/api/v1/communities/${community.id}/rules`, { anonymous }).catch(
       () => null,
     ),
@@ -168,9 +170,21 @@ export default async function CommunityPage({
           )
           .catch(() => null)
       : Promise.resolve(null),
+    // Pinned posts: a bare array, same gate as the timeline, and the same anonymous PUBLIC-only filter.
+    community.canRead
+      ? api<PostView[]>(`/api/v1/communities/${community.id}/pins`, { anonymous })
+          .then((items) => (anonymous ? items.filter((post) => post.audience === 'PUBLIC') : items))
+          .catch(() => null)
+      : Promise.resolve(null),
   ]);
-
   const standing = viewerStanding(community);
+  /*
+   * Pinned posts render first, on the newest page only, and are removed from the timeline below so the same
+   * post never appears twice. The "older" cursor still comes from the unfiltered page, so paging is unaffected.
+   */
+  const pinnedIds = new Set((pins ?? []).map((post) => post.id));
+  const timeline = posts ? posts.filter((post) => !pinnedIds.has(post.id)) : null;
+  const showPins = !before && pins !== null && pins.length > 0;
   const role = roleLabel(community.viewerRole);
   const moderator = canModerate(community);
   const owner = canAdminister(community);
@@ -291,7 +305,9 @@ export default async function CommunityPage({
       {community.viewerBanned ? (
         <div className="nx-card border-danger p-16">
           <h2 className="text-sm font-semibold text-text">{t('communities.page.bannedTitle')}</h2>
-          <p className="mt-4 text-xs text-text-muted">{t('communities.page.bannedBody')}</p>
+          <p className="mt-4 text-xs text-text-muted">
+            {t('communities.page.bannedBody', { brand: brand.name })}
+          </p>
         </div>
       ) : null}
 
@@ -328,19 +344,89 @@ export default async function CommunityPage({
               </p>
             )}
 
-            {posts === null ? (
+            {!before && pins === null ? (
+              <p role="alert" className="nx-card p-16 text-xs text-danger">
+                {t('communities.page.pinsError')}
+              </p>
+            ) : null}
+            {showPins ? (
+              <div className="space-y-8">
+                <h3 id="pinned-heading" className="text-sm font-semibold text-text">
+                  {t('communities.page.pinnedHeading')}
+                </h3>
+                <ul aria-labelledby="pinned-heading" className="space-y-16">
+                  {(pins ?? []).map((post) => (
+                    <li key={post.id} className="space-y-4">
+                      <div className="flex items-center justify-between gap-8">
+                        <span className="rounded-full bg-accent-subtle px-8 py-2 text-2xs font-semibold text-accent-text">
+                          <span aria-hidden="true">📌 </span>
+                          {t('communities.page.pinnedBadge')}
+                        </span>
+                        {moderator && !anonymous ? (
+                          <div className="flex items-start gap-4">
+                            <PinButton
+                              communityId={community.id}
+                              slug={community.slug}
+                              postId={post.id}
+                              pinned
+                            />
+                            {!post.isOwn ? (
+                              <RemovePostButton
+                                communityId={community.id}
+                                slug={community.slug}
+                                postId={post.id}
+                              />
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                      <PostCard post={post} interactive={!anonymous} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {posts === null || timeline === null ? (
               <p role="alert" className="nx-card p-16 text-xs text-danger">
                 {t('communities.page.postsError')}
               </p>
-            ) : posts.length === 0 ? (
+            ) : timeline.length === 0 && showPins ? null : timeline.length === 0 ? (
               <p className="nx-card p-24 text-center text-sm text-text-muted">
                 {t('communities.page.noPosts')}
                 {standing === 'member' ? ` ${t('communities.page.beFirst')}` : ''}
               </p>
             ) : (
               <ul className="space-y-16">
-                {posts.map((post) => (
-                  <li key={post.id}>
+                {timeline.map((post) => (
+                  <li key={post.id} className="space-y-4">
+                    {/*
+                      Pin is offered to moderators on published posts only — the server refuses a held or
+                      scheduled post with a 404, so the control would fail.
+                    */}
+                    {moderator &&
+                    !anonymous &&
+                    !post.pendingApproval &&
+                    (post.state === undefined || post.state === 'PUBLISHED') ? (
+                      <div className="flex items-start justify-end gap-4">
+                        <PinButton
+                          communityId={community.id}
+                          slug={community.slug}
+                          postId={post.id}
+                          pinned={false}
+                        />
+                        {/*
+                          Remove (V1078): a moderator's own post is deleted, not removed — the server requires the
+                          moderator to outrank the author — so it is not offered on their own posts.
+                        */}
+                        {!post.isOwn ? (
+                          <RemovePostButton
+                            communityId={community.id}
+                            slug={community.slug}
+                            postId={post.id}
+                          />
+                        ) : null}
+                      </div>
+                    ) : null}
                     {/*
                       The ordinary PostCard, reused rather than reimplemented. A community post *is* a post: it
                       reacts, it has comments, it can be reported — and a bespoke card would mean re-deriving

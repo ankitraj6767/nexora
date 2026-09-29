@@ -95,6 +95,9 @@ public class PageEntity {
 
     @Column(name = "website_url", length = 500)
     private String websiteUrl;
+    /** A postal or street address shown under "Contact" (V1064). Free text; see {@link PageContactRules}. */
+    @Column(name = "contact_address", length = 300)
+    private String contactAddress;
 
     @Column(name = "cta_type", length = 32)
     private String ctaType;
@@ -183,6 +186,14 @@ public class PageEntity {
 
     public void setWebsiteUrl(String websiteUrl) {
         this.websiteUrl = websiteUrl;
+    }
+
+    public void setContactAddress(String contactAddress) {
+        this.contactAddress = contactAddress;
+    }
+
+    public String getContactAddress() {
+        return contactAddress;
     }
 
     /**

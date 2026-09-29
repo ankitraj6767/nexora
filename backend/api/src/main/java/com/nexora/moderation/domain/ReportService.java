@@ -1,5 +1,6 @@
 package com.nexora.moderation.domain;
 
+import com.nexora.identity.api.AccountDirectory;
 import com.nexora.messaging.api.MessageAccess;
 import com.nexora.moderation.api.ReportReason;
 import com.nexora.moderation.infrastructure.CaseRepository;
@@ -77,6 +78,10 @@ public class ReportService {
     private final AccountStandingService standing;
     private final org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
             riskScores;
+    /** The subject's declared country and language, copied onto a new case for the queue filters (V1067). */
+    private final AccountDirectory accounts;
+    /** {@code moderation.ReportCreated}, appended in the filing transaction. */
+    private final com.nexora.platform.event.DomainEventPublisher events;
 
     public ReportService(ReportRepository reports,
                          CaseRepository cases,
@@ -89,9 +94,13 @@ public class ReportService {
                          Clock clock,
                          AccountStandingService standing,
                          org.springframework.beans.factory.ObjectProvider<com.nexora.platform.security.RiskScores>
-                                 riskScores) {
+                                 riskScores,
+                         AccountDirectory accounts,
+                         com.nexora.platform.event.DomainEventPublisher events) {
+        this.events = events;
         this.standing = standing;
         this.riskScores = riskScores;
+        this.accounts = accounts;
         this.reports = reports;
         this.cases = cases;
         this.labels = labels;
@@ -145,7 +154,9 @@ public class ReportService {
         PolicyCatalogue.Policy policy = policies.inForce();
         PolicyCatalogue.ReasonPolicy reasonPolicy = policy.of(reason);
 
-        CaseEntity moderationCase = cases.findOpenForTarget(target.type(), target.id())
+        Optional<CaseEntity> openCase = cases.findOpenForTarget(target.type(), target.id());
+        boolean newCase = openCase.isEmpty();
+        CaseEntity moderationCase = openCase
                 .map(existingCase -> joinExistingCase(existingCase, reasonPolicy, now))
                 .orElseGet(() -> openNewCase(reason, reasonPolicy, target, policy, now));
 
@@ -183,6 +194,12 @@ public class ReportService {
         // one, and the eighth reporter on a case should move it up rather than being invisible until somebody
         // happens to re-run triage.
         rescore(moderationCase, reason, policy, reporter, target, now);
+
+        // After the rescore, so the severity is the case's as triaged. Carries no reporter id and no detail — see
+        // ModerationEvents.ReportCreated for why the outbox must never hold who reported whom.
+        events.publish(new com.nexora.moderation.api.ModerationEvents.ReportCreated(
+                null, report.getId(), moderationCase.getId(), reason.name(), target.type(), target.id(),
+                newCase, moderationCase.getSeverity(), now));
 
         log.info("Report {} filed by {} on {}/{} -> case {} (reason={}, sev={}, queue={}, score={})",
                 report.getId(), reporter.userId(), target.type(), target.id(),
@@ -279,6 +296,9 @@ public class ReportService {
                 minimumRoleFor(reasonPolicy.severity()),
                 policy.version(),
                 now);
+        if (target.ownerId() != null) {
+            moderationCase.recordSubjectLocale(SubjectLocale.of(accounts.findById(target.ownerId()).orElse(null)));
+        }
         cases.save(moderationCase);
         return moderationCase;
     }

@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/app_config.dart';
+import '../../models/gif.dart';
 import '../../models/media.dart';
 import '../../models/post.dart';
 import '../../models/search.dart';
@@ -17,16 +20,23 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/catalog_labels.dart';
 import '../../util/compose_tokens.dart';
+import '../../util/composer_draft.dart';
 import '../../util/l10n_format.dart';
 import '../../util/video_pick.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/gif_picker_sheet.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
+import 'custom_audience_sheet.dart';
 import 'post_extras.dart';
 
 /// One image being attached: its bytes, its upload state, and the asset id once the server has one.
 class _Attachment {
-  _Attachment({required this.bytes, required this.contentType, required this.name}) : video = null;
+  _Attachment({required this.bytes, required this.contentType, required this.name})
+    : video = null,
+      providerId = null,
+      previewUrl = null,
+      restoredVideo = false;
 
   bool get isGif => contentType == 'image/gif';
 
@@ -34,14 +44,61 @@ class _Attachment {
   _Attachment.video(PickedVideo this.video)
     : bytes = Uint8List(0),
       contentType = video.contentType,
-      name = video.name;
+      name = video.name,
+      providerId = null,
+      previewUrl = null,
+      restoredVideo = false;
+
+  /// A GIF chosen from the search provider: imported server-side by [providerId], so there are no bytes here.
+  /// [previewUrl] is the provider's own thumbnail, already on screen in the picker.
+  _Attachment.providerGif({required String this.providerId, required String this.previewUrl, String? title})
+    : bytes = Uint8List(0),
+      video = null,
+      contentType = 'image/gif',
+      name = title?.trim() ?? '',
+      restoredVideo = false {
+    // The provider's description is a reasonable starting point for alt text; the author can change it.
+    altText = name;
+  }
+
+  /// An attachment brought back from an autosaved draft: already on the server as [assetId], re-read on
+  /// restore so a reaped or rejected asset is dropped rather than shown as attached.
+  _Attachment.restored({
+    required String this.assetId,
+    required MediaAsset this.asset,
+    required this.contentType,
+    required this.name,
+    required this.altText,
+  })  : bytes = Uint8List(0),
+        video = null,
+        providerId = null,
+        previewUrl = asset.thumbnail?.url,
+        restoredVideo = asset.isVideo,
+        phase = asset.isReady ? UploadPhase.ready : UploadPhase.processing,
+        fraction = 1;
 
   final Uint8List bytes;
   final PickedVideo? video;
   final String contentType;
   final String name;
+  final String? providerId;
 
-  bool get isVideo => video != null;
+  /// A remote preview for an attachment with no local bytes (a provider GIF, a restored draft attachment).
+  final String? previewUrl;
+  final bool restoredVideo;
+
+  bool get isVideo => video != null || restoredVideo;
+
+  /// Whether a failed attachment can be tried again: only when there is something to send again.
+  bool get canRetry => providerId != null || video != null || bytes.isNotEmpty;
+
+  /// What the draft keeps: the server's id and what the row needs to draw it. Never the bytes.
+  Map<String, dynamic> toDraft() => {
+        'assetId': assetId,
+        'contentType': contentType,
+        'name': name,
+        'altText': altText,
+      };
 
   String? assetId;
   MediaAsset? asset;
@@ -102,6 +159,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
   final _pollOptions = <TextEditingController>[];
 
   Audience _audience = Audience.public;
+
+  /// The people a `CUSTOM` post is shown to (`customAudienceUserIds`). Kept when the audience changes away and
+  /// back, and autosaved with the draft.
+  List<AudienceMember> _customAudience = const [];
   ReplySettings _replySettings = ReplySettings.everyone;
   bool _submitting = false;
   bool _pollEnabled = false;
@@ -135,6 +196,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   bool get _gifAllowed => _config.allowedImageTypes.contains('image/gif');
 
+  /// Whether this composer restores the autosaved draft: not for a quote or a community post, which are
+  /// started from a specific surface — restoring into one would put words where they were not written.
+  bool get _restoresDraft => widget.quotePostId == null && widget.communityId == null;
+
   @override
   void initState() {
     super.initState();
@@ -159,34 +224,91 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   // ------------------------------------------------------------------- drafts
 
-  /// Drafts hold text only, never attachments.
+  /// Drafts hold the text, the audience (with a custom audience's members) and the **asset ids** of uploaded
+  /// attachments — never their bytes.
   ///
-  /// Persisting image bytes would mean writing megabytes into the secure store on every keystroke's
-  /// debounce, and an asset id from a previous session may already have been reaped. Restoring text and
-  /// asking for the photo again is honest; restoring a broken attachment is not.
+  /// Persisting image bytes would mean writing megabytes into the store on every keystroke's debounce; the
+  /// asset is already on the server, so its id is enough. An id from a previous session may since have been
+  /// reaped or rejected, so each is re-read (`GET /media/{id}`) on restore: what is still there comes back in
+  /// its saved order with its alt text, what is gone is dropped and the person is told, rather than a broken
+  /// attachment being shown as attached. An upload still in flight when the draft was saved has no id yet and
+  /// is not kept — there is nothing on the server to point at.
   Future<void> _restoreDraft() async {
-    if (widget.quotePostId != null || widget.communityId != null) return;
-    final draft = await NexoraScope.of(context).store.readDraft();
+    if (!_restoresDraft) return;
+    final services = NexoraScope.of(context);
+    final draft = await services.store.readDraft();
     if (!mounted || draft == null) return;
-    final body = draft['body'] as String?;
-    if (body == null || body.trim().isEmpty) return;
+    final body = draft['body'] as String? ?? '';
+    final saved = parseDraftAttachments(draft['attachments']);
+    final members = (draft['customAudience'] as List<dynamic>? ?? const [])
+        .map(AudienceMember.tryParse)
+        .whereType<AudienceMember>()
+        .toList(growable: false);
+    if (body.trim().isEmpty && saved.isEmpty) return;
+
+    final l10n = L10n.of(context);
+    // Setting the text fires the autosave; held off until the attachments are back, so the saved draft is
+    // never briefly rewritten without them.
+    _restoring = true;
     setState(() {
       _body.text = body;
       _audience = Audience.fromWire(draft['audience'] as String?);
+      _customAudience = members;
     });
-    showMessage(context, L10n.of(context).composerDraftRestored);
+
+    var missing = 0;
+    final restored = <_Attachment>[];
+    for (final entry in saved) {
+      try {
+        final asset = await services.media.byId(entry.assetId);
+        if (asset.hasFailed) {
+          missing++;
+          continue;
+        }
+        restored.add(_Attachment.restored(
+          assetId: entry.assetId,
+          asset: asset,
+          contentType: entry.contentType,
+          name: entry.name,
+          altText: entry.altText,
+        ));
+      } catch (_) {
+        // Reaped, deleted, or not readable: not something that can be attached any more.
+        missing++;
+      }
+    }
+    _restoring = false;
+    if (!mounted) return;
+    if (restored.isNotEmpty) setState(() => _attachments.insertAll(0, restored));
+    showMessage(context, missing > 0 ? l10n.composerDraftRestoredMissing(missing) : l10n.composerDraftRestored);
+    // Rewrites the draft from what is actually here — without the attachments that are gone.
+    _scheduleDraftSave();
   }
 
+  /// True while [_restoreDraft] is rebuilding the composer from the saved draft.
+  bool _restoring = false;
+
   void _scheduleDraftSave() {
+    if (_restoring) return;
     _draftTimer?.cancel();
     _draftTimer = Timer(const Duration(milliseconds: 600), () {
       if (!mounted) return;
       final text = _body.text;
       final store = NexoraScope.of(context).store;
-      if (text.trim().isEmpty) {
+      final attachments = [
+        for (final attachment in _attachments)
+          if (attachment.assetId != null && attachment.phase != UploadPhase.failed) attachment.toDraft(),
+      ];
+      if (text.trim().isEmpty && attachments.isEmpty) {
         store.writeDraft(null);
       } else {
-        store.writeDraft({'body': text, 'audience': _audience.wire});
+        store.writeDraft({
+          'body': text,
+          'audience': _audience.wire,
+          if (attachments.isNotEmpty) 'attachments': attachments,
+          if (_audience == Audience.custom && _customAudience.isNotEmpty)
+            'customAudience': [for (final member in _customAudience) member.toJson()],
+        });
       }
     });
     setState(() {});
@@ -252,6 +374,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
   ///
   /// Picked without resizing or re-encoding: any `maxWidth`/`imageQuality` makes the plugin re-encode to a
   /// still JPEG, which would upload the first frame of the GIF and call it done.
+  ///
+  /// With a search provider configured (`capabilities.gifSearch`) the picker sheet opens first: a chosen result
+  /// is imported server-side by id ([_addProviderGif]), and "Choose a GIF file" falls through to the gallery.
   Future<void> _pickGif() async {
     final l10n = L10n.of(context);
     if (_attachments.any((a) => a.isVideo)) {
@@ -261,6 +386,14 @@ class _ComposerScreenState extends State<ComposerScreen> {
     if (_attachments.length >= _config.mediaPerPostMax) {
       showMessage(context, l10n.composerTooManyPhotos(_config.mediaPerPostMax), isError: true);
       return;
+    }
+    if (_config.gifSearchAvailable) {
+      final pick = await showGifPicker(context, provider: _config.gifProvider);
+      if (pick == null || !mounted) return;
+      if (pick is GifPickResult) {
+        _addProviderGif(pick.gif);
+        return;
+      }
     }
     final XFile? file;
     try {
@@ -286,6 +419,14 @@ class _ComposerScreenState extends State<ComposerScreen> {
       return;
     }
     final attachment = _Attachment(bytes: bytes, contentType: contentType, name: file.name);
+    setState(() => _attachments.add(attachment));
+    _startUpload(attachment);
+  }
+
+  /// Attaches a GIF chosen in the provider picker. No bytes pass through the device: the API fetches it from
+  /// the provider's CDN and runs it through the ordinary pipeline, and the row shows that like an upload.
+  void _addProviderGif(GifResult gif) {
+    final attachment = _Attachment.providerGif(providerId: gif.id, previewUrl: gif.previewUrl, title: gif.title);
     setState(() => _attachments.add(attachment));
     _startUpload(attachment);
   }
@@ -379,11 +520,15 @@ class _ComposerScreenState extends State<ComposerScreen> {
       ..fraction = 0;
 
     final video = attachment.video;
-    final uploads = video != null
+    final providerId = attachment.providerId;
+    final uploads = providerId != null
+        ? services.media.importGif(providerId)
+        : video != null
         ? services.media.uploadFile(file: video.file, contentType: video.contentType)
         : services.media.upload(bytes: attachment.bytes, contentType: attachment.contentType);
     attachment.subscription = uploads.listen((progress) {
       if (!mounted) return;
+      final hadId = attachment.assetId != null;
       setState(() {
         attachment.phase = progress.phase;
         attachment.fraction = progress.fraction;
@@ -391,13 +536,33 @@ class _ComposerScreenState extends State<ComposerScreen> {
         attachment.asset = progress.asset ?? attachment.asset;
         attachment.error = progress.error;
       });
+      // The draft keeps asset ids, so it is rewritten once the server has given this one an id.
+      if (!hadId && attachment.assetId != null) _scheduleDraftSave();
     });
+  }
+
+  /// Moves an attachment to [to], for the drag handle and the Move earlier / later buttons alike. The order
+  /// here is the order `mediaAssetIds` is sent in, which is the order readers see.
+  void _moveAttachment(int from, int to) {
+    final moved = _attachments[from];
+    var changed = false;
+    setState(() => changed = moveItem(_attachments, from, to));
+    if (!changed) return;
+    _scheduleDraftSave();
+    final l10n = L10n.of(context);
+    // Announced, because a drag or a button press gives a screen-reader user no other sign it worked.
+    SemanticsService.sendAnnouncement(
+      View.of(context),
+      l10n.composerAttachmentMoved(_attachments.indexOf(moved) + 1, _attachments.length),
+      Directionality.of(context),
+    );
   }
 
   void _removeAttachment(_Attachment attachment) {
     attachment.subscription?.cancel();
     final assetId = attachment.assetId;
     setState(() => _attachments.remove(attachment));
+    _scheduleDraftSave();
     if (assetId != null) {
       // Best effort. An orphaned asset is reaped server-side, so a failure here costs storage briefly
       // rather than leaving the user with something they thought they removed.
@@ -434,6 +599,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
     if (result == null || !mounted) return;
 
     setState(() => attachment.altText = result);
+    _scheduleDraftSave();
     final assetId = attachment.assetId;
     if (assetId != null && result.isNotEmpty) {
       try {
@@ -481,6 +647,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
         mediaAssetIds: mediaIds.isEmpty ? null : mediaIds,
         communityId: widget.communityId,
         authorPageId: widget.authorPageId,
+        customAudienceUserIds: _audience == Audience.custom
+            ? [for (final member in _customAudience) member.userId]
+            : null,
         replySettings: _replySettings.wire,
         poll: poll,
         feeling: _feeling,
@@ -533,11 +702,15 @@ class _ComposerScreenState extends State<ComposerScreen> {
       // user believed was sent. Failing now, while they are looking at it, keeps the draft in their hands.
       //
       // A scheduled post is not queued either: its time is a promise the queue cannot keep while offline.
+      //
+      // Nor is a custom-audience post: the outbox carries no member list, and draining it as anything wider
+      // than the people chosen would show it to somebody who was not.
       if (error.isNetwork &&
           mediaIds.isEmpty &&
           poll == null &&
           widget.authorPageId == null &&
-          _scheduledFor == null) {
+          _scheduledFor == null &&
+          _audience != Audience.custom) {
         await _queueForLater();
         return;
       }
@@ -742,6 +915,31 @@ class _ComposerScreenState extends State<ComposerScreen> {
           padding: const EdgeInsets.all(Space.x16),
           children: [
             _audienceRow(context),
+            if (_audience == Audience.custom && widget.authorPageId == null && widget.communityId == null)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      // Said plainly: the server treats an empty custom audience as "only me".
+                      _customAudience.isEmpty
+                          ? l10n.composerCustomAudienceEmpty
+                          : _customAudience.map((member) => member.name).take(3).join(', ') +
+                              (_customAudience.length > 3
+                                  ? l10n.composerCustomAudienceMore(_customAudience.length - 3)
+                                  : ''),
+                      style: TextStyle(color: colors.textMuted, fontSize: 12),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('composer-custom-audience-edit'),
+                    onPressed: _submitting ? null : _chooseCustomAudience,
+                    style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                    child: Text(l10n.composerCustomAudienceEdit),
+                  ),
+                ],
+              ),
             const SizedBox(height: Space.x12),
             TextField(
               controller: _body,
@@ -764,16 +962,53 @@ class _ComposerScreenState extends State<ComposerScreen> {
               _SuggestionList(kind: _token!.kind, results: _suggestions, onSelected: _complete),
             if (_attachments.isNotEmpty) ...[
               const SizedBox(height: Space.x8),
-              for (final attachment in _attachments)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
-                  child: _AttachmentRow(
-                    attachment: attachment,
-                    onRemove: () => _removeAttachment(attachment),
-                    onRetry: () => _startUpload(attachment),
-                    onAltText: () => _editAltText(attachment),
-                  ),
-                ),
+              // Reorderable by dragging the handle and, for anyone who cannot drag, by the Move earlier / later
+              // buttons on each row. The order is the order the post shows them in.
+              ReorderableListView.builder(
+                key: const Key('composer-attachments'),
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                buildDefaultDragHandles: false,
+                itemCount: _attachments.length,
+                // onReorderItem reports the final index (already adjusted for the removed item), which is what
+                // moveItem takes.
+                onReorderItem: (from, to) {
+                  if (!_submitting) _moveAttachment(from, to);
+                },
+                itemBuilder: (context, index) {
+                  final attachment = _attachments[index];
+                  final reorderable = _attachments.length > 1 && !_submitting;
+                  return Padding(
+                    key: ObjectKey(attachment),
+                    padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
+                    child: _AttachmentRow(
+                      attachment: attachment,
+                      position: index + 1,
+                      count: _attachments.length,
+                      dragHandle: reorderable
+                          ? ReorderableDragStartListener(
+                              index: index,
+                              child: Tooltip(
+                                message: l10n.composerAttachmentDrag,
+                                child: const SizedBox(
+                                  width: kTapTarget,
+                                  height: kTapTarget,
+                                  child: Icon(Icons.drag_indicator),
+                                ),
+                              ),
+                            )
+                          : null,
+                      onMoveEarlier: reorderable && index > 0 ? () => _moveAttachment(index, index - 1) : null,
+                      onMoveLater: reorderable && index < _attachments.length - 1
+                          ? () => _moveAttachment(index, index + 1)
+                          : null,
+                      onRemove: () => _removeAttachment(attachment),
+                      onRetry: attachment.canRetry ? () => _startUpload(attachment) : null,
+                      onAltText: () => _editAltText(attachment),
+                    ),
+                  );
+                },
+              ),
             ],
             if (_pollEnabled) ...[const SizedBox(height: Space.x8), _pollEditor(context)],
             if (_feeling != null || _place != null || _scheduledFor != null) ...[
@@ -931,27 +1166,39 @@ class _ComposerScreenState extends State<ComposerScreen> {
                 final chosen = await showModalBottomSheet<Audience>(
                   context: context,
                   builder: (context) => SafeArea(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final value in Audience.values)
-                          ListTile(
-                            title: Text(audienceLabelOf(l10n, value.wire)),
-                            subtitle: Text(audienceDescriptionOf(l10n, value)),
-                            trailing: _audience == value ? const Icon(Icons.check) : null,
-                            onTap: () => Navigator.of(context).pop(value),
-                          ),
-                      ],
+                    // Scrolls: six options with descriptions do not fit a short phone or large text.
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final value in Audience.values)
+                            ListTile(
+                              key: Key('composer-audience-${value.wire}'),
+                              title: Text(audienceLabelOf(l10n, value.wire)),
+                              subtitle: Text(audienceDescriptionOf(l10n, value)),
+                              trailing: _audience == value ? const Icon(Icons.check) : null,
+                              onTap: () => Navigator.of(context).pop(value),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 );
-                if (chosen != null && mounted) {
-                  setState(() => _audience = chosen);
-                  _scheduleDraftSave();
+                if (chosen == null || !mounted) return;
+                if (chosen == Audience.custom) {
+                  // Custom is only chosen together with its people; dismissing the picker keeps the old audience.
+                  final picked = await _chooseCustomAudience();
+                  if (!picked) return;
                 }
+                setState(() => _audience = chosen);
+                _scheduleDraftSave();
               },
-        icon: const Icon(Icons.public, size: 16),
-        label: Text(audienceLabelOf(l10n, _audience.wire)),
+        icon: Icon(_audience == Audience.custom ? Icons.group_outlined : Icons.public, size: 16),
+        label: Text(
+          _audience == Audience.custom
+              ? l10n.composerCustomAudienceLabel(_customAudience.length)
+              : audienceLabelOf(l10n, _audience.wire),
+        ),
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(0, 34),
           padding: const EdgeInsets.symmetric(horizontal: Space.x12),
@@ -959,6 +1206,15 @@ class _ComposerScreenState extends State<ComposerScreen> {
         ),
       ),
     );
+  }
+
+  /// Opens the member picker for a `CUSTOM` audience. Returns whether the person confirmed a selection.
+  Future<bool> _chooseCustomAudience() async {
+    final picked = await showCustomAudienceSheet(context, selected: _customAudience);
+    if (picked == null || !mounted) return false;
+    setState(() => _customAudience = picked);
+    _scheduleDraftSave();
+    return true;
   }
 
   Widget _replySettingsRow(BuildContext context) {
@@ -1055,15 +1311,33 @@ class _ComposerScreenState extends State<ComposerScreen> {
 class _AttachmentRow extends StatelessWidget {
   const _AttachmentRow({
     required this.attachment,
+    required this.position,
+    required this.count,
     required this.onRemove,
     required this.onRetry,
     required this.onAltText,
+    this.dragHandle,
+    this.onMoveEarlier,
+    this.onMoveLater,
   });
 
   final _Attachment attachment;
+
+  /// 1-based place in the tray, and the tray's size — announced with the thumbnail.
+  final int position;
+  final int count;
   final VoidCallback onRemove;
-  final VoidCallback onRetry;
+
+  /// Null when there is nothing to send again (a restored draft attachment has no bytes on this device).
+  final VoidCallback? onRetry;
   final VoidCallback onAltText;
+
+  /// The drag handle, when the tray has more than one item.
+  final Widget? dragHandle;
+
+  /// The accessible equivalents of dragging; null at the ends of the tray or with a single item.
+  final VoidCallback? onMoveEarlier;
+  final VoidCallback? onMoveLater;
 
   @override
   Widget build(BuildContext context) {
@@ -1075,38 +1349,60 @@ class _AttachmentRow extends StatelessWidget {
       UploadPhase.uploading => l10n.composerUploading,
       UploadPhase.finalising => l10n.composerProcessing,
       UploadPhase.processing => l10n.composerProcessing,
-      UploadPhase.ready => attachment.name,
+      UploadPhase.ready => attachment.name.isEmpty
+          ? (attachment.isGif ? l10n.composerGifBadge : l10n.composerAttachmentPosition(position, count))
+          : attachment.name,
       UploadPhase.failed => l10n.composerUploadFailed,
       UploadPhase.cancelled => l10n.composerUploadCancelled,
     };
+
+    final Widget placeholder = Container(
+      width: 44,
+      height: 44,
+      color: colors.surfaceSunken,
+      child: Icon(
+        attachment.isVideo ? Icons.movie_outlined : Icons.image_outlined,
+        color: colors.textMuted,
+      ),
+    );
+    final remote = attachment.previewUrl;
+    final Widget thumbnail = attachment.isVideo
+        ? placeholder
+        : attachment.bytes.isNotEmpty
+        ? Image.memory(
+            attachment.bytes,
+            width: 44,
+            height: 44,
+            fit: BoxFit.cover,
+            // The bytes are already in memory from the picker, so this is a local decode rather
+            // than a fetch — and it means the thumbnail is visible before the upload finishes.
+            gaplessPlayback: true,
+          )
+        : remote != null
+        ? CachedNetworkImage(
+            imageUrl: remote,
+            width: 44,
+            height: 44,
+            fit: BoxFit.cover,
+            errorWidget: (context, url, error) => placeholder,
+          )
+        : placeholder;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(Radii.md),
-              child: attachment.isVideo
-                  ? Container(
-                      width: 44,
-                      height: 44,
-                      color: colors.surfaceSunken,
-                      child: Icon(
-                        Icons.movie_outlined,
-                        color: colors.textMuted,
-                        semanticLabel: l10n.composerVideoLabel,
-                      ),
-                    )
-                  : Image.memory(
-                      attachment.bytes,
-                      width: 44,
-                      height: 44,
-                      fit: BoxFit.cover,
-                      // The bytes are already in memory from the picker, so this is a local decode rather
-                      // than a fetch — and it means the thumbnail is visible before the upload finishes.
-                      gaplessPlayback: true,
-                    ),
+            ?dragHandle,
+            Semantics(
+              label: attachment.isVideo
+                  ? l10n.composerVideoLabel
+                  : l10n.composerAttachmentPosition(position, count),
+              image: true,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(Radii.md),
+                child: ExcludeSemantics(child: thumbnail),
+              ),
             ),
             if (attachment.isGif)
               Padding(
@@ -1125,23 +1421,43 @@ class _AttachmentRow extends StatelessWidget {
             ),
           ],
         ),
-        if (attachment.isDone)
-          Padding(
-            padding: const EdgeInsetsDirectional.only(start: 52, top: Space.x4),
-            child: TextButton.icon(
-              onPressed: onAltText,
-              icon: Icon(attachment.altText.isEmpty ? Icons.add_comment_outlined : Icons.check, size: 14),
-              label: Text(
-                attachment.altText.isEmpty ? l10n.composerAddAltText : l10n.composerAltTextAdded,
-                style: const TextStyle(fontSize: 12),
-              ),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                minimumSize: const Size(0, 32),
-                foregroundColor: attachment.altText.isEmpty ? colors.warning : colors.success,
-              ),
-            ),
+        Padding(
+          padding: EdgeInsetsDirectional.only(start: dragHandle == null ? 52 : 52 + kTapTarget, top: Space.x4),
+          child: Wrap(
+            spacing: Space.x4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (attachment.isDone)
+                TextButton.icon(
+                  onPressed: onAltText,
+                  icon: Icon(attachment.altText.isEmpty ? Icons.add_comment_outlined : Icons.check, size: 14),
+                  label: Text(
+                    attachment.altText.isEmpty ? l10n.composerAddAltText : l10n.composerAltTextAdded,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: const Size(0, 32),
+                    foregroundColor: attachment.altText.isEmpty ? colors.warning : colors.success,
+                  ),
+                ),
+              if (dragHandle != null) ...[
+                IconButton(
+                  key: Key('composer-move-earlier-$position'),
+                  onPressed: onMoveEarlier,
+                  icon: const Icon(Icons.arrow_upward, size: 18),
+                  tooltip: l10n.composerAttachmentMoveEarlier,
+                ),
+                IconButton(
+                  key: Key('composer-move-later-$position'),
+                  onPressed: onMoveLater,
+                  icon: const Icon(Icons.arrow_downward, size: 18),
+                  tooltip: l10n.composerAttachmentMoveLater,
+                ),
+              ],
+            ],
           ),
+        ),
       ],
     );
   }

@@ -68,11 +68,21 @@ public record RecommendationView(
     /** The viewer joined through this account's invite link, recently, and does not follow them. */
     public static final String INVITED_YOU = "INVITED_YOU";
 
+    /**
+     * A recommended post whose author is followed by accounts the viewer follows. {@code reasonDetail} carries how
+     * many — counted only over follows whose own following list the viewer may see, so the number reveals nothing
+     * those lists hide.
+     */
+    public static final String FOLLOWED_BY_FOLLOWING = "FOLLOWED_BY_FOLLOWING";
+
+    /** A recommended post from a community the viewer is an active member of. */
+    public static final String IN_YOUR_COMMUNITY = "IN_YOUR_COMMUNITY";
+
     /** The closed set. A client that receives anything else renders no explanation. */
     public static final java.util.Set<String> EXPLAINABLE_CODES = java.util.Set.of(
             MUTUAL_FRIENDS, FOLLOWS_YOU, SHARED_COMMUNITIES, FRIENDS_ARE_MEMBERS,
             MATCHES_INTEREST, POPULAR_IN_CATEGORY, ENGAGED_BY_FOLLOWING, TRENDING_NOW,
-            FALLBACK_POPULAR, INVITED_YOU);
+            FALLBACK_POPULAR, INVITED_YOU, FOLLOWED_BY_FOLLOWING, IN_YOUR_COMMUNITY);
 
     /** Whether this recommendation carries an explanation a client can render. */
     public boolean isExplainable() {

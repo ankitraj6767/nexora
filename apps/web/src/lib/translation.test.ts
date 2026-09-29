@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  AutoTranslateBudget,
+  languageDisplayName,
+  offersTranslation,
+  providerDisplayName,
+  readingLanguages,
+} from './translation';
+
+describe('readingLanguages', () => {
+  it('prefers content languages, as primary subtags, de-duplicated', () => {
+    expect(readingLanguages(['hi', 'en-GB', 'EN'], 'ta-IN')).toEqual(['hi', 'en']);
+  });
+
+  it('falls back to the app language, then to nothing', () => {
+    expect(readingLanguages([], 'hi-IN')).toEqual(['hi']);
+    expect(readingLanguages(undefined, undefined)).toEqual([]);
+  });
+});
+
+describe('offersTranslation', () => {
+  it('offers only for a known language the reader does not read', () => {
+    expect(offersTranslation('hi', ['en'])).toBe(true);
+    expect(offersTranslation('en-US', ['en', 'hi'])).toBe(false);
+    expect(offersTranslation('HI', ['hi'])).toBe(false);
+  });
+
+  it('offers nothing for an unknown or undetermined language, or with no reading languages', () => {
+    expect(offersTranslation(undefined, ['en'])).toBe(false);
+    expect(offersTranslation('', ['en'])).toBe(false);
+    expect(offersTranslation('und', ['en'])).toBe(false);
+    expect(offersTranslation('hi', [])).toBe(false);
+  });
+});
+
+describe('attribution', () => {
+  it('names known providers and passes unknown ones through', () => {
+    expect(providerDisplayName('deepl')).toBe('DeepL');
+    expect(providerDisplayName('libretranslate')).toBe('LibreTranslate');
+    expect(providerDisplayName('acme')).toBe('acme');
+    expect(providerDisplayName(null)).toBe('');
+  });
+
+  it('names a language in the reader’s language', () => {
+    expect(languageDisplayName('hi', 'en')).toBe('Hindi');
+    expect(languageDisplayName(null, 'en')).toBe('');
+  });
+});
+
+describe('AutoTranslateBudget', () => {
+  it('stops starting work once the limit is spent', async () => {
+    const budget = new AutoTranslateBudget(2, 2);
+    expect(await budget.run(() => Promise.resolve(1))).toBe(1);
+    expect(await budget.run(() => Promise.resolve(2))).toBe(2);
+    expect(await budget.run(() => Promise.resolve(3))).toBeNull();
+    expect(budget.remaining).toBe(0);
+  });
+
+  it('never runs more than the concurrency at once', async () => {
+    const budget = new AutoTranslateBudget(10, 2);
+    let active = 0;
+    let peak = 0;
+    const task = async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      return true;
+    };
+    await Promise.all([budget.run(task), budget.run(task), budget.run(task), budget.run(task)]);
+    expect(peak).toBe(2);
+  });
+});

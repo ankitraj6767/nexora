@@ -11,7 +11,11 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -73,6 +77,59 @@ public class RedisCache implements CachePort {
     @Override
     public <T> Optional<T> get(CacheNamespace namespace, CacheKey key, TypeReference<T> type) {
         return read(namespace, key, raw -> objectMapper.readValue(raw, type));
+    }
+
+    /**
+     * One {@code MGET} for the whole batch, counted per key in {@code nexora_cache_operations_total} so a
+     * batch read shows up in the hit ratio exactly as {@link #getOrLoad} does.
+     */
+    @Override
+    public <T> Map<CacheKey, T> getAll(CacheNamespace namespace, Collection<CacheKey> keys, Class<T> type) {
+        if (keys == null || keys.isEmpty()) {
+            return Map.of();
+        }
+        List<CacheKey> ordered = List.copyOf(new LinkedHashSet<>(keys));
+        List<String> wireKeys = new ArrayList<>(ordered.size());
+        for (CacheKey key : ordered) {
+            wireKeys.add(CacheKey.compose(INSTANCE_PREFIX, namespace, key));
+        }
+        List<String> raws;
+        try {
+            raws = redis.opsForValue().multiGet(wireKeys);
+        } catch (RuntimeException e) {
+            degraded(namespace, "get", e);
+            return Map.of();
+        }
+        if (raws == null || raws.size() != ordered.size()) {
+            // Only returned inside a pipeline or transaction, which this class never opens. Treated as an
+            // outage rather than trusted, because a short list would mis-assign values to keys.
+            count(namespace, "MISS", ordered.size());
+            return Map.of();
+        }
+        Map<CacheKey, T> found = new LinkedHashMap<>();
+        long misses = 0;
+        for (int i = 0; i < ordered.size(); i++) {
+            String raw = raws.get(i);
+            if (raw == null || ABSENT_SENTINEL.equals(raw)) {
+                misses++;
+                continue;
+            }
+            try {
+                T value = objectMapper.readValue(raw, type);
+                if (value == null) {
+                    misses++;
+                    continue;
+                }
+                found.put(ordered.get(i), value);
+            } catch (Exception e) {
+                log.warn("Cache value in namespace {} could not be deserialised, treating as a miss: {}",
+                        namespace, e.getMessage());
+                count(namespace, "UNREADABLE", 1);
+            }
+        }
+        count(namespace, "HIT", found.size());
+        count(namespace, "MISS", misses);
+        return found;
     }
 
     @Override
@@ -271,9 +328,16 @@ public class RedisCache implements CachePort {
     // ------------------------------------------------------------------ telemetry
 
     private void count(CacheNamespace namespace, String outcome) {
+        count(namespace, outcome, 1);
+    }
+
+    private void count(CacheNamespace namespace, String outcome, long amount) {
+        if (amount <= 0) {
+            return;
+        }
         meterRegistry.counter("nexora_cache_operations_total",
                 "namespace", namespace.name(),
-                "outcome", outcome).increment();
+                "outcome", outcome).increment(amount);
     }
 
     /**

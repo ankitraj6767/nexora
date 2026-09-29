@@ -87,6 +87,11 @@ public class ConversationService {
     private final DomainEventPublisher events;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
+    /**
+     * The global unread badge cache ({@code unread:conversations:<userId>}, 30 s); null means uncached. See
+     * {@link com.nexora.platform.cache.UnreadCounts}.
+     */
+    private final com.nexora.platform.cache.CachePort cache;
 
     public ConversationService(ConversationRepository conversations,
                               ParticipantRepository participants,
@@ -101,6 +106,26 @@ public class ConversationService {
                               DomainEventPublisher events,
                               Clock clock,
                               NexoraProperties properties) {
+        this(conversations, participants, messages, requests, membership, projector, privacy, socialGraph, accounts,
+                rateLimiter, events, clock, properties, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ConversationService(ConversationRepository conversations,
+                              ParticipantRepository participants,
+                              MessageRepository messages,
+                              MessageRequestRepository requests,
+                              ConversationMembership membership,
+                              ConversationProjector projector,
+                              PrivacyDecisionService privacy,
+                              SocialGraph socialGraph,
+                              AccountDirectory accounts,
+                              RateLimiter rateLimiter,
+                              DomainEventPublisher events,
+                              Clock clock,
+                              NexoraProperties properties,
+                              com.nexora.platform.cache.CachePort cache) {
+        this.cache = cache;
         this.conversations = conversations;
         this.participants = participants;
         this.messages = messages;
@@ -287,6 +312,7 @@ public class ConversationService {
         if (added > 0) {
             messages.save(MessageEntity.system(Uuid7.generate(), conversationId, actor.userId(),
                     systemText(actor.userId(), added, "added"), now));
+            evictUnread(conversationId, false);
         }
 
         log.info("{} member(s) added to group {} by {}, {} omitted",
@@ -321,6 +347,8 @@ public class ConversationService {
         participants.save(target);
         messages.save(MessageEntity.system(Uuid7.generate(), conversationId, actor.userId(),
                 systemText(memberId, 1, "removed"), now));
+        // The removed member can no longer open this conversation, so their badge must stop counting it.
+        evictUnread(conversationId, true, memberId);
 
         events.publish(new MessagingEvents.ParticipantLeft(
                 Uuid7.generate(), conversationId, memberId, actor.userId(), now));
@@ -352,6 +380,7 @@ public class ConversationService {
         Instant now = clock.instant();
         messages.save(MessageEntity.system(Uuid7.generate(), conversationId, actor.userId(),
                 "renamed the group", now));
+        evictUnread(conversationId, false);
         return projectOne(actor, resolved.conversation());
     }
 
@@ -395,6 +424,8 @@ public class ConversationService {
 
         events.publish(new MessagingEvents.ParticipantLeft(
                 Uuid7.generate(), conversationId, actor.userId(), actor.userId(), now));
+        // The leaver's badge must stop counting it; a group's remaining members got a system message.
+        evictUnread(conversationId, true, actor.userId());
         log.info("{} left conversation {}", actor.userId(), conversationId);
     }
 
@@ -425,7 +456,31 @@ public class ConversationService {
      */
     @Transactional(readOnly = true)
     public long unreadConversationCount(NexoraPrincipal actor) {
-        return participants.findConversationIdsWithUnread(actor.userId(), UNREAD_BADGE_SCAN).size();
+        UUID userId = actor.userId();
+        return com.nexora.platform.cache.UnreadCounts.count(cache,
+                com.nexora.platform.cache.UnreadCounts.CONVERSATIONS, userId,
+                () -> participants.findConversationIdsWithUnread(userId, UNREAD_BADGE_SCAN).size());
+    }
+
+    /**
+     * Evicts the badge of everyone still in the conversation plus {@code alsoEvict} (somebody who just left or was
+     * removed). Loud when an account lost access — a count for a conversation they can no longer open must not
+     * outlive the change — and quiet when the change only added a system message, which the TTL bounds.
+     */
+    private void evictUnread(UUID conversationId, boolean accessRemoved, UUID... alsoEvict) {
+        if (cache == null) {
+            return;
+        }
+        List<UUID> ids = new ArrayList<>();
+        participants.findActiveMembers(conversationId).forEach(member -> ids.add(member.getUserId()));
+        ids.addAll(java.util.Arrays.asList(alsoEvict));
+        if (accessRemoved) {
+            com.nexora.platform.cache.UnreadCounts.evict(cache,
+                    com.nexora.platform.cache.UnreadCounts.CONVERSATIONS, ids);
+        } else {
+            com.nexora.platform.cache.UnreadCounts.evictQuietly(cache,
+                    com.nexora.platform.cache.UnreadCounts.CONVERSATIONS, ids);
+        }
     }
 
     // ------------------------------------------------------------------ per-member settings

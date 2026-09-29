@@ -2,6 +2,7 @@
 
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import { isCountryCode, preferredLocale } from '@/lib/locale-options';
 import { applyLoginOutcome } from '@/lib/login-outcome';
@@ -67,7 +68,7 @@ export async function completeOAuthSignup(
       }
       return { error: error.fieldMessage('handle') ?? error.message, code: error.code };
     }
-    return { error: 'We could not reach Nexora. Check your connection and try again.' };
+    return { error: `We could not reach ${brand.name}. Check your connection and try again.` };
   }
 
   await clearPendingSignup();

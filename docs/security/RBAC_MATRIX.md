@@ -459,6 +459,8 @@ single role can both administer staff and enforce policy (§5.4).
 | `admin:permission:read`               | Read the permission catalogue and effective sets                                                                       | —                                                                                                                                |              |
 | `admin:announcement:write`            | Publish an in-product announcement                                                                                     | `AuditRequired`                                                                                                                  | A, J         |
 | `admin:transparency-report:write`     | Generate, read and publish aggregate, suppressed transparency reports (no case, person or content)                     | `AuditRequired` (generate, publish)                                                                                              | A            |
+| `admin:incident:read`                 | Read the system incident log (severity, status, times, staff summary, runbook) — the platform, not a person            | —                                                                                                                                |              |
+| `admin:incident:write`                | Open, update, mitigate, resolve and re-open system incidents                                                           | `AuditRequired`                                                                                                                  | A            |
 | `admin:approval:grant`                | Act as the second approver for a `2P` action                                                                           | `IsNotRequester`, `AuditRequired`                                                                                                | A, J         |
 | `admin:break-glass:activate`          | Activate a `SUPER_ADMIN` session                                                                                       | `SecondApproverPresent`, `TimeBoxed(60m)`, `AuditRequired`                                                                       | A, J, 2P     |
 
@@ -860,6 +862,8 @@ Reporter identity is hidden from `MODERATOR` by default — cases show a reporte
 | `admin:permission:read`               | ❌  | ❌  | ❌  | ✅  | ✅  | ✅   | ✅  | ✅  | ✅  | ✅  | ➖  | ❌  |
 | `admin:announcement:write`            | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ➖  | ❌  | ✅  | ✅  | ➖  | ❌  |
 | `admin:transparency-report:write`     | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ✅  | ❌  | ❌  | ✅  | ➖  | ❌  |
+| `admin:incident:read`                 | ❌  | ❌  | ❌  | ✅  | ✅  | ✅   | ✅  | ✅  | ✅  | ✅  | ➖  | ❌  |
+| `admin:incident:write`                | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ❌  | ❌  | ✅  | ✅  | ➖  | ❌  |
 | `admin:approval:grant`                | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ✅  | ❌  | ❌  | ✅  | ➖  | ❌  |
 | `admin:break-glass:activate`          | ❌  | ❌  | ❌  | ❌  | ❌  | ❌   | ❌  | ❌  | ❌  | ✅  | ➖  | ❌  |
 
@@ -1128,6 +1132,18 @@ Rules for guards:
 
 This is the set that keeps staff power honest. `moderation:message:read:case` is the strictest path
 in the system and requires **all** of these to pass.
+
+**As implemented** (`CaseMessageService`, `MODERATION_SYSTEM.md` §11.6): `GET /moderation/cases/{id}/messages`
+carries `moderation:message:read:case`, `requiresJustification` and `stepUpMinutes = 15`, and the service enforces
+`CaseVisibleToRole` (`CaseService.readable`), `CaseFromParticipantReport` (target `MESSAGE`/`CONVERSATION`,
+`source_type = USER_REPORT`, a report on the case — the reporter's membership was checked when the report was
+filed), `CaseAssignedToActor` (assignee and unexpired lock; status is not re-checked) and a narrower
+`CaseEvidenceWindow`: the reported message plus a configured 0–10 neighbours (default 5), within 24 h before / 1 h
+after it and never after the latest report. `AuditRequired` records the conversation, message id range, count and
+window. `BlurByDefault` does not arise: attachments are not returned. The related case-work routes use existing
+permissions: `GET /moderation/cases/{id}/notes` `moderation:case:read`, `POST …/notes` `moderation:case:comment`
+(readable case, not `CaseAssignedToActor` — any case reader may annotate), and the queue peek's `country` filter
+additionally needs `users:pii:read:case`.
 
 | Guard                            | Exact predicate                                                                                                                                                                                                                                                                                          | Required by                                                                                                                                                                                                                                                                                                              |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------- |

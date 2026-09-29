@@ -64,6 +64,14 @@ public class ProfileEntity {
     @Column(name = "is_verified", nullable = false)
     private boolean verified;
 
+    /**
+     * Whether the birthday, when {@code privacy.profile.birthday_visibility} shows it at all, includes the year
+     * (V1074). Off by default: month and day are enough for a greeting, and the year is what makes a date of birth
+     * useful to somebody answering a bank's security question.
+     */
+    @Column(name = "show_birth_year", nullable = false)
+    private boolean showBirthYear;
+
     @Column(name = "verified_at")
     private Instant verifiedAt;
 
@@ -111,6 +119,19 @@ public class ProfileEntity {
 
     public void setCover(UUID mediaId) {
         this.coverMediaId = mediaId;
+    }
+
+    /** Mirrors the first profile link (V1074); null when there are none. */
+    public void setWebsiteUrl(String url) {
+        this.websiteUrl = blankToNull(url);
+    }
+
+    public void setShowBirthYear(boolean showBirthYear) {
+        this.showBirthYear = showBirthYear;
+    }
+
+    public boolean isShowBirthYear() {
+        return showBirthYear;
     }
 
     private static String blankToNull(String value) {

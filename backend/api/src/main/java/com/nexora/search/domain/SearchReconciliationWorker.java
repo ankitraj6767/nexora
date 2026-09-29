@@ -17,9 +17,15 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Walks the account table and keeps people-search in step with it.
  *
- * <h2>Why a loop rather than only events</h2>
- * People-search has no event to hang off. There is no {@code UserRegistered} or {@code ProfileUpdated}
- * consumer, and adding one would still leave two gaps this loop closes anyway:
+ * <h2>The safety net, no longer the primary path</h2>
+ * {@link SearchIndexer} now re-indexes a person from events — {@code profiles.ProfileUpdated} (display name or
+ * bio changed), {@code identity.UserStateChanged} (deactivation, suspension and reactivation) and
+ * {@code identity.HandleChanged} — so an edit reaches search within one outbox drain rather than one traversal.
+ * This loop stays, because events alone still leave two gaps:
+ *
+ * <h2>Why a loop as well as events</h2>
+ * There is still no {@code UserRegistered} consumer, and even with one the events would leave the gaps below,
+ * which this loop closes anyway:
  *
  * <ul>
  *   <li><b>Accounts that existed before the index did.</b> Every account registered before this module

@@ -34,6 +34,27 @@ class CommentService {
     return _decode(json);
   }
 
+  /// One page of a thread in [sort] order, paged by the server's opaque cursor.
+  ///
+  /// The body stays a bare array (clients in the field parse it as one), so the next page's cursor travels in
+  /// the `X-Next-Cursor` response header, and is sent back as `cursor`. An absent header is the end of the
+  /// thread; a short page is not, because withheld comments are dropped rather than replaced. Never combined with
+  /// `after`, which the server refuses alongside `sort`.
+  Future<CursorPage<Comment>> threadPage(
+    String postId, {
+    CommentSort sort = CommentSort.relevant,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    String? next;
+    final json = await _api.get(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/comments',
+      query: {'limit': limit, 'sort': sort.wire, 'cursor': cursor},
+      onHeaders: (headers) => next = headers['x-next-cursor'],
+    );
+    return CursorPage(items: _decode(json), nextCursor: (next?.isEmpty ?? true) ? null : next);
+  }
+
   /// Comments held for review on the caller's own post.
   ///
   /// Separate from the main thread because a held comment is invisible to everybody else, so showing it

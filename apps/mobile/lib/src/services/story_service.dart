@@ -1,7 +1,21 @@
 import '../core/api_client.dart';
 import '../models/cursor_page.dart';
+import '../models/message.dart';
 import '../models/short_video.dart';
 import '../models/story.dart';
+
+/// What `POST /stories/{id}/replies` returns: the message it created and the conversation it is in.
+class StoryReply {
+  const StoryReply({required this.conversationId, required this.message});
+
+  final String conversationId;
+  final Message message;
+
+  factory StoryReply.fromJson(Map<String, dynamic> json) => StoryReply(
+        conversationId: json['conversationId'] as String? ?? '',
+        message: Message.fromJson(json['message'] as Map<String, dynamic>),
+      );
+}
 
 /// Stories, and the immersive short-video feed.
 ///
@@ -31,11 +45,113 @@ class StoryService {
     return Story.fromJson(json as Map<String, dynamic>);
   }
 
-  /// The author's own expired stories.
-  Future<List<Story>> archive({int limit = 30}) async {
-    final json = await _api.get('/api/v1/stories/archive', query: {'limit': limit});
-    return _array(json).map(Story.fromJson).toList(growable: false);
+  /// The author's own expired stories, newest first, cursor-paged. There is no parameter for whose archive:
+  /// the server only ever returns the caller's.
+  Future<CursorPage<Story>> archivePage({String? cursor, int limit = 30}) async {
+    final json = await _api.get('/api/v1/stories/archive', query: {'limit': limit, 'cursor': cursor});
+    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Story.fromJson);
+    return CursorPage.fromArray(json, Story.fromJson);
   }
+
+  /// The first page of the archive, for the stories index's preview strip.
+  Future<List<Story>> archive({int limit = 30}) async => (await archivePage(limit: limit)).items;
+
+  // ------------------------------------------------------------ interactions
+
+  /// Votes in a story's poll sticker (`PUT /stories/{id}/polls/{stickerId}/vote`). One vote per person; a
+  /// repeat of the same answer is idempotent. Returns the poll with the tally a voter may now see.
+  Future<StoryPollResults> votePoll(String storyId, String stickerId, int optionIndex) async {
+    final json = await _api.put(
+      '/api/v1/stories/${Uri.encodeComponent(storyId)}/polls/${Uri.encodeComponent(stickerId)}/vote',
+      body: {'optionIndex': optionIndex},
+    );
+    return StoryPollResults.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Replies to a story with a direct message to its author. Every messaging rule applies server-side —
+  /// who may message whom, blocks, and message requests — so a refusal surfaces as the server's error.
+  Future<StoryReply> reply(String storyId, String body, {String? clientId}) async {
+    final json = await _api.post('/api/v1/stories/${Uri.encodeComponent(storyId)}/replies', body: {
+      'body': body,
+      'clientId': ?clientId,
+    });
+    return StoryReply.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Sets the viewer's reaction on a story (`PUT /reactions/STORY/{id}`); a state set, so a retry converges.
+  Future<void> react(String storyId, String reactionType) => _api.put(
+        '/api/v1/reactions/STORY/${Uri.encodeComponent(storyId)}',
+        body: {'reactionType': reactionType},
+      );
+
+  Future<void> unreact(String storyId) =>
+      _api.delete('/api/v1/reactions/STORY/${Uri.encodeComponent(storyId)}');
+
+  // -------------------------------------------------------------- highlights
+
+  /// One account's highlights in profile order, gated by profile visibility and blocks server-side.
+  Future<List<StoryHighlight>> highlights(String userId) async {
+    final json = await _api.get('/api/v1/stories/users/${Uri.encodeComponent(userId)}/highlights');
+    return _array(json).map(StoryHighlight.fromJson).toList(growable: false);
+  }
+
+  /// One highlight with the stories in it the caller may see, each re-gated at read time.
+  Future<StoryHighlightDetail> highlight(String highlightId) async {
+    final json = await _api.get('/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}');
+    return StoryHighlightDetail.fromJson(json as Map<String, dynamic>);
+  }
+
+  Future<StoryHighlight> createHighlight({
+    required String title,
+    required List<String> storyIds,
+    String? audience,
+    String? coverStoryId,
+  }) async {
+    final json = await _api.post('/api/v1/stories/highlights', body: {
+      'title': title,
+      'storyIds': storyIds,
+      'audience': ?audience,
+      'coverStoryId': ?coverStoryId,
+    });
+    return StoryHighlight.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Renames, re-audiences or re-covers. Absent fields are unchanged.
+  Future<StoryHighlight> updateHighlight(
+    String highlightId, {
+    String? title,
+    String? audience,
+    String? coverStoryId,
+  }) async {
+    final json = await _api.patch('/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}', body: {
+      'title': ?title,
+      'audience': ?audience,
+      'coverStoryId': ?coverStoryId,
+    });
+    return StoryHighlight.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Sets the profile order; must list every one of the caller's highlights once.
+  Future<List<StoryHighlight>> reorderHighlights(List<String> highlightIds) async {
+    final json = await _api.put('/api/v1/stories/highlights/order', body: {'highlightIds': highlightIds});
+    return _array(json).map(StoryHighlight.fromJson).toList(growable: false);
+  }
+
+  Future<void> deleteHighlight(String highlightId) =>
+      _api.delete('/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}');
+
+  /// Adds one of the caller's stories (live or archived) to the end of a highlight. Idempotent.
+  Future<StoryHighlight> addToHighlight(String highlightId, String storyId) async {
+    final json = await _api.post(
+      '/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}/stories',
+      body: {'storyId': storyId},
+    );
+    return StoryHighlight.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Takes a story out of a highlight; the story itself is untouched. Idempotent.
+  Future<void> removeFromHighlight(String highlightId, String storyId) => _api.delete(
+      '/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}/stories/${Uri.encodeComponent(storyId)}');
 
   /// Creates a story.
   ///

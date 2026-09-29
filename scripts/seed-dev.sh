@@ -22,6 +22,14 @@
 # shortcut: granting a role needs admin:role:grant, held only by ADMIN, and ADMIN
 # requires a passkey — so the FIRST staff role in any deployment comes from the
 # database. It is the ordering docs/operations/RUNBOOKS.md already prescribes.
+# The CREATOR grant that lets @gita own a page is an INSERT for the same reason:
+# no self-serve route grants a product role either.
+#
+# What it seeds: eight accounts and a staff account; follows and friendships;
+# posts, comments and reactions; direct, request and group conversations; a
+# public and a private community, each with members and a post; a published page
+# with followers and a post; an upcoming event with RSVPs; a text story; and one
+# moderation case. database/seeds/README.md explains why there are no SQL seeds.
 #
 # Idempotent
 # ----------
@@ -574,6 +582,265 @@ fi
 # two groups with the same title and members are legitimately different groups.
 # Stated rather than worked around: the alternative is searching the inbox by title,
 # which would make a real duplicate impossible to seed on purpose.
+
+# ------------------------------------------------------------------ list lookups
+
+# Prints FIELD of the first row in the last response whose MATCH_FIELD contains
+# NEEDLE. Accepts a bare list or a cursor page ({"items": [...]}), which is every
+# list shape the API returns. Used by the idempotency checks below: each step reads
+# back what a previous run created before creating it again.
+find_in_body() {
+  local match_field="$1" needle="$2" field="$3"
+  python3 -c "
+import json,sys
+try: d = json.load(open('/tmp/nexora-seed-body.json'))
+except Exception: sys.exit(0)
+rows = d.get('items', d) if isinstance(d, dict) else d
+if not isinstance(rows, list): sys.exit(0)
+for row in rows:
+    if isinstance(row, dict) and sys.argv[2] in str(row.get(sys.argv[1]) or ''):
+        print(row.get(sys.argv[3]) or ''); break" "$match_field" "$needle" "$field"
+}
+
+# Posts into a container (a community or a page) unless a post carrying the seed
+# marker is already on that container's timeline. The container's timeline, not
+# /posts/mine, because a page post is authored by the page.
+seed_container_post() {
+  local key="$1" handle="$2" timeline="$3" extra="$4" text="$5"
+  [[ -n "$(token_of "$handle")" ]] || return 1
+  request GET "$timeline" "" "$(token_of "$handle")" >/dev/null
+  if [[ -n "$(find_in_body body "[seed:$key]" id)" ]]; then
+    return 0
+  fi
+  local code
+  code="$(request POST /api/v1/posts \
+    "{\"body\":$(jstr "$text [seed:$key]"),\"audience\":\"PUBLIC\",$extra}" "$(token_of "$handle")")"
+  [[ "$code" == "201" ]] || { warn "post $key by @$handle failed: $code $(body)"; return 1; }
+  return 0
+}
+
+# ------------------------------------------------------------------ communities
+
+step "communities"
+community_of() { kv_get COMMUNITY "$1"; }
+
+# Creates a community, or resolves the one a previous run created. SLUG_TAKEN is
+# the re-run case; the owner can always read their own community by slug, private
+# or not, so the lookup cannot be refused by the visibility rule.
+ensure_community() {
+  local key="$1" owner="$2" slug="$3" name="$4" visibility="$5" description="$6"
+  [[ -n "$(token_of "$owner")" ]] || return 1
+  local code
+  code="$(request POST /api/v1/communities "$(cat <<JSON
+{"slug":"$slug","name":$(jstr "$name"),"description":$(jstr "$description"),
+ "visibility":"$visibility","category":"hobbies","approvalRequired":false,
+ "memberInviteEnabled":true}
+JSON
+)" "$(token_of "$owner")")"
+  case "$code" in
+    201) note "created  $visibility community $slug" ;;
+    409)
+      code="$(request GET "/api/v1/communities/by-slug/$slug" "" "$(token_of "$owner")")"
+      if [[ "$code" != "200" ]]; then
+        warn "community $slug exists but @$owner cannot read it ($code)"
+        return 1
+      fi
+      note "reused   $visibility community $slug"
+      ;;
+    *)
+      warn "creating community $slug failed: $code $(body)"
+      return 1
+      ;;
+  esac
+  kv_set COMMUNITY "$key" "$(json id <<<"$(body)")"
+}
+
+# Joins a community. A PUBLIC one admits directly; a PRIVATE one always reviews
+# requests (the server forces approvalRequired on), so the owner then approves the
+# request through the moderation queue — the same two steps a real member takes.
+join_community() {
+  local key="$1" handle="$2" owner="$3"
+  local community
+  community="$(community_of "$key")"
+  [[ -n "$community" && -n "$(token_of "$handle")" ]] || return 0
+  local code state
+  code="$(request POST "/api/v1/communities/$community/join" '{}' "$(token_of "$handle")")"
+  case "$code" in
+    200) state="$(json state <<<"$(body)")" ;;
+    409) state="$(json error.code <<<"$(body)")" ;;  # ALREADY_MEMBER or REQUEST_ALREADY_PENDING
+    *) warn "@$handle joining $key failed: $code $(body)"; return 0 ;;
+  esac
+  [[ "$state" == "JOINED" || "$state" == "ALREADY_MEMBER" ]] && return 0
+
+  request GET "/api/v1/communities/$community/join-requests" "" "$(token_of "$owner")" >/dev/null
+  local request_id
+  request_id="$(find_in_body userId "$(id_of "$handle")" id)"
+  if [[ -z "$request_id" ]]; then
+    warn "@$handle asked to join $key but @$owner cannot see the request"
+    return 0
+  fi
+  code="$(request POST "/api/v1/communities/$community/join-requests/$request_id/approve" '' \
+    "$(token_of "$owner")")"
+  [[ "$code" == "204" ]] || warn "@$owner approving @$handle into $key failed: $code $(body)"
+}
+
+nexora_clear_rate_limits
+ensure_community ferns amara fern-watchers "Fern Watchers" PUBLIC \
+  "Counting fronds, arguing about spores. Anyone who has ever crouched in a gully is welcome."
+ensure_community kiln dara kiln-club "Kiln Club" PRIVATE \
+  "A small private group for people who share one kiln and a great many opinions about glaze."
+
+for handle in bela chen eshe; do join_community ferns "$handle" amara; done
+for handle in amara hana; do join_community kiln "$handle" dara; done
+
+if [[ -n "$(community_of ferns)" ]]; then
+  seed_container_post ferns-community bela "/api/v1/posts/community/$(community_of ferns)" \
+    "\"communityId\":\"$(community_of ferns)\"" \
+    "Found a hart's-tongue fern growing out of a railway bridge. Photos when the light is better. #botany"
+fi
+if [[ -n "$(community_of kiln)" ]]; then
+  seed_container_post kiln-community amara "/api/v1/posts/community/$(community_of kiln)" \
+    "\"communityId\":\"$(community_of kiln)\"" \
+    "Booking the kiln for Thursday. Please do not put anything with a celadon glaze next to mine again."
+fi
+note "fern-watchers: @amara (owner), @bela, @chen, @eshe; kiln-club (private): @dara (owner), @amara, @hana"
+
+# ------------------------------------------------------------------ pages
+
+step "pages"
+# Creating a page needs pages:page:create, which only CREATOR and BUSINESS hold, and
+# there is no self-serve route to either — granting one needs admin:role:grant, the
+# same ADMIN-with-a-passkey path as the staff grant. So CREATOR is an INSERT for the
+# same reason, and only that: CREATOR is a product role, not staff, so @gita keeps
+# signing in and posting normally.
+PAGE_OWNER="gita"
+PAGE_SLUG="bridgeworks-studio"
+PAGE_ID=""
+if [[ -n "$(id_of "$PAGE_OWNER")" ]]; then
+  if nexora_psql_raw -tAq -c "INSERT INTO identity_user_role (id, user_id, role, granted_at, granted_by)
+       VALUES (gen_random_uuid(), '$(id_of "$PAGE_OWNER")', 'CREATOR', now(), '$(id_of "$PAGE_OWNER")')
+       ON CONFLICT DO NOTHING" >/dev/null 2>&1; then
+    nexora_clear_principal_cache 2>/dev/null || true
+    note "@$PAGE_OWNER is CREATOR, so it can own a page"
+  else
+    warn "could not grant @$PAGE_OWNER CREATOR; is the database reachable?"
+  fi
+
+  code="$(request POST /api/v1/pages \
+    "{\"slug\":\"$PAGE_SLUG\",\"name\":$(jstr "Bridgeworks Studio"),\"category\":\"Engineering\",
+      \"description\":$(jstr "Small footbridges, designed to outlast their designers.")}" \
+    "$(token_of "$PAGE_OWNER")")"
+  case "$code" in
+    201) note "created  page $PAGE_SLUG" ;;
+    409)
+      code="$(request GET "/api/v1/pages/by-slug/$PAGE_SLUG" "" "$(token_of "$PAGE_OWNER")")"
+      [[ "$code" == "200" ]] && note "reused   page $PAGE_SLUG" \
+                             || warn "page $PAGE_SLUG exists but @$PAGE_OWNER cannot read it ($code)"
+      ;;
+    *) warn "creating page $PAGE_SLUG failed: $code $(body)" ;;
+  esac
+  PAGE_ID="$(json id <<<"$(body)")"
+  PAGE_STATE="$(json state <<<"$(body)")"
+
+  # A page starts as a DRAFT, which nobody else can see, follow or read posts from.
+  if [[ -n "$PAGE_ID" && "$PAGE_STATE" != "PUBLISHED" ]]; then
+    code="$(request POST "/api/v1/pages/$PAGE_ID/state" '{"state":"PUBLISHED"}' "$(token_of "$PAGE_OWNER")")"
+    [[ "$code" == "200" ]] && note "published $PAGE_SLUG" || warn "publishing the page failed: $code $(body)"
+  fi
+fi
+
+if [[ -n "$PAGE_ID" ]]; then
+  # Following twice is 200 and does not double-count, so this is safe to re-run.
+  for handle in farid amara; do
+    [[ -n "$(token_of "$handle")" ]] || continue
+    code="$(request POST "/api/v1/pages/$PAGE_ID/followers" '' "$(token_of "$handle")")"
+    [[ "$code" == "200" ]] || warn "@$handle following the page failed: $code $(body)"
+  done
+  seed_container_post page-bridge "$PAGE_OWNER" "/api/v1/posts/page/$PAGE_ID" \
+    "\"authorPageId\":\"$PAGE_ID\"" \
+    "The timber footbridge at Millbrook is open. Forty metres, no piers in the water, and the otters approve. #engineering"
+  note "followed by @farid and @amara, with one post published as the page"
+fi
+
+# ------------------------------------------------------------------ events
+
+step "events"
+EVENT_HOST="bela"
+EVENT_TITLE="Low-tide river walk"
+if [[ -n "$(token_of "$EVENT_HOST")" ]]; then
+  # Reused only while it is still upcoming. A seed run weeks later should leave an
+  # event that is actually in the future, because "upcoming" is what the screen
+  # being seeded shows.
+  request GET "/api/v1/events/mine?limit=50" "" "$(token_of "$EVENT_HOST")" >/dev/null
+  EVENT_ID="$(python3 -c "
+import json,sys,datetime
+try: d = json.load(open('/tmp/nexora-seed-body.json'))
+except Exception: sys.exit(0)
+now = datetime.datetime.now(datetime.timezone.utc)
+for row in (d.get('items') or []) if isinstance(d, dict) else []:
+    if row.get('title') != sys.argv[1] or row.get('state') != 'SCHEDULED': continue
+    try: starts = datetime.datetime.fromisoformat(str(row.get('startsAt')).replace('Z', '+00:00'))
+    except ValueError: continue
+    if starts > now: print(row.get('id')); break" "$EVENT_TITLE")"
+
+  if [[ -z "$EVENT_ID" ]]; then
+    STARTS="$(python3 -c "import datetime
+d = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)).replace(hour=2, minute=10, second=0, microsecond=0)
+print(d.strftime('%Y-%m-%dT%H:%M:%SZ'))")"
+    ENDS="$(python3 -c "import datetime,sys
+d = datetime.datetime.fromisoformat(sys.argv[1].replace('Z', '+00:00')) + datetime.timedelta(hours=2)
+print(d.strftime('%Y-%m-%dT%H:%M:%SZ'))" "$STARTS")"
+    code="$(request POST /api/v1/events "$(cat <<JSON
+{"title":$(jstr "$EVENT_TITLE"),
+ "description":$(jstr "Meet at the steps below the old warehouse. Boots, gloves, and no digging — we look, we photograph, we put it back."),
+ "visibility":"PUBLIC","startsAt":"$STARTS","endsAt":"$ENDS","timezone":"Asia/Kolkata",
+ "online":false,"locationName":"Riverside steps"}
+JSON
+)" "$(token_of "$EVENT_HOST")")"
+    if [[ "$code" == "201" ]]; then
+      EVENT_ID="$(json id <<<"$(body)")"
+      note "created  \"$EVENT_TITLE\" on $STARTS, hosted by @$EVENT_HOST"
+    else
+      warn "creating the event failed: $code $(body)"
+    fi
+  else
+    note "reused   \"$EVENT_TITLE\" (still upcoming)"
+  fi
+fi
+
+if [[ -n "${EVENT_ID:-}" ]]; then
+  # RSVP is a set, not an append: the same answer twice is 200 and one row.
+  rsvp() {
+    local handle="$1" status="$2"
+    [[ -n "$(token_of "$handle")" ]] || return 0
+    code="$(request POST "/api/v1/events/$EVENT_ID/rsvp" "{\"status\":\"$status\"}" "$(token_of "$handle")")"
+    [[ "$code" == "200" ]] || warn "@$handle RSVP $status failed: $code $(body)"
+  }
+  rsvp amara GOING
+  rsvp dara GOING
+  rsvp farid INTERESTED
+  note "@amara and @dara are going, @farid is interested"
+fi
+
+# ------------------------------------------------------------------ stories
+
+step "stories"
+STORY_AUTHOR="eshe"
+STORY_TEXT="Hydrophone is in the water. Listening until the tide turns."
+if [[ -n "$(token_of "$STORY_AUTHOR")" && -n "$(id_of "$STORY_AUTHOR")" ]]; then
+  # A story lives 24 hours, so a re-run inside that window finds it live and leaves
+  # it; a re-run after it expired posts a fresh one, so the tray is never empty.
+  request GET "/api/v1/stories/users/$(id_of "$STORY_AUTHOR")" "" "$(token_of "$STORY_AUTHOR")" >/dev/null
+  if [[ -n "$(find_in_body textBody "$STORY_TEXT" id)" ]]; then
+    note "@$STORY_AUTHOR's text story is still live"
+  else
+    code="$(request POST /api/v1/stories \
+      "{\"kind\":\"TEXT\",\"textBody\":$(jstr "$STORY_TEXT"),\"background\":\"#0b3d5c\",\"audience\":\"FRIENDS\"}" \
+      "$(token_of "$STORY_AUTHOR")")"
+    [[ "$code" == "201" ]] && note "@$STORY_AUTHOR posted a text story for friends (@chen)" \
+                           || warn "creating the story failed: $code $(body)"
+  fi
+fi
 
 # ------------------------------------------------------------------ moderation
 

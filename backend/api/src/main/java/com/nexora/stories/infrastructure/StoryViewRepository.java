@@ -72,4 +72,27 @@ public interface StoryViewRepository extends JpaRepository<StoryViewEntity, Stor
 
     @Query("SELECT COUNT(v) FROM StoryViewEntity v WHERE v.storyId = :storyId")
     long countByStory(@Param("storyId") UUID storyId);
+
+    /**
+     * The stories by {@code authorId} that {@code viewerId} has a view row on, so their counts can be recounted
+     * after {@link #deleteViewsOfAuthorBy}. Uses {@code stories_view_viewer_idx}.
+     */
+    @Query(value = """
+            SELECT DISTINCT v.story_id FROM stories_view v
+              JOIN stories_story s ON s.id = v.story_id
+             WHERE v.viewer_id = :viewerId AND s.author_id = :authorId
+            """, nativeQuery = true)
+    List<UUID> findStoriesOfAuthorViewedBy(@Param("authorId") UUID authorId, @Param("viewerId") UUID viewerId);
+
+    /**
+     * Removes every view {@code viewerId} has of a story by {@code authorId} — the block eviction
+     * ({@code StoryBlockPurgeHandler}), called once per direction. Idempotent: a second call deletes nothing.
+     */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query(value = """
+            DELETE FROM stories_view v
+             USING stories_story s
+             WHERE s.id = v.story_id AND v.viewer_id = :viewerId AND s.author_id = :authorId
+            """, nativeQuery = true)
+    int deleteViewsOfAuthorBy(@Param("authorId") UUID authorId, @Param("viewerId") UUID viewerId);
 }

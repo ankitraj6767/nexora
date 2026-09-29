@@ -242,6 +242,30 @@ public class LoginService {
         return factors;
     }
 
+    /**
+     * A passwordless passkey sign-in has verified: open the session through the same path as every other sign-in.
+     *
+     * <p>{@code amr} is {@code ["webauthn"]} alone. The ceremony demanded user verification, so the authenticator
+     * checked a biometric or PIN before it signed: possession and a second factor in one gesture. The existing
+     * policy already treats {@code webauthn} in the {@code amr} as a satisfied second factor
+     * ({@code NexoraPrincipal.mfaSatisfied()}) and as the hardware factor {@code Role.requiresWebauthn()} asks for
+     * ({@code webauthnSatisfied()}); nothing about that policy is changed here, it is followed.
+     *
+     * <p>New-device verification is consulted rather than skipped, so a future change to that policy reaches this
+     * path too. Today it answers "no challenge" for any first factor but a password — see
+     * {@link DeviceChallengeIssuer} — because the passkey is itself the stronger check. The new-device alert, the
+     * login-history row and the suspicious-login detector all run in {@link #completeLogin}, exactly as for a
+     * password.
+     */
+    LoginOutcome passkeySignIn(AccountDirectory.Account account, ClientContext client) {
+        Optional<LoginOutcome.DeviceVerificationRequired> challenge =
+                deviceChallenges.challengeIfNeeded(account, "webauthn", true, client);
+        if (challenge.isPresent()) {
+            return challenge.get();
+        }
+        return completeLogin(account, Set.of("webauthn"), client);
+    }
+
     /** Whether the login lockout applies to this account right now. */
     boolean lockedOut(UUID userId) {
         return loginEvents.consecutiveFailures(userId) >= LOCKOUT_THRESHOLD;

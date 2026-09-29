@@ -10,44 +10,67 @@ import {
   shortId,
   timestamp,
 } from '@/lib/format';
-import type { CaseDetail } from '@/lib/types';
-import { Panel, Empty, ErrorState } from '../../Panel';
+import { callerPermissions } from '@/lib/permissions';
+import { param, queryOf, read } from '@/lib/read';
+import type { CaseDetail, CaseNote, Page } from '@/lib/types';
+import { CursorPager, Empty, ErrorState, NoAccess, Panel, ReadFailure } from '../../Panel';
+import { CaseContentReveal } from './CaseContentReveal';
+import { CaseMessagesReveal } from './CaseMessagesReveal';
 import { DecisionForm } from './DecisionForm';
-import { ReleaseButton } from './ReleaseButton';
 import { EscalateButton } from './EscalateButton';
+import { NoteForm } from './NoteForm';
+import { ReleaseButton } from './ReleaseButton';
 
 export const metadata: Metadata = { title: 'Case' };
+
+const NOTES_PAGE_SIZE = 50;
+
+/** Case targets whose content is private messages, read only through their own panel. */
+const MESSAGE_TARGETS = new Set(['MESSAGE', 'CONVERSATION']);
 
 /**
  * One moderation case.
  *
- * <h2>What this screen shows, and what it cannot</h2>
- * The reports (without reporter identities — the server never sends them), the subject's standing, and
- * prior decisions. It does **not** show the reported content, because there is no endpoint that returns
- * it for a case: `POSTS_POST_READ_CASE` and `MEDIA_ASSET_READ_CASE` are catalogued and reachable by no
- * route, and `CaseDetail` carries no content snapshot (checked against `CaseService.CaseDetail`: summary,
- * policy version, minimum role, reports, subject, assignment, prior decisions — nothing else). That is a
- * real gap and it is named on the page rather than hidden, because a reviewer who cannot see what was
- * reported cannot decide, and a console that implied otherwise would be worse than one that admits it.
+ * <h2>What this screen shows</h2>
+ * The reports (without reporter identities — the server never sends them), the subject's standing, prior
+ * decisions, reviewer notes, and — on request — the reported content.
  *
- * Private messages are a stricter version of the same rule: `moderation:message:read:case` exists and no
- * route returns message content for a case, so nothing here attempts to fetch it. When one does, it
- * belongs in its own panel behind that permission, not folded into this one.
+ * <h2>The reported content is a reveal, not part of the page load</h2>
+ * `CaseContentReveal` reads `GET /moderation/content/{type}/{id}` (`posts:post:read:case`, a
+ * justification header, audited with the fields shown) only when the reviewer picks or writes a reason;
+ * every preset names this case. It shows the snapshot, the surrounding context (a comment's post, parent
+ * and depth; a repost's original; a short video's companion post), media blurred until asked for and
+ * only with `media:asset:read:case`, the active label and other open cases. Loading it with the page
+ * would write a content-read audit row every time anybody opened the case.
+ *
+ * <h2>Private messages have their own panel, behind their own permission</h2>
+ * A case about a message never goes through the content lookup (that is always a `403` for messages).
+ * `CaseMessagesReveal` reads `GET /moderation/cases/{id}/messages`: `moderation:message:read:case`, a
+ * justification, a step-up, the case assigned to the caller, and a server-fixed window of the reported
+ * message plus a few around it, never after the report. The panel is not offered to a caller whose roles
+ * lack the permission, when that can be determined, and states the conditions to everyone else; the
+ * server enforces all of them either way.
+ *
+ * <h2>Notes are append-only and visible to case readers only</h2>
+ * `GET/POST /moderation/cases/{id}/notes`. Oldest first, cursor-paged, attributed. There is no edit or
+ * delete, on the server or here.
  *
  * <h2>The reporter identities are absent by design, not by omission</h2>
  * `ReportedDetail` carries a reason, the reporter's own words and a timestamp. Deliberately no reporter
  * id: a reviewer who can see who reported whom is a reviewer who can be asked to leak it, and the
- * decision does not depend on it.
+ * decision does not depend on it. The message panel keeps the same rule: other participants are labels.
  */
 export default async function CasePage({
   params,
   searchParams,
 }: {
   params: Promise<{ caseId: string }>;
-  searchParams: Promise<{ lock?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { caseId } = await params;
-  const { lock } = await searchParams;
+  const raw = await searchParams;
+  const lock = param(raw.lock);
+  const notesCursor = param(raw.notesCursor);
 
   let detail: CaseDetail;
   try {
@@ -70,6 +93,19 @@ export default async function CasePage({
 
   const summary = detail.summary;
   const deadline = deadlineLabel(summary.slaDeadline);
+  const messageCase = MESSAGE_TARGETS.has(summary.targetType);
+
+  const [notes, permissions] = await Promise.all([
+    read<Page<CaseNote>>(
+      `/api/v1/moderation/cases/${encodeURIComponent(summary.caseId)}/notes${queryOf({
+        cursor: notesCursor,
+        limit: String(NOTES_PAGE_SIZE),
+      })}`,
+    ),
+    // Only needed to decide whether to offer the message panel at all. It is an audited account read,
+    // so it is not made for any other case.
+    messageCase ? callerPermissions() : Promise.resolve(null),
+  ]);
 
   return (
     <>
@@ -125,19 +161,36 @@ export default async function CasePage({
             )}
           </Panel>
 
-          {/*
-            Named rather than omitted. Brief §69: never imply a capability that does not exist. A
-            reviewer needs to know that the absence of the content is a missing endpoint and not an
-            empty post.
-          */}
-          <Panel
-            title="Reported content"
-            description={`${humanise(summary.targetType)} · ${summary.targetId}`}
-          >
-            <Empty hint="posts:post:read:case and media:asset:read:case are defined and reachable by no route yet, so the console cannot fetch it.">
-              The reported content cannot be shown here yet.
-            </Empty>
-          </Panel>
+          {messageCase ? (
+            <Panel
+              title="Reported messages"
+              description={`${humanise(summary.targetType)} · ${summary.targetId}. Private messages: the strictest read in the console.`}
+            >
+              {permissions !== null && !permissions.has('moderation:message:read:case') ? (
+                <NoAccess permission="moderation:message:read:case" />
+              ) : !detail.assignedToYou ? (
+                <Empty hint="Reading a private conversation is part of working the case, so the server only returns it to the reviewer holding the case with a live lock.">
+                  Claim this case to read the reported message.
+                </Empty>
+              ) : (
+                <CaseMessagesReveal
+                  caseId={summary.caseId}
+                  subjectHandle={detail.subject?.handle}
+                />
+              )}
+            </Panel>
+          ) : (
+            <Panel
+              title="Reported content"
+              description={`${humanise(summary.targetType)} · ${summary.targetId}. Read on request, with a reason; each read is audited.`}
+            >
+              <CaseContentReveal
+                caseId={summary.caseId}
+                targetType={summary.targetType}
+                targetId={summary.targetId}
+              />
+            </Panel>
+          )}
 
           <Panel
             title="Decide"
@@ -156,39 +209,101 @@ export default async function CasePage({
               </div>
             </Panel>
           ) : null}
+
+          <Panel
+            title="Notes"
+            description="Reviewer notes on this case, oldest first. Append-only; reading them is recorded."
+          >
+            {notes.status !== 'ok' ? (
+              <ReadFailure result={notes} permission="moderation:case:read" />
+            ) : notes.data.items.length === 0 && !notesCursor ? (
+              <Empty hint="Staff-raised cases start with the note that raised them.">
+                No notes yet.
+              </Empty>
+            ) : (
+              <>
+                <ol className="divide-y divide-border" aria-label="Case notes, oldest first">
+                  {notes.data.items.map((note) => (
+                    <li key={note.noteId} className="px-16 py-12 text-sm">
+                      <div className="flex flex-wrap items-center gap-8 text-xs text-text-muted">
+                        <span className="font-medium text-text">
+                          {note.byYou ? (
+                            'You'
+                          ) : note.authorHandle ? (
+                            `@${note.authorHandle}`
+                          ) : (
+                            <span title={note.authorId}>{shortId(note.authorId)}</span>
+                          )}
+                        </span>
+                        {note.kind === 'ESCALATION' ? (
+                          <span className="nx-pill-warning">
+                            Escalation
+                            {note.fromQueue && note.toQueue
+                              ? note.fromQueue === note.toQueue
+                                ? ` · stayed in ${note.toQueue}`
+                                : ` · ${note.fromQueue} → ${note.toQueue}`
+                              : ''}
+                          </span>
+                        ) : (
+                          <span className="nx-pill-neutral">Note</span>
+                        )}
+                        <time className="ml-auto" dateTime={note.createdAt}>
+                          {timestamp(note.createdAt)}
+                        </time>
+                      </div>
+                      <p className="mt-4 whitespace-pre-wrap break-words text-text">{note.body}</p>
+                    </li>
+                  ))}
+                </ol>
+                <CursorPager
+                  path={`/cases/${encodeURIComponent(summary.caseId)}`}
+                  params={{ lock, notesCursor }}
+                  nextCursor={notes.data.nextCursor}
+                  cursorParam="notesCursor"
+                />
+              </>
+            )}
+            <NoteForm caseId={summary.caseId} />
+          </Panel>
         </div>
 
         <div className="min-w-0">
           <Panel title="Subject" description="The account this case is about.">
-            <dl className="space-y-12 p-16 text-sm">
-              <Field label="Account">
-                <Link
-                  href={`/users/${detail.subject.userId}`}
-                  className="nx-focusable rounded-sm text-accent-text underline"
-                >
-                  @{detail.subject.handle}
-                </Link>
-              </Field>
-              {/*
-                Decayed weight, not a raw count. A year-old strike weighs less than last week's, and
-                showing the count alone would make a reformed account look like a persistent one.
-              */}
-              <Field label="Active strike weight">
-                <span className="nx-num">{detail.subject.activeStrikeWeight.toFixed(2)}</span>
-              </Field>
-              <Field label="Visible strikes">
-                <span className="nx-num">{exactCount(detail.subject.visibleStrikes)}</span>
-              </Field>
-              <Field label="Prior cases">
-                <span className="nx-num">{exactCount(detail.subject.priorCases)}</span>
-              </Field>
-              <Field label="Distinct reporters, 90 days">
-                <span className="nx-num">{exactCount(detail.subject.distinctRecentReporters)}</span>
-              </Field>
-            </dl>
+            {detail.subject ? (
+              <dl className="space-y-12 p-16 text-sm">
+                <Field label="Account">
+                  <Link
+                    href={`/users/${detail.subject.userId}`}
+                    className="nx-focusable rounded-sm text-accent-text underline"
+                  >
+                    @{detail.subject.handle}
+                  </Link>
+                </Field>
+                {/*
+                  Decayed weight, not a raw count. A year-old strike weighs less than last week's, and
+                  showing the count alone would make a reformed account look like a persistent one.
+                */}
+                <Field label="Active strike weight">
+                  <span className="nx-num">{detail.subject.activeStrikeWeight.toFixed(2)}</span>
+                </Field>
+                <Field label="Visible strikes">
+                  <span className="nx-num">{exactCount(detail.subject.visibleStrikes)}</span>
+                </Field>
+                <Field label="Prior cases">
+                  <span className="nx-num">{exactCount(detail.subject.priorCases)}</span>
+                </Field>
+                <Field label="Distinct reporters, 90 days">
+                  <span className="nx-num">
+                    {exactCount(detail.subject.distinctRecentReporters)}
+                  </span>
+                </Field>
+              </dl>
+            ) : (
+              <Empty>This case has no resolvable subject account.</Empty>
+            )}
           </Panel>
 
-          <Panel title="Prior decisions" description="On this account, newest first.">
+          <Panel title="Prior decisions" description="On this case, newest first.">
             {detail.priorDecisions.length === 0 ? (
               <Empty>No previous decisions.</Empty>
             ) : (

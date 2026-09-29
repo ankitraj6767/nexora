@@ -9,7 +9,10 @@ import { useAttachments } from '../../useAttachments';
 import { setMediaAltText } from '../../media-actions';
 import { ACCEPTED_IMAGE_TYPES } from '@/lib/upload-client';
 import { VoiceNoteRecorder } from './VoiceNoteRecorder';
+import { GifPicker } from '../../composer/GifPicker';
+import { messageAttachmentSlots } from '@/lib/message-attachments';
 import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
+import { useConnectivity } from '../../../_connectivity/ConnectivityProvider';
 
 /**
  * The message input.
@@ -45,10 +48,19 @@ const TYPING_THROTTLE_MS = 3000;
 export function MessageComposer({
   conversationId,
   voice,
+  maxAttachments,
+  gifSearch = false,
+  gifProvider = null,
 }: {
   conversationId: string;
   /** `MetaConfig.attachments` for voice notes. Absent hides recording. */
   voice?: { allowedTypes: string[]; maxSeconds: number; maxBytes: number };
+  /** `MetaConfig.attachments.maxPerMessage`: photos and GIFs one message may carry. Absent: one. */
+  maxAttachments?: number;
+  /** `MetaConfig.capabilities.gifSearch`. False: the GIF dialog offers file upload only. */
+  gifSearch?: boolean;
+  /** `MetaConfig.gifProvider`, for the provider's required attribution. */
+  gifProvider?: string | null;
 }) {
   const t = useT();
   const [body, setBody] = useState('');
@@ -59,14 +71,23 @@ export function MessageComposer({
   const router = useRouter();
   const { track } = useAnalytics();
   const fileRef = useRef<HTMLInputElement>(null);
-  // One photo per message: `messaging_message.media_asset_id` is a single column.
-  const photo = useAttachments(1);
-  const attached = photo.ready[0];
+  const gifFileRef = useRef<HTMLInputElement>(null);
+  const [gifOpen, setGifOpen] = useState(false);
+  // Photos and GIFs share the server's per-message limit (`AttachmentLimits.maxPerMessage`, `TOO_MANY` past it).
+  const slots = messageAttachmentSlots(maxAttachments);
+  const photo = useAttachments(slots, { allowGif: true });
+  const ready = photo.ready.filter((item): item is typeof item & { assetId: string } =>
+    Boolean(item.assetId),
+  );
+  const attached = ready[0];
+  const full = photo.items.length >= slots;
   const uploading = photo.busy;
+  // Offline: Send is disabled with the reason beside it, and the typed text stays in the box.
+  const { online } = useConnectivity();
 
   function submit() {
     const trimmed = body.trim();
-    if ((trimmed === '' && !attached) || isPending || uploading || photo.failed) {
+    if ((trimmed === '' && !attached) || isPending || uploading || photo.failed || !online) {
       return;
     }
 
@@ -78,23 +99,25 @@ export function MessageComposer({
        * every browser this app supports and needs no dependency.
        */
       const clientId = crypto.randomUUID();
-      if (attached?.assetId && attached.alt.trim() !== '') {
-        // Before the send, so the recipient's first render already has it. A failure is not fatal.
-        await setMediaAltText(attached.assetId, attached.alt);
-      }
+      // Before the send, so the recipient's first render already has it. A failure is not fatal.
+      await Promise.all(
+        ready
+          .filter((item) => item.alt.trim() !== '')
+          .map((item) => setMediaAltText(item.assetId, item.alt)),
+      );
       const startedAt = performance.now();
       const result = await sendMessage(conversationId, trimmed, {
         clientId,
-        ...(attached?.assetId ? { mediaAssetId: attached.assetId } : {}),
+        ...(ready.length > 0 ? { mediaAssetIds: ready.map((item) => item.assetId) } : {}),
       });
 
       if (result.ok) {
         // The kind and the length, never the message.
         track('message_sent', {
           conversationId,
-          kind: attached?.assetId ? 'IMAGE' : 'TEXT',
+          kind: ready.length === 0 ? 'TEXT' : ready.length === 1 && ready[0]?.gif ? 'GIF' : 'IMAGE',
           bodyLength: Array.from(trimmed).length,
-          hasAttachment: Boolean(attached?.assetId),
+          hasAttachment: ready.length > 0,
           viaWebsocket: false,
           queuedOffline: false,
           sendMs: Math.round(performance.now() - startedAt),
@@ -183,6 +206,7 @@ export function MessageComposer({
           ref={fileRef}
           type="file"
           accept={ACCEPTED_IMAGE_TYPES.join(',')}
+          multiple={slots > 1}
           className="sr-only"
           aria-label={t('messages.attachPhoto')}
           onChange={(event) => {
@@ -197,9 +221,33 @@ export function MessageComposer({
           type="button"
           className="nx-btn-ghost px-8 text-xs"
           onClick={() => fileRef.current?.click()}
-          disabled={photo.items.length > 0}
+          disabled={full}
         >
           {t('onboarding.photo')}
+        </button>
+        {/* The GIF picker's "Upload a GIF" opens this chooser; a picked provider GIF is imported server-side. */}
+        <input
+          ref={gifFileRef}
+          type="file"
+          accept="image/gif"
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(event) => {
+            if (event.target.files) {
+              const problems = photo.add(event.target.files);
+              setError(problems.length > 0 ? problems.join(' ') : null);
+            }
+            event.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          className="nx-btn-ghost px-8 text-xs"
+          onClick={() => setGifOpen(true)}
+          disabled={full}
+        >
+          {t('composer.addGif')}
         </button>
         {/* A voice note travels alone, so recording is unavailable while a photo is attached. */}
         {voice && voice.allowedTypes.length > 0 ? (
@@ -230,10 +278,18 @@ export function MessageComposer({
           </p>
         ) : null}
 
+        {online ? null : (
+          <span id="message-offline" className="ms-auto text-2xs text-text-muted">
+            {t('connectivity.waiting')}
+          </span>
+        )}
         <button
           type="submit"
-          disabled={isPending || uploading || photo.failed || (body.trim() === '' && !attached)}
-          className="nx-btn-primary ms-auto px-16"
+          disabled={
+            isPending || uploading || photo.failed || !online || (body.trim() === '' && !attached)
+          }
+          aria-describedby={online ? undefined : 'message-offline'}
+          className={`nx-btn-primary px-16 ${online ? 'ms-auto' : ''}`}
         >
           {isPending ? t('common.sending') : uploading ? t('composer.uploading') : t('common.send')}
         </button>
@@ -244,6 +300,22 @@ export function MessageComposer({
           {error} {t('messages.sendFailedHint')}
         </p>
       ) : null}
+
+      <GifPicker
+        open={gifOpen}
+        onClose={() => {
+          setGifOpen(false);
+          inputRef.current?.focus();
+        }}
+        searchEnabled={gifSearch}
+        provider={gifProvider}
+        onChooseFile={() => gifFileRef.current?.click()}
+        onPick={(gif) => {
+          // Same room rule as a file: refused with the reason when the message is already full.
+          const problem = photo.addProviderGif(gif);
+          setError(problem);
+        }}
+      />
     </form>
   );
 }

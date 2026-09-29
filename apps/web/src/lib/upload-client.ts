@@ -72,7 +72,7 @@ export function putToStorage(
  *
  * @param allowVideo whether this surface takes video and the server can transcode it
  */
-export function precheck(file: File, allowVideo = false): string | null {
+export function precheck(file: File, allowVideo = false, allowGif = false): string | null {
   if (allowVideo && isVideoFile(file)) {
     if (file.size === 0) {
       return `${file.name} is empty.`;
@@ -82,7 +82,9 @@ export function precheck(file: File, allowVideo = false): string | null {
     }
     return null;
   }
-  if (!(ACCEPTED_IMAGE_TYPES as readonly string[]).includes(file.type)) {
+  // A GIF is its own media kind on the server (`MediaService.kindFor`), accepted wherever the surface takes one.
+  const gif = allowGif && file.type === 'image/gif';
+  if (!gif && !(ACCEPTED_IMAGE_TYPES as readonly string[]).includes(file.type)) {
     return allowVideo
       ? `${file.name}: add a JPEG or PNG photo, or an MP4, MOV or WebM video.`
       : `${file.name}: only JPEG and PNG photos can be added right now.`;

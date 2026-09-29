@@ -5,7 +5,14 @@ import { compactCount, relativeTime } from '@/lib/format';
 import { PageHeader, EmptyState } from '@/components/ui';
 import { Composer, type PublishablePage } from './Composer';
 import { PostActions } from './PostActions';
-import type { CreatorDashboard, MetaConfig, OwnProfileView, PostView } from '@/lib/types';
+import { EngagementPanel } from '@/components/EngagementPanel';
+import type {
+  CreatorDashboard,
+  CreatorEngagementSeries,
+  MetaConfig,
+  OwnProfileView,
+  PostView,
+} from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Content' };
 
@@ -54,6 +61,11 @@ export default async function ContentPage() {
   const me = await api<OwnProfileView>('/api/v1/users/me');
   const canSchedule = me.canSchedulePosts === true;
 
+  // Daily engagement across these posts, counted on the day it happened. Absent (403) for a personal account.
+  const engagementSeries = await apiOrForbidden<CreatorEngagementSeries>(
+    '/api/v1/creators/me/engagement/series?days=30',
+  );
+
   return (
     <>
       <PageHeader
@@ -84,6 +96,8 @@ export default async function ContentPage() {
           </div>
         </section>
       ) : null}
+
+      {engagementSeries ? <EngagementPanel series={engagementSeries} compact /> : null}
 
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
         Your posts

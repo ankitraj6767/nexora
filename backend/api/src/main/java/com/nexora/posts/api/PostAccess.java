@@ -115,6 +115,10 @@ public interface PostAccess {
      *                    with what the post actually links to
      * @param engagement  reactions + comments, used as a small tie-breaking prior. Not a ranking signal in
      *                    its own right — see {@code SearchDocumentEntity#popularity}
+     * @param mediaKind   {@code SHORT_VIDEO} for a short video's companion post, {@code VIDEO} when any
+     *                    attachment is a video, {@code IMAGE} for any other attachment, null for no media.
+     *                    Derived from the attachments rather than {@code posts_post.kind}, because the
+     *                    composer stores a single-video post as {@code IMAGE}
      */
     record PostSearchSnapshot(
             UUID postId,
@@ -125,7 +129,8 @@ public interface PostAccess {
             String language,
             java.util.List<String> hashtags,
             int engagement,
-            java.time.Instant createdAt
+            java.time.Instant createdAt,
+            String mediaKind
     ) {
         /** Never prints the body: it is user content and this can reach a log line. */
         @Override

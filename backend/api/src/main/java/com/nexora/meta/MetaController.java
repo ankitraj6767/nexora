@@ -49,6 +49,11 @@ public class MetaController {
     private final org.springframework.beans.factory.ObjectProvider<com.nexora.platform.outbound.SmsSender> sms;
     private final org.springframework.beans.factory.ObjectProvider<com.nexora.auth.api.SignInMethods> signIn;
     private final org.springframework.beans.factory.ObjectProvider<com.nexora.media.domain.VideoTranscoder> video;
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.media.domain.GifService> gifs;
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.nexora.translation.domain.TranslationService> translation;
+    /** Search's in-process health indicator; absent in a process without the search module. */
+    private final org.springframework.beans.factory.ObjectProvider<com.nexora.search.api.SearchAvailability> search;
 
     private final com.nexora.media.api.AttachmentLimits attachments;
 
@@ -62,7 +67,15 @@ public class MetaController {
                           org.springframework.beans.factory.ObjectProvider<com.nexora.platform.outbound.SmsSender> sms,
                           org.springframework.beans.factory.ObjectProvider<com.nexora.auth.api.SignInMethods> signIn,
                           org.springframework.beans.factory.ObjectProvider<com.nexora.media.domain.VideoTranscoder> video,
-                          com.nexora.media.api.AttachmentLimits attachments) {
+                          com.nexora.media.api.AttachmentLimits attachments,
+                          org.springframework.beans.factory.ObjectProvider<com.nexora.media.domain.GifService> gifs,
+                          org.springframework.beans.factory.ObjectProvider<
+                                  com.nexora.search.api.SearchAvailability> search,
+                          org.springframework.beans.factory.ObjectProvider<
+                                  com.nexora.translation.domain.TranslationService> translation) {
+        this.search = search;
+        this.gifs = gifs;
+        this.translation = translation;
         this.effectiveLimits = effectiveLimits;
         this.attachments = attachments;
         this.properties = properties;
@@ -107,6 +120,13 @@ public class MetaController {
             // security-critical limiters fail closed. Worth telling a client about, because
             // sign-in may be briefly unavailable.
             degraded.add("cache");
+        }
+
+        // Not a probe: search's own queries on this instance have mostly been failing over the last minute
+        // (SearchHealth). A client can then say "search is unavailable, everything else is working" (RB-33).
+        com.nexora.search.api.SearchAvailability searchHealth = search.getIfAvailable();
+        if (searchHealth != null && searchHealth.degraded()) {
+            degraded.add("search");
         }
 
         return ResponseEntity.ok(new StatusResponse(
@@ -185,14 +205,33 @@ public class MetaController {
                         videoUpload(),
                         // The same derivation GET /auth/mfa reports as webauthnAvailable, so the passkey
                         // button a client draws before sign-in and the one it draws in MFA settings agree.
-                        properties.webauthn() != null && properties.webauthn().configured()),
+                        properties.webauthn() != null && properties.webauthn().configured(),
+                        gifSearch() != null,
+                        // Passwordless sign-in runs on the same ceremony configuration; a separate flag so a
+                        // client can tell a server that has POST /auth/webauthn/login from one that predates it.
+                        properties.webauthn() != null && properties.webauthn().configured(),
+                        translationProvider() != null),
                 new AttachmentConfig(
                         attachments.maxPerMessage(),
                         attachments.allowedAudioTypes(),
                         attachments.allowedDocumentTypes(),
                         attachments.maxAudioBytes(),
                         attachments.maxDocumentBytes(),
-                        attachments.maxAudioSeconds())));
+                        attachments.maxAudioSeconds()),
+                gifSearch(),
+                translationProvider()));
+    }
+
+    /** The machine-translation provider's name, or null when translation is off. */
+    private String translationProvider() {
+        com.nexora.translation.domain.TranslationService service = translation.getIfAvailable();
+        return service != null && service.available() ? service.providerName() : null;
+    }
+
+    /** The configured GIF provider's name ({@code tenor} / {@code giphy}), or null when GIF search is off. */
+    private String gifSearch() {
+        com.nexora.media.domain.GifService service = gifs.getIfAvailable();
+        return service != null && service.available() ? service.providerName() : null;
     }
 
     private boolean phoneSignIn() {
@@ -290,7 +329,17 @@ public class MetaController {
                                long storyDurationSeconds,
                                List<String> supportedLocales,
                                Capabilities capabilities,
-                               AttachmentConfig attachments) {
+                               AttachmentConfig attachments,
+                               /*
+                                * The GIF search provider, "tenor" or "giphy", so the picker can show the attribution
+                                * the provider requires; null when capabilities.gifSearch is false. Additive.
+                                */
+                               String gifProvider,
+                               /*
+                                * The machine-translation provider, "libretranslate", "deepl" or "google", for the
+                                * "Translated by" label; null when capabilities.translation is false. Additive.
+                                */
+                               String translationProvider) {
     }
 
     /**
@@ -326,6 +375,14 @@ public class MetaController {
      * @param webauthn     whether passkey / security-key ceremonies can run here: true exactly when
      *                     {@code nexora.webauthn} has an RP id and at least one origin
      *                     ({@code NexoraProperties.Webauthn#configured()}). Additive; older clients ignore it
+     * @param gifSearch    whether the GIF picker can search a provider ({@code nexora.gif.provider} with its key
+     *                     set). False means the picker offers file upload only. Additive
+     * @param passkeySignIn whether "Sign in with a passkey" (a discoverable credential, no password first —
+     *                     {@code POST /auth/webauthn/login/options} and {@code /login}) works here. The same
+     *                     derivation as {@code webauthn}, published separately so a client never offers the button
+     *                     against a server that only knows passkeys as a second factor. Additive
+     * @param translation  whether "See translation" works here ({@code nexora.translation.provider} with what it needs
+     *                     configured). False means clients offer no translation at all. Additive
      */
     public record Capabilities(boolean endToEndEncryptedMessaging,
                                boolean automatedContentClassification,
@@ -334,7 +391,10 @@ public class MetaController {
                                boolean googleSignIn,
                                boolean appleSignIn,
                                boolean videoUpload,
-                               boolean webauthn) {
+                               boolean webauthn,
+                               boolean gifSearch,
+                               boolean passkeySignIn,
+                               boolean translation) {
     }
 
     public record ReactionType(String key, String iconKey, int sortOrder) {

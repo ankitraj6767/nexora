@@ -9,10 +9,12 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.profiles.api.ProfileSummaries;
 import com.nexora.reactions.api.ReactionTarget;
 import com.nexora.reactions.api.ViewerReactions;
+import com.nexora.stories.api.StoryPollResults;
 import com.nexora.stories.api.StoryStickerView;
 import com.nexora.stories.api.StoryTrayEntry;
 import com.nexora.stories.api.StoryView;
 import com.nexora.stories.api.StoryViewerView;
+import com.nexora.stories.infrastructure.StoryPollVoteRepository;
 import com.nexora.stories.infrastructure.StoryStickerRepository;
 import com.nexora.stories.infrastructure.StoryViewRepository;
 import org.slf4j.Logger;
@@ -20,6 +22,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -57,7 +61,9 @@ public class StoryProjector {
     private final AccountDirectory accounts;
     private final ProfileSummaries profiles;
     private final ViewerReactions reactions;
+    private final StoryPollVoteRepository pollVotes;
     private final ObjectMapper json;
+    private final Clock clock;
 
     public StoryProjector(StoryStickerRepository stickers,
                           StoryViewRepository views,
@@ -65,14 +71,18 @@ public class StoryProjector {
                           AccountDirectory accounts,
                           ProfileSummaries profiles,
                           ViewerReactions reactions,
-                          ObjectMapper json) {
+                          StoryPollVoteRepository pollVotes,
+                          ObjectMapper json,
+                          Clock clock) {
         this.stickers = stickers;
         this.views = views;
         this.media = media;
         this.accounts = accounts;
         this.profiles = profiles;
         this.reactions = reactions;
+        this.pollVotes = pollVotes;
         this.json = json;
+        this.clock = clock;
     }
 
     // ------------------------------------------------------------------ stories
@@ -105,7 +115,7 @@ public class StoryProjector {
         UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
         List<UUID> storyIds = stories.stream().map(StoryEntity::getId).toList();
 
-        Map<UUID, List<StoryStickerView>> stickersByStory = stickersFor(storyIds);
+        Map<UUID, List<StoryStickerView>> stickersByStory = stickersFor(viewerId, stories);
         Set<UUID> watched = viewerId == null
                 ? Set.of()
                 : new HashSet<>(views.findWatchedAmong(viewerId, storyIds));
@@ -252,14 +262,74 @@ public class StoryProjector {
 
     // ------------------------------------------------------------------ helpers
 
-    private Map<UUID, List<StoryStickerView>> stickersFor(Collection<UUID> storyIds) {
+    /**
+     * Stickers for a set of stories, with poll tallies, in at most three queries whatever the set size: the
+     * stickers, the tallies for every poll among them, and the viewer's own votes.
+     */
+    private Map<UUID, List<StoryStickerView>> stickersFor(UUID viewerId, List<StoryEntity> stories) {
+        Map<UUID, StoryEntity> storiesById = new LinkedHashMap<>();
+        stories.forEach(story -> storiesById.put(story.getId(), story));
+        List<StoryStickerEntity> rows = stickers.findByStories(storiesById.keySet());
+
+        List<UUID> pollIds = rows.stream()
+                .filter(sticker -> sticker.getKind() == StoryStickerEntity.StickerKind.POLL)
+                .map(StoryStickerEntity::getId)
+                .toList();
+        Map<UUID, Map<Integer, Long>> tallies = new LinkedHashMap<>();
+        Map<UUID, Integer> ownVotes = new LinkedHashMap<>();
+        if (!pollIds.isEmpty()) {
+            for (Object[] row : pollVotes.tally(pollIds)) {
+                tallies.computeIfAbsent((UUID) row[0], key -> new LinkedHashMap<>())
+                        .put(((Number) row[1]).intValue(), ((Number) row[2]).longValue());
+            }
+            if (viewerId != null) {
+                pollVotes.findOwnAmong(viewerId, pollIds)
+                        .forEach(vote -> ownVotes.put(vote.getStickerId(), vote.getOptionIndex()));
+            }
+        }
+
+        Instant now = clock.instant();
         Map<UUID, List<StoryStickerView>> byStory = new LinkedHashMap<>();
-        for (StoryStickerEntity sticker : stickers.findByStories(storyIds)) {
+        for (StoryStickerEntity sticker : rows) {
+            Map<String, Object> payload = payloadOf(sticker);
+            StoryPollResults poll = null;
+            if (sticker.getKind() == StoryStickerEntity.StickerKind.POLL) {
+                StoryEntity story = storiesById.get(sticker.getStoryId());
+                poll = pollResults(viewerId, story, payload, tallies.getOrDefault(sticker.getId(), Map.of()),
+                        ownVotes.get(sticker.getId()), now);
+            }
             byStory.computeIfAbsent(sticker.getStoryId(), key -> new ArrayList<>())
                     .add(new StoryStickerView(sticker.getId(), sticker.getKind().name(),
-                            payloadOf(sticker), sticker.getPositionX(), sticker.getPositionY()));
+                            payload, sticker.getPositionX(), sticker.getPositionY(), poll));
         }
         return byStory;
+    }
+
+    /**
+     * One poll as this viewer may see it. The disclosure rule lives here and only here — see
+     * {@link StoryPollResults}.
+     */
+    static StoryPollResults pollResults(UUID viewerId, StoryEntity story, Map<String, Object> payload,
+                                        Map<Integer, Long> tally, Integer ownVote, Instant now) {
+        List<String> options = StoryStickerRules.pollOptions(payload);
+        boolean isAuthor = viewerId != null && story != null && viewerId.equals(story.getAuthorId());
+        boolean disclosed = isAuthor || ownVote != null;
+        List<Long> counts = null;
+        Long total = null;
+        if (disclosed) {
+            List<Long> perOption = new ArrayList<>(options.size());
+            long sum = 0;
+            for (int i = 0; i < options.size(); i++) {
+                long count = tally.getOrDefault(i, 0L);
+                perOption.add(count);
+                sum += count;
+            }
+            counts = perOption;
+            total = sum;
+        }
+        boolean live = story != null && story.isLiveFor(now);
+        boolean canVote = viewerId != null && !isAuthor && ownVote == null && live && !options.isEmpty();
+        return new StoryPollResults(options, counts, total, isAuthor ? null : ownVote, canVote);
     }
 
     /**

@@ -1,4 +1,6 @@
 // Server-only (imports next/headers through session helpers). Deliberately not 'use server'.
+import { brand } from '@nexora/design-tokens';
+import { setDeviceChallenge } from './device-challenge';
 import { setMfaChallenge } from './mfa-challenge';
 import { setSession, toSessionTokens } from './session';
 import type { LoginResponse } from './types';
@@ -35,13 +37,35 @@ export async function applyLoginOutcome(outcome: LoginResponse): Promise<Applied
     }
     return { next: '/login/mfa' };
   }
+  if (outcome.status === 'DEVICE_VERIFICATION_REQUIRED') {
+    const device = outcome.deviceVerification;
+    if (!device?.deviceTicket) {
+      return {
+        error: 'This device could not be verified. Try signing in again.',
+        code: 'DEVICE_TICKET_MISSING',
+      };
+    }
+    const saved = await setDeviceChallenge({
+      ticket: device.deviceTicket,
+      ...(device.channel ? { channel: device.channel } : {}),
+      ...(device.destinationHint ? { destinationHint: device.destinationHint } : {}),
+      ...(device.expiresAt ? { expiresAt: device.expiresAt } : {}),
+    });
+    if (!saved) {
+      return {
+        error: 'Signed in, but the next step could not be saved. Check that cookies are enabled.',
+        code: 'SESSION_NOT_PERSISTED',
+      };
+    }
+    return { next: '/login/device' };
+  }
 
   // Tokens are nested under `tokens` and only present when the status is AUTHENTICATED. Checking
   // explicitly rather than trusting the type: this response is exactly where a hand-written type
   // drifted from the server before, and the failure was silent.
   if (outcome.status !== 'AUTHENTICATED' || !outcome.tokens) {
     return {
-      error: 'Nexora returned a sign-in result this app does not understand.',
+      error: `${brand.name} returned a sign-in result this app does not understand.`,
       code: 'UNEXPECTED_LOGIN_STATUS',
     };
   }
@@ -51,7 +75,7 @@ export async function applyLoginOutcome(outcome: LoginResponse): Promise<Applied
   const tokens = toSessionTokens(outcome.tokens);
   if (!tokens) {
     return {
-      error: 'Nexora signed you in but did not return a session. Try again.',
+      error: `${brand.name} signed you in but did not return a session. Try again.`,
       code: 'TOKENS_MISSING',
     };
   }
