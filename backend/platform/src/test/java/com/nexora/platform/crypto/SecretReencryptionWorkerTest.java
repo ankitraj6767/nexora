@@ -42,7 +42,7 @@ class SecretReencryptionWorkerTest {
         store.rows.forEach((id, value) -> {
             assertThat(after.keyIdOf(value)).isEqualTo("2026q3");
             assertThat(new String(after.decrypt(value), StandardCharsets.UTF_8))
-                    .isEqualTo("seed-" + (int) ((UUID) id).getLeastSignificantBits());
+                    .isEqualTo("seed-" + (int) id.getLeastSignificantBits());
         });
 
         SecretReencryptionWorker.Result second = worker.runPass();

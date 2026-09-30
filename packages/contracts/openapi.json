@@ -732,6 +732,9 @@
           "phoneSignIn": {
             "type": "boolean"
           },
+          "translation": {
+            "type": "boolean"
+          },
           "verifiedAgeAssurance": {
             "type": "boolean"
           },
@@ -1302,6 +1305,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "translationProvider": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -10173,6 +10179,48 @@
         "required": [
           "newOwnerId"
         ],
+        "type": "object"
+      },
+      "TranslateRequest": {
+        "properties": {
+          "targetId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "targetLanguage": {
+            "maxLength": 35,
+            "minLength": 0,
+            "type": "string"
+          },
+          "targetType": {
+            "enum": [
+              "POST",
+              "COMMENT"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "targetId",
+          "targetType"
+        ],
+        "type": "object"
+      },
+      "Translation": {
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "sourceLanguage": {
+            "type": "string"
+          },
+          "targetLanguage": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "Trending": {
@@ -27411,6 +27459,36 @@
         },
         "tags": [
           "story-controller"
+        ]
+      }
+    },
+    "/api/v1/translations": {
+      "post": {
+        "operationId": "translate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Translation"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "translation-controller"
         ]
       }
     },

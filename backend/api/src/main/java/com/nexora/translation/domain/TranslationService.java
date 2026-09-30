@@ -91,7 +91,7 @@ public class TranslationService {
         this.cache = cache;
         this.meters = meterProvider.getIfAvailable(SimpleMeterRegistry::new);
         SafeHttpClient http = new SafeHttpClient(meters,
-                new SafeHttpClient.Settings(false, Set.of(443, properties.effectivePort()), properties.timeout()));
+                new SafeHttpClient.Settings(false, allowedPorts(properties), properties.timeout()));
         this.provider = providerFor(properties, http::postJson, json);
         log.info("Translation: {}", properties);
     }
@@ -108,6 +108,15 @@ public class TranslationService {
         this.rateLimiter = rateLimiter;
         this.cache = cache;
         this.meters = meters;
+    }
+
+    /**
+     * 443 plus the configured provider's port. A set, not {@code Set.of(443, port)}: the default port <em>is</em>
+     * 443, and {@code Set.of} throws on a duplicate — which stopped the API from booting at all.
+     */
+    static Set<Integer> allowedPorts(TranslationProperties properties) {
+        return java.util.Collections.unmodifiableSet(
+                new java.util.LinkedHashSet<>(List.of(443, properties.effectivePort())));
     }
 
     static TranslationProvider providerFor(TranslationProperties properties, TranslationProvider.Poster poster,

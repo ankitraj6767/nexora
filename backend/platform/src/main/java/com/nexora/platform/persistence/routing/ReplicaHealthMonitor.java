@@ -64,6 +64,9 @@ public class ReplicaHealthMonitor implements SmartLifecycle {
     record Measurement(long atMillis, double lagSeconds) {
     }
 
+    // The constructor hands `this` to a gauge / Spring setters before returning. Nothing subclasses this class,
+    // so no subclass field can be observed half-initialised; the class is not final only so Spring can proxy it.
+    @SuppressWarnings("this-escape")
     public ReplicaHealthMonitor(DataSource replica, Clock clock, ReplicaRoutingProperties properties,
                                 MeterRegistry meters) {
         this.replica = Objects.requireNonNull(replica);

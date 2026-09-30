@@ -161,6 +161,16 @@ class TranslationServiceTest {
                     poster, JSON)).isInstanceOf(LibreTranslateProvider.class);
             assertThat(TranslationService.providerFor(TranslationProperties.disabled(), poster, JSON)).isNull();
         }
+
+        @Test
+        @DisplayName("the outbound port set tolerates the default port being 443 (it once stopped the API booting)")
+        void allowedPortsDeduplicates() {
+            assertThat(TranslationService.allowedPorts(TranslationProperties.disabled())).containsExactly(443);
+            assertThat(TranslationService.allowedPorts(deepl())).containsExactly(443);
+            assertThat(TranslationService.allowedPorts(
+                    new TranslationProperties("libretranslate", "https://lt.example.org:8443", null, 0, null)))
+                    .containsExactly(443, 8443);
+        }
     }
 
     @Nested

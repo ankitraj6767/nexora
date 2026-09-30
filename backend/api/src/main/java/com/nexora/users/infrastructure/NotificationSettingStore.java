@@ -174,7 +174,7 @@ public class NotificationSettingStore {
 
         try {
             JsonNode document = objectMapper.readTree(json == null ? "{}" : json);
-            document.fields().forEachRemaining(field -> {
+            document.properties().forEach(field -> {
                 NotificationCategory category;
                 try {
                     category = NotificationCategory.valueOf(field.getKey());

@@ -6196,6 +6196,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/translations": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["translate"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/transparency/reports": {
         readonly parameters: {
             readonly query?: never;
@@ -6733,6 +6749,7 @@ export interface components {
             readonly googleSignIn?: boolean;
             readonly passkeySignIn?: boolean;
             readonly phoneSignIn?: boolean;
+            readonly translation?: boolean;
             readonly verifiedAgeAssurance?: boolean;
             readonly videoUpload?: boolean;
             readonly webauthn?: boolean;
@@ -6944,6 +6961,7 @@ export interface components {
             /** Format: int64 */
             readonly storyDurationSeconds?: number;
             readonly supportedLocales?: readonly string[];
+            readonly translationProvider?: string;
         };
         readonly Cluster: {
             /** Format: int32 */
@@ -10025,6 +10043,19 @@ export interface components {
             /** Format: uuid */
             readonly newOwnerId: string;
         };
+        readonly TranslateRequest: {
+            /** Format: uuid */
+            readonly targetId: string;
+            readonly targetLanguage?: string;
+            /** @enum {string} */
+            readonly targetType: "POST" | "COMMENT";
+        };
+        readonly Translation: {
+            readonly provider?: string;
+            readonly sourceLanguage?: string;
+            readonly targetLanguage?: string;
+            readonly text?: string;
+        };
         readonly Trending: {
             /** Format: date-time */
             readonly computedAt?: string;
@@ -10666,6 +10697,8 @@ export type SchemaTokenResponse = components['schemas']['TokenResponse'];
 export type SchemaTopAccount = components['schemas']['TopAccount'];
 export type SchemaTotpEnrolmentResponse = components['schemas']['TotpEnrolmentResponse'];
 export type SchemaTransferOwnershipRequest = components['schemas']['TransferOwnershipRequest'];
+export type SchemaTranslateRequest = components['schemas']['TranslateRequest'];
+export type SchemaTranslation = components['schemas']['Translation'];
 export type SchemaTrending = components['schemas']['Trending'];
 export type SchemaTrendingTerm = components['schemas']['TrendingTerm'];
 export type SchemaTriageRequest = components['schemas']['TriageRequest'];
@@ -21335,6 +21368,30 @@ export interface operations {
                     readonly [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    readonly translate: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["TranslateRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["Translation"];
+                };
             };
         };
     };

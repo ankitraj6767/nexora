@@ -50,6 +50,9 @@ public class ReadReplicaRoutingDataSource extends AbstractRoutingDataSource {
     private final Duration pinWindow;
     private final Map<Reason, Counter> routed;
 
+    // The constructor hands `this` to a gauge / Spring setters before returning. Nothing subclasses this class,
+    // so no subclass field can be observed half-initialised; the class is not final only so Spring can proxy it.
+    @SuppressWarnings("this-escape")
     public ReadReplicaRoutingDataSource(DataSource primary, DataSource replica, ReplicaHealthMonitor health,
                                         PrimaryPinStore pins, Duration pinWindow, MeterRegistry meters) {
         this.primary = Objects.requireNonNull(primary);

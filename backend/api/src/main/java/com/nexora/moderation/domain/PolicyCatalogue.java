@@ -137,7 +137,7 @@ public class PolicyCatalogue {
             JsonNode weights = objectMapper.readTree(entity.getTriageWeights());
 
             Map<ReportReason, ReasonPolicy> reasons = new EnumMap<>(ReportReason.class);
-            taxonomy.fields().forEachRemaining(field -> ReportReason.parse(field.getKey())
+            taxonomy.properties().forEach(field -> ReportReason.parse(field.getKey())
                     .ifPresentOrElse(
                             reason -> reasons.put(reason, parseReason(reason, field.getValue())),
                             // A taxonomy key with no matching enum constant is a policy row written for a
@@ -148,7 +148,7 @@ public class PolicyCatalogue {
                                     entity.getVersion(), field.getKey())));
 
             Map<String, Integer> triageWeights = new HashMap<>();
-            weights.fields().forEachRemaining(field ->
+            weights.properties().forEach(field ->
                     triageWeights.put(field.getKey(), field.getValue().asInt()));
 
             return new Policy(
