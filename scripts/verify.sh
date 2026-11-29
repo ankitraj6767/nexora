@@ -43,7 +43,7 @@ verify.sh checks:
   4. every FROM in infrastructure/docker is pinned by digest
   5. every third-party GitHub Action is pinned (SHA or a major tag we accept)
   6. no private key material is tracked
-  7. Flyway migration versions are unique and contiguous
+  7. Flyway migration versions are unique and contiguous apart from explicit historical reservations
   8. every shell script parses and is executable
   9. no TODO/FIXME without an owner in backend source
 LIST
@@ -243,11 +243,12 @@ if [[ -d database/migrations ]]; then
   # usually means a migration was renamed or dropped on a branch that had already been applied
   # somewhere.
   #
-  # Versions that were deliberately never used. Each entry is a number that no environment has ever applied
-  # and that must never be created later (a late V1030 would sort before migrations already applied and
-  # Flyway would refuse it as out of order). Add to this list only with that guarantee.
-  #   1030, 1031  reserved on a feature branch that landed its schema as V1032/V1033; never applied anywhere.
-  SKIPPED_VERSIONS=" 1030 1031 "
+  # Reserved version numbers must not be backfilled: they sort before migrations already applied.
+  # Add a number only after confirming it was never published or applied.
+  #   1030, 1031  reserved on a feature branch that landed its schema as V1032/V1033.
+  #   1061, 1072, 1077, 1079, 1080  absent throughout the published migration history through b0b594b.
+  # An environment with conflicting history must be reconciled separately, not repaired by renumbering SQL.
+  SKIPPED_VERSIONS=" 1030 1031 1061 1072 1077 1079 1080 "
   gaps=0
   prev=""
   while IFS= read -r v; do

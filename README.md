@@ -27,7 +27,7 @@ surface, on one backend.
 apps/mobile          Flutter 3.44 · Android + iOS
 apps/web             Next.js 15 · React 19 · Tailwind 4
 apps/admin           Next.js 15 · staff + moderation console
-apps/creator-studio  Creator/business surfaces (inside web for now, extraction-ready)
+apps/creator-studio  Next.js · creator and business console
 
 backend/platform     Shared kernel: ids, errors, security, cursors, rate limits, outbox, storage
 backend/api          Spring Boot 3.4 · Java 21 · /api/v1
@@ -42,10 +42,10 @@ docs/                Everything below
 
 ## Honest status
 
-**Phase 1 — engineering foundation.** Phase 0 (all architecture, product, security and operations
-design) is complete. Implementation is in progress; `TODO.md` and
-[`docs/product/FEATURE_MATRIX.md`](docs/product/FEATURE_MATRIX.md) are accurate, which currently means
-almost everything reads `Planned`.
+The web app, staff console, Creator Studio, and Flutter app all exist in this repository. Feature
+coverage and verification vary across clients. [Development status](TODO.md) records implementation
+and known gaps; the [feature matrix](docs/product/FEATURE_MATRIX.md) also includes scope that has not
+been re-audited. Neither document substitutes for a passing CI run or release verification.
 
 Things we **do not** claim, and will not until they are true:
 
@@ -75,8 +75,8 @@ bash scripts/run-realtime.sh  # ws://localhost:8081/ws — optional
 ```
 
 There is no `pnpm bootstrap` step: Flyway applies migrations at boot, `pnpm seed` drives the HTTP API
-rather than the database, and the MinIO buckets are created by `pnpm infra:up`. Flutter is listed under
-requirements for the app that is planned, not one that exists — `apps/mobile` is empty.
+rather than the database, and the MinIO buckets are created by `pnpm infra:up`. See the [Flutter setup
+and verification notes](apps/mobile/README.md) for the Android and iOS client.
 
 Full walkthrough, ports, seeded accounts and troubleshooting: [`LOCAL_SETUP.md`](LOCAL_SETUP.md).
 

@@ -21,7 +21,7 @@
     "build": "pnpm build:packages && pnpm build:web && pnpm build:admin",
     "dev:web": "pnpm --filter @nexora/web dev",
     "dev:admin": "pnpm --filter @nexora/admin dev",
-    "typecheck": "pnpm -r --parallel typecheck",
+    "typecheck": "pnpm --filter @nexora/design-tokens build && pnpm -r --parallel typecheck",
     "lint": "pnpm -r --parallel lint",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md,yml,yaml,css}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md,yml,yaml,css}\"",
