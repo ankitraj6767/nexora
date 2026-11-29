@@ -925,6 +925,7 @@
     "saveFailed": "हम इसे सहेज नहीं सके।"
   },
   "search": {
+    "backToOnboarding": "सेटअप पर वापस जाएँ",
     "title": "खोज",
     "label": "{brand} में खोजें",
     "placeholder": "लोग, पोस्ट और टैग खोजें",

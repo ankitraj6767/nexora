@@ -925,6 +925,7 @@
     "saveFailed": "We could not save that."
   },
   "search": {
+    "backToOnboarding": "Back to onboarding",
     "title": "Search",
     "label": "Search {brand}",
     "placeholder": "Search people, posts and tags",

@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { RecommendationView } from '@/lib/types';
 import { hydratePeople } from '@/lib/people';
+import { ONBOARDING_PEOPLE_ORIGIN, searchPath } from '@/lib/search-origin';
 import { getT } from '@/i18n/server';
 import { OnboardingShell } from '../OnboardingShell';
 import { PersonSuggestion } from '../../discover/PersonSuggestion';
@@ -53,11 +54,15 @@ export default async function OnboardingPeople() {
           <p className="mx-auto mt-4 max-w-prose text-xs text-text-muted">
             {t('onboarding.peopleEmptyBody')}
           </p>
-          <Link href="/search" className="nx-btn-secondary mt-16">
-            {t('messages.peopleSearchLabel')}
-          </Link>
         </div>
       )}
+
+      <Link
+        href={searchPath(new URLSearchParams({ tab: 'people' }), ONBOARDING_PEOPLE_ORIGIN)}
+        className="nx-btn-secondary"
+      >
+        {t('messages.peopleSearchLabel')}
+      </Link>
 
       <div className="mt-16 flex items-center justify-between gap-8">
         <Link href="/onboarding/communities" className="nx-btn-ghost px-12">

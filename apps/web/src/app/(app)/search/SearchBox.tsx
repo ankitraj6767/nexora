@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { brand } from '@nexora/design-tokens';
 import { useT } from '@/i18n/client';
 import { tagPath } from '@/lib/hashtags';
+import { searchPath, type SearchOrigin } from '@/lib/search-origin';
 import { suggestTags, suggestUsers, type Suggestion } from '../../_ui/suggest-actions';
 import { SuggestionList, optionId } from '../../_ui/SuggestionList';
 
@@ -30,7 +31,15 @@ import { SuggestionList, optionId } from '../../_ui/SuggestionList';
  */
 const DEBOUNCE_MS = 200;
 
-export function SearchBox({ initialQuery, tab }: { initialQuery: string; tab: string }) {
+export function SearchBox({
+  initialQuery,
+  tab,
+  origin,
+}: {
+  initialQuery: string;
+  tab: string;
+  origin?: SearchOrigin;
+}) {
   const t = useT();
   const router = useRouter();
   const [value, setValue] = useState(initialQuery);
@@ -86,12 +95,12 @@ export function SearchBox({ initialQuery, tab }: { initialQuery: string; tab: st
         const query = value.trim();
         if (query === '') {
           // Empty submit goes to the discovery surface rather than searching for nothing.
-          router.push('/search');
+          router.push(searchPath(new URLSearchParams(origin ? { tab } : {}), origin));
           return;
         }
         // The tab is preserved across a new query: somebody filtered to People and then refined their
         // words almost never wanted to be dropped back to Top.
-        router.push(`/search?q=${encodeURIComponent(query)}&tab=${tab}`);
+        router.push(searchPath(new URLSearchParams({ q: query, tab }), origin));
       }}
       className="flex gap-8"
     >

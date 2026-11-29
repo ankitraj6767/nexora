@@ -1,5 +1,11 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
+import {
+  ONBOARDING_PEOPLE_PATH,
+  readSearchOrigin,
+  searchPath,
+  type SearchOrigin,
+} from '@/lib/search-origin';
 import { api } from '@/lib/api';
 import type {
   CommunityView,
@@ -111,6 +117,7 @@ type RawParams = {
   q?: string;
   tab?: string;
   cursor?: string;
+  from?: string | string[];
   since?: string;
   until?: string;
   media?: string;
@@ -160,7 +167,13 @@ function filtersFor(tab: TabKey, filters: Filters): Filters {
 }
 
 /** A `/search` link for this query, tab, filters and (optionally) a page cursor. */
-function searchHref(query: string, tab: TabKey, filters: Filters, cursor?: string | null): string {
+function searchHref(
+  query: string,
+  tab: TabKey,
+  filters: Filters,
+  origin?: SearchOrigin,
+  cursor?: string | null,
+): string {
   const params = new URLSearchParams({ q: query, tab });
   const own = filtersFor(tab, filters);
   for (const key of ['since', 'until', 'media', 'sort', 'upcoming'] as const) {
@@ -172,7 +185,7 @@ function searchHref(query: string, tab: TabKey, filters: Filters, cursor?: strin
   if (cursor) {
     params.set('cursor', cursor);
   }
-  return `/search?${params}`;
+  return searchPath(params, origin);
 }
 
 /** The API query string for a tab: the text, page size, cursor and the filters that tab takes. */
@@ -199,6 +212,7 @@ function apiQuery(
 export default async function SearchPage({ searchParams }: { searchParams: Promise<RawParams> }) {
   const params = await searchParams;
   const { q, tab } = params;
+  const origin = readSearchOrigin(params.from);
   const [t, locale] = await Promise.all([getT(), getFormatLocale()]);
   const query = (q ?? '').trim();
   const active = TABS.find((candidate) => candidate.key === tab) ?? TABS[0];
@@ -223,7 +237,8 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
         */}
         <h1 className="sr-only">{t('search.title')}</h1>
 
-        <SearchBox initialQuery="" tab={active.key} />
+        {origin ? <BackToOnboarding t={t} /> : null}
+        <SearchBox initialQuery="" tab={active.key} origin={origin} />
 
         {recent && recent.length > 0 ? (
           <section aria-labelledby="recent-heading" className="space-y-8">
@@ -237,7 +252,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
               {recent.map((entry) => (
                 <li key={`${entry.query}-${entry.searchedAt}`}>
                   <Link
-                    href={`/search?q=${encodeURIComponent(entry.query)}`}
+                    href={searchPath(new URLSearchParams({ q: entry.query }), origin)}
                     className="nx-focusable flex min-h-tap items-center justify-between gap-8 px-12 hover:bg-surface-hover"
                   >
                     <span className="truncate text-sm text-text">{entry.query}</span>
@@ -273,7 +288,10 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
               {trending.terms.map((term) => (
                 <li key={term.term}>
                   <Link
-                    href={tagHref(term.term) ?? `/search?q=${encodeURIComponent(term.term)}`}
+                    href={
+                      tagHref(term.term) ??
+                      searchPath(new URLSearchParams({ q: term.term }), origin)
+                    }
                     className="nx-focusable flex min-h-tap items-center justify-between gap-8 px-12 hover:bg-surface-hover"
                   >
                     <span className="truncate text-sm font-medium text-text">{term.term}</span>
@@ -355,7 +373,8 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
     <div className="space-y-16">
       <h1 className="sr-only">{t('search.resultsFor', { query })}</h1>
 
-      <SearchBox initialQuery={query} tab={active.key} />
+      {origin ? <BackToOnboarding t={t} /> : null}
+      <SearchBox initialQuery={query} tab={active.key} origin={origin} />
 
       {outcome && !cursor ? (
         // The query's length and the result count, never the query. Only the first page: paging through
@@ -380,7 +399,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
           return (
             <Link
               key={candidate.key}
-              href={searchHref(query, candidate.key, filters)}
+              href={searchHref(query, candidate.key, filters, origin)}
               aria-current={isActive ? 'page' : undefined}
               className={`nx-focusable -mb-1 flex min-h-tap shrink-0 items-center rounded-t-md border-b-2 px-16 text-sm font-medium transition-colors duration-fast ${
                 isActive
@@ -395,24 +414,26 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
       </nav>
 
       {active.key === 'posts' || active.key === 'videos' ? (
-        <PostFilterBar query={query} tab={active.key} filters={filters} t={t} />
+        <PostFilterBar query={query} tab={active.key} filters={filters} origin={origin} t={t} />
       ) : null}
 
-      {active.key === 'events' ? <EventsWhen query={query} filters={filters} t={t} /> : null}
+      {active.key === 'events' ? (
+        <EventsWhen query={query} filters={filters} origin={origin} t={t} />
+      ) : null}
 
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
           <div className="mt-16 flex flex-wrap justify-center gap-8">
             <Link
-              href={searchHref(query, active.key, filters, cursor)}
+              href={searchHref(query, active.key, filters, origin, cursor)}
               className="nx-btn-secondary"
             >
               {t('common.retry')}
             </Link>
             {hasActiveFilters(active.key, filters) || cursor ? (
               // A rejected filter or an expired page link retries into the same error; this is the way out.
-              <Link href={searchHref(query, active.key, {})} className="nx-btn-secondary">
+              <Link href={searchHref(query, active.key, {}, origin)} className="nx-btn-secondary">
                 {t('search.clearFilters')}
               </Link>
             ) : null}
@@ -541,13 +562,16 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
           className="flex flex-wrap justify-center gap-8 pb-24"
         >
           {cursor ? (
-            <Link href={searchHref(query, active.key, filters)} className="nx-btn-secondary">
+            <Link
+              href={searchHref(query, active.key, filters, origin)}
+              className="nx-btn-secondary"
+            >
               {t('search.firstPage')}
             </Link>
           ) : null}
           {nextCursor ? (
             <Link
-              href={searchHref(query, active.key, filters, nextCursor)}
+              href={searchHref(query, active.key, filters, origin, nextCursor)}
               className="nx-btn-secondary"
             >
               {t('search.moreResults')}
@@ -560,6 +584,14 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
         <p className="pb-24 text-center text-xs text-text-subtle">{t('search.moreExist')}</p>
       ) : null}
     </div>
+  );
+}
+
+function BackToOnboarding({ t }: { t: Translator }) {
+  return (
+    <Link href={ONBOARDING_PEOPLE_PATH} className="nx-btn-secondary">
+      {t('search.backToOnboarding')}
+    </Link>
   );
 }
 
@@ -576,11 +608,13 @@ function PostFilterBar({
   query,
   tab,
   filters,
+  origin,
   t,
 }: {
   query: string;
   tab: 'posts' | 'videos';
   filters: Filters;
+  origin?: SearchOrigin;
   t: Translator;
 }) {
   const own = filtersFor(tab, filters);
@@ -595,6 +629,7 @@ function PostFilterBar({
       aria-label={t('search.filterBar')}
       className="nx-card flex flex-wrap items-end gap-12 p-12"
     >
+      {origin ? <input type="hidden" name="from" value={origin} /> : null}
       <input type="hidden" name="q" value={query} />
       <input type="hidden" name="tab" value={tab} />
       <label className={field}>
@@ -638,7 +673,7 @@ function PostFilterBar({
         </button>
         {hasActiveFilters(tab, filters) ? (
           <Link
-            href={searchHref(query, tab, {})}
+            href={searchHref(query, tab, {}, origin)}
             className="nx-focusable flex min-h-tap items-center px-8 text-sm text-accent-text"
           >
             {t('search.clearFilters')}
@@ -650,7 +685,17 @@ function PostFilterBar({
 }
 
 /** Upcoming (the default, soonest first) or all events including past ones (most recent first). */
-function EventsWhen({ query, filters, t }: { query: string; filters: Filters; t: Translator }) {
+function EventsWhen({
+  query,
+  filters,
+  origin,
+  t,
+}: {
+  query: string;
+  filters: Filters;
+  origin?: SearchOrigin;
+  t: Translator;
+}) {
   const includePast = filters.upcoming === 'false';
   const options = [
     { key: 'upcoming', label: t('search.upcomingOnly'), active: !includePast, filters: {} },
@@ -666,7 +711,7 @@ function EventsWhen({ query, filters, t }: { query: string; filters: Filters; t:
       {options.map((option) => (
         <Link
           key={option.key}
-          href={searchHref(query, 'events', option.filters)}
+          href={searchHref(query, 'events', option.filters, origin)}
           aria-current={option.active ? 'true' : undefined}
           className={`nx-focusable flex min-h-tap items-center rounded-full border px-16 text-sm font-medium ${
             option.active
