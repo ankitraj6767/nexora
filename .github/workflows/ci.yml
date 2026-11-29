@@ -1563,11 +1563,17 @@ jobs:
   # No mocks. A mocked E2E verifies that components render a fixture, which was
   # never the part in doubt.
   # --------------------------------------------------------------------------
-  e2e:
-    name: Browser end-to-end
+  browser-projects:
+    name: Browser end-to-end (${{ matrix.project }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: static
+    strategy:
+      # Each project gets its own database, Redis limiter and object store.
+      # Keep one Playwright worker per project; don't multiply writers inside a runner.
+      fail-fast: false
+      matrix:
+        project: [chromium, mobile]
 
     services:
       postgres:
@@ -1709,9 +1715,12 @@ jobs:
         # Accessibility: e2e/accessibility.spec.ts (skip link, labels, focus ring,
         # headings) and e2e/a11y.spec.ts (axe, WCAG 2.0/2.1 A and AA, failing on serious
         # or critical findings) both run here, because testDir is ./e2e.
-        run: pnpm --filter @nexora/web test:e2e
+        env:
+          NEXORA_BROWSER_PROJECT: ${{ matrix.project }}
+        run: pnpm --filter @nexora/web test:e2e --project="$NEXORA_BROWSER_PROJECT"
 
       - name: Core Web Vitals (LCP, CLS, TBT, INP proxy)
+        if: ${{ success() && matrix.project == 'chromium' }}
         # scripts/check-web-vitals.mjs against the production build the suite above just
         # made, budgets from scripts/web-budgets.json#vitals. After the suite so the
         # public-post page has a post to load (the suite creates public posts). Its own
@@ -1729,7 +1738,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.project }}
           path: |
             apps/web/playwright-report
             apps/web/test-results
@@ -1740,9 +1749,22 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-api-log
+          name: e2e-api-log-${{ matrix.project }}
           path: /tmp/boot.log
           retention-days: 7
+
+  e2e:
+    # Preserve the established check name; a missing or failed project cannot pass it.
+    name: Browser end-to-end
+    needs: browser-projects
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both isolated browser projects
+        env:
+          BROWSER_PROJECTS_RESULT: ${{ needs.browser-projects.result }}
+        run: test "$BROWSER_PROJECTS_RESULT" = success
 
   # --------------------------------------------------------------------------
   # The staff console, in a real browser, against the real API.

@@ -80,18 +80,19 @@ test.describe('discover', () => {
     await signIn(page, account);
     await page.goto('/discover');
 
-    await expect(page.getByRole('heading', { name: 'Discover', level: 1 })).toBeVisible();
+    const discover = page.getByRole('main').getByRole('region', { name: 'Discover', exact: true });
+    await expect(discover.getByRole('heading', { name: 'Discover', level: 1 })).toBeVisible();
 
     /*
      * The reason, not just the fact. An account with no follows and no memberships has nothing to compute
      * suggestions from, and the alternative reading of a bare "nothing here" is that the product is broken.
      */
-    await expect(page.getByRole('heading', { name: 'Nothing to suggest yet' })).toBeVisible();
-    await expect(page.getByText(/Suggestions are built from who you already know/)).toBeVisible();
+    await expect(discover.getByRole('heading', { name: 'Nothing to suggest yet' })).toBeVisible();
+    await expect(discover.getByText(/Suggestions are built from who you already know/)).toBeVisible();
 
     // And it offers the two actions that would actually change the outcome.
-    await expect(page.getByRole('link', { name: 'Find people' })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Browse communities' })).toBeVisible();
+    await expect(discover.getByRole('link', { name: 'Find people' })).toBeVisible();
+    await expect(discover.getByRole('link', { name: 'Browse communities' })).toBeVisible();
   });
 
   test('trending distinguishes "not computed yet" from "nothing qualified"', async ({ page }) => {

@@ -279,66 +279,139 @@ test.describe('messaging', () => {
 test.describe('message photos and reactions', () => {
   test('a photo is sent and seen by the recipient, who reacts to it', async ({ browser }) => {
     test.slow();
-    const alice = await createVerifiedAccount('msgpica');
-    const bob = await createVerifiedAccount('msgpicb');
-    await befriend(alice, bob);
+    const [alice, bob] = await test.step(
+      'Create and connect two distinct accounts',
+      async () => {
+        const sender = await createVerifiedAccount('msgpica');
+        const recipient = await createVerifiedAccount('msgpicb');
+        await befriend(sender, recipient);
+        return [sender, recipient] as const;
+      },
+      { timeout: 15_000 },
+    );
 
     const aliceContext = await browser.newContext();
     const bobContext = await browser.newContext();
     try {
       const alicePage = await aliceContext.newPage();
       const bobPage = await bobContext.newPage();
-      await signIn(alicePage, alice);
-      await signIn(bobPage, bob);
-
-      await alicePage.goto(`/u/${bob.handle}`);
-      await alicePage.getByRole('button', { name: 'Message', exact: true }).click();
-      await alicePage.waitForURL(/\/messages\/[0-9a-f-]{36}$/);
-      const conversationUrl = alicePage.url();
-
-      await alicePage.getByLabel('Attach a photo').setInputFiles({
-        name: 'hello.png',
-        mimeType: 'image/png',
-        buffer: gradientPng(480, 320),
-      });
-      const send = alicePage.getByRole('button', { name: 'Send', exact: true });
-      await expect(send).toBeEnabled({ timeout: 30_000 });
-      await alicePage.getByLabel('Description of photo 1', { exact: true }).fill('A test gradient');
-      await send.click();
-      await expect(alicePage.getByRole('list', { name: 'Attached photos' })).toHaveCount(0, {
-        timeout: 15_000,
-      });
-
-      // Bob sees the processed photo with its description, loaded from its signed URL.
-      await bobPage.goto(conversationUrl);
-      const photo = bobPage.getByRole('img', { name: 'A test gradient' });
-      await expect(async () => {
-        await bobPage.reload();
-        await expect(photo).toBeVisible({ timeout: 2_000 });
-      }).toPass({ timeout: 60_000 });
-
-      // And reacts. Hover reveals the control; it is also in the tab order.
-      await photo.hover();
-      await bobPage.getByRole('button', { name: 'React to message' }).first().click();
-      // The count is optimistic, so the save is awaited before reloading: a reload would otherwise
-      // abort the in-flight server action and the test would be asserting on a request it cancelled.
-      const saved = bobPage.waitForResponse(
-        (response) =>
-          response.request().method() === 'POST' &&
-          response.request().headers()['next-action'] !== undefined,
+      await test.step(
+        'Sign in as sender and recipient in separate sessions',
+        async () => {
+          // Sign in sequentially: the account helper clears the shared test rate limiter.
+          await signIn(alicePage, alice);
+          await signIn(bobPage, bob);
+        },
+        { timeout: 16_000 },
       );
-      await bobPage.getByRole('button', { name: 'Love', exact: true }).click();
-      await expect(bobPage.getByText(/1 reaction/)).toBeVisible();
-      await saved;
 
-      // The reaction is real: it survives a reload and Alice sees it too.
-      await bobPage.reload();
-      await expect(bobPage.getByText(/1 reaction/)).toBeVisible();
-      await alicePage.reload();
-      await expect(alicePage.getByText(/1 reaction/)).toBeVisible();
+      const conversationUrl = await test.step(
+        'Open the exact direct conversation',
+        async () => {
+          await alicePage.goto(`/u/${bob.handle}`, { timeout: 8_000 });
+          await alicePage
+            .getByRole('main')
+            .getByRole('button', { name: 'Message', exact: true })
+            .click({
+              timeout: 8_000,
+            });
+          await alicePage.waitForURL(/\/messages\/[0-9a-f-]{36}$/, { timeout: 8_000 });
+          return alicePage.url();
+        },
+        { timeout: 13_000 },
+      );
+
+      await test.step(
+        'Upload the image and submit the composed message',
+        async () => {
+          const composer = alicePage.getByRole('main');
+          await composer.getByLabel('Attach a photo', { exact: true }).setInputFiles(
+            {
+              name: 'hello.png',
+              mimeType: 'image/png',
+              buffer: gradientPng(480, 320),
+            },
+            { timeout: 8_000 },
+          );
+          const send = composer.getByRole('button', { name: 'Send', exact: true });
+          await expect(send).toBeEnabled({ timeout: 25_000 });
+          await composer
+            .getByLabel('Description of photo 1', { exact: true })
+            .fill('A test gradient');
+          await send.click({ timeout: 6_000 });
+          await expect(composer.getByRole('list', { name: 'Attached photos' })).toHaveCount(0, {
+            timeout: 12_000,
+          });
+        },
+        { timeout: 31_000 },
+      );
+
+      const photoOn = (page: typeof bobPage) =>
+        page.getByRole('main').getByRole('img', { name: 'A test gradient', exact: true });
+      const messageOn = (page: typeof bobPage) =>
+        page
+          .getByRole('main')
+          .getByRole('listitem')
+          .filter({
+            has: page.getByRole('img', { name: 'A test gradient', exact: true }),
+          });
+
+      await test.step(
+        'Recipient opens and decodes the exact signed image',
+        async () => {
+          await bobPage.goto(conversationUrl, { timeout: 6_000, waitUntil: 'domcontentloaded' });
+          const photo = photoOn(bobPage);
+          let firstRead = true;
+          // The real worker may still be processing; poll only this authorized conversation.
+          await expect(async () => {
+            if (!firstRead) await bobPage.reload({ timeout: 5_000, waitUntil: 'domcontentloaded' });
+            firstRead = false;
+            await expect(photo).toBeVisible({ timeout: 2_000 });
+            await photo.scrollIntoViewIfNeeded({ timeout: 2_000 });
+            expect(
+              await photo.evaluate(
+                (image: HTMLImageElement) => image.complete && image.naturalWidth > 0,
+                undefined,
+                { timeout: 2_000 },
+              ),
+            ).toBe(true);
+          }).toPass({ timeout: 20_000 });
+        },
+        { timeout: 27_000 },
+      );
+
+      await test.step(
+        'React to that exact message and verify both participants can read it back',
+        async () => {
+          const message = messageOn(bobPage);
+          await message.getByRole('button', { name: 'React to message', exact: true }).click({
+            timeout: 6_000,
+          });
+          // Register before the click and wait for the server action, not just optimistic UI.
+          const [saved] = await Promise.all([
+            bobPage.waitForResponse(
+              (response) =>
+                response.url() === conversationUrl &&
+                response.request().method() === 'POST' &&
+                response.request().headers()['next-action'] !== undefined,
+              { timeout: 8_000 },
+            ),
+            message.getByRole('button', { name: 'Love', exact: true }).click({ timeout: 6_000 }),
+          ]);
+          expect(saved.ok()).toBe(true);
+          await expect(message.getByText(/1 reaction/)).toBeVisible({ timeout: 6_000 });
+
+          await bobPage.reload({ timeout: 8_000 });
+          await expect(messageOn(bobPage).getByText(/1 reaction/)).toBeVisible({ timeout: 6_000 });
+          await alicePage.reload({ timeout: 8_000 });
+          await expect(messageOn(alicePage).getByText(/1 reaction/)).toBeVisible({
+            timeout: 6_000,
+          });
+        },
+        { timeout: 25_000 },
+      );
     } finally {
-      await aliceContext.close();
-      await bobContext.close();
+      await Promise.allSettled([aliceContext.close(), bobContext.close()]);
     }
   });
 });
