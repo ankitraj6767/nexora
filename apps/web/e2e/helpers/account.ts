@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import type { Page } from '@playwright/test';
@@ -61,12 +62,16 @@ export function clearRateLimits(): void {
 
 /** A unique identity per test, so runs never collide on a taken handle. */
 export function uniqueAccount(prefix: string): TestAccount {
-  // Timestamp plus randomness: a timestamp alone collides when two tests start inside the same
-  // millisecond, which happens more often than it sounds.
-  const unique = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+  // Keep the entire random suffix while respecting the API's 24-character limit.
+  // Test authors may use descriptive prefixes that would otherwise fail signup first.
+  if (!/^[a-z0-9]+$/.test(prefix)) {
+    throw new Error('Expected an alphanumeric lowercase test account prefix.');
+  }
+  const unique = randomBytes(6).toString('hex');
+  const handle = prefix.slice(0, 24 - unique.length) + unique;
   return {
-    handle: `${prefix}${unique}`.slice(0, 30),
-    email: `${prefix}${unique}@nexora.test`,
+    handle,
+    email: `${handle}@nexora.test`,
     password: `e2e-playwright-${unique}`,
     displayName: 'Playwright Probe',
   };
