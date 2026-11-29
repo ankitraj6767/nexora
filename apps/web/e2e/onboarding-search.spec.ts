@@ -37,3 +37,46 @@ test('people search returns a new user to the same onboarding step', async ({ pa
   await page.goto('/search?from=onboarding-people&from=other');
   await expect(back).toHaveCount(0);
 });
+
+test('a search link with repeated settings lets the signed-in user start over', async ({
+  page,
+}) => {
+  await signIn(page, await createVerifiedAccount('e2esearchlink'));
+  for (const entries of [
+    [
+      ['q', 'monsoon walks'],
+      ['q', 'coastal walks'],
+    ],
+    [
+      ['q', 'monsoon walks'],
+      ['tab', 'posts'],
+      ['since', '2026-11-01'],
+      ['since', '2026-11-20'],
+    ],
+    [
+      ['q', 'monsoon walks'],
+      ['tab', 'posts'],
+      ['cursor', 'older-page'],
+      ['cursor', 'newer-page'],
+    ],
+  ]) {
+    const query = new URLSearchParams(entries);
+    query.set('from', 'onboarding-people');
+    expect((await page.goto('/search?' + query.toString()))?.status()).toBe(200);
+    const notice = page.getByRole('alert').filter({ hasText: 'Some settings are repeated' });
+    await expect(notice).toContainText('Some settings are repeated in this search link.');
+    await expect(notice.getByRole('link', { name: 'Start a new search' })).toHaveAttribute(
+      'href',
+      '/search?from=onboarding-people',
+    );
+    await expect(page.getByRole('link', { name: 'Back to onboarding' })).toHaveAttribute(
+      'href',
+      '/onboarding/people',
+    );
+  }
+  await page.getByRole('link', { name: 'Start a new search' }).click();
+  await expect(page.getByRole('combobox', { name: /search/i })).toHaveValue('');
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Some settings are repeated' }),
+  ).toHaveCount(0);
+});

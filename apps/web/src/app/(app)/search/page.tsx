@@ -7,6 +7,7 @@ import {
   type SearchOrigin,
 } from '@/lib/search-origin';
 import { api } from '@/lib/api';
+import { readSearchParams, type RawSearchParams, type SearchParams } from '@/lib/search-params';
 import type {
   CommunityView,
   EventView,
@@ -113,18 +114,6 @@ type Outcome =
   | { kind: 'pages'; items: PageView[] }
   | { kind: 'events'; page: Page<EventView> };
 
-type RawParams = {
-  q?: string;
-  tab?: string;
-  cursor?: string;
-  from?: string | string[];
-  since?: string;
-  until?: string;
-  media?: string;
-  sort?: string;
-  upcoming?: string;
-};
-
 /**
  * The filters as the URL carries them, blanks dropped. Values are passed to the server as typed — it validates
  * them — except the two closed choices, where an unknown value is simply not a filter.
@@ -138,7 +127,7 @@ interface Filters {
   upcoming?: 'false';
 }
 
-function readFilters(params: RawParams): Filters {
+function readFilters(params: SearchParams): Filters {
   const text = (value: string | undefined) => {
     const trimmed = value?.trim();
     return trimmed ? trimmed : undefined;
@@ -209,11 +198,34 @@ function apiQuery(
   return params.toString();
 }
 
-export default async function SearchPage({ searchParams }: { searchParams: Promise<RawParams> }) {
-  const params = await searchParams;
-  const { q, tab } = params;
-  const origin = readSearchOrigin(params.from);
+export default async function SearchPage({
+  searchParams,
+}: {
+  searchParams: Promise<RawSearchParams>;
+}) {
+  const raw = await searchParams;
+  const origin = readSearchOrigin(raw.from);
+  const params = readSearchParams(raw);
   const [t, locale] = await Promise.all([getT(), getFormatLocale()]);
+  if (!params) {
+    return (
+      <div className="space-y-16">
+        <h1 className="sr-only">{t('search.title')}</h1>
+        {origin ? <BackToOnboarding t={t} /> : null}
+        <div role="alert" className="nx-card p-24 text-center">
+          <p className="text-base text-text">{t('search.repeatedSettings')}</p>
+          <Link
+            href={searchPath(new URLSearchParams(), origin)}
+            prefetch={false}
+            className="nx-btn-secondary mt-16"
+          >
+            {t('search.startOver')}
+          </Link>
+        </div>
+      </div>
+    );
+  }
+  const { q, tab } = params;
   const query = (q ?? '').trim();
   const active = TABS.find((candidate) => candidate.key === tab) ?? TABS[0];
   const filters = readFilters(params);

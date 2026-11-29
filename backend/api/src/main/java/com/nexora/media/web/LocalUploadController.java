@@ -9,6 +9,7 @@ import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.RequiresPermission;
 import com.nexora.platform.storage.LocalFilesystemObjectStorage;
 import com.nexora.platform.storage.ObjectStoragePort;
+import io.swagger.v3.oas.annotations.Hidden;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -39,6 +40,8 @@ import org.springframework.web.bind.annotation.RestController;
  * local development does not need to prove it can absorb a 25 MiB PUT, and a small limit here means a
  * developer who accidentally ships this configuration finds out immediately rather than under load.
  */
+// Ticket clients use the returned upload URL; this provider-specific transport is not portable API.
+@Hidden
 @RestController
 @RequestMapping("/api/v1/media/local-upload")
 @ConditionalOnProperty(name = "nexora.storage.provider", havingValue = "local")

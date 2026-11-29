@@ -128,6 +128,10 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 fi
 
 if [ "$SIZE_BYTES" -gt "$MAX_BYTES" ]; then
+  # A read-only diagnosis of the same measured universal file. Never substitute
+  # a split APK, print entry names, or turn a budget failure into a pass.
+  python3 "$MOBILE_DIR/tool/apk_footprint.py" "$APK" ||
+    echo "APK footprint unavailable; the universal size gate is unchanged." >&2
   echo "::error::release APK is $(mib "$SIZE_BYTES"), over its $(mib "$MAX_BYTES") budget by $(mib $((-HEADROOM))). Shrink it, or raise maxBytes in tool/apk_budget.json in a reviewed change that says what grew."
   exit 1
 fi

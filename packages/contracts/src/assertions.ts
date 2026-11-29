@@ -10,7 +10,7 @@
  * reasoning that produced the bug was reasonable at the time, which means it can recur.
  */
 
-import type { LoginResponse, TokenResponse, ProfileView } from './index';
+import type { LoginResponse, TokenResponse, ProfileView, Paths } from './index';
 
 /* -------------------------------------------------------------------------- login token nesting */
 
@@ -63,3 +63,14 @@ export type ProfileViewHasNoRoles = ProfileView['roles'];
 
 /** What the layout actually reads. No error expected. */
 export type ProfileViewHasAHandle = ProfileView['handle'];
+
+/* ------------------------------------------------------------------------- portable media upload */
+
+/** Request the portable ticket, then upload using the URL and method in its response. */
+export type PortableMediaUploadTicket = Paths['/api/v1/media/tickets']['post'];
+
+type AssertTrue<T extends true> = T;
+// The local provider's opaque ticket destination is not a portable API route.
+export type LocalUploadTransportIsNotPortable = AssertTrue<
+  '/api/v1/media/local-upload' extends keyof Paths ? false : true
+>;

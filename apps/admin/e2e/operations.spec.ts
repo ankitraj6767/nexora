@@ -123,7 +123,8 @@ test.describe('runtime configuration', () => {
     test.skip((await firstEdit.count()) === 0, 'no overridable settings in this build');
     await expect(page.getByText(/bounds .+–.+ · default/).first()).toBeVisible();
 
-    const row = page.locator('li', { has: firstEdit });
+    const row = firstEdit.locator('xpath=ancestor::li[1]');
+    await expect(row).toHaveCount(1);
     await firstEdit.click();
     // Far outside any sensible bound for either type; an ISO duration field rejects it as well.
     const value = row.getByLabel(/^New value/);

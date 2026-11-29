@@ -954,6 +954,8 @@
     "eventLabel": "Event",
     "communityLabel": "Community",
     "failed": "We could not run that search.",
+    "repeatedSettings": "Some settings are repeated in this search link.",
+    "startOver": "Start a new search",
     "clearConfirm": "Clear your search history? This cannot be undone.",
     "keepIt": "Keep it",
     "clearing": "Clearing…",
