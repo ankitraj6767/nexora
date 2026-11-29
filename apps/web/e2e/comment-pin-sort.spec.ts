@@ -9,8 +9,12 @@ import { apiAs } from './helpers/api';
  * Comments are written over the API so their order is known; the thread's rendered order and the server's
  * `pinned` flag are then checked against each other.
  */
+function commentThread(page: Page) {
+  return page.getByRole('main').locator('section[aria-labelledby="comments-heading"]');
+}
+
 function commentBodies(page: Page) {
-  return page.locator('section[aria-labelledby="comments-heading"] article p.whitespace-pre-wrap');
+  return commentThread(page).locator('article p.whitespace-pre-wrap');
 }
 
 test.describe('comments: sort and pin', () => {
@@ -42,7 +46,7 @@ test.describe('comments: sort and pin', () => {
     await page.goto(`/p/${post.id}`);
 
     // Default is oldest first.
-    const sort = page.getByRole('navigation', { name: 'Sort comments' });
+    const sort = commentThread(page).getByRole('navigation', { name: 'Sort comments' });
     await expect(sort.getByRole('link', { name: 'Oldest' })).toHaveAttribute(
       'aria-current',
       'true',
@@ -55,7 +59,7 @@ test.describe('comments: sort and pin', () => {
     await expect(commentBodies(page).first()).toHaveText('The second comment');
 
     // Pin the older comment: it now leads even the newest-first order.
-    const firstArticle = page.locator('article', { hasText: 'The first comment' });
+    const firstArticle = commentThread(page).locator('article', { hasText: 'The first comment' });
     await firstArticle.getByRole('button', { name: 'Pin', exact: true }).click();
     await expect(firstArticle.getByText('Pinned', { exact: true })).toBeVisible({
       timeout: 15_000,
@@ -93,7 +97,9 @@ test.describe('comments: sort and pin', () => {
 
     await signIn(page, reader);
     await page.goto(`/p/${post.id}`);
-    await expect(page.getByText('A reader comment')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Pin', exact: true })).toHaveCount(0);
+    await expect(commentThread(page).getByText('A reader comment', { exact: true })).toBeVisible();
+    await expect(commentThread(page).getByRole('button', { name: 'Pin', exact: true })).toHaveCount(
+      0,
+    );
   });
 });

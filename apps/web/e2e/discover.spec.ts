@@ -101,7 +101,7 @@ test.describe('discover', () => {
     await signIn(page, account);
     await page.goto('/discover');
 
-    const section = page.getByRole('region', { name: 'Trending' });
+    const section = page.getByRole('main').getByRole('region', { name: 'Trending' });
     await expect(section).toBeVisible();
 
     /*
@@ -151,7 +151,7 @@ test.describe('discover', () => {
       await signIn(page, subject);
       await page.goto('/discover');
 
-      const people = page.getByRole('region', { name: 'People you may know' });
+      const people = page.getByRole('main').getByRole('region', { name: 'People you may know' });
       await expect(people).toBeVisible();
 
       const suggestion = people.getByRole('listitem').filter({ hasText: fan.handle });

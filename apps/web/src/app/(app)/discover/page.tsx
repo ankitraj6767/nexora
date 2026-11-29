@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { CommunityView, FeedResponse, RecommendationView, Trending } from '@/lib/types';
 import { hydratePeople } from '@/lib/people';
-import { worthShowing } from '@/lib/recommendations';
+import { hasConfirmedEmptyGraphSuggestions, worthShowing } from '@/lib/recommendations';
 import { compactCount } from '@/lib/format';
 import { getT } from '@/i18n/server';
 import { PersonSuggestion } from './PersonSuggestion';
@@ -29,8 +29,7 @@ export async function generateMetadata(): Promise<Metadata> {
  * `200`. Generation happens inline on a cache miss rather than in a worker, precisely so an empty result is never
  * a cold-cache artefact: if it is empty, it is empty.
  *
- * So each section renders only when it has something, and the page as a whole has an empty state that explains
- * *why* — "follow a few people and this fills up" — rather than one that reads as a malfunction.
+ * A confirmed empty graph gets its own explanation, even if the global trending or posts sections have content.
  *
  * <h2>Trending is usually empty too, for a completely different reason</h2>
  * A tag needs 25 distinct authors inside a six-hour window and a rising author count against the preceding
@@ -113,7 +112,8 @@ export default async function DiscoverPage() {
   const showCommunities =
     worthShowing(resolvedCommunities.map((entry) => entry.pick)) && resolvedCommunities.length > 0;
   const recommendedPosts = recommended === 'error' ? [] : recommended.items;
-  const anything =
+  const graphIsEmpty = hasConfirmedEmptyGraphSuggestions(people, creators, communityPicks);
+  const hasContent =
     trendingTerms.length > 0 ||
     showPeople ||
     showCreators ||
@@ -251,9 +251,9 @@ export default async function DiscoverPage() {
         chosen, in plain words and without claiming a model — it is a weighted formula over public posts, and the
         personal sources only run when personalised recommendations are on. Rendered whenever it has posts or
         failed; when it is merely empty it says so only if something else is on the page, because the page-level
-        empty state below already covers a new account.
+        graph explanation below covers a new account without suggestions.
       */}
-      {recommended === 'error' || recommendedPosts.length > 0 || anything ? (
+      {recommended === 'error' || recommendedPosts.length > 0 || hasContent ? (
         <section aria-labelledby="recommended-posts-heading" className="space-y-8">
           <h2 id="recommended-posts-heading" className="text-base font-semibold text-text">
             {t('discover.recommendedPosts')}
@@ -289,7 +289,7 @@ export default async function DiscoverPage() {
 
       {/* ------------------------------------------------------------- empty */}
 
-      {!anything && recommended !== 'error' ? (
+      {graphIsEmpty ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg text-text">{t('discover.emptyTitle')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">

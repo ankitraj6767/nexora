@@ -77,9 +77,21 @@ export function reasonSentence(recommendation: RecommendationView): string | und
  * A *mixed* set is kept whole. Dropping the fallbacks out of it would reorder the list against the server's
  * ranking, and the fallbacks are labelled as such anyway.
  */
-export function worthShowing(recommendations: RecommendationView[]): boolean {
+export function worthShowing(
+  recommendations: readonly Pick<RecommendationView, 'reasonCode'>[],
+): boolean {
   if (recommendations.length === 0) {
     return false;
   }
   return recommendations.some((recommendation) => recommendation.reasonCode !== 'FALLBACK_POPULAR');
+}
+
+/** Global posts and trends neither create nor replace viewer-specific graph suggestions. */
+export function hasConfirmedEmptyGraphSuggestions(
+  people: readonly Pick<RecommendationView, 'reasonCode'>[] | null,
+  creators: readonly Pick<RecommendationView, 'reasonCode'>[] | null,
+  communities: readonly Pick<RecommendationView, 'reasonCode'>[] | null,
+): boolean {
+  // An unavailable section is not evidence of an empty graph.
+  return [people, creators, communities].every((list) => list !== null && !worthShowing(list));
 }
