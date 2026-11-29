@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Ephemeral GitHub browser job only. Same pinned image releases as the verify job.
 set -euo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_JOB:-} == e2e ]]
+# GITHUB_JOB is the workflow job id, not the displayed project or aggregate name.
+if [[ ${GITHUB_ACTIONS:-} != true || ${GITHUB_JOB:-} != browser-projects ]]; then
+  echo 'Browser test storage requires the isolated browser project job.' >&2
+  exit 1
+fi
 [[ ${NEXORA_STORAGE_PROVIDER:-} == s3 && ${NEXORA_S3_ENDPOINT:-} == http://127.0.0.1:9000 ]]
 [[ ${NEXORA_WEB_BASE_URL:-} == http://localhost:3100 ]]
 [[ ${NEXORA_S3_ACCESS_KEY:-} == nexora_ci_minio && ${NEXORA_S3_SECRET_KEY:-} == nexora_ci_minio_only ]]

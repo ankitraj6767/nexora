@@ -110,6 +110,7 @@ test.describe('announcements', () => {
 });
 
 test.describe('runtime configuration', () => {
+  const settingKey = 'limits.post-body-max-chars';
   test('lists settings with bounds and renders an out-of-bounds refusal next to the value', async ({
     page,
   }) => {
@@ -153,12 +154,26 @@ test.describe('runtime configuration', () => {
     const operator = await staff('cscfh', 'OPERATIONS_ADMIN');
     await signIn(page, operator);
     await page.goto('/config');
-    const history = page.getByRole('link', { name: 'History' }).first();
-    test.skip((await history.count()) === 0, 'no overridable settings in this build');
+    const main = page.getByRole('main');
+    const row = main.getByRole('listitem').filter({
+      has: page.getByText(settingKey, { exact: true }),
+    });
+    await expect(row).toHaveCount(1);
+    // The sidebar also has “Moderation history”; follow only this setting’s exact link.
+    const history = row.getByRole('link', { name: 'History', exact: true });
+    await expect(history).toHaveAttribute('href', `/config/${settingKey}`);
     await history.click();
-    await expect(page.getByRole('heading', { name: 'History' })).toBeVisible();
+    await expect(page).toHaveURL((url) => url.pathname === `/config/${settingKey}`);
     await expect(
-      page.getByText('Never changed.').or(page.getByRole('table', { name: /Changes to/ })),
+      main.getByRole('heading', { level: 1, name: settingKey, exact: true }),
+    ).toBeVisible();
+    await expect(
+      main.getByRole('heading', { level: 2, name: 'History', exact: true }),
+    ).toBeVisible();
+    await expect(
+      main
+        .getByText('Never changed.', { exact: true })
+        .or(main.getByRole('table', { name: `Changes to ${settingKey}`, exact: true })),
     ).toBeVisible();
   });
 
@@ -169,13 +184,15 @@ test.describe('runtime configuration', () => {
     await signIn(page, moderator);
     await page.goto('/config');
     await expect(page.getByText(NO_ACCESS)).toHaveCount(0);
-    const firstEdit = page.getByText(/^Edit /).first();
-    test.skip((await firstEdit.count()) === 0, 'no overridable settings in this build');
-    const row = page.locator('li', { has: firstEdit });
-    await firstEdit.click();
-    // Any value different from the current one enables Apply; the refusal comes before validation.
+    const main = page.getByRole('main');
+    const row = main.getByRole('listitem').filter({
+      has: page.getByText(settingKey, { exact: true }),
+    });
+    await expect(row).toHaveCount(1);
+    await row.getByText(`Edit ${settingKey}`, { exact: true }).click();
+    // A different in-bounds value enables Apply, but the moderator must not be able to save it.
     const value = row.getByLabel(/^New value/);
-    await value.fill((await value.inputValue()) === '1' ? '2' : '1');
+    await value.fill((await value.inputValue()) === '5000' ? '5001' : '5000');
     await row.getByLabel(/^Why/).fill('Should be refused: moderators cannot write configuration.');
     await row.getByRole('button', { name: /Apply value/ }).click();
     await page
@@ -183,7 +200,7 @@ test.describe('runtime configuration', () => {
       .filter({ visible: true })
       .getByRole('button', { name: 'Apply' })
       .click();
-    await expect(row.getByRole('alert').first()).toContainText('config:write');
+    await expect(row.getByRole('alert').filter({ hasText: 'config:write' })).toBeVisible();
   });
 });
 
