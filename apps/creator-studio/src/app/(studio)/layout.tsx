@@ -81,11 +81,8 @@ export default async function StudioLayout({ children }: { children: React.React
       </header>
 
       <div className="flex">
-        <aside
-          className="hidden w-rail shrink-0 border-r border-border md:block"
-          aria-label="Sections"
-        >
-          <nav className="sticky top-header space-y-2 p-12">
+        <aside className="hidden w-rail shrink-0 border-r border-border md:block">
+          <nav aria-label="Sections" className="sticky top-header space-y-2 p-12">
             {NAVIGATION.map((item) => (
               <Link
                 key={item.href}

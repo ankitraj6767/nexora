@@ -27,7 +27,11 @@ test.describe('sign-in', () => {
     await signIn(page, creator);
 
     await expect(page.getByText(`@${creator.handle}`).first()).toBeVisible();
-    const rail = page.getByRole('navigation', { name: 'Sections' }).first();
+    const rail = page.getByRole('navigation', {
+      name: 'Sections',
+      exact: true,
+    });
+    await expect(rail).toHaveCount(1);
     for (const label of [
       'Overview',
       'Content',
@@ -63,8 +67,8 @@ test.describe('sections', () => {
 
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Engagement per day' })).toBeVisible();
-    await expect(page.getByText('Reactions per day')).toBeVisible();
-    await expect(page.getByText('Impressions per day')).toBeVisible();
+    await expect(page.getByText('Reactions per day', { exact: true })).toBeVisible();
+    await expect(page.getByText('Impressions per day', { exact: true })).toBeVisible();
     await expect(page.getByText(/no per-day engagement/i)).toHaveCount(0);
 
     await page.goto('/content');
@@ -86,11 +90,11 @@ test.describe('sections', () => {
     const creator = await createCreator('stcom');
     const commenter = await createAccount('stcmt');
 
-    // Hold every comment for review, then have somebody else comment on a public post.
+    // The API names who is trusted. A fresh account outside Friends is held for review.
     const controls = await call('/api/v1/comments/controls', {
       method: 'PATCH',
       token: creator.accessToken,
-      body: { holdForReviewFrom: 'EVERYONE' },
+      body: { holdForReviewFrom: 'FRIENDS' },
     });
     expect(controls.status).toBe(200);
     const postId = await publish(creator, 'Tell me what you think');
@@ -100,6 +104,7 @@ test.describe('sections', () => {
       body: { body: 'Held for the creator to decide' },
     });
     expect(comment.status, JSON.stringify(comment.json)).toBe(201);
+    expect(comment.json).toMatchObject({ state: 'HELD' });
 
     await signIn(page, creator);
     await page.goto('/comments');
@@ -114,7 +119,7 @@ test.describe('sections', () => {
     await expect(page.getByRole('heading', { name: 'Nothing waiting' })).toBeVisible();
 
     // The settings form reflects the stored controls.
-    await expect(page.getByLabel('Review before they appear')).toHaveValue('EVERYONE');
+    await expect(page.getByLabel('Review before they appear')).toHaveValue('FRIENDS');
 
     // The approved comment is now a published comment on the post's own page, with its controls.
     await page.goto(`/content/${postId}`);

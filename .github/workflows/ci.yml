@@ -327,6 +327,8 @@ jobs:
       NEXORA_PG_PASSWORD: nexora_ci_only
       NEXORA_REDIS_HOST: localhost
       NEXORA_REDIS_PORT: '6379'
+      NEXORA_WS_HTTP: http://127.0.0.1:8081
+      NEXORA_WS_URL: ws://127.0.0.1:8081
 
       SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/nexora
       SPRING_DATASOURCE_USERNAME: nexora
@@ -382,6 +384,11 @@ jobs:
           distribution: temurin
           cache: maven
 
+      - name: Set up Node for the realtime verification client
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
       - name: Install psql and redis-cli
         # The suites need clients on the runner, not in a container. Without them
         # nexora-lib falls back to docker exec against a container name that does
@@ -426,6 +433,30 @@ jobs:
             exit 1
           fi
           grep "Authorization coverage verified" /tmp/boot.log
+
+      - name: Start the realtime gateway
+        # The API already migrated the disposable database. Use the separate
+        # gateway and the same Redis service, not an in-process socket substitute.
+        env:
+          SERVER_ADDRESS: 127.0.0.1
+          SERVER_PORT: '8081'
+          NEXORA_BOOTSTRAP_ADMIN_ENABLED: 'false'
+        run: |
+          node -e 'if (typeof WebSocket !== "function") process.exit(1)'
+          cd backend
+          nohup mvn -B --no-transfer-progress -pl realtime spring-boot:run > /tmp/realtime.log 2>&1 &
+          echo "waiting for the realtime gateway to become healthy"
+          for i in $(seq 1 90); do
+            code="$(curl --silent --noproxy '*' --output /dev/null --write-out '%{http_code}' \
+                    --max-time 3 "$NEXORA_WS_HTTP/actuator/health" || true)"
+            if [ "$code" = "200" ]; then
+              echo "realtime gateway healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the realtime gateway did not become healthy"
+          exit 1
 
       - name: Run every verification suite
         run: bash scripts/verify-all.sh http://localhost:8080 /tmp/boot.log
@@ -2106,11 +2137,19 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Inspect every script and profile
-        # `inspect` does not read the shell environment, hence -e (README, "Running").
+        # k6 evaluates imports during inspect. Runtime accounts are only
+        # provisioned after the API starts; this inert input is for inspect only.
         working-directory: tests/load
         run: |
+          set -euo pipefail
+          umask 077
+          inspect_accounts="$(mktemp)"
+          trap 'rm -f -- "$inspect_accounts"' EXIT
+          printf '%s\n' '{"accounts":[{"userId":"00000000-0000-4000-8000-000000000001","postId":"00000000-0000-4000-8000-000000000002","accessToken":"inspect-only-not-a-jwt"}]}' > "$inspect_accounts"
           run_inspect() {
-            docker run --rm -v "$PWD":/load:ro -w /load "$K6_IMAGE" inspect "$@" >/dev/null
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              -v "$PWD":/load:ro -v "$inspect_accounts":/inspect-accounts.json:ro \
+              -w /load "$K6_IMAGE" inspect -e LOAD_ACCOUNTS_FILE=/inspect-accounts.json "$@" >/dev/null
           }
           for script in nexora.js scenarios/*.js; do
             echo "k6 inspect $script (smoke)"

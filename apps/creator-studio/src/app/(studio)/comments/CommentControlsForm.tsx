@@ -3,6 +3,7 @@
 import { useActionState } from 'react';
 import { updateCommentControls, type ControlsState } from './actions';
 import type { CommentControls, PrivacyLevel } from '@/lib/types';
+import { commentReviewOptions } from '@/lib/comment-review-options';
 
 const WHO_CAN_COMMENT: { value: PrivacyLevel; label: string }[] = [
   { value: 'EVERYONE', label: 'Everyone' },
@@ -11,23 +12,6 @@ const WHO_CAN_COMMENT: { value: PrivacyLevel; label: string }[] = [
   { value: 'FRIENDS_OF_FRIENDS', label: 'Friends and their friends' },
   { value: 'CLOSE_FRIENDS', label: 'Close friends' },
   { value: 'NO_ONE', label: 'No one' },
-];
-
-/*
- * `holdForReviewFrom` names who is TRUSTED; NO_ONE means nobody is held. Every option is phrased as the
- * behaviour a person would pick, so nobody has to reason about the stored value — the same wording rule the
- * column comment in V1005 sets.
- */
-const HOLD_FROM: { value: PrivacyLevel; label: string }[] = [
-  { value: 'NO_ONE', label: 'Don’t hold any comments' },
-  { value: 'FOLLOWERS', label: 'Hold comments from people who don’t follow you' },
-  { value: 'FRIENDS', label: 'Hold comments from people who aren’t your friends' },
-  {
-    value: 'FRIENDS_OF_FRIENDS',
-    label: 'Hold comments from people outside your friends and theirs',
-  },
-  { value: 'CLOSE_FRIENDS', label: 'Hold comments from everyone except close friends' },
-  { value: 'EVERYONE', label: 'Hold every comment for review' },
 ];
 
 /**
@@ -91,15 +75,19 @@ export function CommentControlsForm({ controls }: { controls: CommentControls })
           <select
             id="holdForReviewFrom"
             name="holdForReviewFrom"
+            aria-describedby="review-audience-hint"
             className="nx-input"
             defaultValue={current.holdForReviewFrom}
           >
-            {HOLD_FROM.map((option) => (
+            {commentReviewOptions(current.holdForReviewFrom).map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
             ))}
           </select>
+          <p id="review-audience-hint" className="mt-4 text-xs text-text-subtle">
+            Matching keywords, restrictions and interaction limits can still hold comments.
+          </p>
         </div>
       </div>
 
