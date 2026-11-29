@@ -291,8 +291,11 @@ test.describe('account screen: reports against the account', () => {
     await expect(
       page.getByRole('table', { name: `Reports against @${subject.handle}` }),
     ).toHaveCount(0);
-    await page.getByRole('link', { name: `Show reports against @${subject.handle}` }).click();
-    await expect(page).toHaveURL(/reports=show/);
+    await page.getByRole('button', { name: `Show reports against @${subject.handle}` }).click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === `/users/${subject.userId}` && url.searchParams.get('reports') === 'show',
+    );
 
     const table = page.getByRole('table', { name: `Reports against @${subject.handle}` });
     await expect(table).toBeVisible();

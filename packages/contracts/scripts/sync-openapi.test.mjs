@@ -130,3 +130,52 @@ test("sync still writes the actual canonical document", async () => {
   assert.equal(result.document, canonical(shape));
   assert.match(result.stdout, /1 paths, 1 schemas/);
 });
+
+test("one new path does not disclose its identifier or contents", async () => {
+  const snapshot = canonical(shape);
+  const addedRoute = "/api/v1/only-seen-in-fixture";
+  const result = await runSync(snapshot, {
+    ...shape,
+    paths: { ...shape.paths, [addedRoute]: { get: { summary: marker } } },
+  });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /Contract sole addition scope: path item\./);
+  assert.ok(!result.stderr.includes(addedRoute));
+  assert.equal(result.document, snapshot);
+});
+
+test("a new method on a known path is classified without disclosing the new verb", async () => {
+  const route = "/api/v1/known/{itemId}";
+  const old = { ...shape, paths: { [route]: { get: { summary: marker } } } };
+  const snapshot = canonical(old);
+  const result = await runSync(snapshot, {
+    ...old,
+    paths: { [route]: { ...old.paths[route], delete: { summary: marker } } },
+  });
+  assert.equal(result.code, 1);
+  assert.match(
+    result.stderr,
+    /HTTP operation on documented route \/api\/v1\/known\/\{itemId\}\./,
+  );
+  assert.doesNotMatch(result.stderr, /\bDELETE\b/i);
+  assert.equal(result.document, snapshot);
+});
+
+test("new operation metadata names only the already documented route and verb", async () => {
+  const route = "/api/v1/known";
+  const old = { ...shape, paths: { [route]: { get: { summary: marker } } } };
+  const snapshot = canonical(old);
+  const result = await runSync(snapshot, {
+    ...old,
+    paths: {
+      [route]: { get: { summary: marker, "x-private-fixture-key": 1 } },
+    },
+  });
+  assert.equal(result.code, 1);
+  assert.match(
+    result.stderr,
+    /operation metadata on documented route \/api\/v1\/known \(GET\)\./,
+  );
+  assert.doesNotMatch(result.stderr, /private-fixture-key/);
+  assert.equal(result.document, snapshot);
+});

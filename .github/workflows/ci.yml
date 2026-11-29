@@ -1289,6 +1289,10 @@ jobs:
         if: steps.probe.outputs.found == 'true'
         run: pnpm build:packages
 
+      - name: OpenAPI comparison tests
+        if: steps.probe.outputs.found == 'true'
+        run: node --test packages/contracts/scripts/sync-openapi.test.mjs
+
       - name: Web unit tests (Vitest)
         # apps/web/vitest.config.ts: the pure helpers in src/lib (src/**/*.test.ts), node
         # environment, no DOM and no server. Anything that renders or calls the API is the

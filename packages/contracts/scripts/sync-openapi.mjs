@@ -74,11 +74,24 @@ function reportDrift(committed, fetched) {
       return;
     }
 
+    const methods = new Set([
+      "get",
+      "put",
+      "post",
+      "delete",
+      "options",
+      "head",
+      "patch",
+      "trace",
+    ]);
+    const documentedRoute =
+      /^\/api\/v1(?:\/(?:[A-Za-z0-9_-]+|\{[A-Za-z][A-Za-z0-9_]*\}))+$/;
+    let solePathAddition;
     let visited = 0;
     let truncated = false;
     const record = (value) =>
       value !== null && typeof value === "object" && !Array.isArray(value);
-    function count(a, b, totals, depth = 0) {
+    function count(a, b, totals, scope, depth = 0, route, method) {
       if (Object.is(a, b)) return;
       if (++visited > 150_000 || depth > 64) {
         truncated = true;
@@ -107,10 +120,29 @@ function reportDrift(committed, fetched) {
         for (const key of Object.keys(a)) {
           if (visited > 150_000) break;
           if (!Object.hasOwn(b, key)) totals.removed += 1;
-          else count(a[key], b[key], totals, depth + 1);
+          else
+            count(
+              a[key],
+              b[key],
+              totals,
+              scope,
+              depth + 1,
+              depth === 0 && scope === "paths" ? key : route,
+              depth === 1 && methods.has(key) ? key : method,
+            );
         }
         for (const key of Object.keys(b)) {
-          if (!Object.hasOwn(a, key)) totals.added += 1;
+          if (!Object.hasOwn(a, key)) {
+            totals.added += 1;
+            if (scope === "paths" && totals.added === 1) {
+              const operation = depth === 1 && methods.has(key) ? key : method;
+              solePathAddition = {
+                depth,
+                route,
+                operation,
+              };
+            }
+          }
         }
         return;
       }
@@ -129,17 +161,46 @@ function reportDrift(committed, fetched) {
       ["servers", oldDoc.servers, liveDoc.servers],
       ["other", other(oldDoc), other(liveDoc)],
     ];
+    let onlyOnePathAddition = true;
     for (const [section, before, after] of sections) {
       const result = { added: 0, removed: 0, changed: 0, reorderedArrays: 0 };
-      count(before, after, result);
+      count(before, after, result, section);
+      if (
+        result.added !== (section === "paths" ? 1 : 0) ||
+        result.removed ||
+        result.changed ||
+        result.reorderedArrays
+      )
+        onlyOnePathAddition = false;
       if (!Object.values(result).some(Boolean)) continue;
       console.error(
         `Contract drift ${section}: added=${result.added}, removed=${result.removed}, ` +
           `changed=${result.changed}, reordered arrays=${result.reorderedArrays}.`,
       );
     }
-    if (truncated)
+    if (truncated) {
       console.error("Contract drift location truncated by diagnostic bound.");
+    } else if (onlyOnePathAddition && solePathAddition) {
+      const { depth, route, operation } = solePathAddition;
+      const kind =
+        depth === 0
+          ? "path item"
+          : depth === 1 && operation
+            ? "HTTP operation"
+            : operation
+              ? "operation metadata"
+              : "path-item metadata";
+      // A route is labelable only if it was encountered in the committed document;
+      // never print an added route, added metadata key, or any live value.
+      const label =
+        route?.length <= 180 && documentedRoute.test(route)
+          ? ` on documented route ${route}`
+          : "";
+      // Label an HTTP verb only when it, too, was already documented.
+      const verb =
+        label && operation && depth > 1 ? ` (${operation.toUpperCase()})` : "";
+      console.error(`Contract sole addition scope: ${kind}${label}${verb}.`);
+    }
   } catch {
     console.error(
       "Contract drift location unavailable: malformed comparison input.",

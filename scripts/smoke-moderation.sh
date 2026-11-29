@@ -670,21 +670,41 @@ fi
 # surface whose only job is reach. Proved end to end: report, claim, decide, and appeal.
 if [[ -n "${MOD_READY:-}" ]]; then
   echo "reach limit"
-  in_discover() {
+  in_feed() {
     python3 -c "
 import json,sys
-try: print('yes' if any(p.get('id')==sys.argv[1] for p in (json.load(sys.stdin).get('items') or [])) else 'no')
+try:
+    items=json.load(sys.stdin)['items']
+    if not isinstance(items,list): raise ValueError('Expected a feed list')
+    print('yes' if any(p['id']==sys.argv[1] for p in items) else 'no')
 except Exception: print('error')" "$1" < /tmp/nexora-mod-body.json
   }
+  # HOME uses PostCreated's materialized fan-out. A later follow can race
+  # that drain and will not backfill an already published post.
+  code="$(request POST "/api/v1/graph/follows/$ID_AUTHOR" '' "$T_REPORTER")"
+  check "the home-feed viewer follows the author" 200 "$code" "$(body)"
+  check "  the follow is active" True "$(json following <<<"$(body)")"
   code="$(request POST /api/v1/posts \
       "{\"body\":\"Reach limit probe ${SUFFIX} #reachprobe${SUFFIX}\",\"audience\":\"PUBLIC\"}" "$T_AUTHOR")"
   check "the author publishes a public post" 201 "$code" "$(body)"
   POST_REACH="$(json id <<<"$(body)")"
   request PUT "/api/v1/reactions/POST/$POST_REACH" '{"reactionType":"LIKE"}' "$T_REPORTER" >/dev/null
-  request POST "/api/v1/graph/follows/$ID_AUTHOR" '' "$T_REPORTER" >/dev/null
   code="$(request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2")"
   check "a stranger's discover feed answers" 200 "$code" "$(body)"
-  check "  and, before any decision, carries the post" yes "$(in_discover "$POST_REACH")"
+  check "  and, before any decision, carries the post" yes "$(in_feed "$POST_REACH")"
+
+  # Establish the same HOME page before changing policy. Retry only an
+  # otherwise valid but not yet materialized pre-decision observation.
+  home_has_post=error
+  for attempt in {1..6}; do
+    home_code="$(request GET "/api/v1/feed?limit=50" '' "$T_REPORTER")"
+    [[ "$home_code" == 200 ]] || break
+    home_has_post="$(in_feed "$POST_REACH")"
+    [[ "$home_has_post" == no && "$attempt" -lt 6 ]] || break
+    sleep 1
+  done
+  check "the follower's home feed answers before the decision" 200 "$home_code"
+  check "  fan-out puts the exact post in Home before moderation" yes "$home_has_post"
 
   code="$(request POST /api/v1/reports \
       "{\"reason\":\"SPAM\",\"targetType\":\"POST\",\"targetId\":\"$POST_REACH\"}" "$T_REPORTER2")"
@@ -725,10 +745,12 @@ except Exception: print('error')" "$1" < /tmp/nexora-mod-body.json
     check "the post is still readable anonymously" 200 "$code" "$(body)"
     code="$(request GET "/api/v1/posts/$POST_REACH" '' "$T_REPORTER")"
     check "  and by a follower" 200 "$code" "$(body)"
-    request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2" >/dev/null
-    check "  but it has left the stranger's discover feed" no "$(in_discover "$POST_REACH")"
+    code="$(request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2")"
+    check "the stranger's discover answers after reach limiting" 200 "$code" "$(body)"
+    check "  but it has left the stranger's discover feed" no "$(in_feed "$POST_REACH")"
     code="$(request GET "/api/v1/feed?limit=50" '' "$T_REPORTER")"
-    check "  a follower's home feed still carries it (demoted, not removed)" yes "$(in_discover "$POST_REACH")"
+    check "the follower's home feed answers after reach limiting" 200 "$code" "$(body)"
+    check "  a follower's home feed still carries it (demoted, not removed)" yes "$(in_feed "$POST_REACH")"
 
     code="$(request POST /api/v1/appeals \
         "{\"decisionId\":\"$REACH_DECISION\",\"statement\":\"It is not spam.\"}" "$T_AUTHOR")"
@@ -741,17 +763,17 @@ except Exception: print('error')" "$1" < /tmp/nexora-mod-body.json
         WHERE content_id='$POST_REACH' AND lifted_at IS NOT NULL" 2>/dev/null | tr -d '[:space:]')"
     check "  the reach limit is lifted, not deleted" 1 "$lifted"
     request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2" >/dev/null
-    check "  and the post is back in discover" yes "$(in_discover "$POST_REACH")"
+    check "  and the post is back in discover" yes "$(in_feed "$POST_REACH")"
 
     # Expiry is honoured by the read path itself, not only by the sweep (every five minutes): a limit
     # whose expires_at has passed stops applying at once, so a late sweep never extends it.
     nexora_psql_raw -tAq -c "INSERT INTO moderation_reach_limit (id, content_type, content_id, applied_at, expires_at)
         VALUES (gen_random_uuid(), 'POST', '$POST_REACH', now(), now() + interval '4 seconds')" >/dev/null 2>&1
     request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2" >/dev/null
-    check "a short-lived reach limit takes the post out of discover" no "$(in_discover "$POST_REACH")"
+    check "a short-lived reach limit takes the post out of discover" no "$(in_feed "$POST_REACH")"
     sleep 5
     request GET "/api/v1/feed/discover?limit=50" '' "$T_REPORTER2" >/dev/null
-    check "  and once it expires the post is back, before any sweep" yes "$(in_discover "$POST_REACH")"
+    check "  and once it expires the post is back, before any sweep" yes "$(in_feed "$POST_REACH")"
   else
     bad "the $REACH_QUEUE queue never handed out the reach-limit case; the decision path was not exercised"
   fi

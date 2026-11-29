@@ -231,12 +231,13 @@ export default async function AccountPage({
                   Not loaded with the page: listing reports is recorded in the audit trail, so it
                   happens when you ask. Needs <code>reports:report:read:any</code>.
                 </p>
-                <Link
-                  href={`/users/${encodeURIComponent(account.userId)}?reports=show`}
-                  className="nx-btn-secondary inline-block"
-                >
-                  Show reports against @{account.handle}
-                </Link>
+                {/* An explicit document GET: don't let a prefetch issue an audited report read. */}
+                <form action={`/users/${encodeURIComponent(account.userId)}`} method="get">
+                  <input type="hidden" name="reports" value="show" />
+                  <button type="submit" className="nx-btn-secondary">
+                    Show reports against @{account.handle}
+                  </button>
+                </form>
               </div>
             ) : reports.status !== 'ok' ? (
               <ReadFailure result={reports} permission="reports:report:read:any" />
