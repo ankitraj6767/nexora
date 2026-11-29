@@ -35,6 +35,20 @@ test.describe('critical journeys, signed out @critical', () => {
     }
   });
 
+  test('an old password reset link offers a fresh recovery path without submitting', async ({
+    page,
+  }) => {
+    // A never-issued placeholder: reaching the next form must not spend or request a credential.
+    await page.goto('/reset-password?token=read-only-fixture');
+    await expect(page.getByLabel('New password', { exact: true })).toBeVisible();
+    const requestNew = page.getByRole('link', { name: 'Request a new link', exact: true });
+    await expect(requestNew).toHaveAttribute('href', '/forgot-password');
+    await requestNew.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/forgot-password$/);
+    await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
+  });
+
   test('a post that does not exist is not found, and is not indexable', async ({ page }) => {
     // A well-formed id that was never issued: the same render a hidden post gets, so this also
     // exercises the not-found path the privacy gate relies on.

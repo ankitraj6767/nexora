@@ -78,7 +78,7 @@ function interpolate(template: string, values: MessageValues | undefined, locale
 }
 
 /**
- * Builds `t()` for one catalogue, with English as the per-key fallback.
+ * Builds `t()` for one catalogue, with an optional per-key fallback.
  *
  * The fallback is per key rather than per catalogue so a partially translated language still shows every
  * string it has. It should never trigger for Hindi (the compiler enforces parity), but it keeps a catalogue
@@ -87,11 +87,11 @@ function interpolate(template: string, values: MessageValues | undefined, locale
 export function createTranslator(
   locale: UiLocale,
   messages: Messages,
-  fallback: Messages,
+  fallback?: Messages,
 ): Translator {
   const plurals = new Intl.PluralRules(locale);
   return (key, values) => {
-    const leaf = lookup(messages, key) ?? lookup(fallback, key);
+    const leaf = lookup(messages, key) ?? (fallback ? lookup(fallback, key) : undefined);
     if (leaf === undefined) {
       // Unreachable for a typed key. Rendering the key is the least-bad visible outcome and is easy to spot.
       return key;

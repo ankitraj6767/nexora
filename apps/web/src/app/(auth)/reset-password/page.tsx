@@ -83,6 +83,10 @@ export default async function ResetPasswordPage({
           />
         </div>
       </AuthForm>
+
+      <Link href="/forgot-password" prefetch={false} className="nx-btn-secondary mt-16 w-full">
+        {t('auth.resetPassword.requestNew')}
+      </Link>
     </>
   );
 }

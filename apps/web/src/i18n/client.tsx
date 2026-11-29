@@ -3,17 +3,12 @@
 import { createContext, useContext, useMemo } from 'react';
 import type { UiLocale } from './config';
 import { createTranslator, type Messages, type Translator } from './translate';
-import en from './messages/en.json';
 
 /**
  * `t()` for Client Components.
  *
- * The root layout resolves the locale on the server and hands this provider the one catalogue it chose, so
- * the browser receives a single language's strings rather than every catalogue in the bundle, and the first
- * render on the client matches the server's HTML exactly (no hydration flip from English to Hindi).
- *
- * English is imported statically as the fallback. It is small, and it is what `createTranslator` falls back
- * to per key.
+ * The root layout always supplies the complete catalogue for the resolved locale. Keep catalogue data out
+ * of shared JavaScript so the browser only receives the chosen language through the rendered page.
  */
 interface I18nValue {
   locale: UiLocale;
@@ -23,14 +18,7 @@ interface I18nValue {
   t: Translator;
 }
 
-const fallback = createTranslator('en', en, en);
-
-const I18nContext = createContext<I18nValue>({
-  locale: 'en',
-  formatLocale: 'en',
-  dir: 'ltr',
-  t: fallback,
-});
+const I18nContext = createContext<I18nValue | null>(null);
 
 export function I18nProvider({
   locale,
@@ -46,16 +34,20 @@ export function I18nProvider({
   children: React.ReactNode;
 }) {
   const value = useMemo(
-    () => ({ locale, formatLocale, dir, t: createTranslator(locale, messages, en) }),
+    () => ({ locale, formatLocale, dir, t: createTranslator(locale, messages) }),
     [locale, formatLocale, dir, messages],
   );
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
 
 export function useT(): Translator {
-  return useContext(I18nContext).t;
+  return useLocale().t;
 }
 
 export function useLocale(): I18nValue {
-  return useContext(I18nContext);
+  const value = useContext(I18nContext);
+  if (!value) {
+    throw new Error('Locale hooks must be used within I18nProvider.');
+  }
+  return value;
 }
