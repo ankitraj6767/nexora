@@ -52,7 +52,13 @@ var/
 # apps/ is part of a backend image.
 apps/
 docs/
-database/
+# Workers package Flyway migrations for the one-off release task. Include only flat SQL migrations,
+# not seeds, local data or any nested content (even under a directory named with a .sql suffix).
+database/*
+!database/migrations
+database/migrations/*
+!database/migrations/*.sql
+database/migrations/*/*
 infrastructure/terraform/
 infrastructure/kubernetes/
 scripts/

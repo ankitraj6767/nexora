@@ -175,6 +175,20 @@ test.describe('sections', () => {
     await expect(page.getByText(/payout|earnings/i).first()).toBeVisible();
   });
 
+  test('a stale scheduled-posts page can return to the first page', async ({ page }) => {
+    const account = await createAccount('stpage');
+    await signIn(page, account);
+    await page.goto('/content/scheduled?cursor=stale-fixture');
+    const main = page.getByRole('main');
+    await expect(main.getByRole('alert')).toBeVisible();
+    await main.getByRole('button', { name: 'Back to the first page', exact: true }).click();
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/content/scheduled' && !url.searchParams.has('cursor'),
+    );
+    await expect(main.getByRole('heading', { name: 'Nothing scheduled' })).toBeVisible();
+    await expect(main.getByRole('alert')).toHaveCount(0);
+  });
+
   test('pages, communities, audience and scheduled still render', async ({ page }) => {
     const creator = await createCreator('stold');
     await signIn(page, creator);

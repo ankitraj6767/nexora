@@ -69,7 +69,14 @@ export default async function ScheduledPostsPage({
       />
 
       {failure ? (
-        <ErrorNote message={failure} />
+        <div className="space-y-8">
+          <ErrorNote message={failure} />
+          <form action="/content/scheduled" method="get">
+            <button type="submit" className="nx-btn-secondary">
+              {cursor ? 'Back to the first page' : 'Try again'}
+            </button>
+          </form>
+        </div>
       ) : !page || page.items.length === 0 ? (
         <EmptyState
           title={cursor ? 'No more scheduled posts' : 'Nothing scheduled'}
