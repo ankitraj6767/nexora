@@ -457,15 +457,22 @@ test.describe('communities', () => {
      * unscoped locator matches two — and that is worth keeping rather than renaming one of them, because both
      * labels are right in their own section. The landmarks exist precisely so this is addressable.
      */
-    await page
-      .getByRole('region', { name: 'Posts', exact: true })
-      .getByRole('button', { name: 'Post', exact: true })
-      .click();
+    const posts = page.getByRole('region', { name: 'Posts', exact: true });
+    await posts.getByRole('button', { name: 'Post', exact: true }).click();
 
-    await expect(page.getByRole('main').getByText('Posted.')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByRole('main').getByText(written)).toBeVisible({ timeout: 30_000 });
+    await expect(posts.getByText('Posted.', { exact: true })).toBeVisible({ timeout: 30_000 });
+    const published = posts.getByRole('article').filter({
+      has: page.getByText(written, { exact: true }),
+    });
+    await expect(published).toBeVisible({ timeout: 30_000 });
+    await expect(posts.getByText('No posts yet.')).toHaveCount(0);
     // The composer clears only after the server confirms, so an empty box is itself an assertion.
     await expect(page.getByLabel('Post to this community')).toHaveValue('');
+
+    // The acknowledged card is backed by the actual timeline, not a speculative or duplicate row.
+    await page.reload();
+    await expect(published).toBeVisible();
+    await expect(published).toHaveCount(1);
   });
 
   test('a non-member is not offered the composer', async ({ browser }) => {

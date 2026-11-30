@@ -1,6 +1,7 @@
 import { ApiError } from './api';
 import type { AccountState } from './types';
 import type { ConfirmedRoleChange } from './role-receipt';
+import type { LabeledInvitationRevocation } from './invitation-receipt';
 
 /**
  * The result every console Server Action returns, and the one translation from an API failure to it.
@@ -27,6 +28,8 @@ export interface ActionResult {
   confirmedAccountState?: { userId: string; state: AccountState };
   confirmedRoleChange?: ConfirmedRoleChange;
   roleChangeUnconfirmed?: boolean;
+  confirmedInvitationRevocation?: LabeledInvitationRevocation;
+  invitationRevocationUnconfirmed?: boolean;
   /** The server wants a fresh second factor. The client shows the step-up prompt and retries. */
   needsStepUp?: boolean;
   /** The caller's role needs a hardware factor this session does not carry. Not fixable by a code. */

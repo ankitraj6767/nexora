@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { api, apiOrForbidden } from '@/lib/api';
-import { accountStatePill, humanise, shortId, timestamp } from '@/lib/format';
+import { accountStatePill, humanise, timestamp } from '@/lib/format';
 import { INVITATION_TTL_DAYS } from '@/lib/limits';
 import { param, queryOf, read, type Read } from '@/lib/read';
 import type {
@@ -14,7 +14,7 @@ import type {
 } from '@/lib/types';
 import { Panel, NoAccess, Empty, ReadFailure } from '../Panel';
 import { InviteForm } from './InviteForm';
-import { RevokeInvitation } from './RevokeInvitation';
+import { InvitationList } from './InvitationList';
 import { StaffAccessControls } from './StaffAccessControls';
 import { activeStaffRoles, invitationStanding } from './standing';
 
@@ -22,17 +22,6 @@ export const metadata: Metadata = { title: 'Staff & roles' };
 
 /** The list filter. `EXPIRED` is derived by the server from `PENDING`, so it is read as `PENDING`. */
 const FILTERS: readonly StaffInvitationStatus[] = ['PENDING', 'EXPIRED', 'ACCEPTED', 'REVOKED'];
-
-function invitationPill(status: StaffInvitationStatus): string {
-  switch (status) {
-    case 'PENDING':
-      return 'nx-pill-warning';
-    case 'ACCEPTED':
-      return 'nx-pill-success';
-    default:
-      return 'nx-pill-neutral';
-  }
-}
 
 /**
  * The staff roster, invitations, and the role → permission table.
@@ -214,16 +203,22 @@ export default async function StaffPage({
       >
         {invitations.status !== 'ok' ? (
           <ReadFailure result={invitations} permission="admin:staff:read" />
-        ) : shown.length === 0 ? (
-          <Empty hint="Invitations are sent from the form above.">
-            {filter ? `No ${filter.toLowerCase()} invitations.` : 'No invitations.'}
-          </Empty>
         ) : (
-          <ul className="divide-y divide-border">
-            {shown.map((invitation) => (
-              <InvitationRow key={invitation.id} invitation={invitation} meId={me.userId} />
-            ))}
-          </ul>
+          <InvitationList
+            key={`${me.userId ?? ''}:${filter ?? ''}`}
+            rows={shown.map((invitation) => ({
+              ...invitation,
+              dates: {
+                created: timestamp(invitation.createdAt),
+                expiry: timestamp(invitation.expiresAt),
+                roleExpiry: timestamp(invitation.grantExpiresAt),
+                accepted: timestamp(invitation.acceptedAt),
+                revoked: timestamp(invitation.revokedAt),
+              },
+            }))}
+            filter={filter}
+            meId={me.userId}
+          />
         )}
       </Panel>
 
@@ -313,100 +308,4 @@ function InvitePanel({
     );
   }
   return <InviteForm invitable={invitable} />;
-}
-
-function InvitationRow({
-  invitation,
-  meId,
-}: {
-  invitation: StaffInvitation;
-  meId: string | undefined;
-}) {
-  return (
-    <li className="space-y-8 px-16 py-12 text-sm">
-      <div className="flex flex-wrap items-center gap-8">
-        <span className="font-medium text-text">{invitation.emailHint}</span>
-        <span className="text-text-muted">as {humanise(invitation.role)}</span>
-        <span className={invitationPill(invitation.status)}>{invitation.status}</span>
-        <span className="text-text-muted">
-          by{' '}
-          <span title={invitation.invitedBy}>
-            {invitation.invitedBy === meId ? 'you' : shortId(invitation.invitedBy)}
-          </span>
-        </span>
-        <time className="ml-auto text-xs text-text-subtle" dateTime={invitation.createdAt}>
-          {timestamp(invitation.createdAt)}
-        </time>
-      </div>
-      <p className="whitespace-pre-wrap text-text">{invitation.justification}</p>
-      <dl className="flex flex-wrap gap-16 text-xs text-text-muted">
-        <div>
-          <dt className="inline">
-            Link {invitation.status === 'EXPIRED' ? 'expired' : 'expires'}:{' '}
-          </dt>
-          <dd className="inline">{timestamp(invitation.expiresAt)}</dd>
-        </div>
-        <div>
-          <dt className="inline">Role would expire: </dt>
-          <dd className="inline">
-            {invitation.grantExpiresAt ? timestamp(invitation.grantExpiresAt) : 'never'}
-          </dd>
-        </div>
-        {invitation.acceptedAt ? (
-          <div>
-            <dt className="inline">Accepted: </dt>
-            <dd className="inline">
-              {timestamp(invitation.acceptedAt)}
-              {invitation.acceptedUserId ? (
-                <>
-                  {' by '}
-                  <Link
-                    href={`/users/${encodeURIComponent(invitation.acceptedUserId)}`}
-                    className="nx-focusable rounded-sm text-accent-text underline"
-                    title={invitation.acceptedUserId}
-                  >
-                    {shortId(invitation.acceptedUserId)}
-                  </Link>
-                </>
-              ) : null}
-            </dd>
-          </div>
-        ) : null}
-        {invitation.approvalId ? (
-          <div>
-            <dt className="inline">Waiting on approval: </dt>
-            <dd className="inline">
-              <Link
-                href={`/approvals?status=ALL${
-                  invitation.acceptedUserId
-                    ? `&targetUserId=${encodeURIComponent(invitation.acceptedUserId)}`
-                    : ''
-                }`}
-                className="nx-focusable rounded-sm text-accent-text underline"
-                title={invitation.approvalId}
-              >
-                {shortId(invitation.approvalId)}
-              </Link>
-            </dd>
-          </div>
-        ) : null}
-        {invitation.revokedAt ? (
-          <div>
-            <dt className="inline">Revoked: </dt>
-            <dd className="inline">{timestamp(invitation.revokedAt)}</dd>
-          </div>
-        ) : null}
-      </dl>
-      {invitation.status === 'PENDING' ? (
-        <details>
-          <summary className="nx-focusable cursor-pointer rounded-sm text-xs font-medium text-accent-text">
-            Revoke…
-          </summary>
-          <div className="mt-8 rounded-md border border-border p-12">
-            <RevokeInvitation invitation={invitation} />
-          </div>
-        </details>
-      ) : null}
-    </li>
-  );
 }

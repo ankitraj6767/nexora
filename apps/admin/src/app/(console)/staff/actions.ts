@@ -1,7 +1,8 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { invitationRevocation, INVITATION_REVOCATION_UNCONFIRMED } from '@/lib/invitation-receipt';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { humanise, timestamp } from '@/lib/format';
 import { GRANT_MAX_DAYS, INVITATION_EMAIL_MAX, JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
@@ -116,17 +117,33 @@ export async function revokeInvitation(
   if (invalid) {
     return invalid;
   }
-  let invitation: StaffInvitation;
   try {
-    invitation = await api<StaffInvitation>(
+    const invitation = await api<unknown>(
       `/api/v1/admin/staff/invitations/${encodeURIComponent(invitationId)}`,
       { method: 'DELETE', justification: justification.trim() },
     );
+    const confirmedInvitationRevocation = invitationRevocation(invitation, invitationId);
+    if (!confirmedInvitationRevocation) return unconfirmedInvitationWithdrawal();
+    revalidatePath('/staff');
+    return {
+      success: 'Invitation revoked. Its link no longer works.',
+      confirmedInvitationRevocation: {
+        ...confirmedInvitationRevocation,
+        revokedAtLabel: timestamp(confirmedInvitationRevocation.revokedAt),
+      },
+    };
   } catch (error) {
+    if (!(error instanceof ApiError) || error.status >= 500)
+      return unconfirmedInvitationWithdrawal();
     return describeFailure(error, 'admin:staff:create');
   }
-  revalidatePath('/staff');
-  return { success: `Invitation for ${invitation.emailHint} revoked. Its link no longer works.` };
+}
+
+function unconfirmedInvitationWithdrawal(): ActionResult {
+  return {
+    error: INVITATION_REVOCATION_UNCONFIRMED,
+    invitationRevocationUnconfirmed: true,
+  };
 }
 
 /**

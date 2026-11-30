@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
+import { communityPostReceipt } from '@/lib/community-post-receipt';
 import type {
   CommunityAnnouncementView,
   CommunityRuleView,
@@ -10,6 +11,7 @@ import type {
   CommunityVisibility,
   InviteCreated,
   JoinOutcome,
+  PostView,
 } from '@/lib/types';
 import type { ActionResult } from '../actions';
 
@@ -563,14 +565,16 @@ export async function createCommunityPost(
   communityId: string,
   slug: string,
   body: string,
-): Promise<ActionResult & { pendingApproval?: boolean }> {
+): Promise<
+  ActionResult & { pendingApproval?: boolean; publishedPost?: PostView; unconfirmed?: boolean }
+> {
   const trimmed = body.trim();
   if (trimmed === '') {
     return { ok: false, error: 'Write something first.' };
   }
 
   try {
-    const post = await api<{ pendingApproval?: boolean }>('/api/v1/posts', {
+    const post = await api<PostView | null>('/api/v1/posts', {
       method: 'POST',
       /*
        * No audience is sent, and the server supplies PUBLIC for a community post rather than the author's
@@ -584,9 +588,13 @@ export async function createCommunityPost(
        */
       body: { body: trimmed, communityId },
     });
+    const receipt = communityPostReceipt(post, communityId);
+    if (!receipt) return { ok: false, unconfirmed: true };
     refresh(slug);
-    return { ok: true, pendingApproval: post.pendingApproval === true };
+    return { ok: true, ...receipt };
   } catch (error) {
+    if (!(error instanceof ApiError) || error.status >= 500)
+      return { ok: false, unconfirmed: true };
     return failure(error, 'We could not post that.');
   }
 }

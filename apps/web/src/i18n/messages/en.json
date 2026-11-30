@@ -2467,6 +2467,8 @@
       "pending": "Sent for review. A moderator will decide before it appears.",
       "posted": "Posted.",
       "error": "We could not post that.",
+      "unconfirmed": "We couldn’t confirm whether this post was published or sent for review. Check the community before posting again.",
+      "checkNewTab": "Check community posts in a new tab",
       "label": "Post to this community",
       "placeholder": "Share something with this community",
       "reviewed": "This community reviews posts before they appear.",

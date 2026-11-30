@@ -185,6 +185,15 @@ export default async function CommunityPage({
   const pinnedIds = new Set((pins ?? []).map((post) => post.id));
   const timeline = posts ? posts.filter((post) => !pinnedIds.has(post.id)) : null;
   const showPins = !before && pins !== null && pins.length > 0;
+  const composerAuthor =
+    viewer.kind === 'signed-in' && standing === 'member' ? viewer.me.userId : undefined;
+  const emptyPosts =
+    timeline?.length === 0 && !showPins ? (
+      <p className="nx-card p-24 text-center text-sm text-text-muted">
+        {t('communities.page.noPosts')}
+        {standing === 'member' ? ` ${t('communities.page.beFirst')}` : ''}
+      </p>
+    ) : null;
   const role = roleLabel(community.viewerRole);
   const moderator = canModerate(community);
   const owner = canAdminister(community);
@@ -327,12 +336,17 @@ export default async function CommunityPage({
               account likewise, so offering it more widely would produce a control that fails on submit — worse
               than its absence, because the user has written something by then.
             */}
-            {standing === 'member' ? (
+            {composerAuthor ? (
               <CommunityComposer
+                key={`${composerAuthor}:${community.id}:${before ?? ''}`}
                 communityId={community.id}
+                authorId={composerAuthor}
                 slug={community.slug}
                 reviewsPosts={community.postApprovalRequired}
                 bodyMaxChars={meta?.postBodyMaxChars ?? 5000}
+                newestPageAvailable={!before && timeline !== null}
+                canonicalPostIds={[...(posts ?? []).map((post) => post.id), ...pinnedIds]}
+                emptyPosts={emptyPosts}
               />
             ) : (
               <p className="text-xs text-text-subtle">
@@ -390,11 +404,10 @@ export default async function CommunityPage({
               <p role="alert" className="nx-card p-16 text-xs text-danger">
                 {t('communities.page.postsError')}
               </p>
-            ) : timeline.length === 0 && showPins ? null : timeline.length === 0 ? (
-              <p className="nx-card p-24 text-center text-sm text-text-muted">
-                {t('communities.page.noPosts')}
-                {standing === 'member' ? ` ${t('communities.page.beFirst')}` : ''}
-              </p>
+            ) : timeline.length === 0 ? (
+              composerAuthor ? null : (
+                emptyPosts
+              )
             ) : (
               <ul className="space-y-16">
                 {timeline.map((post) => (
