@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import type { CommunityRuleView } from '@/lib/types';
 import { useT } from '@/i18n/client';
@@ -40,20 +40,39 @@ export function RulesEditor({
   const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [confirmedRemoval, setConfirmedRemoval] = useState<{ communityId: string; ids: string[] }>({
+    communityId,
+    ids: [],
+  });
+  const mutationInFlight = useRef(false);
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
 
-  const atCap = rules.length >= MAX_RULES;
+  const visibleRules =
+    confirmedRemoval.communityId === communityId
+      ? rules.filter((rule) => !confirmedRemoval.ids.includes(rule.id))
+      : rules;
+  const atCap = visibleRules.length >= MAX_RULES;
 
   function run(action: () => Promise<{ ok: boolean; error?: string }>, onDone?: () => void) {
+    if (mutationInFlight.current) {
+      return;
+    }
+    mutationInFlight.current = true;
     setError(null);
     startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        onDone?.();
-        router.refresh();
-      } else {
-        setError(result.error ?? t('communities.actionFailed'));
+      try {
+        const result = await action();
+        if (result.ok) {
+          onDone?.();
+          router.refresh();
+        } else {
+          setError(result.error ?? t('communities.actionFailed'));
+        }
+      } catch {
+        setError(t('communities.actionFailed'));
+      } finally {
+        mutationInFlight.current = false;
       }
     });
   }
@@ -65,9 +84,9 @@ export function RulesEditor({
       </h2>
       <p className="text-xs text-text-subtle">{t('communityManage.rules.intro')}</p>
 
-      {rules.length > 0 ? (
+      {visibleRules.length > 0 ? (
         <ul className="nx-card divide-y divide-border">
-          {rules.map((rule) => (
+          {visibleRules.map((rule) => (
             <li key={rule.id} className="flex items-start gap-12 p-12">
               <span
                 aria-hidden="true"
@@ -99,8 +118,17 @@ export function RulesEditor({
                       type="button"
                       onClick={() =>
                         run(
-                          () => removeRule(communityId, slug, rule.id),
-                          () => setRemoving(null),
+                          () => removeRule(communityId, rule.id),
+                          () => {
+                            setConfirmedRemoval((previous) => ({
+                              communityId,
+                              ids: [
+                                ...(previous.communityId === communityId ? previous.ids : []),
+                                rule.id,
+                              ],
+                            }));
+                            setRemoving(null);
+                          },
                         )
                       }
                       disabled={isPending}
@@ -122,6 +150,7 @@ export function RulesEditor({
                 <button
                   type="button"
                   onClick={() => setRemoving(rule.id)}
+                  disabled={isPending}
                   aria-label={t('communityManage.rules.removeLabel', {
                     number: rule.sortOrder,
                     title: rule.title,
@@ -140,7 +169,7 @@ export function RulesEditor({
         </p>
       )}
 
-      {rules.length > 0 ? (
+      {visibleRules.length > 0 ? (
         <p className="text-2xs text-text-subtle">{t('communityManage.rules.numbersNote')}</p>
       ) : null}
 
@@ -200,7 +229,7 @@ export function RulesEditor({
           <p className="text-2xs text-text-subtle">
             {atCap
               ? t('communityManage.rules.atCap', { max: MAX_RULES })
-              : t('communityManage.rules.count', { count: rules.length, max: MAX_RULES })}
+              : t('communityManage.rules.count', { count: visibleRules.length, max: MAX_RULES })}
           </p>
         </div>
       </form>

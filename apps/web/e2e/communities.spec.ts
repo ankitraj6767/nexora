@@ -325,12 +325,47 @@ test.describe('communities', () => {
     await signIn(page, owner);
     await page.goto(`/c/${slug}/manage`);
 
-    // Remove the middle one.
-    await page.getByRole('button', { name: /Remove rule 2, Second rule/ }).click();
-    await page.getByRole('button', { name: 'Remove', exact: true }).click();
-    await expect(page.getByRole('main').getByText('Second rule')).toHaveCount(0, {
-      timeout: 20_000,
+    // Let the mutation complete normally while holding a separate route refresh.
+    // A committed edit must become visible without waiting for that refresh.
+    const managePath = `/c/${slug}/manage`;
+    let settleRefresh!: () => void;
+    const refreshHeld = new Promise<void>((resolve) => {
+      settleRefresh = resolve;
     });
+    let actionCount = 0;
+    let heldReadCount = 0;
+    page.on('request', (request) => {
+      if (
+        request.method() === 'POST' &&
+        new URL(request.url()).pathname === managePath &&
+        request.headers()['next-action']
+      ) {
+        actionCount++;
+      }
+    });
+    const manageRefresh = (url: URL) => url.pathname === managePath;
+    await page.route(manageRefresh, async (route) => {
+      if (route.request().method() === 'GET') {
+        heldReadCount++;
+        await refreshHeld;
+      }
+      await route.continue();
+    });
+    try {
+      await page.getByRole('button', { name: /Remove rule 2, Second rule/ }).click();
+      await page.getByRole('button', { name: 'Remove', exact: true }).click();
+      await expect(page.getByRole('main').getByText('Second rule')).toHaveCount(0, {
+        timeout: 20_000,
+      });
+      expect(actionCount).toBe(1);
+      await expect.poll(() => heldReadCount).toBeGreaterThan(0);
+    } finally {
+      settleRefresh();
+    }
+    await page.unrouteAll({ behavior: 'wait' });
+    await page.reload();
+    await expect(page.getByRole('main').getByText('Second rule')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Rule 3: Third rule' })).toBeVisible();
 
     /*
      * The assertion this test exists for: the third rule is still numbered 3, not renumbered to 2.

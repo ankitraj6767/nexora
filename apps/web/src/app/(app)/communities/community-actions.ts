@@ -267,15 +267,10 @@ export async function addRule(
  * "removed under rule 3" point at a different rule. A gap in the numbering is cosmetic; a decision that
  * misquotes its own grounds is not. So the UI renders `sortOrder` and never an array index.
  */
-export async function removeRule(
-  communityId: string,
-  slug: string,
-  ruleId: string,
-): Promise<ActionResult> {
+export async function removeRule(communityId: string, ruleId: string): Promise<ActionResult> {
   try {
     await api<void>(`/api/v1/communities/${communityId}/rules/${ruleId}`, { method: 'DELETE' });
-    refresh(slug);
-    revalidatePath(`/c/${slug}/manage`);
+    // Acknowledge the committed deletion before asking the router to read either dynamic view.
     return { ok: true };
   } catch (error) {
     return failure(error, 'We could not remove that rule.');
