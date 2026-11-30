@@ -253,7 +253,8 @@ export async function votePoll(
       method: 'PUT',
       body: { optionIds: ids },
     });
-    revalidatePath(`/p/${postId}`);
+    // The mutation returns this viewer's authoritative poll. Do not replay the
+    // active post route as part of the ballot; post reads already bypass the data cache.
     return { ok: true, poll };
   } catch (error) {
     return failure(error, (await getT())('post.errors.voteFailed'));
@@ -272,7 +273,6 @@ export async function withdrawPollVote(
     const poll = await api<PollView>(`/api/v1/posts/${postId}/polls/${pollId}/vote`, {
       method: 'DELETE',
     });
-    revalidatePath(`/p/${postId}`);
     return { ok: true, poll };
   } catch (error) {
     return failure(error, (await getT())('post.errors.withdrawFailed'));
