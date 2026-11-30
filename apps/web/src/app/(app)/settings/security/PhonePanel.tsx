@@ -16,6 +16,7 @@ export interface PhoneStatus {
 }
 
 type Mode = 'idle' | 'add' | 'remove';
+type PhoneNotice = { text: string; removal?: true };
 
 /**
  * Add, change or remove the phone number used to sign in with a text message.
@@ -33,11 +34,16 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
   const [changeId, setChangeId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<PhoneNotice | null>(null);
+  const [removedSnapshot, setRemovedSnapshot] = useState<PhoneStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const { guard, prompt } = useStepUp(factors);
 
+  // A successful removal is authoritative for the snapshot it replaced. Do not wait for the
+  // refreshed props to stop showing it, or compare masked text to a newer account snapshot.
+  const displayedNumber = status === removedSnapshot ? null : status.number;
+  const visibleNotice = notice?.removal && displayedNumber !== null ? null : notice?.text;
   const needsPassword = status.confirmWith === 'password';
   const hint =
     status.allowedPrefixes.length > 0
@@ -64,7 +70,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
       }
       setSent(true);
       setChangeId(result.changeId ?? null);
-      setNotice(result.notice ?? t('security.phone.sentDefault'));
+      setNotice({ text: result.notice ?? t('security.phone.sentDefault') });
     });
   };
 
@@ -80,9 +86,10 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
       }
       const ended = result.otherSessionsEnded ?? 0;
       reset();
-      setNotice(
-        ended > 0 ? t('security.phone.savedEnded', { count: ended }) : t('security.phone.saved'),
-      );
+      setNotice({
+        text:
+          ended > 0 ? t('security.phone.savedEnded', { count: ended }) : t('security.phone.saved'),
+      });
     });
   };
 
@@ -94,8 +101,9 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
         setError(result.error ?? t('security.phone.removeError'));
         return;
       }
+      setRemovedSnapshot(status);
       reset();
-      setNotice(t('security.phone.removed'));
+      setNotice({ text: t('security.phone.removed'), removal: true });
     });
   };
 
@@ -139,18 +147,18 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
         {t('auth.phoneRegister.number')}
       </h2>
       <p className="mt-4 text-xs text-text-muted">{t('security.phone.lead')}</p>
-      {status.number ? (
+      {displayedNumber ? (
         <p className="mt-8 text-sm text-text">
           <span className="sr-only">{t('security.phone.currentNumber')}</span>
-          <span data-testid="phone-number">{status.number}</span>
+          <span data-testid="phone-number">{displayedNumber}</span>
         </p>
       ) : null}
 
       {mode === 'idle' ? (
         <>
-          {notice ? (
+          {visibleNotice ? (
             <p role="status" className="mt-12 text-sm text-text">
-              {notice}
+              {visibleNotice}
             </p>
           ) : null}
           <div className="mt-12 flex flex-wrap gap-8">
@@ -162,9 +170,9 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
                 setNotice(null);
               }}
             >
-              {status.number ? t('security.phone.change') : t('security.phone.add')}
+              {displayedNumber ? t('security.phone.change') : t('security.phone.add')}
             </button>
-            {status.number ? (
+            {displayedNumber ? (
               <button
                 type="button"
                 className="nx-btn-ghost"
@@ -184,7 +192,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
         <div className="mt-12 space-y-12">
           <div>
             <label htmlFor="phone-number" className="nx-label">
-              {status.number ? t('security.phone.newNumber') : t('auth.phoneRegister.number')}
+              {displayedNumber ? t('security.phone.newNumber') : t('auth.phoneRegister.number')}
             </label>
             <input
               id="phone-number"
@@ -206,9 +214,9 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
 
           {sent ? (
             <>
-              {notice ? (
+              {visibleNotice ? (
                 <p role="status" className="text-sm text-text">
-                  {notice}
+                  {visibleNotice}
                 </p>
               ) : null}
               <div>
@@ -265,7 +273,9 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
       {mode === 'remove' ? (
         <div className="mt-12 space-y-12">
           <p className="text-sm text-text">
-            {t('security.phone.confirmRemove', { digits: status.lastDigits ?? '' })}
+            {t('security.phone.confirmRemove', {
+              digits: displayedNumber ? (status.lastDigits ?? '') : '',
+            })}
           </p>
           {passwordField}
           {prompt}
