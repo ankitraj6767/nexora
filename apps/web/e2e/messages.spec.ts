@@ -135,13 +135,15 @@ test.describe('messaging', () => {
        * boundary and a second session, rather than being echoed back into the sender's own DOM.
        */
       await bobPage.goto('/messages');
-      await expect(bobPage.getByText(first)).toBeVisible({ timeout: 20_000 });
-
-      // The unread badge. Bob has not opened it, so the row must carry a count — conveyed in the
-      // row's accessible name as well as visually, which is what this locator checks.
-      await expect(bobPage.getByRole('link', { name: /1 unread/ })).toBeVisible();
-
-      await bobPage.getByRole('link', { name: /1 unread/ }).click();
+      // Require the exact persisted preview on the unread inbox row, not text from a hidden tree.
+      const unread = bobPage
+        .getByRole('main')
+        .getByRole('link', { name: /1 unread/ })
+        .filter({
+          has: bobPage.getByText(first, { exact: true }),
+        });
+      await expect(unread).toBeVisible({ timeout: 20_000 });
+      await unread.click();
       await bobPage.waitForURL(/\/messages\/[0-9a-f-]{36}$/);
       await expect(bobPage.getByText(first)).toBeVisible();
 
@@ -154,7 +156,10 @@ test.describe('messaging', () => {
       // deliberately six seconds, and a test that waits it out is a test that is slow for no
       // additional confidence. What matters is that the reply is readable, not how it arrived.
       await alicePage.reload();
-      await expect(alicePage.getByText(reply)).toBeVisible({ timeout: 20_000 });
+      const thread = alicePage.getByRole('main');
+      await expect(
+        thread.getByRole('listitem').getByText(reply, { exact: true }).filter({ visible: true }),
+      ).toBeVisible({ timeout: 20_000 });
 
       /*
        * Bob opened the conversation, so Alice's message has been read. Asserted from Alice's side
@@ -163,7 +168,12 @@ test.describe('messaging', () => {
        */
       // A regex rather than an exact match: the indicator's element also contains an aria-hidden "·"
       // separator, so its text content is "· read" and an exact match on "read" would never hit.
-      await expect(alicePage.getByText(/read$/)).toBeVisible({ timeout: 20_000 });
+      const sent = thread.getByRole('listitem').filter({
+        has: alicePage.getByText(first, { exact: true }),
+      });
+      await expect(sent.getByText(/read$/).filter({ visible: true })).toBeVisible({
+        timeout: 20_000,
+      });
     } finally {
       await aliceContext.close();
       await bobContext.close();

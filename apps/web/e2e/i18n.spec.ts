@@ -72,6 +72,11 @@ test.describe('languages', () => {
     await expect(
       page.getByRole('navigation', { name: 'मुख्य' }).getByRole('link', { name: 'होम' }),
     ).toBeVisible();
-    await expect(page.getByPlaceholder('क्या चल रहा है?')).toBeVisible();
+    await expect(
+      page
+        .getByRole('main')
+        .getByPlaceholder('क्या चल रहा है?', { exact: true })
+        .filter({ visible: true }),
+    ).toBeVisible();
   });
 });

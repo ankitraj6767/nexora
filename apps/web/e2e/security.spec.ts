@@ -30,7 +30,9 @@ test.describe('security settings', () => {
 
     await page.goto('/settings/security/sessions');
     await expect(page.getByRole('heading', { name: /where you’re signed in/i })).toBeVisible();
-    await expect(page.getByText('This device')).toBeVisible();
+    await expect(
+      page.getByRole('main').getByText('This device', { exact: true }).filter({ visible: true }),
+    ).toBeVisible();
   });
 
   test('changing the password signs out other devices and the new one works', async ({

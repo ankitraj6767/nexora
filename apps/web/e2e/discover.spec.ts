@@ -88,7 +88,9 @@ test.describe('discover', () => {
      * suggestions from, and the alternative reading of a bare "nothing here" is that the product is broken.
      */
     await expect(discover.getByRole('heading', { name: 'Nothing to suggest yet' })).toBeVisible();
-    await expect(discover.getByText(/Suggestions are built from who you already know/)).toBeVisible();
+    await expect(
+      discover.getByText(/Suggestions are built from who you already know/),
+    ).toBeVisible();
 
     // And it offers the two actions that would actually change the outcome.
     await expect(discover.getByRole('link', { name: 'Find people' })).toBeVisible();
