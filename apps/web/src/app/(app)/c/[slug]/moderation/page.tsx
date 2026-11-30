@@ -314,7 +314,9 @@ export default async function ModerationPage({
                   is about, and `whitespace-pre-wrap` keeps what the author actually typed.
                 */}
                 <p className="whitespace-pre-wrap break-words text-sm text-text">
-                  {post.body || (
+                  {post.body ? (
+                    post.body
+                  ) : (
                     <span className="italic text-text-muted">
                       {t('communityModeration.posts.noText')}
                     </span>
