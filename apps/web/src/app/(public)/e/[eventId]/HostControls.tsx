@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { EventView } from '@/lib/types';
 import { useT } from '@/i18n/client';
 import { cancelEvent } from '@/app/(app)/events/event-actions';
@@ -29,10 +29,28 @@ export function HostControls({ event }: { event: EventView }) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const [confirmed, setConfirmed] = useState<{ eventId: string; href: string } | null>(null);
+  const recovered = useRef<typeof confirmed>(null);
 
-  // Nothing to do on an event that is already closed. Cancelling twice is a server-side no-op, but offering the
-  // control again would suggest there is something left to undo.
-  if (event.state !== 'SCHEDULED') {
+  useEffect(() => {
+    // Normally the action's revalidated server view is committed with its result. If that view
+    // remains scheduled, reload this exact document once and let the server render the whole event
+    // (including the cancellation reason and closed RSVP controls) from its current state.
+    if (confirmed === null) return;
+    if (
+      recovered.current === confirmed ||
+      event.id !== confirmed.eventId ||
+      event.state !== 'SCHEDULED' ||
+      window.location.href !== confirmed.href
+    ) {
+      return;
+    }
+    recovered.current = confirmed;
+    window.location.reload();
+  }, [confirmed, event.id, event.state]);
+
+  // Do not offer the same destructive operation after a confirmed receipt, even while reconciling.
+  if (event.state !== 'SCHEDULED' || confirmed?.eventId === event.id) {
     return null;
   }
 
@@ -87,13 +105,12 @@ export function HostControls({ event }: { event: EventView }) {
               disabled={isPending || reason.trim() === ''}
               onClick={() => {
                 setError(null);
+                const href = window.location.href;
                 startTransition(async () => {
                   const result = await cancelEvent(event.id, reason);
                   if (result.ok) {
-                    // No local state change and no redirect: the action revalidated this path, so the server
-                    // re-renders the page as cancelled — including withdrawing the RSVP controls, which this
-                    // component cannot do from here and should not try to.
                     setConfirming(false);
+                    setConfirmed({ eventId: event.id, href });
                   } else {
                     setError(result.error ?? t('events.host.cancelError'));
                   }
