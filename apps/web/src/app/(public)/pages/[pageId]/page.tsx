@@ -95,8 +95,7 @@ export default async function PageDetail({
   )
     .then((items) => (anonymous ? items.filter((post) => post.audience === 'PUBLIC') : items))
     .catch(() => null);
-  const olderCursor =
-    posts?.length === PAGE_SIZE ? posts[posts.length - 1]?.createdAt : undefined;
+  const olderCursor = posts?.length === PAGE_SIZE ? posts[posts.length - 1]?.createdAt : undefined;
 
   const isRoleHolder = Boolean(page.viewerRole);
   const isAdmin = page.viewerRole === 'ADMIN' || page.viewerRole === 'OWNER';
