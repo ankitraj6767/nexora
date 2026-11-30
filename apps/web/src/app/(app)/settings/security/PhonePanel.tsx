@@ -7,9 +7,9 @@ import { useT } from '@/i18n/client';
 
 export interface PhoneStatus {
   available: boolean;
-  /** Masked, e.g. `+91••••••3210`, or null. */
-  number: string | null;
-  lastDigits: string | null;
+  /** Masked; a missing number may be null or omitted by the API. */
+  number?: string | null;
+  lastDigits?: string | null;
   /** What confirming a change asks for: the password (no second factor) or a step-up. */
   confirmWith: 'password' | 'step-up';
   allowedPrefixes: string[];
@@ -42,7 +42,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
 
   // A successful removal is authoritative for the snapshot it replaced. Do not wait for the
   // refreshed props to stop showing it, or compare masked text to a newer account snapshot.
-  const displayedNumber = status === removedSnapshot ? null : status.number;
+  const displayedNumber = status === removedSnapshot ? null : (status.number ?? null);
   const visibleNotice = notice?.removal && displayedNumber !== null ? null : notice?.text;
   const needsPassword = status.confirmWith === 'password';
   const hint =

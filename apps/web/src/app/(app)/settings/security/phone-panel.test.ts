@@ -140,6 +140,32 @@ describe('phone status after a confirmed removal', () => {
     expect(replacement).not.toContain('security.phone.removed');
   });
 
+  it('retains the confirmed notice for a fresh response that omits nullable wire fields', async () => {
+    const operation = deferred();
+    inert.remove.mockReturnValue(operation.result);
+    startRemoval();
+
+    // The authenticated server response can omit both null fields (Jackson NON_NULL).
+    const availableWithoutPhone = {
+      available: true,
+      confirmWith: 'password',
+      allowedPrefixes: [],
+    } satisfies PhoneStatus;
+    expect(html(availableWithoutPhone)).not.toContain('security.phone.removed');
+
+    operation.resolve({ ok: true });
+    await inert.completion;
+
+    const refreshed = html(availableWithoutPhone);
+    expect(refreshed).toContain('security.phone.removed');
+    expect(refreshed).toContain('security.phone.add');
+    expect(refreshed).not.toContain('data-testid="phone-number"');
+
+    // A new component visit has status but has not observed this operation's receipt.
+    inert.slots.length = 0;
+    expect(html(availableWithoutPhone)).not.toContain('security.phone.removed');
+  });
+
   it.each(['VALIDATION_FAILED', 'STEP_UP_CANCELLED'])(
     'keeps the server status after %s',
     async (code) => {
