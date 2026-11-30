@@ -487,11 +487,13 @@ export default async function ProfilePage({
         <HighlightsRow highlights={highlights} isSelf={isSelf} retryHref={`/u/${handle}`} />
       ) : null}
 
+      {/* These are server-rendered routes with different query strings. Use native
+          navigation so switching tabs does not depend on App Router prefetch state. */}
       <nav aria-label={t('profile.tabsLabel')} className="flex gap-4 border-b border-border">
         {PROFILE_TABS.map((candidate) => {
           const active = candidate.key === tab;
           return (
-            <Link
+            <a
               key={candidate.key}
               href={
                 candidate.key === 'posts' ? `/u/${handle}` : `/u/${handle}?tab=${candidate.key}`
@@ -504,7 +506,7 @@ export default async function ProfilePage({
               }`}
             >
               {t(candidate.label)}
-            </Link>
+            </a>
           );
         })}
       </nav>
