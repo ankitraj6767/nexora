@@ -38,14 +38,16 @@ test.describe('messaging', () => {
 
     await page.goto('/messages');
 
-    await expect(page.getByRole('heading', { name: 'Messages', level: 1 })).toBeVisible();
-    // An empty state, not a spinner and not a bare list. A new account genuinely has no
-    // conversations, and that is a state the screen has to name rather than render as nothing.
-    await expect(page.getByText('No conversations yet.')).toBeVisible();
-    // `.first()` because "New message" appears twice on an empty inbox by design — once in the header
-    // and once as the empty state's primary action. Either satisfies this assertion; the point is that
-    // a new account is offered a way forward rather than shown a dead end.
-    await expect(page.getByRole('link', { name: 'New message' }).first()).toBeVisible();
+    // Assert the empty inbox inside the main route, not in any transient copy outside it.
+    const inbox = page.locator('main#main').getByRole('region', { name: 'Messages', exact: true });
+    await expect(inbox.getByRole('heading', { name: 'Messages', level: 1 })).toBeVisible();
+    const empty = inbox.getByText('No conversations yet.', { exact: true });
+    await expect(empty).toHaveCount(1);
+    await expect(empty).toBeVisible();
+    // The header and empty card both offer this action; only count links in the destination inbox.
+    await expect(
+      inbox.getByRole('link', { name: 'New message', exact: true }).first(),
+    ).toBeVisible();
   });
 
   test('Messages is reachable from the primary navigation', async ({ page }) => {
