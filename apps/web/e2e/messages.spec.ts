@@ -256,15 +256,18 @@ test.describe('messaging', () => {
        */
       await recipientPage.getByRole('button', { name: 'Accept and reply' }).click();
       await recipientPage.waitForURL(/\/messages\/[0-9a-f-]{36}$/, { timeout: 20_000 });
+      const acceptedPath = new URL(recipientPage.url()).pathname;
 
       // The composer replaces the accept/decline pair once the request is accepted — replying is what
       // accepting means, so this is the assertion that the decision actually took effect.
       await expect(recipientPage.getByLabel('Write a message')).toBeVisible({ timeout: 20_000 });
       await expect(recipientPage.getByText(probe)).toBeVisible();
 
-      // And it is now an ordinary conversation in the inbox rather than a queued request.
+      // The accepted conversation is now in the inbox. Scope to its actual row in the main
+      // landmark so a duplicate preview in Next's hidden streaming container cannot match.
       await recipientPage.goto('/messages');
-      await expect(recipientPage.getByText(probe)).toBeVisible({ timeout: 20_000 });
+      const acceptedRow = recipientPage.getByRole('main').locator(`a[href="${acceptedPath}"]`);
+      await expect(acceptedRow.getByText(probe, { exact: true })).toBeVisible({ timeout: 20_000 });
     } finally {
       await strangerContext.close();
       await recipientContext.close();

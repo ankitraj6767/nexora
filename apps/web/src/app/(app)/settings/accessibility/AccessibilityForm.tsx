@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AccessibilityPreferences,
   ContrastChoice,
@@ -9,7 +9,6 @@ import type {
 } from '@/lib/accessibility';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
-import { saveAccessibility } from '../preferences-actions';
 
 type Key = keyof AccessibilityPreferences;
 
@@ -92,29 +91,54 @@ function apply(key: Key, value: string) {
 export function AccessibilityForm({ initial }: { initial: AccessibilityPreferences }) {
   const t = useT();
   const [prefs, setPrefs] = useState(initial);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [saving, setSaving] = useState<Partial<Record<Key, boolean>>>({});
+  const [failed, setFailed] = useState<Partial<Record<Key, boolean>>>({});
+  const inFlight = useRef(new Set<Key>());
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
 
-  const choose = (key: Key, value: string) => {
+  const choose = async (key: Key, value: string) => {
+    if (inFlight.current.has(key) || prefs[key] === value) return;
     const previous = prefs[key];
+    inFlight.current.add(key);
+    setSaving((current) => ({ ...current, [key]: true }));
+    setFailed((current) => ({ ...current, [key]: false }));
     setPrefs((current) => ({ ...current, [key]: value }));
-    setError(null);
-    // Applied at once, rolled back if the cookie could not be written — the ThemePicker pattern.
     apply(key, value);
-    startTransition(async () => {
-      const result = await saveAccessibility(key, value as never);
-      if (!result.ok) {
+
+    try {
+      const response = await fetch('/api/accessibility', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key, value }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.status !== 204) throw new Error('Preference not acknowledged');
+    } catch {
+      if (active.current) {
+        // Only undo this key; independently acknowledged choices stay applied.
         apply(key, previous);
         setPrefs((current) => ({ ...current, [key]: previous }));
-        setError(result.error ?? t('a11y.saveFailed'));
+        setFailed((current) => ({ ...current, [key]: true }));
       }
-    });
+    } finally {
+      inFlight.current.delete(key);
+      if (active.current) setSaving((current) => ({ ...current, [key]: false }));
+    }
   };
 
   return (
     <div className="space-y-16">
       {GROUPS.map((group) => (
-        <fieldset key={group.key} className="nx-card p-16" disabled={pending}>
+        <fieldset key={group.key} className="nx-card p-16" disabled={saving[group.key]}>
           <legend className="float-start mb-8 w-full text-base font-semibold text-text">
             {t(group.legend)}
           </legend>
@@ -141,13 +165,21 @@ export function AccessibilityForm({ initial }: { initial: AccessibilityPreferenc
           </div>
         </fieldset>
       ))}
-      <div aria-live="polite">
-        {error ? (
+      {Object.values(failed).some(Boolean) ? (
+        <div className="space-y-8">
           <p role="alert" className="text-sm text-danger">
-            {error}
+            {t('a11y.saveFailed')}
           </p>
-        ) : null}
-      </div>
+          <button
+            className="nx-focusable rounded-sm text-sm underline"
+            type="button"
+            disabled={Object.values(saving).some(Boolean)}
+            onClick={() => window.location.reload()}
+          >
+            {t('a11y.reloadPreferences')}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

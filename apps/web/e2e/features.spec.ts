@@ -50,6 +50,81 @@ test.describe('accessibility settings', () => {
       .check();
     await expect(html).not.toHaveAttribute('data-motion', /./);
   });
+
+  test('a delayed setting cannot lock other groups and an unconfirmed choice is reconciled by reload', async ({
+    page,
+  }) => {
+    const account = await createVerifiedAccount('e2ea11y');
+    await signIn(page, account);
+    await page.goto('/settings/accessibility');
+    const html = page.locator('html');
+    let textAcknowledged!: (status: number) => void;
+    const textSave = new Promise<number>((resolve) => {
+      textAcknowledged = resolve;
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const saves: { key: string; value: string }[] = [];
+    await page.route('**/api/accessibility', async (route) => {
+      const choice = route.request().postDataJSON() as { key: string; value: string };
+      saves.push(choice);
+      if (choice.key === 'motion') {
+        // The browser loses this mutation acknowledgement; do not retry automatically.
+        await route.abort();
+      } else if (choice.key === 'textSize') {
+        const response = await route.fetch({ maxRetries: 0 });
+        textAcknowledged(response.status());
+        await held;
+        await route.fulfill({ response });
+      } else {
+        await route.continue();
+      }
+    });
+    try {
+      // Stay with the real native input and countdown-free acknowledgement, not a forced click.
+      await expect(async () => {
+        await page.getByLabel(/^Larger/).check();
+        await expect(html).toHaveAttribute('data-text-size', 'larger', { timeout: 2_000 });
+      }).toPass({ timeout: 15_000 });
+      expect(await textSave).toBe(204);
+      await expect(page.getByLabel(/^Larger/)).toBeDisabled();
+
+      const contrastAck = page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/accessibility') &&
+          (response.request().postDataJSON() as { key?: string } | null)?.key === 'contrast',
+      );
+      await page.getByLabel(/^Increase contrast/).check();
+      expect((await contrastAck).status()).toBe(204);
+      await expect(html).toHaveAttribute('data-contrast', 'more');
+      await expect(page.getByLabel(/^Larger/)).toBeDisabled();
+    } finally {
+      release();
+    }
+
+    await expect(page.getByLabel(/^Larger/)).toBeEnabled();
+    await page.getByLabel(/^Always reduce motion/).check();
+    await expect(
+      page.getByRole('alert').filter({ hasText: 'We could not confirm that choice.' }),
+    ).toBeVisible();
+    await expect(html).not.toHaveAttribute('data-motion', /./);
+    await expect(html).toHaveAttribute('data-text-size', 'larger');
+    await expect(html).toHaveAttribute('data-contrast', 'more');
+    await Promise.all([
+      page.waitForEvent('load'),
+      page.getByRole('button', { name: 'Reload accessibility settings' }).click(),
+    ]);
+    await expect(html).toHaveAttribute('data-text-size', 'larger');
+    await expect(html).toHaveAttribute('data-contrast', 'more');
+    await expect(html).not.toHaveAttribute('data-motion', /./);
+    expect(saves).toEqual([
+      { key: 'textSize', value: 'larger' },
+      { key: 'contrast', value: 'more' },
+      { key: 'motion', value: 'reduce' },
+    ]);
+  });
 });
 
 test.describe('onboarding', () => {
