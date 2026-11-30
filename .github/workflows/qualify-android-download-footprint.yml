@@ -1,0 +1,145 @@
+name: One-time Android release download footprint
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/qualify-android-download-footprint.yml']
+permissions:
+  contents: read
+jobs:
+  exact-download-measurement:
+    if: ${{ github.repository == 'ankitraj6767/nexora' && github.ref == 'refs/heads/main' && github.event.before == 'a1f98ed09a260b2594001af5aa6e9dd7b45d3512' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require exact reviewed source before setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          parent=a1f98ed09a260b2594001af5aa6e9dd7b45d3512
+          path=.github/workflows/qualify-android-download-footprint.yml
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+             ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == ankitraj6767/nexora &&
+             ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_RUN_ATTEMPT:-} == 1 &&
+             ${GITHUB_WORKFLOW_REF:-} == "ankitraj6767/nexora/$path@refs/heads/main" ]]
+          head=$(/usr/bin/git rev-parse HEAD)
+          [[ $head == "${GITHUB_SHA:-}" && $head == "${GITHUB_WORKFLOW_SHA:-}" ]]
+          [[ $(/usr/bin/git cat-file commit "$head" | sed -n -e '/^$/q' -e 's/^parent //p') == "$parent" ]]
+          [[ $(/usr/bin/git diff --no-renames --name-status "$parent" "$head") == $'A\t'"$path" ]]
+          [[ $(/usr/bin/git rev-parse "$head:apps/mobile") == 846e47bed64edef8b0858f4e707033edfd4464bb ]]
+          [[ -z $(/usr/bin/git status --porcelain=v1 --untracked-files=all) ]]
+          python3 -I - "$parent" "$head" "${GITHUB_EVENT_PATH:?}" <<'PY'
+          import json, sys
+          from pathlib import Path
+          before, after, filename = sys.argv[1:]
+          event = json.loads(Path(filename).read_text())
+          assert (event["before"], event["after"], event["ref"]) == (before, after, "refs/heads/main")
+          assert all(event[k] is False for k in ("created", "deleted", "forced"))
+          PY
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Measure three local split APKs and one representative bundle download
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -d ${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/nonexistent}} && -d ${RUNNER_TEMP:?} ]]
+          unset NEXORA_ANDROID_KEYSTORE_PATH NEXORA_ANDROID_KEYSTORE_PASSWORD NEXORA_ANDROID_KEY_ALIAS NEXORA_ANDROID_KEY_PASSWORD
+          work=$(mktemp -d "$RUNNER_TEMP/nexora-download-measure.XXXXXX")
+          phase=setup
+          done_measure=false
+          cleanup() {
+            local result=$?
+            trap - EXIT
+            trap '' INT TERM
+            if [[ $result == 0 && $done_measure == true ]]; then
+              summary=$(cat "$work/receipt.txt") || result=1
+            fi
+            if ! rm -rf -- "$work"; then
+              printf '%s\n' 'Android footprint: isolated cleanup failed.' >&2
+              exit 1
+            fi
+            if [[ $done_measure == true && $result == 0 ]]; then
+              printf '%s\n' "$summary" 'Android footprint: temporary build and credentials removed; nothing uploaded.'
+            else
+              printf 'Android footprint did not qualify (phase: %s).\n' "$phase" >&2
+              if [[ $result == 0 ]]; then result=1; fi
+            fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          trap 'phase=interrupted; exit 130' INT
+          trap 'phase=interrupted; exit 143' TERM
+          mkdir -m 700 -- "$work/source"
+          /usr/bin/git archive HEAD apps/mobile | tar -x --no-same-owner --no-same-permissions -C "$work/source"
+          export PUB_CACHE="$work/pub-cache" GRADLE_USER_HOME="$work/gradle"
+          export CI=true FLUTTER_SUPPRESS_ANALYTICS=true
+          phase=flutter-install
+          git clone --depth 1 --branch 3.44.2 https://github.com/flutter/flutter.git "$work/flutter" >"$work/install.log" 2>&1
+          [[ $(/usr/bin/git -C "$work/flutter" rev-parse HEAD) == c9a6c484230f8b5e408ec57be1ef71dee1e77020 ]]
+          flutter="$work/flutter/bin/flutter"
+          phase=locked-dependencies
+          cd -- "$work/source/apps/mobile"
+          lock=$(/usr/bin/git hash-object pubspec.lock)
+          [[ $lock == 5be793ebb245d54d79beaf478b26c5d6d2c939ad ]]
+          "$flutter" --no-version-check pub get --enforce-lockfile >"$work/pub.log" 2>&1
+          [[ $(/usr/bin/git hash-object pubspec.lock) == "$lock" ]]
+          phase=split-apk-build
+          "$flutter" --no-version-check build apk --release --split-per-abi --no-pub >"$work/split.log" 2>&1
+          phase=bundle-build
+          "$flutter" --no-version-check build appbundle --release --no-pub >"$work/aab.log" 2>&1
+          phase=bundletool-download
+          jar="$work/bundletool.jar"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 \
+            --output "$jar" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+          printf '%s  %s\n' a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29 "$jar" | sha256sum --check --status
+          phase=device-sizing
+          printf '%s\n' '{"supportedAbis":["arm64-v8a"],"supportedLocales":["en-US"],"screenDensity":420,"sdkVersion":35}' >"$work/device.json"
+          openssl rand -hex 24 >"$work/test-key-password"
+          keytool -genkeypair -storetype PKCS12 -keystore "$work/test-only.p12" \
+            -storepass:file "$work/test-key-password" -keypass:file "$work/test-key-password" \
+            -alias measurement -keyalg RSA -keysize 2048 -validity 2 \
+            -dname 'CN=Disposable Android Footprint Test' >"$work/test-key.log" 2>&1
+          java -jar "$jar" build-apks --bundle=build/app/outputs/bundle/release/app-release.aab \
+            --output="$work/arm64.apks" --device-spec="$work/device.json" --ks="$work/test-only.p12" \
+            --ks-key-alias=measurement --ks-pass="file:$work/test-key-password" \
+            >"$work/bundletool.log" 2>&1
+          java -jar "$jar" get-size total --apks="$work/arm64.apks" --device-spec="$work/device.json" \
+            >"$work/size.csv" 2>>"$work/bundletool.log"
+          phase=measurement-validation
+          python3 -I - "$work/size.csv" >"$work/receipt.txt" <<'PY'
+          import csv, sys, zipfile
+          from pathlib import Path
+          abis = ("armeabi-v7a", "arm64-v8a", "x86_64")
+          app = Path("build/app/outputs")
+          split = app / "flutter-apk"
+          actual = sorted(p.name for p in split.glob("*-release.apk"))
+          assert actual == sorted(f"app-{abi}-release.apk" for abi in abis)
+          def verify(file, top, expected):
+              assert file.is_file() and not file.is_symlink()
+              with zipfile.ZipFile(file) as z:
+                  names = z.namelist()
+              for name in ("libapp.so", "libflutter.so"):
+                  assert {x.split("/")[-2] for x in names if x.startswith(top) and x.endswith("/" + name)} == set(expected)
+              size = file.stat().st_size
+              assert 0 < size < 1024 ** 3
+              return size
+          sizes = {abi: verify(split / f"app-{abi}-release.apk", "lib/", [abi]) for abi in abis}
+          aab = verify(app / "bundle/release/app-release.aab", "base/lib/", abis)
+          with Path(sys.argv[1]).open(newline="") as file:
+              rows = list(csv.reader(file))
+          assert len(rows) == 2 and rows[0] == ["MIN", "MAX"] and len(rows[1]) == 2
+          assert all(x.isascii() and x.isdecimal() for x in rows[1])
+          low, high = map(int, rows[1])
+          assert 0 < low <= high < 1024 ** 3
+          for abi, size in sizes.items():
+              print(f"Android release split {abi}: {size} bytes")
+          print(f"Android test App Bundle package: {aab} bytes")
+          print(f"Android ARM64 estimated compressed download (API 35, 420 dpi, en-US): {low}–{high} bytes")
+          PY
+          done_measure=true
