@@ -85,7 +85,10 @@ export default defineConfig({
     : {
         // A production build, not `next dev`. Dev-mode React double-invokes effects and serves
         // unminified output, so a test suite against it verifies a bundle that is never shipped.
-        command: `pnpm build && pnpm start --port ${WEB_PORT}`,
+        // Run the same standalone entry point as the container. `next start` does not support
+        // output: 'standalone' and can diverge from the deployed artifact.
+        command:
+          'pnpm build && node scripts/prepare-playwright-standalone.mjs && node .next/standalone/apps/web/server.js',
         url: WEB_URL,
         reuseExistingServer: !process.env.CI,
         timeout: 180_000,
@@ -98,6 +101,9 @@ export default defineConfig({
         stderr: 'pipe',
 
         env: {
+          // Keep the existing localhost origin used by the browser, including passkey tests.
+          HOSTNAME: 'localhost',
+          PORT: String(WEB_PORT),
           NEXORA_API_URL: API_URL,
 
           // Cookies must not be marked `Secure` here, because the suite runs over plain HTTP.
