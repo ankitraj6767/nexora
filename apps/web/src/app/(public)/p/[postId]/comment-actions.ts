@@ -105,9 +105,15 @@ export async function pinComment(
   limit: number,
 ): Promise<ActionResult & { thread?: CommentView[] }> {
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-  if (typeof commentId !== 'string' || !uuid.test(commentId) || typeof pinned !== 'boolean'
-      || !['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'].includes(sort)
-      || !Number.isInteger(limit) || limit < 1 || limit > 50) {
+  if (
+    typeof commentId !== 'string' ||
+    !uuid.test(commentId) ||
+    typeof pinned !== 'boolean' ||
+    !['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'].includes(sort) ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 50
+  ) {
     return { ok: false };
   }
   let updated: CommentView;
