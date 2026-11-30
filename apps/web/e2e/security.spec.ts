@@ -148,11 +148,14 @@ test.describe('security settings', () => {
     await signIn(page, account);
 
     await page.goto('/settings/security/sessions');
-    await page.getByRole('button', { name: /sign out everywhere else/i }).click();
-    await expect(page.getByRole('status')).toContainText(/signed out \d+ other devices?/i);
+    const devices = panel(page, /^devices$/i);
+    await devices.getByRole('button', { name: /sign out everywhere else/i }).click();
+    await expect(devices.getByRole('status')).toHaveText(/^signed out [1-9]\d* other devices?\.$/i);
 
     await otherPage.goto('/settings');
     await expect(otherPage).toHaveURL(/\/login/);
+    await page.reload();
+    await expect(devices.getByText('This device', { exact: true })).toBeVisible();
     await other.close();
   });
 });

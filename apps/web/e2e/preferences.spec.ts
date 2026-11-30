@@ -52,14 +52,17 @@ test.describe('preferences', () => {
     await page.getByLabel('Language', { exact: true }).selectOption('hi-IN');
     await page.getByLabel('Time zone', { exact: true }).selectOption('Europe/Berlin');
     await page.getByRole('button', { name: /^save$/i }).click();
-    await expect(page.getByText('Saved.')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'hi');
+    await expect(page.getByLabel('भाषा', { exact: true })).toHaveValue('hi-IN');
+    await expect(page.getByLabel('समय क्षेत्र', { exact: true })).toHaveValue('Europe/Berlin');
 
     await page.reload();
-    await expect(page.getByLabel('Language', { exact: true })).toHaveValue('hi-IN');
-    await expect(page.getByLabel('Time zone', { exact: true })).toHaveValue('Europe/Berlin');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'hi');
+    await expect(page.getByLabel('भाषा', { exact: true })).toHaveValue('hi-IN');
+    await expect(page.getByLabel('समय क्षेत्र', { exact: true })).toHaveValue('Europe/Berlin');
     // Shown, not editable.
-    await expect(page.getByText('Privacy region', { exact: true })).toBeVisible();
-    await expect(page.getByRole('combobox', { name: /region/i })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'देश और निजता क्षेत्र' })).toBeVisible();
+    await expect(page.getByRole('combobox')).toHaveCount(2);
   });
 
   test('the API refuses an offset instead of a zone', async () => {

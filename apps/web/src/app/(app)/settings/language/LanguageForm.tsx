@@ -80,6 +80,12 @@ export function LanguageForm({
         return;
       }
       if (result.view) {
+        if (result.view.locale !== saved.locale) {
+          // The acknowledgement can arrive while the existing root still uses the old catalogue.
+          // Read the saved account preference on a fresh document request, including HTML lang/dir.
+          window.location.reload();
+          return;
+        }
         setSaved(result.view);
         setLocale(result.view.locale);
         setTimezone(result.view.timezone);
