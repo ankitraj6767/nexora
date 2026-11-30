@@ -66,9 +66,10 @@ test.describe('profile tabs', () => {
     await signIn(page, friend);
     await page.goto(`/u/${owner.handle}`);
 
-    const tabs = page.getByRole('navigation', { name: 'Profile sections' });
+    const profile = page.getByRole('main');
+    const tabs = profile.getByRole('navigation', { name: 'Profile sections' });
     await expect(tabs.getByRole('link', { name: 'Posts' })).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByText(textOnly)).toBeVisible();
+    await expect(profile.getByText(textOnly, { exact: true })).toBeVisible();
 
     // Media: the photo post, not the text-only one.
     const ownerId = (await apiAs<{ userId: string }>(ownerToken, 'GET', '/api/v1/users/me')).userId;
@@ -83,15 +84,15 @@ test.describe('profile tabs', () => {
     await tabs.getByRole('link', { name: 'Media' }).click();
     await page.waitForURL(`**/u/${owner.handle}?tab=media`);
     await expect(tabs.getByRole('link', { name: 'Media' })).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByText(withPhoto)).toBeVisible();
-    await expect(page.getByText(textOnly)).toHaveCount(0);
+    await expect(profile.getByText(withPhoto, { exact: true })).toBeVisible();
+    await expect(profile.getByText(textOnly, { exact: true })).toHaveCount(0);
 
     // Tagged: the friend's post mentioning the owner.
     await tabs.getByRole('link', { name: 'Tagged' }).click();
     await page.waitForURL(`**/u/${owner.handle}?tab=tagged`);
     // The mention itself renders as a link, so the post is found by the words around it.
-    await expect(page.getByText(new RegExp(marker))).toBeVisible();
-    await expect(page.getByText(withPhoto)).toHaveCount(0);
+    await expect(profile.getByText(new RegExp(marker))).toBeVisible();
+    await expect(profile.getByText(withPhoto, { exact: true })).toHaveCount(0);
   });
 
   test('an empty tab says so rather than rendering a blank list', async ({ page }) => {

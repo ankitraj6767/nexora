@@ -84,12 +84,13 @@ test.describe('event hosting', () => {
 
       // ---- the friend sees the invitation and answers
       await friendPage.goto(`/e/${eventId}`);
-      await expect(friendPage.getByText('You were invited')).toBeVisible();
+      const friendEvent = friendPage.getByRole('main');
+      await expect(friendEvent.getByText('You were invited', { exact: true })).toBeVisible();
       await friendPage.getByRole('button', { name: 'Going', exact: true }).click();
       // aria-pressed is optimistic; a reload shows what the server recorded, which is what the host reads.
       await expect(async () => {
         await friendPage.reload();
-        await expect(friendPage.getByText(/^2 going$/)).toBeVisible({ timeout: 2_000 });
+        await expect(friendEvent.getByText(/^2 going$/)).toBeVisible({ timeout: 2_000 });
       }).toPass({ timeout: 20_000 });
 
       // ---- co-host appointment, then removal
@@ -100,7 +101,9 @@ test.describe('event hosting', () => {
       await expect(hostPage.getByText('Co-host', { exact: true })).toBeVisible();
 
       await friendPage.reload();
-      await expect(friendPage.getByText('You’re a co-host of this event.')).toBeVisible();
+      await expect(
+        friendEvent.getByText('You’re a co-host of this event.', { exact: true }),
+      ).toBeVisible();
 
       await hostPage.getByRole('button', { name: /^Remove co-host:/ }).click();
       await expect(hostPage.getByRole('button', { name: /^Make co-host:/ })).toBeVisible();

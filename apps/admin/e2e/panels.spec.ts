@@ -279,8 +279,21 @@ test.describe('overview and audit', () => {
     await page.getByRole('button', { name: /sign out/i }).click();
     const moderator = await staff('csmtm', 'MODERATOR');
     await signIn(page, moderator);
-    await expect(page.getByText('analytics:metric:read:aggregate').first()).toBeVisible();
-    await expect(page.getByText('analytics:cohort:read:aggregate')).toBeVisible();
+    const overview = page.getByRole('main');
+    const audience = overview.locator('section').filter({
+      has: page.getByRole('heading', { name: 'Audience', exact: true }),
+    });
+    await expect(
+      audience.getByText('analytics:metric:read:aggregate', { exact: true }),
+    ).toHaveCount(3);
+    await expect(audience.getByRole('table')).toHaveCount(0);
+    const retention = overview.locator('section').filter({
+      has: page.getByRole('heading', { name: 'Retention', exact: true }),
+    });
+    await expect(
+      retention.getByText('analytics:cohort:read:aggregate', { exact: true }),
+    ).toBeVisible();
+    await expect(retention.getByRole('table')).toHaveCount(0);
   });
 
   test('an operations admin verifies the audit chain and sees the result', async ({ page }) => {

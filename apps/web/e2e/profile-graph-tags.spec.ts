@@ -40,10 +40,16 @@ test.describe('profile, graph lists, tags and insights', () => {
 
     await signIn(page, owner);
     await page.goto(`/u/${owner.handle}/followers`);
-    await expect(page.getByText(`@${follower.handle}`)).toBeVisible();
+    const followers = page.getByRole('main');
+    const followerRow = followers.getByRole('listitem').filter({ hasText: `@${follower.handle}` });
+    const followerLink = followerRow
+      .getByRole('link')
+      .and(followerRow.locator(`a[href="/u/${follower.handle}"]`));
+    await expect(followerLink).toBeVisible();
+    await expect(followerLink.getByText(follower.displayName, { exact: true })).toBeVisible();
     // One row and nothing after it: the probe past the last row found nothing, so there is no button.
-    await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
-    await expect(page.getByText(/Showing the first/)).toHaveCount(0);
+    await expect(followers.getByRole('button', { name: 'Load more' })).toHaveCount(0);
+    await expect(followers.getByText(/Showing the first/)).toHaveCount(0);
   });
 
   test('a tag page lists its posts and can be followed', async ({ page }) => {

@@ -192,8 +192,11 @@ test.describe('events', () => {
        * Withheld, and *said* to be withheld. A bare absence would read as missing data; the whole reason the copy
        * exists is so a guest understands the link is earned rather than broken.
        */
+      const activeEvent = page.getByRole('main');
       await expect(
-        page.getByText('The joining link appears here once you say you are going.'),
+        activeEvent.getByText('The joining link appears here once you say you are going.', {
+          exact: true,
+        }),
       ).toBeVisible();
       await expect(page.getByRole('link', { name: joinUrl })).toHaveCount(0);
 
@@ -247,7 +250,9 @@ test.describe('events', () => {
       await hostPage.getByLabel('Why is it cancelled?').fill('The venue fell through.');
       await hostPage.getByRole('button', { name: 'Cancel the event' }).click();
 
-      await expect(hostPage.getByText('Cancelled by the host:')).toBeVisible({ timeout: 15_000 });
+      await expect(
+        hostPage.getByRole('main').getByRole('alert').filter({ hasText: 'Cancelled by the host:' }),
+      ).toBeVisible({ timeout: 15_000 });
 
       const guestPage = await guestContext.newPage();
       await signIn(guestPage, guest);
@@ -257,12 +262,15 @@ test.describe('events', () => {
       await expect(
         guestPage.getByRole('heading', { name: 'Playwright Cancelled Meetup', level: 1 }),
       ).toBeVisible();
-      await expect(guestPage.getByText('The venue fell through.')).toBeVisible();
+      const guestEvent = guestPage.getByRole('main');
+      await expect(guestEvent.getByRole('alert')).toHaveText(
+        'Cancelled by the host: The venue fell through.',
+      );
 
       // And the controls are gone rather than present and failing.
       await expect(guestPage.getByRole('group', { name: 'Your answer' })).toHaveCount(0);
       await expect(
-        guestPage.getByText('This event was cancelled, so answers are closed.'),
+        guestEvent.getByText('This event was cancelled, so answers are closed.', { exact: true }),
       ).toBeVisible();
     } finally {
       await hostContext.close();

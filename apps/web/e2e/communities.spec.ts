@@ -53,7 +53,7 @@ test.describe('communities', () => {
     await expect(
       page.getByRole('heading', { name: 'Owner Test Community', level: 1 }),
     ).toBeVisible();
-    await expect(page.getByText('You are a owner')).toBeVisible();
+    await expect(page.getByRole('main').getByText('You are a owner')).toBeVisible();
 
     /*
      * Owner-only surfaces are linked, and the settings page renders rather than refusing.
@@ -69,7 +69,9 @@ test.describe('communities', () => {
     await expect(page).toHaveURL(new RegExp(`/c/${slug}/manage$`));
     await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
     // The address is stated as permanent rather than offered as an editable field.
-    await expect(page.getByText('A community’s address is permanent.')).toBeVisible();
+    await expect(
+      page.getByRole('main').getByText('A community’s address is permanent.'),
+    ).toBeVisible();
   });
 
   test('a PUBLIC community shows its members and announcements to a non-member', async ({
@@ -98,14 +100,14 @@ test.describe('communities', () => {
       await expect(
         page.getByRole('heading', { name: 'Public Test Community', level: 1 }),
       ).toBeVisible();
-      await expect(page.getByText('Everybody can see this.')).toBeVisible();
+      await expect(page.getByRole('main').getByText('Everybody can see this.')).toBeVisible();
 
       // Contents are readable: the members section renders rather than the members-only panel.
       await expect(page.getByRole('heading', { name: 'Members' })).toBeVisible();
       await expect(page.getByRole('heading', { name: 'Members only' })).toHaveCount(0);
 
       // Rules are readable, as they are at every visibility level.
-      await expect(page.getByText('Be kind')).toBeVisible();
+      await expect(page.getByRole('main').getByText('Be kind')).toBeVisible();
 
       // A non-member of a public community joins immediately rather than asking.
       await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
@@ -145,8 +147,10 @@ test.describe('communities', () => {
       await expect(
         page.getByRole('heading', { name: 'Restricted Test Community', level: 1 }),
       ).toBeVisible();
-      await expect(page.getByText('The shell of this is public on purpose.')).toBeVisible();
-      await expect(page.getByText('Read the rules first')).toBeVisible();
+      await expect(
+        page.getByRole('main').getByText('The shell of this is public on purpose.'),
+      ).toBeVisible();
+      await expect(page.getByRole('main').getByText('Read the rules first')).toBeVisible();
 
       // The withheld half, rendered as an explanation rather than an error.
       await expect(page.getByRole('heading', { name: 'Members only' })).toBeVisible();
@@ -156,7 +160,9 @@ test.describe('communities', () => {
       // And going straight to the roster URL is refused with the same explanation, not a crash. A link can be
       // shared, bookmarked, or followed after leaving, so the 403 has to be handled rather than merely avoided.
       await page.goto(`/c/${slug}/members`);
-      await expect(page.getByText('Members are visible to members')).toBeVisible();
+      await expect(
+        page.getByRole('main').getByText('Members are visible to members'),
+      ).toBeVisible();
     } finally {
       await context.close();
     }
@@ -230,10 +236,12 @@ test.describe('communities', () => {
 
       // The outcome comes from the server's `state`, not from the button's label. "You are in." is what a
       // `JOINED` response renders; an approval-gated community would say something different from the same click.
-      await expect(page.getByText('You are in.')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByRole('main').getByText('You are in.')).toBeVisible({
+        timeout: 20_000,
+      });
 
       await page.reload();
-      await expect(page.getByText('You are a member')).toBeVisible();
+      await expect(page.getByRole('main').getByText('You are a member')).toBeVisible();
       await expect(page.getByRole('button', { name: 'Leave' })).toBeVisible();
     } finally {
       await context.close();
@@ -267,7 +275,7 @@ test.describe('communities', () => {
       // server's word rather than an inference from the label.
       await applicantPage.getByRole('button', { name: 'Ask to join' }).click();
       await expect(
-        applicantPage.getByText('Request sent. A moderator will review it.'),
+        applicantPage.getByRole('main').getByText('Request sent. A moderator will review it.'),
       ).toBeVisible({ timeout: 20_000 });
 
       // The moderator sees it in the queue and can approve it.
@@ -276,17 +284,23 @@ test.describe('communities', () => {
       await ownerPage.goto(`/c/${slug}/moderation`);
 
       await expect(ownerPage.getByRole('heading', { name: 'Join requests' })).toBeVisible();
-      await expect(ownerPage.getByText(`@${applicant.handle}`)).toBeVisible({ timeout: 20_000 });
+      await expect(ownerPage.getByRole('main').getByText(`@${applicant.handle}`)).toBeVisible({
+        timeout: 20_000,
+      });
 
       await ownerPage.getByRole('button', { name: 'Approve' }).click();
 
       // The row leaves the queue. Asserted by the applicant's handle disappearing rather than by a confirmation,
       // because the action revalidates this route and the row unmounts as part of the response.
-      await expect(ownerPage.getByText(`@${applicant.handle}`)).toHaveCount(0, { timeout: 20_000 });
+      await expect(ownerPage.getByRole('main').getByText(`@${applicant.handle}`)).toHaveCount(0, {
+        timeout: 20_000,
+      });
 
       // And the applicant is now a member.
       await applicantPage.reload();
-      await expect(applicantPage.getByText('You are a member')).toBeVisible({ timeout: 20_000 });
+      await expect(applicantPage.getByRole('main').getByText('You are a member')).toBeVisible({
+        timeout: 20_000,
+      });
     } finally {
       await applicantContext.close();
       await ownerContext.close();
@@ -314,7 +328,9 @@ test.describe('communities', () => {
     // Remove the middle one.
     await page.getByRole('button', { name: /Remove rule 2, Second rule/ }).click();
     await page.getByRole('button', { name: 'Remove', exact: true }).click();
-    await expect(page.getByText('Second rule')).toHaveCount(0, { timeout: 20_000 });
+    await expect(page.getByRole('main').getByText('Second rule')).toHaveCount(0, {
+      timeout: 20_000,
+    });
 
     /*
      * The assertion this test exists for: the third rule is still numbered 3, not renumbered to 2.
@@ -354,7 +370,7 @@ test.describe('communities', () => {
 
       // A plain member is not offered the management nav at all.
       await page.goto(`/c/${slug}`);
-      await expect(page.getByText('You are a member')).toBeVisible();
+      await expect(page.getByRole('main').getByText('You are a member')).toBeVisible();
       await expect(page.getByRole('link', { name: 'Moderation' })).toHaveCount(0);
 
       /*
@@ -363,10 +379,14 @@ test.describe('communities', () => {
        * and this asserts the client honours that distinction instead of collapsing it into "not found".
        */
       await page.goto(`/c/${slug}/moderation`);
-      await expect(page.getByText('Moderation tools are for moderators')).toBeVisible();
+      await expect(
+        page.getByRole('main').getByText('Moderation tools are for moderators'),
+      ).toBeVisible();
 
       await page.goto(`/c/${slug}/manage`);
-      await expect(page.getByText('Only the owner can change settings')).toBeVisible();
+      await expect(
+        page.getByRole('main').getByText('Only the owner can change settings'),
+      ).toBeVisible();
     } finally {
       await context.close();
     }
@@ -388,10 +408,12 @@ test.describe('communities', () => {
     await signIn(page, owner);
     await page.goto(`/c/${slug}`);
 
-    await expect(page.getByText('No posts yet.')).toBeVisible();
+    await expect(page.getByRole('main').getByText('No posts yet.')).toBeVisible();
     // The hint states what happens on submit. It has to say "immediately" here, because the
     // button below says "Post" rather than "Send for review" and the two must agree.
-    await expect(page.getByText('Visible to people who can see this community.')).toBeVisible();
+    await expect(
+      page.getByRole('main').getByText('Visible to people who can see this community.'),
+    ).toBeVisible();
 
     const written = `Posted through the composer. ${Date.now()}`;
     await page.getByLabel('Post to this community').fill(written);
@@ -405,8 +427,8 @@ test.describe('communities', () => {
       .getByRole('button', { name: 'Post', exact: true })
       .click();
 
-    await expect(page.getByText('Posted.')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText(written)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('main').getByText('Posted.')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('main').getByText(written)).toBeVisible({ timeout: 30_000 });
     // The composer clears only after the server confirms, so an empty box is itself an assertion.
     await expect(page.getByLabel('Post to this community')).toHaveValue('');
   });
@@ -435,11 +457,14 @@ test.describe('communities', () => {
        * submit, after the person has written something — worse than its absence, and the reason the invitation for
        * a non-member says what to do instead.
        */
+      const posts = page.getByRole('main').getByRole('region', { name: 'Posts', exact: true });
       await expect(page.getByLabel('Post to this community')).toHaveCount(0);
-      await expect(page.getByText('Join this community to post in it.')).toBeVisible();
+      await expect(
+        posts.getByText('Join this community to post in it.', { exact: true }),
+      ).toBeVisible();
 
       // Reading is a separate question from writing, and a PUBLIC community answers yes to it.
-      await expect(page.getByText('Readable by anybody.')).toBeVisible();
+      await expect(posts.getByText('Readable by anybody.')).toBeVisible();
     } finally {
       await context.close();
     }
@@ -475,7 +500,7 @@ test.describe('communities', () => {
       const ownerPage = await ownerContext.newPage();
       await signIn(ownerPage, owner);
       await ownerPage.goto(`/c/${slug}`);
-      await expect(ownerPage.getByText(secret)).toBeVisible();
+      await expect(ownerPage.getByRole('main').getByText(secret)).toBeVisible();
     } finally {
       await ownerContext.close();
     }
@@ -525,7 +550,7 @@ test.describe('communities', () => {
 
       // The composer says what will happen before the click, and the button label agrees with it.
       await expect(
-        memberPage.getByText('This community reviews posts before they appear.'),
+        memberPage.getByRole('main').getByText('This community reviews posts before they appear.'),
       ).toBeVisible();
       await memberPage.getByLabel('Post to this community').fill(held);
       await memberPage.getByRole('button', { name: 'Send for review' }).click();
@@ -536,7 +561,9 @@ test.describe('communities', () => {
        * their post is live when it is queued is the failure worth catching.
        */
       await expect(
-        memberPage.getByText('Sent for review. A moderator will decide before it appears.'),
+        memberPage
+          .getByRole('main')
+          .getByText('Sent for review. A moderator will decide before it appears.'),
       ).toBeVisible({ timeout: 30_000 });
 
       // Not on the timeline, not even for its own author.
@@ -547,15 +574,17 @@ test.describe('communities', () => {
       await ownerPage.goto(`/c/${slug}/moderation`);
 
       await expect(ownerPage.getByRole('heading', { name: 'Posts awaiting review' })).toBeVisible();
-      await expect(ownerPage.getByText('1 waiting')).toBeVisible();
-      await expect(ownerPage.getByText(held)).toBeVisible();
+      await expect(ownerPage.getByRole('main').getByText('1 waiting')).toBeVisible();
+      await expect(ownerPage.getByRole('main').getByText(held)).toBeVisible();
 
       await ownerPage.getByRole('button', { name: 'Approve' }).click();
-      await expect(ownerPage.getByText('No posts waiting.')).toBeVisible({ timeout: 30_000 });
+      await expect(ownerPage.getByRole('main').getByText('No posts waiting.')).toBeVisible({
+        timeout: 30_000,
+      });
 
       // Only now does it reach the community, and the author can see it.
       await memberPage.goto(`/c/${slug}`);
-      await expect(memberPage.getByText(held)).toBeVisible({ timeout: 30_000 });
+      await expect(memberPage.getByRole('main').getByText(held)).toBeVisible({ timeout: 30_000 });
     } finally {
       await memberContext.close();
       await ownerContext.close();
@@ -583,7 +612,7 @@ test.describe('communities', () => {
       const page = await context.newPage();
       await signIn(page, owner);
       await page.goto(`/c/${slug}/moderation`);
-      await expect(page.getByText(doomed)).toBeVisible();
+      await expect(page.getByRole('main').getByText(doomed)).toBeVisible();
 
       /*
        * Rejection confirms and approval does not, which is the asymmetry worth pinning. Rejecting deletes the post
@@ -591,19 +620,25 @@ test.describe('communities', () => {
        * recoverable direction and a confirmation there would only train people to dismiss it.
        */
       await page.getByRole('button', { name: 'Reject', exact: true }).click();
-      await expect(page.getByText(/It is deleted rather than hidden/)).toBeVisible();
+      await expect(
+        page.getByRole('main').getByText(/It is deleted rather than hidden/),
+      ).toBeVisible();
 
       await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-      await expect(page.getByText(/It is deleted rather than hidden/)).toHaveCount(0);
-      await expect(page.getByText(doomed)).toBeVisible();
+      await expect(
+        page.getByRole('main').getByText(/It is deleted rather than hidden/),
+      ).toHaveCount(0);
+      await expect(page.getByRole('main').getByText(doomed)).toBeVisible();
 
       // The confirmation panel replaces the action row, so there is exactly one Reject on the page
       // at any moment — the second click is the one that acts.
       await page.getByRole('button', { name: 'Reject', exact: true }).click();
       await page.getByRole('button', { name: 'Reject', exact: true }).click();
 
-      await expect(page.getByText('No posts waiting.')).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByText(doomed)).toHaveCount(0);
+      await expect(page.getByRole('main').getByText('No posts waiting.')).toBeVisible({
+        timeout: 30_000,
+      });
+      await expect(page.getByRole('main').getByText(doomed)).toHaveCount(0);
     } finally {
       await context.close();
     }

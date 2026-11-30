@@ -69,9 +69,10 @@ test.describe('community events', () => {
 
     await signIn(page, owner);
     await page.goto(`/c/${slug}`);
-    await expect(page.getByRole('heading', { name: 'Upcoming events' })).toBeVisible();
-    await expect(page.getByText('No upcoming events.')).toBeVisible();
-    await page.getByRole('link', { name: 'Create an event' }).click();
+    const community = page.getByRole('main');
+    await expect(community.getByRole('heading', { name: 'Upcoming events' })).toBeVisible();
+    await expect(community.getByText('No upcoming events.', { exact: true })).toBeVisible();
+    await community.getByRole('link', { name: 'Create an event' }).click();
     await page.waitForURL(`**/events/new?community=${communityId}`);
 
     // Preselected from the link: the COMMUNITY radio is checked and the picker names this community.
@@ -88,7 +89,7 @@ test.describe('community events', () => {
 
     // And it is listed on the community.
     await page.goto(`/c/${slug}`);
-    await expect(page.getByText('Playwright Community Ride')).toBeVisible();
+    await expect(community.getByText('Playwright Community Ride', { exact: true })).toBeVisible();
   });
 
   test('the COMMUNITY option is absent for somebody in no communities', async ({ page }) => {

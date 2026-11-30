@@ -30,12 +30,15 @@ function joinPathOf(url: string): { path: string; token: string } {
 async function mintInvite(page: Page, maxUses: number): Promise<{ path: string; token: string }> {
   await page.goto('/settings/invites');
   await expect(page.getByRole('heading', { name: 'Invite links', level: 1 })).toBeVisible();
-  await page.getByLabel('Maximum uses', { exact: true }).fill(String(maxUses));
-  await page.getByLabel('Expires', { exact: true }).selectOption({ label: 'In 7 days' });
+  const form = page.getByRole('main').getByRole('region', { name: 'Create a link', exact: true });
+  await form.getByRole('spinbutton', { name: 'Maximum uses', exact: true }).fill(String(maxUses));
+  await form
+    .getByRole('combobox', { name: 'Expires', exact: true })
+    .selectOption({ label: 'In 7 days' });
   clearRateLimits();
-  await page.getByRole('button', { name: 'Create link' }).click();
+  await form.getByRole('button', { name: 'Create link', exact: true }).click();
 
-  const field = page.getByLabel('Invite link', { exact: true });
+  const field = form.getByRole('textbox', { name: 'Invite link', exact: true });
   await expect(field).toBeVisible();
   const url = await field.inputValue();
   return joinPathOf(url);
@@ -109,7 +112,11 @@ test.describe('invite links', () => {
     // …and followed (the inviter's account is open by default, so this is a follow, not a request).
     await expect(async () => {
       await page.goto(`/u/${inviter.handle}/followers`);
-      await expect(page.getByText('Invited Probe')).toBeVisible({ timeout: 2_000 });
+      const follower = page
+        .getByRole('main')
+        .getByRole('link', { name: invitee.displayName, exact: true });
+      await expect(follower).toBeVisible({ timeout: 2_000 });
+      await expect(follower).toHaveAttribute('href', `/u/${invitee.handle}`, { timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
 
     // One verified use counted against the limit.
