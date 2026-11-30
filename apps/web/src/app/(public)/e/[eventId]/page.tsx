@@ -16,7 +16,7 @@ import { Avatar } from '@/app/(app)/Avatar';
 import { RsvpControls } from './RsvpControls';
 import { HostControls } from './HostControls';
 import { InvitePanel, type InviteCandidate } from './InvitePanel';
-import { CohostButton } from './CohostButton';
+import { CohostButton, CohostCount, CohostRosterProvider } from './CohostButton';
 import { hydratePeople } from '@/lib/people';
 import { getViewer } from '@/lib/viewer';
 import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
@@ -63,9 +63,9 @@ export async function generateMetadata({
    * `onlineUrl` is deliberately never in metadata even when the server sent it. A joining link in an OpenGraph
    * description is a joining link in every link preview, chat unfurl and crawler cache that ever sees the URL.
    */
-  const event = await api<EventView>(`/api/v1/events/${eventId}`, { anonymous: true }).catch(
-    () => null,
-  );
+  const event = await api<EventView>(`/api/v1/events/${eventId}`, {
+    anonymous: true,
+  }).catch(() => null);
   if (!event || event.visibility !== 'PUBLIC') {
     return { title: t('search.eventLabel'), robots: NOINDEX };
   }
@@ -180,295 +180,308 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
         }
       : null;
 
+  const editableCohosts = isHost && event.state === 'SCHEDULED';
+  const hostCohostIds = editableCohosts ? event.cohostIds : [];
   return (
-    <div className="space-y-16">
-      {structured ? <JsonLd data={structured} /> : null}
-      {anonymous ? null : (
-        <div className="flex items-center gap-12">
-          <Link href="/events" aria-label={t('events.backToEvents')} className="nx-btn-ghost px-8">
-            <span aria-hidden="true" className="inline-block rtl:-scale-x-100">
-              ←
-            </span>
-          </Link>
-        </div>
-      )}
-
-      <article className="nx-card p-16">
-        <header className="space-y-8">
-          <div className="flex flex-wrap items-center gap-6">
-            {cancelled ? (
-              <span className="rounded-full bg-danger-subtle px-6 text-2xs font-semibold text-danger">
-                {t('events.cancelled')}
-              </span>
-            ) : null}
-            {event.state === 'COMPLETED' ? (
-              <span className="rounded-full border border-border px-6 text-2xs font-medium text-text-muted">
-                {t('events.finished')}
-              </span>
-            ) : null}
-            <span
-              title={visibilityExplanation(event.visibility)}
-              className="rounded-full border border-border px-6 text-2xs font-medium text-text-muted"
+    <CohostRosterProvider
+      initialIds={hostCohostIds}
+      key={JSON.stringify([event.id, editableCohosts, [...hostCohostIds].sort()])}
+    >
+      <div className="space-y-16">
+        {structured ? <JsonLd data={structured} /> : null}
+        {anonymous ? null : (
+          <div className="flex items-center gap-12">
+            <Link
+              href="/events"
+              aria-label={t('events.backToEvents')}
+              className="nx-btn-ghost px-8"
             >
-              {visibilityLabel(event.visibility)}
-            </span>
-            {event.viewerInvited ? (
-              <span className="rounded-full bg-accent-subtle px-6 text-2xs font-semibold text-accent-text">
-                {t('events.youWereInvited')}
+              <span aria-hidden="true" className="inline-block rtl:-scale-x-100">
+                ←
               </span>
-            ) : null}
+            </Link>
           </div>
+        )}
 
-          <h1
-            className={`text-xl font-bold ${cancelled ? 'text-text-muted line-through' : 'text-text'}`}
-          >
-            {event.title}
-          </h1>
+        <article className="nx-card p-16">
+          <header className="space-y-8">
+            <div className="flex flex-wrap items-center gap-6">
+              {cancelled ? (
+                <span className="rounded-full bg-danger-subtle px-6 text-2xs font-semibold text-danger">
+                  {t('events.cancelled')}
+                </span>
+              ) : null}
+              {event.state === 'COMPLETED' ? (
+                <span className="rounded-full border border-border px-6 text-2xs font-medium text-text-muted">
+                  {t('events.finished')}
+                </span>
+              ) : null}
+              <span
+                title={visibilityExplanation(event.visibility)}
+                className="rounded-full border border-border px-6 text-2xs font-medium text-text-muted"
+              >
+                {visibilityLabel(event.visibility)}
+              </span>
+              {event.viewerInvited ? (
+                <span className="rounded-full bg-accent-subtle px-6 text-2xs font-semibold text-accent-text">
+                  {t('events.youWereInvited')}
+                </span>
+              ) : null}
+            </div>
 
-          {/*
+            <h1
+              className={`text-xl font-bold ${cancelled ? 'text-text-muted line-through' : 'text-text'}`}
+            >
+              {event.title}
+            </h1>
+
+            {/*
             The cancellation reason sits directly under the title, above everything else. Somebody who arrives
             from a reminder or a shared link needs to know before they read the time and the venue — those are
             now facts about an event that is not happening.
           */}
-          {cancelled && event.cancelReason ? (
-            <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-text">
-              <span className="font-semibold">{t('events.cancelledByHost')}</span>
-              {event.cancelReason}
-            </p>
-          ) : null}
+            {cancelled && event.cancelReason ? (
+              <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-text">
+                <span className="font-semibold">{t('events.cancelledByHost')}</span>
+                {event.cancelReason}
+              </p>
+            ) : null}
 
-          <p className="text-sm text-text">
-            <time dateTime={event.startsAt} className="font-medium">
-              {eventTime(event.startsAt, event.timezone)}
-            </time>
-            {/*
+            <p className="text-sm text-text">
+              <time dateTime={event.startsAt} className="font-medium">
+                {eventTime(event.startsAt, event.timezone)}
+              </time>
+              {/*
               The end time is shown only when the host set one, and without repeating the zone — it is the same
               zone, and saying it twice reads as two different times.
             */}
-            {event.endsAt ? (
-              <>
-                <span aria-hidden="true"> — </span>
-                <time dateTime={event.endsAt}>{eventTime(event.endsAt, event.timezone)}</time>
-              </>
-            ) : null}
-          </p>
-
-          {venue ? <p className="text-sm text-text-muted">{venue}</p> : null}
-        </header>
-
-        <div className="mt-16 flex items-center gap-8 border-t border-border pt-16">
-          {event.hostHandle ? (
-            <Link
-              href={`/u/${event.hostHandle}`}
-              className="nx-focusable rounded-full"
-              tabIndex={-1}
-              aria-hidden="true"
-            >
-              <Avatar displayName={event.hostDisplayName ?? event.hostHandle} size="md" />
-            </Link>
-          ) : (
-            <Avatar displayName={event.title} size="md" />
-          )}
-          <div className="min-w-0">
-            {event.hostHandle ? (
-              <Link
-                href={`/u/${event.hostHandle}`}
-                className="nx-focusable block truncate rounded-sm text-sm font-semibold text-text hover:underline"
-              >
-                {event.hostDisplayName ?? event.hostHandle}
-              </Link>
-            ) : (
-              /*
-                The host's profile did not resolve for this viewer — deactivated, or a privacy setting. Named
-                rather than left blank, because an event with no visible host looks like broken data.
-              */
-              <span className="block text-sm font-semibold text-text-muted">
-                {t('events.aBrandAccount', { brand: brand.name })}
-              </span>
-            )}
-            <p className="text-xs text-text-subtle">
-              {t('events.host.label')}
-              {event.cohostIds.length > 0 ? (
+              {event.endsAt ? (
                 <>
-                  <span aria-hidden="true"> · </span>
-                  {t('events.withCohosts', { count: event.cohostIds.length })}
+                  <span aria-hidden="true"> — </span>
+                  <time dateTime={event.endsAt}>{eventTime(event.endsAt, event.timezone)}</time>
                 </>
               ) : null}
             </p>
+
+            {venue ? <p className="text-sm text-text-muted">{venue}</p> : null}
+          </header>
+
+          <div className="mt-16 flex items-center gap-8 border-t border-border pt-16">
+            {event.hostHandle ? (
+              <Link
+                href={`/u/${event.hostHandle}`}
+                className="nx-focusable rounded-full"
+                tabIndex={-1}
+                aria-hidden="true"
+              >
+                <Avatar displayName={event.hostDisplayName ?? event.hostHandle} size="md" />
+              </Link>
+            ) : (
+              <Avatar displayName={event.title} size="md" />
+            )}
+            <div className="min-w-0">
+              {event.hostHandle ? (
+                <Link
+                  href={`/u/${event.hostHandle}`}
+                  className="nx-focusable block truncate rounded-sm text-sm font-semibold text-text hover:underline"
+                >
+                  {event.hostDisplayName ?? event.hostHandle}
+                </Link>
+              ) : (
+                /*
+                The host's profile did not resolve for this viewer — deactivated, or a privacy setting. Named
+                rather than left blank, because an event with no visible host looks like broken data.
+              */
+                <span className="block text-sm font-semibold text-text-muted">
+                  {t('events.aBrandAccount', { brand: brand.name })}
+                </span>
+              )}
+              <p className="text-xs text-text-subtle">
+                {t('events.host.label')}
+                {editableCohosts ? (
+                  <CohostCount />
+                ) : event.cohostIds.length > 0 ? (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    {t('events.withCohosts', { count: event.cohostIds.length })}
+                  </>
+                ) : null}
+              </p>
+            </div>
           </div>
-        </div>
 
-        {event.description ? (
-          <p className="mt-16 whitespace-pre-wrap border-t border-border pt-16 text-sm text-text">
-            {event.description}
-          </p>
-        ) : null}
+          {event.description ? (
+            <p className="mt-16 whitespace-pre-wrap border-t border-border pt-16 text-sm text-text">
+              {event.description}
+            </p>
+          ) : null}
 
-        {/* ----------------------------------------------------------- counts */}
+          {/* ----------------------------------------------------------- counts */}
 
-        <div className="mt-16 flex flex-wrap gap-16 border-t border-border pt-16 text-sm">
-          <p>
-            <span className="font-semibold text-text">{event.goingCount}</span>
-            <span className="text-text-muted"> {t('events.goingWord')}</span>
-          </p>
-          {/*
+          <div className="mt-16 flex flex-wrap gap-16 border-t border-border pt-16 text-sm">
+            <p>
+              <span className="font-semibold text-text">{event.goingCount}</span>
+              <span className="text-text-muted"> {t('events.goingWord')}</span>
+            </p>
+            {/*
             Both counts, labelled, and only here. On a list row two numbers invite the reader to add them, and
             they are not additive: going is a commitment, interested is a click.
           */}
-          <p>
-            <span className="font-semibold text-text">{event.interestedCount}</span>
-            <span className="text-text-muted"> {t('events.interestedWord')}</span>
-          </p>
-        </div>
-      </article>
+            <p>
+              <span className="font-semibold text-text">{event.interestedCount}</span>
+              <span className="text-text-muted"> {t('events.interestedWord')}</span>
+            </p>
+          </div>
+        </article>
 
-      {/* ------------------------------------------------------------- rsvp */}
+        {/* ------------------------------------------------------------- rsvp */}
 
-      {acceptsAttendance(event) ? (
-        <section aria-labelledby="rsvp-heading" className="nx-card space-y-12 p-16">
-          <h2 id="rsvp-heading" className="text-base font-semibold text-text">
-            {t('events.areYouGoing')}
-          </h2>
-          {anonymous ? (
-            <Link href="/login" className="nx-btn-primary">
-              {t('public.signInToRsvp')}
-            </Link>
-          ) : (
-            <RsvpControls event={event} />
-          )}
-        </section>
-      ) : anonymous ? null : (
-        /*
+        {acceptsAttendance(event) ? (
+          <section aria-labelledby="rsvp-heading" className="nx-card space-y-12 p-16">
+            <h2 id="rsvp-heading" className="text-base font-semibold text-text">
+              {t('events.areYouGoing')}
+            </h2>
+            {anonymous ? (
+              <Link href="/login" className="nx-btn-primary">
+                {t('public.signInToRsvp')}
+              </Link>
+            ) : (
+              <RsvpControls event={event} />
+            )}
+          </section>
+        ) : anonymous ? null : (
+          /*
           No controls on a closed event, and the reason is said rather than left to a disabled button. The server
           refuses an answer with a 400, so a button here would look available and fail — and the viewer's existing
           answer is still worth showing, because "I said I was going to the thing that got cancelled" is exactly
           the state they are trying to confirm.
         */
-        <section aria-labelledby="rsvp-heading" className="nx-card space-y-8 p-16">
-          <h2 id="rsvp-heading" className="text-base font-semibold text-text">
-            {t('events.rsvp.yourAnswer')}
-          </h2>
-          <p className="text-sm text-text">{rsvpLabel(event.viewerRsvp)}</p>
-          <p className="text-xs text-text-muted">
-            {cancelled ? t('events.closedCancelled') : t('events.closedFinished')}
-          </p>
-        </section>
-      )}
+          <section aria-labelledby="rsvp-heading" className="nx-card space-y-8 p-16">
+            <h2 id="rsvp-heading" className="text-base font-semibold text-text">
+              {t('events.rsvp.yourAnswer')}
+            </h2>
+            <p className="text-sm text-text">{rsvpLabel(event.viewerRsvp)}</p>
+            <p className="text-xs text-text-muted">
+              {cancelled ? t('events.closedCancelled') : t('events.closedFinished')}
+            </p>
+          </section>
+        )}
 
-      {/* ------------------------------------------------------------- host controls */}
+        {/* ------------------------------------------------------------- host controls */}
 
-      {event.canManage ? <HostControls event={event} /> : null}
+        {event.canManage ? <HostControls event={event} /> : null}
 
-      {event.canManage && event.state === 'SCHEDULED' ? (
-        <section aria-labelledby="invite-heading" className="nx-card space-y-12 p-16">
-          <h2 id="invite-heading" className="text-base font-semibold text-text">
-            {t('events.invitePeople')}
-          </h2>
-          <InvitePanel eventId={event.id} candidates={candidates} />
-        </section>
-      ) : null}
+        {event.canManage && event.state === 'SCHEDULED' ? (
+          <section aria-labelledby="invite-heading" className="nx-card space-y-12 p-16">
+            <h2 id="invite-heading" className="text-base font-semibold text-text">
+              {t('events.invitePeople')}
+            </h2>
+            <InvitePanel eventId={event.id} candidates={candidates} />
+          </section>
+        ) : null}
 
-      {isCohost && !isHost && viewerId ? (
-        <section className="nx-card flex flex-wrap items-center justify-between gap-8 p-16">
-          <p className="text-sm text-text">{t('events.youAreCohost')}</p>
-          <CohostButton eventId={event.id} userId={viewerId} mode="step-down" name="" />
-        </section>
-      ) : null}
+        {isCohost && !isHost && viewerId ? (
+          <section className="nx-card flex flex-wrap items-center justify-between gap-8 p-16">
+            <p className="text-sm text-text">{t('events.youAreCohost')}</p>
+            <CohostButton eventId={event.id} userId={viewerId} mode="step-down" name="" />
+          </section>
+        ) : null}
 
-      {/* ------------------------------------------------------------- roster */}
+        {/* ------------------------------------------------------------- roster */}
 
-      {event.canManage ? (
-        <section aria-labelledby="roster-heading" className="space-y-8">
-          <h2 id="roster-heading" className="text-base font-semibold text-text">
-            {t('events.whoAnswered')}
-          </h2>
+        {event.canManage ? (
+          <section aria-labelledby="roster-heading" className="space-y-8">
+            <h2 id="roster-heading" className="text-base font-semibold text-text">
+              {t('events.whoAnswered')}
+            </h2>
 
-          {roster === null ? (
-            <div role="alert" className="nx-card p-24 text-center">
-              <p className="text-sm text-text">{t('events.rosterError')}</p>
-            </div>
-          ) : roster.items.length === 0 ? (
-            <div className="nx-card p-24 text-center">
-              <p className="text-sm text-text">{t('events.nobodyAnswered')}</p>
-            </div>
-          ) : (
-            <>
-              <ul className="nx-card divide-y divide-border">
-                {roster.items.map((attendee) => (
-                  <li key={attendee.userId} className="flex items-center gap-12 p-12">
-                    <Link
-                      href={`/u/${attendee.handle}`}
-                      className="nx-focusable rounded-full"
-                      tabIndex={-1}
-                      aria-hidden="true"
-                    >
-                      <Avatar displayName={attendee.displayName} size="sm" />
-                    </Link>
-                    <div className="min-w-0 flex-1">
+            {roster === null ? (
+              <div role="alert" className="nx-card p-24 text-center">
+                <p className="text-sm text-text">{t('events.rosterError')}</p>
+              </div>
+            ) : roster.items.length === 0 ? (
+              <div className="nx-card p-24 text-center">
+                <p className="text-sm text-text">{t('events.nobodyAnswered')}</p>
+              </div>
+            ) : (
+              <>
+                <ul className="nx-card divide-y divide-border">
+                  {roster.items.map((attendee) => (
+                    <li key={attendee.userId} className="flex items-center gap-12 p-12">
                       <Link
                         href={`/u/${attendee.handle}`}
-                        className="nx-focusable block truncate rounded-sm text-sm font-medium text-text hover:underline"
+                        className="nx-focusable rounded-full"
+                        tabIndex={-1}
+                        aria-hidden="true"
                       >
-                        {attendee.displayName}
+                        <Avatar displayName={attendee.displayName} size="sm" />
                       </Link>
-                      <p className="truncate text-xs text-text-muted">@{attendee.handle}</p>
-                    </div>
-                    {attendee.invited ? (
-                      <span className="shrink-0 text-2xs text-text-subtle">
-                        {t('events.invited')}
+                      <div className="min-w-0 flex-1">
+                        <Link
+                          href={`/u/${attendee.handle}`}
+                          className="nx-focusable block truncate rounded-sm text-sm font-medium text-text hover:underline"
+                        >
+                          {attendee.displayName}
+                        </Link>
+                        <p className="truncate text-xs text-text-muted">@{attendee.handle}</p>
+                      </div>
+                      {attendee.invited ? (
+                        <span className="shrink-0 text-2xs text-text-subtle">
+                          {t('events.invited')}
+                        </span>
+                      ) : null}
+                      {!editableCohosts && event.cohostIds.includes(attendee.userId) ? (
+                        <span className="shrink-0 text-2xs font-semibold text-accent-text">
+                          {t('events.cohostBadge')}
+                        </span>
+                      ) : null}
+                      <span className="shrink-0 text-xs text-text-muted">
+                        {rsvpLabel(attendee.status)}
                       </span>
-                    ) : null}
-                    {event.cohostIds.includes(attendee.userId) ? (
-                      <span className="shrink-0 text-2xs font-semibold text-accent-text">
-                        {t('events.cohostBadge')}
-                      </span>
-                    ) : null}
-                    <span className="shrink-0 text-xs text-text-muted">
-                      {rsvpLabel(attendee.status)}
-                    </span>
-                    {isHost &&
-                    attendee.userId !== event.hostId &&
-                    event.state === 'SCHEDULED' &&
-                    (attendee.status === 'GOING' ||
-                      attendee.status === 'INTERESTED' ||
-                      event.cohostIds.includes(attendee.userId)) ? (
-                      <CohostButton
-                        eventId={event.id}
-                        userId={attendee.userId}
-                        mode={event.cohostIds.includes(attendee.userId) ? 'remove' : 'add'}
-                        name={attendee.displayName}
-                      />
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+                      {editableCohosts &&
+                      attendee.userId !== event.hostId &&
+                      (attendee.status === 'GOING' ||
+                        attendee.status === 'INTERESTED' ||
+                        event.cohostIds.includes(attendee.userId)) ? (
+                        <CohostButton
+                          eventId={event.id}
+                          userId={attendee.userId}
+                          mode={event.cohostIds.includes(attendee.userId) ? 'remove' : 'add'}
+                          name={attendee.displayName}
+                          canAdd={attendee.status === 'GOING' || attendee.status === 'INTERESTED'}
+                        />
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
 
-              {/*
+                {/*
                 The roster can legitimately be shorter than the counts above: a row whose account no longer
                 resolves is omitted. Said in prose when the numbers disagree, because a host comparing "12 going"
                 with ten names will otherwise assume the page is broken.
 
                 The full, filterable and paged roster is its own page; this is the first page of it.
               */}
-              {roster.items.length < event.goingCount + event.interestedCount &&
-              !roster.nextCursor ? (
-                <p className="text-2xs text-text-subtle">{t('events.rosterIncomplete')}</p>
-              ) : null}
-              <Link href={`/e/${event.id}/attendees`} className="nx-btn-secondary">
-                {t('events.attendeesSeeAll')}
-              </Link>
-            </>
-          )}
-        </section>
-      ) : null}
-      {/* ------------------------------------------------------------- discussion */}
-      <EventDiscussion
-        eventId={event.id}
-        initial={discussion}
-        standing={discussionStanding(event)}
-        anonymous={anonymous}
-        bodyMaxChars={Math.min(meta?.postBodyMaxChars ?? 5000, 5000)}
-      />
-    </div>
+                {roster.items.length < event.goingCount + event.interestedCount &&
+                !roster.nextCursor ? (
+                  <p className="text-2xs text-text-subtle">{t('events.rosterIncomplete')}</p>
+                ) : null}
+                <Link href={`/e/${event.id}/attendees`} className="nx-btn-secondary">
+                  {t('events.attendeesSeeAll')}
+                </Link>
+              </>
+            )}
+          </section>
+        ) : null}
+        {/* ------------------------------------------------------------- discussion */}
+        <EventDiscussion
+          eventId={event.id}
+          initial={discussion}
+          standing={discussionStanding(event)}
+          anonymous={anonymous}
+          bodyMaxChars={Math.min(meta?.postBodyMaxChars ?? 5000, 5000)}
+        />
+      </div>
+    </CohostRosterProvider>
   );
 }

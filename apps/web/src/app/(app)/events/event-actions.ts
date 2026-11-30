@@ -189,7 +189,10 @@ export async function updateEvent(
   },
 ): Promise<ActionResult> {
   try {
-    await api<EventView>(`/api/v1/events/${eventId}`, { method: 'PATCH', body: changes });
+    await api<EventView>(`/api/v1/events/${eventId}`, {
+      method: 'PATCH',
+      body: changes,
+    });
     refresh(eventId);
     return { ok: true };
   } catch (error) {
@@ -242,22 +245,31 @@ export async function inviteToEvent(
  * error. Handing management of an event to somebody who has not said they are coming is handing it to somebody
  * who may not know they have it.
  */
-export async function addCohost(eventId: string, userId: string): Promise<ActionResult> {
+export async function addCohost(
+  eventId: string,
+  userId: string,
+): Promise<ActionResult & { event?: EventView }> {
   try {
-    await api<EventView>(`/api/v1/events/${eventId}/cohosts`, { method: 'POST', body: { userId } });
-    refresh(eventId);
-    return { ok: true };
+    const event = await api<EventView>(`/api/v1/events/${eventId}/cohosts`, {
+      method: 'POST',
+      body: { userId },
+    });
+    return { ok: true, event };
   } catch (error) {
     return failure(error, 'We could not add that co-host.');
   }
 }
 
 /** Removes a co-host. Host, or the co-host standing down themselves. */
-export async function removeCohost(eventId: string, userId: string): Promise<ActionResult> {
+export async function removeCohost(
+  eventId: string,
+  userId: string,
+): Promise<ActionResult & { event?: EventView }> {
   try {
-    await api<EventView>(`/api/v1/events/${eventId}/cohosts/${userId}`, { method: 'DELETE' });
-    refresh(eventId);
-    return { ok: true };
+    const event = await api<EventView>(`/api/v1/events/${eventId}/cohosts/${userId}`, {
+      method: 'DELETE',
+    });
+    return { ok: true, event };
   } catch (error) {
     return failure(error, 'We could not remove that co-host.');
   }

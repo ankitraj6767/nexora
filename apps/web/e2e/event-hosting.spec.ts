@@ -99,6 +99,7 @@ test.describe('event hosting', () => {
       await expect(makeCohost).toBeVisible();
       await makeCohost.click();
       await expect(hostPage.getByText('Co-host', { exact: true })).toBeVisible();
+      await expect(hostPage.getByText(/with 1 co-host/)).toBeVisible();
 
       await friendPage.reload();
       await expect(
@@ -107,6 +108,26 @@ test.describe('event hosting', () => {
 
       await hostPage.getByRole('button', { name: /^Remove co-host:/ }).click();
       await expect(hostPage.getByRole('button', { name: /^Make co-host:/ })).toBeVisible();
+      await expect(hostPage.getByText(/with 1 co-host/)).toHaveCount(0);
+
+      await friendPage.reload();
+      await expect(
+        friendEvent.getByText('You’re a co-host of this event.', { exact: true }),
+      ).toHaveCount(0);
+      await hostPage.getByRole('button', { name: /^Make co-host:/ }).click();
+      await expect(hostPage.getByText('Co-host', { exact: true })).toBeVisible();
+      await expect(hostPage.getByText(/with 1 co-host/)).toBeVisible();
+      await friendPage.reload();
+      await friendEvent.getByRole('button', { name: 'Step down as co-host', exact: true }).click();
+      await expect(
+        friendEvent.getByRole('button', { name: 'Step down as co-host', exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        friendEvent.getByText('You’re a co-host of this event.', { exact: true }),
+      ).toHaveCount(0);
+      await hostPage.reload();
+      await expect(hostPage.getByRole('button', { name: /^Make co-host:/ })).toBeVisible();
+      await expect(hostPage.getByText(/with 1 co-host/)).toHaveCount(0);
     } finally {
       await hostContext.close();
       await friendContext.close();
