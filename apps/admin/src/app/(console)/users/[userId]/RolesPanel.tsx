@@ -1,10 +1,16 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { humanise, timestamp } from '@/lib/format';
 import { GRANT_MAX_DAYS, JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { ActionResult } from '@/lib/action-result';
 import type { Role, RoleDescription, RoleGrant } from '@/lib/types';
+import {
+  adoptRoleSnapshot,
+  recordRoleChange,
+  visibleRoleGrants,
+  type RoleView,
+} from '@/lib/role-receipt';
 import { Empty } from '../../Panel';
 import { ConfirmButton, Feedback } from '../../Confirm';
 import { useStepUp } from '../../StepUp';
@@ -44,12 +50,75 @@ export function RolesPanel({
   const [justification, setJustification] = useState('');
   const [revokeReason, setRevokeReason] = useState<Record<string, string>>({});
   const { guard, prompt } = useStepUp();
+  const [roleView, setRoleView] = useState<RoleView>({ userId, changes: {} });
+  const [writing, setWriting] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const inFlight = useRef(false);
+  const reloadRequired = useRef(false);
+  const writeLocked = writing || unconfirmed;
+
+  useEffect(() => {
+    setRoleView((view) => adoptRoleSnapshot(view, userId, grants));
+  }, [userId, grants, roleView]);
+
+  const shownGrants = visibleRoleGrants(grants, userId, roleView);
+  async function commit(
+    wantedRole: Role,
+    action: () => Promise<ActionResult>,
+    visibleGrantId?: string,
+  ): Promise<boolean> {
+    if (inFlight.current || reloadRequired.current) return false;
+    inFlight.current = true;
+    setWriting(true);
+    setResult(null);
+    const uncertain = () => {
+      reloadRequired.current = true;
+      setUnconfirmed(true);
+      setResult({
+        error:
+          'The role change could not be confirmed. Reload this account before taking another role action.',
+      });
+      return false;
+    };
+    try {
+      const outcome = await action();
+      if (outcome.roleChangeUnconfirmed) return uncertain();
+      if (!outcome.success) {
+        setResult(outcome);
+        return false;
+      }
+      const change = outcome.confirmedRoleChange;
+      if (
+        !change ||
+        change.userId !== userId ||
+        change.role !== wantedRole ||
+        (change.grant
+          ? change.grant.role !== wantedRole || visibleGrantId !== undefined
+          : !visibleGrantId)
+      ) {
+        return uncertain();
+      }
+      setRoleView((view) =>
+        recordRoleChange(view, userId, wantedRole, change, grants, visibleGrantId),
+      );
+      setResult(outcome);
+      return true;
+    } catch {
+      // The browser action can lose its reply after the write. Do not replay.
+      return uncertain();
+    } finally {
+      inFlight.current = false;
+      setWriting(false);
+    }
+  }
 
   const grantable = (matrix ?? [])
     .filter((description) => description.grantable)
     .sort((a, b) => a.rank - b.rank);
   const chosen = grantable.find((description) => description.role === role);
-  const activeRoles = new Set(grants.filter((grant) => grant.active).map((grant) => grant.role));
+  const activeRoles = new Set(
+    shownGrants.filter((grant) => grant.active).map((grant) => grant.role),
+  );
 
   // The date input's bounds, in the reviewer's calendar. The server re-checks the cap in UTC.
   const today = new Date();
@@ -63,14 +132,23 @@ export function RolesPanel({
       {result ? (
         <div className="px-16 pt-12">
           <Feedback result={result} />
+          {unconfirmed ? (
+            <button
+              type="button"
+              className="nx-btn-secondary mt-8"
+              onClick={() => window.location.reload()}
+            >
+              Reload account
+            </button>
+          ) : null}
         </div>
       ) : null}
 
-      {grants.length === 0 ? (
+      {shownGrants.length === 0 ? (
         <Empty>No roles.</Empty>
       ) : (
         <ul className="divide-y divide-border">
-          {grants.map((grant) => {
+          {shownGrants.map((grant) => {
             const reason = revokeReason[grant.grantId] ?? '';
             return (
               <li key={grant.grantId} className="px-16 py-12 text-sm">
@@ -120,11 +198,13 @@ export function RolesPanel({
                         title={`Revoke ${humanise(grant.role)} from @${handle}?`}
                         confirmLabel="Revoke"
                         pendingLabel="Revoking…"
-                        disabled={reason.trim().length < JUSTIFICATION_MIN}
+                        disabled={writeLocked || reason.trim().length < JUSTIFICATION_MIN}
                         onConfirm={async () => {
-                          setResult(null);
-                          const outcome = await revokeRole(userId, grant.role, reason);
-                          setResult(outcome);
+                          await commit(
+                            grant.role,
+                            () => revokeRole(userId, grant.role, reason),
+                            grant.grantId,
+                          );
                         }}
                       >
                         <p>
@@ -232,17 +312,27 @@ export function RolesPanel({
               title={chosen ? `Grant ${humanise(chosen.role)} to @${handle}?` : 'Grant a role?'}
               confirmLabel="Grant"
               pendingLabel="Granting…"
-              disabled={role === '' || justification.trim().length < JUSTIFICATION_MIN}
+              disabled={
+                writeLocked ||
+                role === '' ||
+                activeRoles.has(role) ||
+                justification.trim().length < JUSTIFICATION_MIN
+              }
               onConfirm={async () => {
-                if (role === '') {
-                  return;
-                }
-                setResult(null);
-                const outcome = await guard(() =>
-                  grantRole(userId, role, expiresOn, justification),
-                );
-                setResult(outcome);
-                if (outcome.success) {
+                if (role === '' || activeRoles.has(role)) return;
+                if (
+                  await commit(role, () =>
+                    guard(async () => {
+                      try {
+                        return await grantRole(userId, role, expiresOn, justification);
+                      } catch {
+                        // Settle the guard even if the action reply is lost after an accepted factor.
+                        // A second submission must not replay that potentially committed grant.
+                        return { roleChangeUnconfirmed: true };
+                      }
+                    }),
+                  )
+                ) {
                   setRole('');
                   setExpiresOn('');
                   setJustification('');

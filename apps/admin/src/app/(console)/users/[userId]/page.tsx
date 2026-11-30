@@ -309,6 +309,7 @@ export default async function AccountPage({
         <div className="min-w-0 space-y-24">
           <Panel title="Roles" description="Includes lapsed grants.">
             <RolesPanel
+              key={account.userId}
               userId={account.userId}
               handle={account.handle}
               grants={detail.roles}

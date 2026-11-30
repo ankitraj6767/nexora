@@ -1,10 +1,11 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { checkedGrant, checkedRevocation } from '@/lib/role-receipt';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { GRANT_MAX_DAYS, JUSTIFICATION_MIN } from '@/lib/limits';
-import type { AccountState, ContactDetails, Role, RoleGrant, RoleRevoked } from '@/lib/types';
+import type { AccountState, ContactDetails, Role } from '@/lib/types';
 
 /**
  * The account screen's writes.
@@ -165,7 +166,7 @@ export async function grantRole(
   role: Role,
   expiresOn: string,
   justification: string,
-): Promise<ActionResult & { grant?: RoleGrant }> {
+): Promise<ActionResult> {
   const invalid = badId(userId) ?? tooShort(justification);
   if (invalid) {
     return invalid;
@@ -189,19 +190,21 @@ export async function grantRole(
     expiresAt = end.toISOString();
   }
   const trimmed = justification.trim();
-  let grant: RoleGrant;
+  let grant;
   try {
-    grant = await api<RoleGrant>(`/api/v1/admin/users/${encodeURIComponent(userId)}/roles`, {
+    const response = await api<unknown>(`/api/v1/admin/users/${encodeURIComponent(userId)}/roles`, {
       method: 'POST',
       body: { role, justification: trimmed, ...(expiresAt ? { expiresAt } : {}) },
       justification: trimmed,
     });
+    grant = checkedGrant(response, role, trimmed, expiresAt);
   } catch (error) {
-    return describeFailure(error, 'admin:role:grant');
+    return roleWriteFailure(error, 'admin:role:grant');
   }
+  if (!grant) return unconfirmedRoleWrite();
   revalidatePath(`/users/${userId}`);
   return {
-    grant,
+    confirmedRoleChange: { userId, role, grant },
     success: expiresAt
       ? `Granted ${role} until ${expiresOn}. It applies on the account's next request.`
       : `Granted ${role} with no expiry. It applies on the account's next request, and it will be flagged in the access review.`,
@@ -225,15 +228,32 @@ export async function revokeRole(
   }
   const trimmed = reason.trim();
   try {
-    await api<RoleRevoked>(
+    const response = await api<unknown>(
       `/api/v1/admin/users/${encodeURIComponent(userId)}/roles/${encodeURIComponent(role)}?reason=${encodeURIComponent(trimmed)}`,
       { method: 'DELETE', justification: trimmed },
     );
+    if (!checkedRevocation(response, role)) return unconfirmedRoleWrite();
   } catch (error) {
-    return describeFailure(error, 'admin:role:revoke');
+    return roleWriteFailure(error, 'admin:role:revoke');
   }
   revalidatePath(`/users/${userId}`);
-  return { success: `Revoked ${role}. It stops applying on the account's next request.` };
+  return {
+    confirmedRoleChange: { userId, role, grant: null },
+    success: `Revoked ${role}. It stops applying on the account's next request.`,
+  };
+}
+
+function unconfirmedRoleWrite(): ActionResult {
+  return {
+    error:
+      'The role change could not be confirmed. Reload this account before taking another role action.',
+    roleChangeUnconfirmed: true,
+  };
+}
+
+function roleWriteFailure(error: unknown, permission: string): ActionResult {
+  if (!(error instanceof ApiError) || error.status >= 500) return unconfirmedRoleWrite();
+  return describeFailure(error, permission);
 }
 
 /**
