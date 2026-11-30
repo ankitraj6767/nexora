@@ -1,9 +1,11 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import { approveCommunityPost, rejectCommunityPost } from '../../../communities/community-actions';
+
+type RejectionReceipt = { communityId: string; postId: string; href: string };
 
 /**
  * Approve / reject for one held post.
@@ -35,21 +37,34 @@ export function PostApprovalActions({
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
+  const [rejection, setRejection] = useState<RejectionReceipt | null>(null);
+  const recovered = useRef<RejectionReceipt | null>(null);
+  const confirmed = rejection?.communityId === communityId && rejection.postId === postId;
 
-  function run(action: () => Promise<{ ok: boolean; error?: string }>) {
+  useEffect(() => {
+    // Normally revalidation removes this row. If a confirmed rejection leaves it mounted,
+    // reconcile the same document once so the server, not this row, determines the whole queue.
+    if (!confirmed || recovered.current === rejection || window.location.href !== rejection.href)
+      return;
+    recovered.current = rejection;
+    window.location.reload();
+  }, [confirmed, rejection]);
+
+  function run(action: () => Promise<{ ok: boolean; error?: string }>, receipt?: RejectionReceipt) {
     setError(null);
     startTransition(async () => {
       const result = await action();
       if (result.ok) {
         setConfirming(false);
-        // The row leaves the queue as part of the action's revalidation, so there is no confirmation to keep
-        // here — the same constraint that made an in-place label impossible on the join-request queue.
-        router.refresh();
+        if (receipt) setRejection(receipt);
+        else router.refresh();
       } else {
         setError(result.error ?? t('communities.actionFailed'));
       }
     });
   }
+
+  if (confirmed) return null;
 
   if (confirming) {
     return (
@@ -60,7 +75,13 @@ export function PostApprovalActions({
         <div className="flex items-center gap-8">
           <button
             type="button"
-            onClick={() => run(() => rejectCommunityPost(communityId, slug, postId))}
+            onClick={() =>
+              run(() => rejectCommunityPost(communityId, slug, postId), {
+                communityId,
+                postId,
+                href: window.location.href,
+              })
+            }
             disabled={isPending}
             className="nx-btn-danger px-12 text-xs"
           >
