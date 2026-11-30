@@ -113,7 +113,9 @@ interface RequestOptions {
    * surface — a cached feed served to the wrong viewer is a privacy incident, not a stale page.
    */
   cache?: RequestCache;
-  /** Suppresses the refresh-and-retry on 401. Set internally to stop recursion. */
+  /** Cancels an optional read, including the response body. */
+  signal?: AbortSignal;
+  /** Suppresses refresh and retry on 401. Also set internally to stop recursion. */
   noRetry?: boolean;
   /**
    * Receives the headers of a successful response — for lists whose body must stay a bare array and whose
@@ -220,7 +222,14 @@ async function refreshSession(): Promise<boolean> {
  * @throws ApiError on any non-2xx response, after one refresh attempt on a 401
  */
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, anonymous = false, cache = 'no-store', noRetry = false } = options;
+  const {
+    method = 'GET',
+    body,
+    anonymous = false,
+    cache = 'no-store',
+    noRetry = false,
+    signal,
+  } = options;
 
   const headers: Record<string, string> = { ...CLIENT_HEADERS, ...(await edgeHeaders()) };
   if (body !== undefined) {
@@ -238,6 +247,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     method,
     headers,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    ...(signal ? { signal } : {}),
     cache,
   });
 

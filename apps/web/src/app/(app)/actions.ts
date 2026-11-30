@@ -11,6 +11,7 @@ import type {
   ReactionState,
 } from '@/lib/types';
 import { hydratePeople, personName } from '@/lib/people';
+import { observePostFanout } from '@/lib/post-fanout';
 
 /**
  * Feed and post mutations.
@@ -24,62 +25,6 @@ export interface ActionResult {
   ok: boolean;
   error?: string;
   code?: string;
-}
-
-/**
- * How long to wait for the outbox drain to fan a new post out before refreshing the feed.
- *
- * The drain polls on a ~1s fixed delay, so this needs to outlast one cycle with headroom. It is a
- * ceiling, not a sleep: the wait ends the moment the post is visible.
- */
-const FANOUT_WAIT_ATTEMPTS = 8;
-const FANOUT_WAIT_INTERVAL_MS = 400;
-
-/**
- * Waits until a just-created post is actually in the author's own feed.
- *
- * <h2>Why this is needed at all</h2>
- * Creating a post commits a row and an outbox event; the timeline row that the feed reads is written
- * later, by the drain worker. So at the instant `POST /posts` returns, the feed genuinely does not
- * contain the post yet.
- *
- * That matters because `revalidatePath` is a single event, not a subscription. Calling it
- * immediately — which is what this action used to do — invalidates the cache and re-renders against
- * a feed that does not include the new post, and then nothing ever revalidates again. The post stays
- * invisible until the user happens to reload, which reads exactly like the post was lost. Every feed
- * E2E test failed on this, and the composer clearing successfully made it look like the post had
- * been published fine.
- *
- * <h2>Why polling here, rather than rendering the post optimistically</h2>
- * The API returns the created `PostView`, so the client could prepend it and feel instant. That was
- * the alternative considered. It needs the composer and the server-rendered list to share state, plus
- * reconciliation to drop the local copy once the server catches up — and when that reconciliation is
- * wrong the post either appears twice or lingers forever. A bounded wait has neither failure mode,
- * and the button already shows "Posting…", so the wait is visible rather than mysterious.
- *
- * The cost is honest and worth stating: this holds the action open for roughly one drain cycle and
- * spends a few small feed reads. If posting volume ever makes that matter, the fix is a push signal
- * from the drain, not a shorter timeout here.
- *
- * @returns true if the post was observed in the feed, false if the budget ran out
- */
-async function waitForFanout(postId: string): Promise<boolean> {
-  for (let attempt = 0; attempt < FANOUT_WAIT_ATTEMPTS; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, FANOUT_WAIT_INTERVAL_MS));
-
-    try {
-      // Small page: this only needs to know whether the newest entry has landed, and the author's
-      // own post is the most recent thing in their own timeline.
-      const feed = await api<FeedResponse>('/api/v1/feed?limit=5');
-      if (feed.items.some((item) => item.id === postId)) {
-        return true;
-      }
-    } catch {
-      // A failed probe is not a failed post. The post is already committed; keep waiting and let the
-      // revalidation below happen regardless.
-    }
-  }
-  return false;
 }
 
 export async function createPost(_previous: ActionResult, data: FormData): Promise<ActionResult> {
@@ -251,10 +196,14 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
     return { ok: true, code: 'SCHEDULED' };
   }
 
-  await waitForFanout(created.id);
+  await observePostFanout(async (signal) => {
+    // The post is committed. An optional visibility probe cannot rotate the session or extend
+    // the publishing action indefinitely while the feed endpoint is slow.
+    const feed = await api<FeedResponse>('/api/v1/feed?limit=5', { noRetry: true, signal });
+    return feed.items.some((item) => item.id === created.id);
+  });
 
-  // Revalidate even if the wait timed out. The post is committed either way, so refreshing is still
-  // the best available action — it just may take one more navigation to show up.
+  // Revalidate even if the observation ended without seeing the post. It was already committed.
   revalidatePath('/feed');
   if (altFailed) {
     // ok stays true so the composer clears — the post exists — while the message says what to fix.
