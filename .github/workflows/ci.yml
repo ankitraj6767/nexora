@@ -1337,6 +1337,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # The held diagnostic verifies the original CI parent.
 
       - name: Is there a Flutter app?
         id: probe
@@ -1442,6 +1444,7 @@ jobs:
             apps/mobile/android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Build the Android debug APK
+        id: android_debug
         # Debug, so no signing key is needed and none is held by CI. What this proves
         # is that the Gradle build, the manifest merge and every plugin's native side
         # compile — the failures `flutter test` cannot see, because it never leaves
@@ -1478,6 +1481,7 @@ jobs:
           fi
 
       - name: Release APK size budget
+        id: release_apk_budget
         # Builds the universal release APK (signed with the debug key, so CI holds no
         # signing material) and fails when it is over maxBytes in
         # apps/mobile/tool/apk_budget.json. Release, not the debug APK above: debug
@@ -1485,7 +1489,20 @@ jobs:
         # size is written to the job summary. See README.md, "APK size budget".
         if: steps.probe.outputs.found == 'true' && steps.android.outputs.sdk == 'true'
         working-directory: apps/mobile
-        run: bash tool/check_apk_size.sh
+        run: |
+          status=0
+          bash tool/check_apk_size.sh || status=$?
+          if ((status == 1)); then printf '%s\n' 'over_budget=true' >> "$GITHUB_OUTPUT"; fi
+          exit "$status"
+
+      - name: Diagnose local per-ABI release sizes after the original budget failure
+        if: ${{ failure() && steps.android_debug.outcome == 'success' &&
+          steps.release_apk_budget.outcome == 'failure' && steps.release_apk_budget.outputs.over_budget == 'true' &&
+          github.repository == 'ankitraj6767/nexora' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.event.before == 'b1e075f570cce350790d913f12b7da5d1dd37834' && github.run_attempt == 1 }}
+        working-directory: apps/mobile
+        timeout-minutes: 8
+        run: bash tool/measure_warm_apk_splits.sh
 
   # --------------------------------------------------------------------------
   # Mobile, iOS. A simulator build, unsigned, on macOS — the only runner with
