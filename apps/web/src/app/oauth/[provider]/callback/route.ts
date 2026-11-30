@@ -129,12 +129,10 @@ async function complete(
 
   // The attempt must exist, be for this provider, and carry the same state: otherwise this is a callback we did
   // not start (login CSRF, or a stale tab), and nothing is exchanged.
-  if (
-    !attempt ||
-    attempt.provider !== provider ||
-    !received.state ||
-    received.state !== attempt.state
-  ) {
+  if (!attempt) {
+    return failTo('OAUTH_FAILED');
+  }
+  if (attempt.provider !== provider || !received.state || received.state !== attempt.state) {
     return failTo('OAUTH_FAILED');
   }
   if (received.error || !received.code) {

@@ -40,7 +40,7 @@ export async function generateMetadata({
   const t = await getT();
   // An anonymous read, as on every public route: metadata may only describe what a stranger may see.
   const page = await api<PageView>(pagePath(pageId), { anonymous: true }).catch(() => null);
-  if (!page || page.state !== 'PUBLISHED') {
+  if (page?.state !== 'PUBLISHED') {
     return { title: t('post.page'), robots: NOINDEX };
   }
   // A published page is public by definition and is indexable.
@@ -96,7 +96,7 @@ export default async function PageDetail({
     .then((items) => (anonymous ? items.filter((post) => post.audience === 'PUBLIC') : items))
     .catch(() => null);
   const olderCursor =
-    posts && posts.length === PAGE_SIZE ? posts[posts.length - 1]?.createdAt : undefined;
+    posts?.length === PAGE_SIZE ? posts[posts.length - 1]?.createdAt : undefined;
 
   const isRoleHolder = Boolean(page.viewerRole);
   const isAdmin = page.viewerRole === 'ADMIN' || page.viewerRole === 'OWNER';

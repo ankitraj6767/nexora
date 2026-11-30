@@ -176,7 +176,7 @@ export default async function ModerationPage({
           <p className="text-xs text-text-subtle">{t('communityModeration.queue.openCommunity')}</p>
         ) : null}
 
-        {queue && queue.items.length === 0 ? (
+        {queue?.items.length === 0 ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
             {cursor ? t('communityModeration.queue.noMore') : t('communityModeration.queue.empty')}
           </p>
@@ -314,7 +314,7 @@ export default async function ModerationPage({
                   is about, and `whitespace-pre-wrap` keeps what the author actually typed.
                 */}
                 <p className="whitespace-pre-wrap break-words text-sm text-text">
-                  {post.body ? (
+                  {post.body?.length ? (
                     post.body
                   ) : (
                     <span className="italic text-text-muted">
@@ -357,7 +357,7 @@ export default async function ModerationPage({
           {t('communityModeration.bans.includesExpired')}
         </p>
 
-        {bans && bans.length === 0 ? (
+        {bans?.length === 0 ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
             {t('communityModeration.bans.empty')}
           </p>
@@ -443,7 +443,7 @@ export default async function ModerationPage({
           {t('communityModeration.log.title')}
         </h2>
 
-        {log && log.length === 0 && !pagingLog ? (
+        {log?.length === 0 && !pagingLog ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
             {t('communityModeration.log.empty')}
           </p>

@@ -73,7 +73,7 @@ export default async function BlockedPage() {
         </div>
       ) : null}
 
-      {blocks && blocks.length === 0 ? (
+      {blocks?.length === 0 ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t('settings.blockedPage.empty')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">

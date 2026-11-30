@@ -87,7 +87,7 @@ export async function OwnListPage({
         </div>
       ) : null}
 
-      {page && page.rows.length === 0 ? (
+      {page?.rows.length === 0 ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t(copy.empty)}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">{t(copy.emptyBody)}</p>

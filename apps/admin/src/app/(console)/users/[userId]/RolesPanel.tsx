@@ -88,8 +88,8 @@ export function RolesPanel({
         return false;
       }
       const change = outcome.confirmedRoleChange;
+      if (!change) return uncertain();
       if (
-        !change ||
         change.userId !== userId ||
         change.role !== wantedRole ||
         (change.grant

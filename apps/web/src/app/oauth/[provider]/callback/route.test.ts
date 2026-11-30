@@ -1,0 +1,178 @@
+import { NextRequest } from 'next/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { OAuthAttempt } from '@/lib/oauth';
+import { GET } from './route';
+
+const doubles = vi.hoisted(() => ({
+  exchange: vi.fn<(path: string, options: unknown) => Promise<unknown>>(),
+  analytics: vi.fn<(event: string, details: unknown) => Promise<void>>(),
+  cookies: vi.fn(),
+}));
+
+// Keep the actual route, attempt decoding/consumption and login/session logic. Only replace the
+// request-scoped cookie storage and the exchange/analytics I/O boundaries.
+vi.mock('next/headers', () => ({ cookies: doubles.cookies }));
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  api: doubles.exchange,
+}));
+vi.mock('@/lib/analytics/pending', () => ({ queueAnalyticsEvent: doubles.analytics }));
+
+const origin = 'https://nexora.example';
+const attempt = {
+  provider: 'google',
+  intent: 'signin',
+  state: 'synthetic-state',
+  verifier: 'synthetic-verifier',
+  nonce: 'synthetic-nonce',
+} satisfies OAuthAttempt;
+const jar = new Map<string, string>();
+const events: string[] = [];
+const get = vi.fn((name: string) => {
+  const value = jar.get(name);
+  return value === undefined ? undefined : { value };
+});
+const remove = vi.fn(({ name }: { name: string; path: string }) => {
+  events.push('clear attempt');
+  jar.delete(name);
+});
+const set = vi.fn((name: string, value: string) => {
+  events.push(name);
+  jar.set(name, value);
+});
+const fetchGuard = vi.fn(() => {
+  throw new Error('Unit test must not use the network');
+});
+
+function callback(fields: Record<string, string>) {
+  const url = new URL('/oauth/google/callback', origin);
+  url.search = new URLSearchParams(fields).toString();
+  return GET(new NextRequest(url), { params: Promise.resolve({ provider: 'google' }) });
+}
+
+function expectAttemptCleared() {
+  expect(remove).toHaveBeenCalledExactlyOnceWith({ name: 'nx_oauth', path: '/oauth' });
+  expect(jar.has('nx_oauth')).toBe(false);
+}
+
+beforeEach(() => {
+  vi.stubEnv('NEXORA_WEB_ORIGIN', origin);
+  vi.stubGlobal('fetch', fetchGuard);
+  jar.clear();
+  events.length = 0;
+  get.mockClear();
+  remove.mockClear();
+  set.mockReset().mockImplementation((name, value) => {
+    events.push(name);
+    jar.set(name, value);
+  });
+  doubles.cookies.mockReset().mockResolvedValue({ get, delete: remove, set });
+  doubles.exchange.mockReset().mockRejectedValue(new Error('Unexpected OAuth exchange'));
+  doubles.analytics.mockReset().mockImplementation(() => {
+    events.push('analytics');
+    return Promise.resolve();
+  });
+});
+
+afterEach(() => {
+  expect(fetchGuard).not.toHaveBeenCalled();
+  fetchGuard.mockClear();
+  vi.unstubAllEnvs();
+});
+
+describe('OAuth callback completion', () => {
+  it.each<{ name: string; saved: OAuthAttempt | undefined; fields: Record<string, string> }>([
+    {
+      name: 'attempt is missing',
+      saved: undefined,
+      fields: { code: 'synthetic-code', state: attempt.state },
+    },
+    { name: 'state is missing', saved: attempt, fields: { code: 'synthetic-code' } },
+    { name: 'state is empty', saved: attempt, fields: { code: 'synthetic-code', state: '' } },
+    {
+      name: 'state is stale',
+      saved: attempt,
+      fields: { code: 'synthetic-code', state: 'older-state' },
+    },
+    {
+      name: 'the attempt is for a different provider',
+      saved: { ...attempt, provider: 'apple' },
+      fields: { code: 'synthetic-code', state: attempt.state },
+    },
+    {
+      name: 'cancellation lacks a matching state',
+      saved: { ...attempt, intent: 'link' },
+      fields: { error: 'access_denied' },
+    },
+  ])('does not exchange when $name', async ({ saved, fields }) => {
+    if (saved) jar.set('nx_oauth', JSON.stringify(saved));
+    const result = await callback(fields);
+    expect(result.status).toBe(303);
+    const returnPath = saved?.intent === 'link' ? '/settings/security' : '/login';
+    expect(result.headers.get('location')).toBe(origin + returnPath + '?oauth=OAUTH_FAILED');
+    expectAttemptCleared();
+    expect(doubles.exchange).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+    expect(doubles.analytics).not.toHaveBeenCalled();
+  });
+
+  it('consumes a cancelled link attempt without exchanging and retains the link-specific return path', async () => {
+    jar.set('nx_oauth', JSON.stringify({ ...attempt, intent: 'link' }));
+    const result = await callback({ state: attempt.state, error: 'access_denied' });
+    expect(result.status).toBe(303);
+    expect(result.headers.get('location')).toBe(origin + '/settings/security?oauth=CANCELLED');
+    expectAttemptCleared();
+    expect(doubles.exchange).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+    expect(doubles.analytics).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'consumes the attempt before exchange and only reports a saved session (write fails: %s)',
+    async (writeFails) => {
+      jar.set('nx_oauth', JSON.stringify(attempt));
+      if (writeFails) {
+        set.mockImplementationOnce(() => {
+          events.push('session unavailable');
+          throw new Error('Synthetic cookie store is not writable');
+        });
+      }
+      doubles.exchange.mockImplementationOnce(() => {
+        events.push('exchange');
+        return Promise.resolve({
+          status: 'AUTHENTICATED',
+          tokens: { accessToken: 'fake-access', refreshToken: 'fake-refresh' },
+        });
+      });
+
+      const result = await callback({ code: 'synthetic-code', state: attempt.state });
+      expect(result.status).toBe(303);
+      expect(result.headers.get('location')).toBe(
+        origin + (writeFails ? '/login?oauth=SESSION_NOT_PERSISTED' : '/feed'),
+      );
+      expectAttemptCleared();
+      expect(doubles.exchange).toHaveBeenCalledExactlyOnceWith('/api/v1/auth/oauth/google/code', {
+        method: 'POST',
+        anonymous: true,
+        body: {
+          code: 'synthetic-code',
+          codeVerifier: attempt.verifier,
+          redirectUri: origin + '/oauth/google/callback',
+          nonce: attempt.nonce,
+        },
+      });
+      if (writeFails) {
+        expect(events).toEqual(['clear attempt', 'exchange', 'session unavailable']);
+        expect(jar.size).toBe(0);
+        expect(doubles.analytics).not.toHaveBeenCalled();
+      } else {
+        expect(events).toEqual(['clear attempt', 'exchange', 'nx_at', 'nx_rt', 'analytics']);
+        expect(jar.size).toBe(2);
+        expect(doubles.analytics).toHaveBeenCalledExactlyOnceWith('login_completed', {
+          method: 'google',
+          mfaUsed: false,
+        });
+      }
+    },
+  );
+});

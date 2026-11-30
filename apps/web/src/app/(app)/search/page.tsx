@@ -130,7 +130,7 @@ interface Filters {
 function readFilters(params: SearchParams): Filters {
   const text = (value: string | undefined) => {
     const trimmed = value?.trim();
-    return trimmed ? trimmed : undefined;
+    return trimmed?.length ? trimmed : undefined;
   };
   return {
     since: text(params.since),

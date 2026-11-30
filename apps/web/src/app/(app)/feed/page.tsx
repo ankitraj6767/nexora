@@ -156,7 +156,7 @@ export default async function FeedPage({
         </div>
       ) : null}
 
-      {feed && feed.items.length === 0 ? (
+      {feed?.items.length === 0 ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t(active.empty)}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">{t(active.emptyBody)}</p>

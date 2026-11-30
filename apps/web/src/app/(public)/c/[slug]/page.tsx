@@ -54,7 +54,7 @@ export async function generateMetadata({
     `/api/v1/communities/by-slug/${encodeURIComponent(slug)}`,
     { anonymous: true },
   ).catch(() => null);
-  if (!community || community.visibility !== 'PUBLIC') {
+  if (community?.visibility !== 'PUBLIC') {
     return { title: `@${slug}`, robots: NOINDEX };
   }
   return publicMetadata({

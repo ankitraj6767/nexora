@@ -118,7 +118,7 @@ export default async function MembersPage({
         </div>
       ) : null}
 
-      {roster && roster.items.length === 0 ? (
+      {roster?.items.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted">
           {cursor
             ? t('communityModeration.members.noMoreOnPage')

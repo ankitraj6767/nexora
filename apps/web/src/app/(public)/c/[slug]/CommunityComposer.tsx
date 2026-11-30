@@ -91,9 +91,15 @@ export function CommunityComposer({
               return;
             }
             const post = result.publishedPost;
-            if (!result.pendingApproval && (!post || post.authorId !== authorId)) {
-              uncertain();
-              return;
+            if (!result.pendingApproval) {
+              if (!post) {
+                uncertain();
+                return;
+              }
+              if (post.authorId !== authorId) {
+                uncertain();
+                return;
+              }
             }
             if (post && newestPageAvailable) {
               setReceived((current) =>

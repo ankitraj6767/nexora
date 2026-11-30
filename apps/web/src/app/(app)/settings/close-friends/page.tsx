@@ -91,7 +91,7 @@ export default async function CloseFriendsPage({
           </div>
         ) : null}
 
-        {candidates && candidates.length === 0 ? (
+        {candidates?.length === 0 ? (
           <p className="text-center text-sm text-text-muted">
             {t('settings.closeFriendsPage.noResults', { query })}
           </p>

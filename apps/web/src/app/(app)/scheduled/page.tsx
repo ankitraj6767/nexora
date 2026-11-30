@@ -56,7 +56,7 @@ export default async function ScheduledPage({
         </div>
       ) : null}
 
-      {page && page.items.length === 0 ? (
+      {page?.items.length === 0 ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t('scheduled.empty')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">

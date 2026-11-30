@@ -7,8 +7,8 @@ export function communityPostReceipt(
   post: PostView | null | undefined,
   communityId: string,
 ): { pendingApproval: true } | { pendingApproval: false; publishedPost: PostView } | null {
+  if (!post) return null;
   if (
-    !post ||
     post.communityId !== communityId ||
     post.isOwn !== true ||
     typeof post.id !== 'string' ||

@@ -64,7 +64,7 @@ export function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
   const image = imageFailed || saving ? null : httpsUrl(preview.imageUrl);
   const host = link.hostname.replace(/^www\./, '');
   const siteName = preview.siteName?.trim();
-  const site = siteName ? siteName : host;
+  const site = siteName?.length ? siteName : host;
   const title = preview.title?.trim();
   const description = preview.description?.trim();
 

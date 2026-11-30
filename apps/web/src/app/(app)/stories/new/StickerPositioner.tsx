@@ -68,13 +68,15 @@ export function StickerPositioner({
 
   const onPointerMove = (sticker: PlacedSticker) => (event: PointerEvent<HTMLButtonElement>) => {
     const drag = dragging.current;
-    if (!drag || drag.key !== sticker.key || drag.pointerId !== event.pointerId) return;
+    if (!drag) return;
+    if (drag.key !== sticker.key || drag.pointerId !== event.pointerId) return;
     moveTo(sticker, event.clientX, event.clientY);
   };
 
   const onPointerEnd = (sticker: PlacedSticker) => (event: PointerEvent<HTMLButtonElement>) => {
     const drag = dragging.current;
-    if (!drag || drag.key !== sticker.key || drag.pointerId !== event.pointerId) return;
+    if (!drag) return;
+    if (drag.key !== sticker.key || drag.pointerId !== event.pointerId) return;
     dragging.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);

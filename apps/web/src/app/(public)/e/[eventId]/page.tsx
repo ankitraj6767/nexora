@@ -66,7 +66,7 @@ export async function generateMetadata({
   const event = await api<EventView>(`/api/v1/events/${eventId}`, {
     anonymous: true,
   }).catch(() => null);
-  if (!event || event.visibility !== 'PUBLIC') {
+  if (event?.visibility !== 'PUBLIC') {
     return { title: t('search.eventLabel'), robots: NOINDEX };
   }
   const when = `${eventTime(event.startsAt, event.timezone)}${

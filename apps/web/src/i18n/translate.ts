@@ -100,9 +100,7 @@ export function createTranslator(
       return interpolate(leaf, values, locale);
     }
     const count = typeof values?.count === 'number' ? values.count : 0;
-    const category = (
-      count === 0 && leaf.zero ? 'zero' : plurals.select(count)
-    ) as keyof PluralMessage;
+    const category = count === 0 && leaf.zero ? 'zero' : plurals.select(count);
     return interpolate(leaf[category] ?? leaf.other, values, locale);
   };
 }

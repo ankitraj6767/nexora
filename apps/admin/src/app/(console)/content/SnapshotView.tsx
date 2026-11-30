@@ -115,7 +115,7 @@ export function MediaGallery({ media }: { media: MediaView[] }) {
         {media.map((item, index) => {
           const url = imageUrl(item);
           const stream = item.renditions?.find((rendition) => rendition.variant === 'HLS');
-          const description = item.altText
+          const description = item.altText?.length
             ? item.altText
             : `${humanise(item.kind)} ${index + 1}; the author gave no description`;
           return (

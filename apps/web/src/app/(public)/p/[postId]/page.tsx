@@ -85,7 +85,7 @@ export async function generateMetadata({
   const post = await api<PostView>(`/api/v1/posts/${postId}`, { anonymous: true }).catch(
     () => null,
   );
-  if (!post || post.audience !== 'PUBLIC') {
+  if (post?.audience !== 'PUBLIC') {
     return { title: t('post.metaTitle'), robots: NOINDEX };
   }
 

@@ -27,12 +27,11 @@ export function LiveConversation({ conversationId }: { conversationId: string })
   const channel = `conversation:${conversationId}`;
 
   const refresh = () => {
-    if (pending.current === undefined) {
-      pending.current = setTimeout(() => {
-        pending.current = undefined;
-        router.refresh();
-      }, BUNDLE_MS);
-    }
+    if (pending.current !== undefined) return;
+    pending.current = setTimeout(() => {
+      pending.current = undefined;
+      router.refresh();
+    }, BUNDLE_MS);
   };
 
   useRealtimeEvents((event) => {

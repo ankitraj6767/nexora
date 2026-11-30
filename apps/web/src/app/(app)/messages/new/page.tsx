@@ -98,7 +98,7 @@ export default async function NewMessagePage({
         </div>
       ) : null}
 
-      {results && results.results.length === 0 ? (
+      {results?.results.length === 0 ? (
         <div className="nx-card p-24 text-center">
           <p className="text-sm font-medium text-text">{t('messages.peopleNone', { query })}</p>
           <p className="mt-4 text-xs text-text-muted">{t('messages.peopleNoneHint')}</p>

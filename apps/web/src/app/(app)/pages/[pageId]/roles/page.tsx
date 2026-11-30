@@ -201,7 +201,7 @@ export default async function PageRolesPage({
             </Link>
           </div>
         ) : null}
-        {candidates && candidates.length === 0 ? (
+        {candidates?.length === 0 ? (
           <p className="text-center text-sm text-text-muted">
             {t('pages.roles.noResults', { query })}
           </p>

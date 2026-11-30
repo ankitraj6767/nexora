@@ -123,7 +123,7 @@ export default async function AttendeesPage({
             {t('common.retry')}
           </Link>
         </div>
-      ) : roster && roster.items.length === 0 ? (
+      ) : roster?.items.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted" role="status">
           {cursor ? t('events.attendeesNoMore') : t('events.nobodyAnswered')}
         </p>

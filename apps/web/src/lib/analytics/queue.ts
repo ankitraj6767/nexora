@@ -196,9 +196,10 @@ export class AnalyticsQueue {
     const cap = metered ? MAX_BATCH_EVENTS : 50;
     if (this.queue.length >= cap) {
       void this.flush();
-    } else if (this.timer === null) {
-      this.timer = setTimeout(() => void this.flush(), metered ? 60_000 : 15_000);
+      return;
     }
+    if (this.timer !== null) return;
+    this.timer = setTimeout(() => void this.flush(), metered ? 60_000 : 15_000);
   }
 
   /** Sends everything queued now. Never throws; a failure schedules a retry. */

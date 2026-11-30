@@ -48,7 +48,7 @@ export default async function InterestsSettingsPage() {
             {t('common.retry')}
           </Link>
         </div>
-      ) : topics && topics.length === 0 ? (
+      ) : topics?.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted">{t('interests.empty')}</p>
       ) : topics && mine ? (
         <InterestPicker

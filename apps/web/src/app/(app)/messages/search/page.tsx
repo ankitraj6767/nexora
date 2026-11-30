@@ -99,7 +99,7 @@ export default async function MessageSearchPage({
             {t('common.retry')}
           </Link>
         </div>
-      ) : page && page.items.length === 0 ? (
+      ) : page?.items.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted" role="status">
           {cursor ? t('messages.searchNoMore') : t('messages.searchEmpty', { query })}
         </p>

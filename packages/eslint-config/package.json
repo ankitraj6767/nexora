@@ -23,6 +23,6 @@
     "eslint-config-next": "15.5.26",
     "eslint-plugin-jsx-a11y": "6.10.2",
     "globals": "15.14.0",
-    "typescript-eslint": "8.21.0"
+    "typescript-eslint": "8.73.0"
   }
 }
