@@ -125,7 +125,8 @@ export async function saveAccessibility<K extends keyof AccessibilityPreferences
       secure: cookieSecure(),
     });
   }
-  revalidatePath('/', 'layout');
+  // Changing these per-device cookies already updates the current layout.
+  // This action does not change any cached data.
   return { ok: true };
 }
 
