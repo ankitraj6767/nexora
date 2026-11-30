@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, useTransition } from 'react';
+import { useId, useMemo, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { updatePrivacySettings } from '../settings-actions';
@@ -348,7 +348,11 @@ function SettingRow({
   const t = useT();
   const copy = COPY[setting.key];
   const label = copy ? t(copy.label) : fallbackLabel(setting.key);
-  const id = `setting-${setting.key.replace(/\./g, '-')}`;
+  const id = useId();
+  const hintId = copy?.hint ? `${id}-hint` : undefined;
+  const lockedId = locked ? `${id}-locked` : undefined;
+  const defaultId = setting.explicit ? undefined : `${id}-default`;
+  const describedBy = [hintId, lockedId, defaultId].filter(Boolean).join(' ') || undefined;
   const options = setting.kind === 'AUDIENCE' ? AUDIENCES : LEVELS;
 
   return (
@@ -357,16 +361,22 @@ function SettingRow({
         <label htmlFor={id} className="block text-sm font-medium text-text">
           {label}
         </label>
-        {copy?.hint ? <p className="mt-2 text-xs text-text-muted">{t(copy.hint)}</p> : null}
+        {copy?.hint ? (
+          <p id={hintId} className="mt-2 text-xs text-text-muted">
+            {t(copy.hint)}
+          </p>
+        ) : null}
         {locked ? (
-          <p id={`${id}-locked`} className="mt-2 text-xs text-text-muted">
+          <p id={lockedId} className="mt-2 text-xs text-text-muted">
             {t('settings.profilePage.birthday.minorLocked')}
           </p>
         ) : null}
         {!setting.explicit ? (
           // Worth surfacing: an inherited value will move if we change the default, and a chosen one
           // never will. That is the difference between "I picked this" and "I never looked".
-          <p className="mt-2 text-2xs text-text-subtle">{t('privacySettings.usingDefault')}</p>
+          <p id={defaultId} className="mt-2 text-2xs text-text-subtle">
+            {t('privacySettings.usingDefault')}
+          </p>
         ) : null}
       </div>
 
@@ -374,6 +384,7 @@ function SettingRow({
         <input
           id={id}
           type="checkbox"
+          aria-describedby={describedBy}
           checked={value === 'true'}
           onChange={(event) => onChange(String(event.target.checked))}
           className="nx-focusable size-20 shrink-0"
@@ -385,7 +396,7 @@ function SettingRow({
           onChange={(event) => onChange(event.target.value)}
           className="nx-input w-auto shrink-0 py-4 text-sm"
           disabled={locked}
-          aria-describedby={locked ? `${id}-locked` : undefined}
+          aria-describedby={describedBy}
         >
           {/*
             An unrecognised server value is added as an option rather than silently reset. Without this,
