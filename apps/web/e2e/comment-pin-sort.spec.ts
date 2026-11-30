@@ -81,6 +81,28 @@ test.describe('comments: sort and pin', () => {
     await expect(firstArticle.getByText('Pinned', { exact: true })).toHaveCount(0, {
       timeout: 15_000,
     });
+    await expect(firstArticle).toBeVisible();
+    await expect(firstArticle.getByRole('button', { name: 'Pin', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await expect(commentBodies(page).first()).toHaveText('The second comment');
+    await expect(page).toHaveURL(`/p/${post.id}?sort=NEWEST`);
+
+    // Replacing one pinned root clears the old root without losing the active order.
+    await firstArticle.getByRole('button', { name: 'Pin', exact: true }).click();
+    await expect(firstArticle.getByText('Pinned', { exact: true })).toBeVisible();
+    const secondArticle = commentThread(page).locator('article', { hasText: 'The second comment' });
+    await secondArticle.getByRole('button', { name: 'Pin', exact: true }).click();
+    await expect(secondArticle.getByText('Pinned', { exact: true })).toBeVisible();
+    await expect(firstArticle).toBeVisible();
+    await expect(firstArticle.getByRole('button', { name: 'Pin', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await expect(commentThread(page).getByText('Pinned', { exact: true })).toHaveCount(1);
+    await expect(commentBodies(page).first()).toHaveText('The second comment');
+    await expect(page).toHaveURL(`/p/${post.id}?sort=NEWEST`);
   });
 
   test('only the post author is offered Pin', async ({ page }) => {

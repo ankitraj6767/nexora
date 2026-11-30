@@ -8,8 +8,8 @@ import type { ActionResult } from '@/app/(app)/actions';
 /**
  * Comment mutations.
  *
- * Every one returns a result object rather than throwing, and each revalidates the post page it acted
- * on — comments are read server-side, so the list only changes when the route re-renders.
+ * Each action returns a result object rather than throwing. Most revalidate the post route; pinning
+ * instead returns an authoritative page of the same thread in its current order.
  */
 
 function failure(error: unknown, fallback: string): ActionResult {
@@ -99,19 +99,38 @@ export async function hideComment(postId: string, commentId: string): Promise<Ac
  * (anybody else is refused), and a comment still held for review cannot be pinned (`CONFLICT`).
  */
 export async function pinComment(
-  postId: string,
   commentId: string,
   pinned: boolean,
-): Promise<ActionResult & { comment?: CommentView }> {
+  sort: 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT',
+  limit: number,
+): Promise<ActionResult & { thread?: CommentView[] }> {
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  if (typeof commentId !== 'string' || !uuid.test(commentId) || typeof pinned !== 'boolean'
+      || !['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'].includes(sort)
+      || !Number.isInteger(limit) || limit < 1 || limit > 50) {
+    return { ok: false };
+  }
+  let updated: CommentView;
   try {
-    const comment = await api<CommentView>(`/api/v1/comments/${commentId}/pin`, {
+    updated = await api<CommentView>(`/api/v1/comments/${commentId}/pin`, {
       method: 'PUT',
       body: { pinned },
     });
-    revalidatePath(`/p/${postId}`);
-    return { ok: true, comment };
   } catch (error) {
     return failure(error, pinned ? 'We could not pin that comment.' : 'We could not unpin it.');
+  }
+
+  // Read only the post identified by the successful, authorized write.
+  if (typeof updated?.postId !== 'string' || !uuid.test(updated.postId)) return { ok: true };
+  try {
+    const thread = await api<CommentView[]>(
+      `/api/v1/posts/${updated.postId}/comments?limit=${limit}&sort=${sort}`,
+    );
+    // Use the ordinary viewer-filtered response, including any other unpinned root.
+    return { ok: true, thread };
+  } catch {
+    // The write already landed. Refresh instead of submitting it again.
+    return { ok: true };
   }
 }
 

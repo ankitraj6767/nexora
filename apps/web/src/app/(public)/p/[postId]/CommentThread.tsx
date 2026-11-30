@@ -1,6 +1,6 @@
 'use client';
 
-import { useOptimistic, useState, useTransition } from 'react';
+import { useOptimistic, useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { CommentView } from '@/lib/types';
@@ -98,7 +98,36 @@ export function CommentThread({
   pageSize?: number;
 }) {
   const { t } = useLocale();
-  const total = countComments(comments);
+  const router = useRouter();
+  const pinInFlight = useRef(false);
+  const [pinning, setPinning] = useState(false);
+  const [pinSnapshot, setPinSnapshot] = useState<{
+    source: CommentView[];
+    thread: CommentView[];
+  } | null>(null);
+  // A server navigation (including a different sort) supersedes any snapshot for older props.
+  const rows = pinSnapshot?.source === comments ? pinSnapshot.thread : comments;
+  const total = countComments(rows);
+
+  async function updatePin(commentId: string, pinned: boolean) {
+    if (pinInFlight.current) return { ok: false };
+    pinInFlight.current = true;
+    setPinning(true);
+    try {
+      const result = await pinComment(commentId, pinned, sort, pageSize);
+      if (result.ok) {
+        if (result.thread) {
+          setPinSnapshot({ source: comments, thread: result.thread });
+        } else {
+          router.refresh();
+        }
+      }
+      return result;
+    } finally {
+      pinInFlight.current = false;
+      setPinning(false);
+    }
+  }
 
   return (
     <section aria-labelledby="comments-heading" className="space-y-16">
@@ -106,7 +135,7 @@ export function CommentThread({
         <h2 id="comments-heading" className="text-lg">
           {total === 0 ? t('comments.heading') : t('post.commentCount', { count: total })}
         </h2>
-        {sorts.length > 1 && comments.length > 0 ? (
+        {sorts.length > 1 && rows.length > 0 ? (
           <nav aria-label={t('comments.sortLabel')} className="flex flex-wrap items-center gap-4">
             {sorts.map((candidate) => {
               const active = candidate === sort;
@@ -141,14 +170,14 @@ export function CommentThread({
         </p>
       )}
 
-      {comments.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted">
           {t('comments.empty')}
           {canComment ? ` ${t('comments.beFirst')}` : ''}
         </p>
       ) : (
         <ul className="space-y-4">
-          {comments.map((comment) => (
+          {rows.map((comment) => (
             <li key={comment.id}>
               <CommentItem
                 postId={postId}
@@ -156,6 +185,8 @@ export function CommentThread({
                 comment={comment}
                 interactive={interactive}
                 canPin={canPin}
+                onPin={updatePin}
+                pinning={pinning}
                 sort={sort}
                 pageSize={pageSize}
               />
@@ -296,6 +327,8 @@ function CommentItem({
   comment,
   interactive,
   canPin,
+  onPin,
+  pinning,
   sort,
   pageSize,
 }: {
@@ -304,11 +337,12 @@ function CommentItem({
   comment: CommentView;
   interactive: boolean;
   canPin: boolean;
+  onPin: (commentId: string, pinned: boolean) => Promise<{ ok: boolean; error?: string }>;
+  pinning: boolean;
   sort: CommentSort;
   pageSize: number;
 }) {
   const { t } = useLocale();
-  const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [replying, setReplying] = useState(false);
@@ -532,19 +566,18 @@ function CommentItem({
 
                   {/*
                   Pin: the post author, a root comment, and one that is published — the server refuses a held
-                  comment. The server's answer (the new order) arrives by refresh, because pinning moves the
-                  comment to the top and may unpin another.
+                  comment. The server returns the exact order after pinning, which may also unpin another.
                 */}
                   {canPin && comment.depth === 0 && !comment.pendingReview && !hidden ? (
                     <button
                       type="button"
                       onClick={() =>
                         run(
-                          () => pinComment(postId, comment.id, !comment.pinned),
-                          () => router.refresh(),
+                          () => onPin(comment.id, !comment.pinned),
+                          () => undefined,
                         )
                       }
-                      disabled={isPending}
+                      disabled={isPending || pinning}
                       aria-pressed={comment.pinned}
                       className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
                     >
@@ -621,6 +654,8 @@ function CommentItem({
                 comment={reply}
                 interactive={interactive}
                 canPin={canPin}
+                onPin={onPin}
+                pinning={pinning}
                 sort={sort}
                 pageSize={pageSize}
               />
