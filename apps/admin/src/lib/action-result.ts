@@ -1,4 +1,5 @@
 import { ApiError } from './api';
+import type { AccountState } from './types';
 
 /**
  * The result every console Server Action returns, and the one translation from an API failure to it.
@@ -21,6 +22,8 @@ import { ApiError } from './api';
 export interface ActionResult {
   error?: string;
   success?: string;
+  /** Exact account and state returned by a successful account-state write. */
+  confirmedAccountState?: { userId: string; state: AccountState };
   /** The server wants a fresh second factor. The client shows the step-up prompt and retries. */
   needsStepUp?: boolean;
   /** The caller's role needs a hardware factor this session does not carry. Not fixable by a code. */

@@ -74,16 +74,22 @@ export async function changeAccountState(
   }
   const trimmed = reason.trim();
   try {
-    await api<unknown>(`/api/v1/admin/users/${encodeURIComponent(userId)}/state`, {
-      method: 'POST',
-      body: { state, reason: trimmed },
-      justification: trimmed,
-    });
+    const confirmed = await api<{ userId: string; state: AccountState } | null>(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/state`,
+      { method: 'POST', body: { state, reason: trimmed }, justification: trimmed },
+    );
+    if (confirmed?.userId !== userId || confirmed.state !== state) {
+      return {
+        error:
+          'The updated account state could not be confirmed. Reload this account before taking another action.',
+      };
+    }
   } catch (error) {
     return describeFailure(error, 'admin:user:state:write');
   }
   revalidatePath(`/users/${userId}`);
   return {
+    confirmedAccountState: { userId, state },
     success:
       state === 'BANNED' || state === 'SUSPENDED'
         ? `Account moved to ${state}. Every session was ended.`

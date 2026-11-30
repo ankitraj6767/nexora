@@ -81,7 +81,14 @@ export function AccountStateForm({
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<ActionResult | null>(null);
   const { guard, prompt } = useStepUp();
-  const options = allowedFrom(currentState);
+  const [receipt, setReceipt] = useState<{
+    userId: string;
+    before: AccountState;
+    after: AccountState;
+  } | null>(null);
+  const visibleState =
+    receipt?.userId === userId && receipt.before === currentState ? receipt.after : currentState;
+  const options = allowedFrom(visibleState);
   const reasonReady = reason.trim().length >= JUSTIFICATION_MIN;
   const target = SETTABLE.find((option) => option.state === chosen);
 
@@ -105,7 +112,7 @@ export function AccountStateForm({
           <Feedback result={result} />
           <fieldset>
             <legend className="nx-label">
-              Move @{handle} from {humanise(currentState)} to
+              Move @{handle} from {humanise(visibleState)} to
             </legend>
             <div className="space-y-8">
               {options.map((option) => (
@@ -158,14 +165,19 @@ export function AccountStateForm({
               setResult(null);
               const outcome = await guard(() => changeAccountState(userId, chosen, reason));
               setResult(outcome);
-              if (outcome.success) {
+              if (outcome.success && outcome.confirmedAccountState?.userId === userId) {
+                setReceipt({
+                  userId,
+                  before: currentState,
+                  after: outcome.confirmedAccountState.state,
+                });
                 setReason('');
                 setChosen('');
               }
             }}
           >
             <p>
-              @{handle} moves from <strong>{humanise(currentState)}</strong> to{' '}
+              @{handle} moves from <strong>{humanise(visibleState)}</strong> to{' '}
               <strong>{chosen === '' ? '—' : humanise(chosen)}</strong>.
             </p>
             {target ? <p>{target.note}</p> : null}
