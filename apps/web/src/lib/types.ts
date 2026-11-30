@@ -61,7 +61,8 @@ export interface PostView {
   /** The page that published it, absent for a post by an account. */
   authorPage?: PostAuthorPage;
   kind: string;
-  body: string;
+  /** Omitted when the post has no text, e.g. a poll, repost or media-only post. */
+  body?: string;
   audience: Audience;
   replySettings: string;
   allowReshare: boolean;

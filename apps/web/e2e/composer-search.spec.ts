@@ -82,14 +82,20 @@ test.describe('composer and search suggestions', () => {
     const account = await createVerifiedAccount('e2estab');
     await signIn(page, account);
     await page.goto('/search?q=open&tab=communities');
-    const filters = page.getByRole('navigation', { name: 'Search filters' });
+    const main = page.getByRole('main');
+    const filters = main.getByRole('navigation', { name: 'Search filters' });
     await expect(filters.getByRole('link', { name: 'Communities' })).toHaveAttribute(
       'aria-current',
       'page',
     );
-    await expect(filters.getByRole('link', { name: 'Pages' })).toBeVisible();
-    // Either results or the honest empty state; never an error.
-    await expect(page.getByRole('alert')).toHaveCount(0);
+    // The framework's route announcer sits outside main. A search failure is in main.
+    await expect(main.getByRole('alert')).toHaveCount(0);
+    await filters.getByRole('link', { name: 'Pages' }).click();
+    await expect(filters.getByRole('link', { name: 'Pages' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(main.getByRole('alert')).toHaveCount(0);
   });
 
   test('a custom audience is picked from friends and followers and posts as CUSTOM', async ({

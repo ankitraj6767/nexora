@@ -40,6 +40,8 @@ export function PostCard({ post, interactive = true }: { post: PostView; interac
 
   const byline = postByline(post);
   const contextLine = postContextLine(t, post);
+  // The API omits the body on valid polls, reposts and media-only posts.
+  const body = post.body ?? '';
 
   function hide() {
     setError(null);
@@ -145,14 +147,15 @@ export function PostCard({ post, interactive = true }: { post: PostView; interac
         </span>
       </header>
 
-      {post.body.trim() && interactive ? (
-        // Lists translate on sight when the reader turned automatic translation on; see Translatable.
-        <Translatable targetType="POST" targetId={post.id} language={post.language} automatic>
-          <PostBody body={post.body} entities={post.entities} linkTags={interactive} />
-        </Translatable>
-      ) : (
-        <PostBody body={post.body} entities={post.entities} linkTags={interactive} />
-      )}
+      {body.trim() &&
+        (interactive ? (
+          // Lists translate on sight when the reader turned automatic translation on; see Translatable.
+          <Translatable targetType="POST" targetId={post.id} language={post.language} automatic>
+            <PostBody body={body} entities={post.entities} linkTags={interactive} />
+          </Translatable>
+        ) : (
+          <PostBody body={body} entities={post.entities} linkTags={interactive} />
+        ))}
       {post.poll ? <PollCard poll={post.poll} postId={post.id} interactive={interactive} /> : null}
       <PostMedia media={post.media} />
       {post.linkPreview ? <LinkPreviewCard preview={post.linkPreview} /> : null}

@@ -130,6 +130,7 @@ export default async function PostPage({
     }
     throw caught;
   }
+  const body = post.body ?? '';
   if (anonymous && post.audience !== 'PUBLIC') {
     // Written out rather than inferred from the API's gate: brief §83's guarantee should not depend on a
     // second program staying correct.
@@ -293,14 +294,16 @@ export default async function PostPage({
         ) : null}
 
         {/* Offers nothing to an anonymous reader: the public shell provides no translation settings. */}
-        <Translatable
-          targetType="POST"
-          targetId={post.id}
-          language={post.language}
-          automatic={!anonymous}
-        >
-          <PostBody body={post.body} entities={post.entities} linkTags={!anonymous} />
-        </Translatable>
+        {body.trim() ? (
+          <Translatable
+            targetType="POST"
+            targetId={post.id}
+            language={post.language}
+            automatic={!anonymous}
+          >
+            <PostBody body={body} entities={post.entities} linkTags={!anonymous} />
+          </Translatable>
+        ) : null}
         {post.poll ? <PollCard poll={post.poll} postId={post.id} interactive={!anonymous} /> : null}
         <PostMedia media={post.media} all={true} />
         {post.linkPreview ? <LinkPreviewCard preview={post.linkPreview} /> : null}
@@ -318,7 +321,7 @@ export default async function PostPage({
                 {post.isOwn ? (
                   <PostOwnerActions
                     postId={post.id}
-                    body={post.body}
+                    body={body}
                     locationName={post.location?.name ?? post.locationName}
                     feeling={post.feeling}
                     feelings={feelings}

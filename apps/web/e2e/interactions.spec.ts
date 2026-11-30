@@ -116,6 +116,9 @@ test.describe('post interactions', () => {
     await page.getByLabel('Option 3', { exact: true }).fill('Neither');
     await page.getByRole('button', { name: /^post$/i }).click();
     await expect(page.getByRole('button', { name: 'Add a poll' })).toBeEnabled({ timeout: 15_000 });
+    const feedPoll = page.getByRole('main').getByRole('article').filter({ hasText: question });
+    await expect(feedPoll.getByText(question, { exact: true })).toBeVisible();
+    await expect(feedPoll.getByText('Neither', { exact: true })).toBeVisible();
 
     const token = await tokenFor(account);
     const me = await apiAs<{ userId: string }>(token, 'GET', '/api/v1/users/me');
@@ -128,9 +131,13 @@ test.describe('post interactions', () => {
     expect(created?.poll?.options).toHaveLength(3);
 
     await page.goto(`/p/${created?.id}`);
-    await expect(page.getByText(question)).toBeVisible();
-    await expect(page.getByText('Neither')).toBeVisible();
-    await expect(page.getByText(/0 votes/)).toBeVisible();
+    const detailPoll = page
+      .getByRole('main')
+      .getByRole('article')
+      .getByRole('region', { name: question, exact: true });
+    await expect(detailPoll.getByText(question, { exact: true })).toBeVisible();
+    await expect(detailPoll.getByRole('radio', { name: 'Neither' })).toBeVisible();
+    await expect(detailPoll.getByText(/0 votes/)).toBeVisible();
   });
 
   test('a post can be reposted from the share dialog', async ({ page }) => {
