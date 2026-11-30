@@ -397,11 +397,29 @@ test.describe('passwordless passkey sign-in', () => {
     await addVirtualAuthenticator(page);
     await accountWithPasskey(page, 'pklui', deviceId);
 
+    // Isolate the explicit modal path from conditional autofill's race with the auto-present
+    // virtual authenticator. Leave the real credentials.get, credential and BFF untouched.
+    await page.addInitScript(() => {
+      if (typeof PublicKeyCredential === 'function') {
+        Object.defineProperty(PublicKeyCredential, 'isConditionalMediationAvailable', {
+          configurable: true,
+          value: () => Promise.resolve(false),
+        });
+      }
+    });
     // The session the BFF writes must come from the button, not from anything left behind.
     await page.context().clearCookies();
     await page.goto('/login');
 
     await expect(page.locator('#identifier')).toHaveAttribute('autocomplete', 'username webauthn');
+    expect(
+      await page.evaluate(() => ({
+        modalSupported:
+          typeof PublicKeyCredential === 'function' &&
+          typeof navigator.credentials?.get === 'function',
+        path: location.pathname,
+      })),
+    ).toEqual({ modalSupported: true, path: '/login' });
     const button = page.getByRole('button', { name: 'Sign in with a passkey' });
     await expect(button).toBeVisible();
     await button.click();

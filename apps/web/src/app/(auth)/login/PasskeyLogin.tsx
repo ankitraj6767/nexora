@@ -56,43 +56,43 @@ export function PasskeyLogin() {
 
     const controller = new AbortController();
     quiet.current = controller;
-    let active = true;
+    const isCurrent = () => quiet.current === controller && !controller.signal.aborted;
 
     void (async () => {
-      if (!(await conditionalMediationAvailable()) || !active) {
-        return;
-      }
-      const begun = await beginPasskeyLogin();
-      // A throttled or unreachable start is not announced: nobody asked for anything yet, and the button still
-      // works (and will say what went wrong) if they do.
-      if (!begun.ok || !active) {
-        return;
-      }
       let response: string;
       try {
+        if (!(await conditionalMediationAvailable()) || !isCurrent()) {
+          return;
+        }
+        const begun = await beginPasskeyLogin();
+        // Explicit sign-in may have taken ownership while the conditional options were loading.
+        if (!begun.ok || !isCurrent()) {
+          return;
+        }
         response = await getAssertion(begun.options, {
           mediation: 'conditional',
           signal: controller.signal,
         });
       } catch {
-        // Aborted by the button or by leaving the page, or dismissed: silence is right for a request nobody saw.
+        // An aborted, unreachable or dismissed autofill request must not interrupt ordinary sign-in.
         return;
       }
-      if (!active) {
+      if (!isCurrent()) {
         return;
       }
       startTransition(async () => {
         const result = await finishPasskeyLogin(response);
-        if (result.error) {
+        if (isCurrent() && result.error) {
           setError(result.error);
         }
       });
     })();
 
     return () => {
-      active = false;
       controller.abort();
-      quiet.current = null;
+      if (quiet.current === controller) {
+        quiet.current = null;
+      }
     };
   }, []);
 
