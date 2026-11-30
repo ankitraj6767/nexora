@@ -264,7 +264,10 @@ export function PollCard({
         ) : null}
         {!poll.resultsVisible && !poll.closed ? (
           <span>
-            · {t(showBallot ? 'post.pollResultsHiddenCanVote' : 'post.pollResultsHidden')}
+            <span aria-hidden="true">· </span>
+            <span>
+              {t(showBallot ? 'post.pollResultsHiddenCanVote' : 'post.pollResultsHidden')}
+            </span>
           </span>
         ) : null}
       </p>

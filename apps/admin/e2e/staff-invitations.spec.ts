@@ -112,7 +112,7 @@ test.describe('staff invitations', () => {
     const row = page.locator('li', { hasText: marker });
     await expect(row).toHaveCount(1);
     await expect(row.getByText('PENDING', { exact: true })).toBeVisible();
-    await expect(row.getByText('p•••@nexora.test')).toBeVisible();
+    await expect(row.getByText('p•••@nexora.test', { exact: true })).toBeVisible();
 
     // Revoke: behind a written reason and a confirmation, no step-up.
     await row.getByText('Revoke…').click();

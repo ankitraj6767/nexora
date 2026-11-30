@@ -451,7 +451,7 @@ function CommentItem({
                 {comment.pinned ? (
                   <span className="rounded-full bg-accent-subtle px-6 text-2xs font-medium text-accent-text">
                     <span aria-hidden="true">📌 </span>
-                    {t('comments.pinned')}
+                    <span>{t('comments.pinned')}</span>
                   </span>
                 ) : null}
               </p>

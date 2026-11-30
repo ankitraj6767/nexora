@@ -177,7 +177,6 @@ test.describe('operations panels', () => {
     await page.getByRole('link', { name: 'Feature flags' }).first().click();
     await expect(page.getByRole('heading', { name: 'Feature flags' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Stale flags' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Targeting rules' })).toBeVisible();
 
     // Kill switches are ordered first, so the first control is a kill switch control.
     await expect(page.getByText('Kill switch control').first()).toBeVisible();
@@ -187,29 +186,36 @@ test.describe('operations panels', () => {
      * put it back. Nobody's experience changes — the master switch is off either way — which is what
      * makes it safe to run against a shared development API.
      */
-    const row = page.locator('li', { has: page.locator('code', { hasText: /^events\.enabled$/ }) });
+    const row = page.locator('[id="flag-events.enabled"]');
     test.skip((await row.count()) === 0, 'events.enabled is not defined in this deployment');
     test.skip(
       (await row.locator('.nx-pill-success').count()) > 0,
       'events.enabled is switched on here; not touching a live flag',
     );
-    await row.getByText('Edit rollout').click();
-    const percent = row.getByLabel('Rollout %');
+    const rollout = row.locator('details').filter({
+      has: page.getByText('Edit rollout', { exact: true }),
+    });
+    await rollout.getByText('Edit rollout', { exact: true }).click();
+    const percent = rollout.getByLabel('Rollout %');
     const original = await percent.inputValue();
     const next = original === '7' ? '8' : '7';
+    const targeting = row.getByText('Edit targeting rules', { exact: true });
+    await targeting.click();
+    await expect(row.getByText(/Evaluated top to bottom/)).toBeVisible();
+    await targeting.click();
 
     for (const value of [next, original]) {
       await percent.fill(value);
-      await row
+      await rollout
         .getByLabel(/^Audit note/)
         .fill('Playwright round trip on a disabled flag; restored immediately.');
-      await row.getByRole('button', { name: 'Apply rollout' }).click();
+      await rollout.getByRole('button', { name: 'Apply rollout' }).click();
       const dialog = page.getByRole('dialog', { name: 'Change events.enabled?' });
       await expect(dialog).toBeVisible();
       await dialog.getByRole('button', { name: 'Apply' }).click();
       // The dialogue closes only once the action settled, so the status read below is this change's.
       await expect(dialog).toBeHidden();
-      await expect(row.getByRole('status')).toContainText('events.enabled is off');
+      await expect(rollout.getByRole('status')).toContainText('events.enabled is off');
       await expect(percent).toHaveValue(value);
     }
   });
@@ -222,16 +228,21 @@ test.describe('operations panels', () => {
     await page.goto('/flags');
     await expect(page.getByText(NO_ACCESS)).toHaveCount(0);
 
-    const row = page.locator('li', { has: page.locator('code', { hasText: /^events\.enabled$/ }) });
+    const row = page.locator('[id="flag-events.enabled"]');
     test.skip((await row.count()) === 0, 'events.enabled is not defined in this deployment');
-    await row.getByText('Edit rollout').click();
-    const percent = row.getByLabel('Rollout %');
+    const rollout = row.locator('details').filter({
+      has: page.getByText('Edit rollout', { exact: true }),
+    });
+    await rollout.getByText('Edit rollout', { exact: true }).click();
+    const percent = rollout.getByLabel('Rollout %');
     const original = await percent.inputValue();
     await percent.fill(original === '7' ? '8' : '7');
-    await row.getByLabel(/^Audit note/).fill('Should be refused: moderators cannot write flags.');
-    await row.getByRole('button', { name: 'Apply rollout' }).click();
+    await rollout
+      .getByLabel(/^Audit note/)
+      .fill('Should be refused: moderators cannot write flags.');
+    await rollout.getByRole('button', { name: 'Apply rollout' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Apply' }).click();
-    await expect(row.getByRole('alert')).toContainText('flags:write');
+    await expect(rollout.getByRole('alert')).toContainText('flags:write');
   });
 
   test('page verification refuses a role without the decide permission, per panel', async ({
@@ -255,7 +266,7 @@ test.describe('overview and audit', () => {
     const senior = await staff('csmet', 'SENIOR_MODERATOR');
     await signIn(page, senior);
     await expect(page.getByRole('heading', { name: 'Audience' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Retention' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Retention', exact: true })).toBeVisible();
     // A figure under the minimum bucket size is refused by the server and must never render as a chart
     // of zeroes. Either there is a chart (with its table) or the refusal is explained.
     await expect(
