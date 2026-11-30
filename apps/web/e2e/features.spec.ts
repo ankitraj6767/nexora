@@ -177,10 +177,11 @@ test.describe('stories, media and messages', () => {
 
     await signIn(page, alice);
     await page.goto('/messages');
-    const filter = page.getByLabel('Filter conversations');
+    const inbox = page.getByRole('main');
+    const filter = inbox.getByRole('searchbox', { name: 'Filter conversations', exact: true });
     await filter.fill(bob.handle);
-    await expect(page.getByRole('link', { name: new RegExp(bob.displayName) })).toHaveCount(1);
+    await expect(inbox.getByRole('link', { name: new RegExp(bob.displayName) })).toHaveCount(1);
     await filter.fill('zzzz-no-such-person');
-    await expect(page.getByText(/No conversations match/)).toBeVisible();
+    await expect(inbox.getByText(/No conversations match/)).toBeVisible();
   });
 });

@@ -71,7 +71,8 @@ test.describe('composer and search suggestions', () => {
       await expect(page.getByText(body)).toBeVisible({ timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
     // And the hashtag in the post body links back to the same page.
-    await expect(page.getByRole('link', { name: `#${tag}` }).first()).toHaveAttribute(
+    const taggedPost = page.getByRole('main').getByRole('article').filter({ hasText: body });
+    await expect(taggedPost.getByRole('link', { name: `#${tag}`, exact: true })).toHaveAttribute(
       'href',
       `/tags/${tag}`,
     );

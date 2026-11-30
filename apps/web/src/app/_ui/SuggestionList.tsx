@@ -47,7 +47,9 @@ export function SuggestionList({
             event.preventDefault();
             onChoose(suggestion);
           }}
-          onMouseEnter={() => onHover(index)}
+          // A list can appear under an idle pointer. Only actual pointer movement should
+          // replace the selection announced to someone typing or using the arrows.
+          onMouseMove={() => onHover(index)}
           className={`flex min-h-tap cursor-pointer items-center gap-8 rounded-md px-8 ${
             index === active ? 'bg-accent-subtle' : 'hover:bg-surface-hover'
           }`}
