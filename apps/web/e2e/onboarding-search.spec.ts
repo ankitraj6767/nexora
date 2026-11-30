@@ -22,8 +22,23 @@ test('people search returns a new user to the same onboarding step', async ({ pa
   await expect(back).toBeVisible();
 
   const filters = page.getByRole('navigation', { name: 'Search filters' });
-  await filters.getByRole('link', { name: 'Posts', exact: true }).click();
-  await expect(page).toHaveURL((url) => onSearch(url) && url.searchParams.get('tab') === 'posts');
+  const posts = filters.getByRole('link', { name: 'Posts', exact: true });
+  const isPostsSearch = (url: URL) =>
+    onSearch(url) &&
+    url.searchParams.get('tab') === 'posts' &&
+    url.searchParams.get('q') === 'new friends';
+  const [tabRequest] = await Promise.all([
+    page.waitForRequest(
+      (request) =>
+        request.isNavigationRequest() &&
+        request.frame() === page.mainFrame() &&
+        isPostsSearch(new URL(request.url())),
+    ),
+    posts.click(),
+  ]);
+  expect(tabRequest.method()).toBe('GET');
+  await expect(page).toHaveURL(isPostsSearch);
+  await expect(posts).toHaveAttribute('aria-current', 'page');
   await page.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(page).toHaveURL(
     (url) => onSearch(url) && url.searchParams.get('sort') === 'relevant',

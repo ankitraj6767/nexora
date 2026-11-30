@@ -406,10 +406,12 @@ export default async function SearchPage({
         aria-label={t('search.filters')}
         className="flex gap-4 overflow-x-auto border-b border-border"
       >
+        {/* Match the native GET filters: switching result types commits a full search document,
+            independent of any in-flight client-side search transition. */}
         {TABS.map((candidate) => {
           const isActive = candidate.key === active.key;
           return (
-            <Link
+            <a
               key={candidate.key}
               href={searchHref(query, candidate.key, filters, origin)}
               aria-current={isActive ? 'page' : undefined}
@@ -420,7 +422,7 @@ export default async function SearchPage({
               }`}
             >
               {t(candidate.label)}
-            </Link>
+            </a>
           );
         })}
       </nav>

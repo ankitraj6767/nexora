@@ -163,65 +163,75 @@ test.describe('events', () => {
     await expect(page.getByRole('button', { name: 'Cancel this event' })).toBeVisible();
   });
 
-  test('the joining link is withheld until a guest says they are going', async ({ browser }) => {
+  test('the joining link is withheld until a guest says they are going', async ({ page }) => {
     test.slow();
 
-    const host = await createVerifiedAccount('evlinkh');
-    clearRateLimits();
-    const guest = await createVerifiedAccount('evlinkg');
-
-    const joinUrl = 'https://meet.example.test/playwright-withheld';
-    const event = await createEvent(host, {
-      title: 'Playwright Online Talk',
-      visibility: 'PUBLIC',
-      online: true,
-      onlineUrl: joinUrl,
+    const host = await test.step('Prepare the synthetic host', () =>
+      createVerifiedAccount('evlinkh'));
+    const guest = await test.step('Prepare the synthetic guest', () => {
+      clearRateLimits();
+      return createVerifiedAccount('evlinkg');
     });
 
-    const context = await browser.newContext();
-    try {
-      const page = await context.newPage();
+    const joinUrl = 'https://meet.example.test/playwright-withheld';
+    const event = await test.step('Create the synthetic online event', () =>
+      createEvent(host, {
+        title: 'Playwright Online Talk',
+        visibility: 'PUBLIC',
+        online: true,
+        onlineUrl: joinUrl,
+      }));
+
+    await test.step('Open the event as the guest', async () => {
       await signIn(page, guest);
       await page.goto(`/e/${event.id}`);
-
       await expect(
         page.getByRole('heading', { name: 'Playwright Online Talk', level: 1 }),
       ).toBeVisible();
+    });
 
-      /*
-       * Withheld, and *said* to be withheld. A bare absence would read as missing data; the whole reason the copy
-       * exists is so a guest understands the link is earned rather than broken.
-       */
-      const activeEvent = page.getByRole('main');
-      await expect(
-        activeEvent.getByText('The joining link appears here once you say you are going.', {
-          exact: true,
-        }),
-      ).toBeVisible();
-      await expect(page.getByRole('link', { name: joinUrl })).toHaveCount(0);
+    const activeEvent = page.getByRole('main');
+    // The absence check follows the exact href even if its accessible name changes.
+    const exactLink = page.locator(`a[href=${JSON.stringify(joinUrl)}]`);
+    const linkByName = page.getByRole('link', { name: joinUrl, exact: true });
+    const withholdingNotice = activeEvent.getByText(
+      'The joining link appears here once you say you are going.',
+      { exact: true },
+    );
 
-      // "Interested" is deliberately not enough. A link handed to everybody who clicked a button is a link
-      // handed to everybody.
-      await page.getByRole('button', { name: 'Interested' }).click();
-      await expect(page.getByRole('button', { name: 'Interested' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      );
-      await expect(page.getByRole('link', { name: joinUrl })).toHaveCount(0);
-
-      // Committing discloses it.
-      await page.getByRole('button', { name: 'Going' }).click();
-      await expect(page.getByRole('link', { name: joinUrl })).toBeVisible();
-
-      /*
-       * And withdrawing the commitment withdraws the link again. This is the assertion that a purely optimistic
-       * client fails: it would keep the link on screen because its own state said the user had it a moment ago.
-       */
-      await page.getByRole('button', { name: "Can't go" }).click();
-      await expect(page.getByRole('link', { name: joinUrl })).toHaveCount(0);
-    } finally {
-      await context.close();
+    async function expectLinkWithheld() {
+      await expect(withholdingNotice).toBeVisible();
+      // Diagnostic labels deliberately omit the private destination value.
+      await expect(exactLink, 'the exact event destination is withheld').toHaveCount(0);
+      await expect(linkByName, 'no destination-named event link is shown').toHaveCount(0);
     }
+
+    async function answer(name: string) {
+      await page.getByRole('button', { name, exact: true }).click();
+      // Pressed is optimistic while saving. Require simultaneously pressed and enabled so the
+      // test observes the settled answer, including for the branches that must not disclose a URL.
+      await expect(page.getByRole('button', { name, exact: true, pressed: true })).toBeEnabled();
+    }
+
+    await test.step('Withhold the link before the guest answers', expectLinkWithheld);
+
+    await test.step('Keep the link withheld after an Interested answer', async () => {
+      await answer('Interested');
+      await expectLinkWithheld();
+    });
+
+    await test.step('Show the link only after the Going answer settles', async () => {
+      await answer('Going');
+      await expect(
+        linkByName.and(exactLink),
+        'the settled Going answer shows the exact event destination',
+      ).toBeVisible();
+    });
+
+    await test.step('Withhold the link again when the guest withdraws', async () => {
+      await answer("Can't go");
+      await expectLinkWithheld();
+    });
   });
 
   test('a cancelled event stays readable and stops accepting answers', async ({ browser }) => {
