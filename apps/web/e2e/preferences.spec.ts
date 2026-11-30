@@ -61,8 +61,11 @@ test.describe('preferences', () => {
     await expect(page.getByLabel('भाषा', { exact: true })).toHaveValue('hi-IN');
     await expect(page.getByLabel('समय क्षेत्र', { exact: true })).toHaveValue('Europe/Berlin');
     // Shown, not editable.
-    await expect(page.getByRole('heading', { name: 'देश और निजता क्षेत्र' })).toBeVisible();
-    await expect(page.getByRole('combobox')).toHaveCount(2);
+    const region = page.getByRole('region', { name: 'देश और निजता क्षेत्र', exact: true });
+    await expect(region.getByRole('heading', { name: 'देश और निजता क्षेत्र' })).toBeVisible();
+    await expect(
+      region.locator('input, select, textarea, button, [contenteditable=true]'),
+    ).toHaveCount(0);
   });
 
   test('the API refuses an offset instead of a zone', async () => {

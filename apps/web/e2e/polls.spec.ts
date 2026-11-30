@@ -52,32 +52,36 @@ test.describe('poll voting', () => {
     await page.goto(`/p/${post.id}`);
 
     // A radio group named by the question; results are withheld until the viewer votes.
-    const ballot = page.getByRole('group', { name: question });
+    const pollCard = page.getByRole('region', { name: question, exact: true });
+    const ballot = pollCard.getByRole('group', { name: question, exact: true });
     await expect(ballot.getByRole('radio')).toHaveCount(2);
     await expect(
-      page.getByText('Results appear once you vote, or when the poll closes.'),
+      pollCard.getByText('Results appear once you vote, or when the poll closes.', { exact: true }),
     ).toBeVisible();
+    const initial = await pollAs(voterToken, post.id);
+    expect(initial.resultsVisible).toBe(false);
+    expect(initial.options.every((option) => option.voteCount == null)).toBe(true);
 
     // Keyboard: focus the first radio, arrow to the second, then submit.
     await ballot.getByRole('radio', { name: 'Tea' }).focus();
     await page.keyboard.press('ArrowDown');
     await expect(ballot.getByRole('radio', { name: 'Coffee' })).toBeChecked();
-    await page.getByRole('button', { name: 'Vote', exact: true }).click();
+    await pollCard.getByRole('button', { name: 'Vote', exact: true }).click();
 
-    await expect(page.getByRole('button', { name: 'Change vote' })).toBeVisible({
+    await expect(pollCard.getByRole('button', { name: 'Change vote', exact: true })).toBeVisible({
       timeout: 15_000,
     });
-    await expect(page.getByText('100%')).toBeVisible();
-    await expect(page.getByText('1 vote', { exact: true })).toBeVisible();
+    await expect(pollCard.getByText('100%', { exact: true })).toBeVisible();
+    await expect(pollCard.getByText('1 vote', { exact: true })).toBeVisible();
     await expect
       .poll(async () => (await pollAs(voterToken, post.id)).viewerOptionIds)
       .toEqual([coffee?.id]);
 
     // Change of mind: still one voter, now on Tea.
-    await page.getByRole('button', { name: 'Change vote' }).click();
-    await page.getByRole('radio', { name: 'Tea' }).check();
-    await page.getByRole('button', { name: 'Vote', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Change vote' })).toBeVisible({
+    await pollCard.getByRole('button', { name: 'Change vote', exact: true }).click();
+    await ballot.getByRole('radio', { name: 'Tea' }).check();
+    await pollCard.getByRole('button', { name: 'Vote', exact: true }).click();
+    await expect(pollCard.getByRole('button', { name: 'Change vote', exact: true })).toBeVisible({
       timeout: 15_000,
     });
     await expect
@@ -88,8 +92,8 @@ test.describe('poll voting', () => {
       .toEqual({ chosen: [tea?.id], total: 1 });
 
     // Withdraw: the ballot comes back and the headcount drops.
-    await page.getByRole('button', { name: 'Withdraw vote' }).click();
-    await expect(page.getByRole('group', { name: question }).getByRole('radio')).toHaveCount(2, {
+    await pollCard.getByRole('button', { name: 'Withdraw vote', exact: true }).click();
+    await expect(ballot.getByRole('radio')).toHaveCount(2, {
       timeout: 15_000,
     });
     await expect.poll(async () => (await pollAs(voterToken, post.id)).totalVotes).toBe(0);
@@ -121,14 +125,15 @@ test.describe('poll voting', () => {
 
     await signIn(page, voter);
     await page.goto(`/p/${post.id}`);
-    const ballot = page.getByRole('group', { name: question });
+    const pollCard = page.getByRole('region', { name: question, exact: true });
+    const ballot = pollCard.getByRole('group', { name: question, exact: true });
     await expect(ballot.getByRole('checkbox')).toHaveCount(3);
-    await expect(page.getByText('Choose one or more.')).toBeVisible();
+    await expect(ballot.getByText('Choose one or more.', { exact: true })).toBeVisible();
 
     await ballot.getByRole('checkbox', { name: 'Samosa' }).check();
     await ballot.getByRole('checkbox', { name: 'Chai' }).check();
-    await page.getByRole('button', { name: 'Vote', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Change vote' })).toBeVisible({
+    await pollCard.getByRole('button', { name: 'Vote', exact: true }).click();
+    await expect(pollCard.getByRole('button', { name: 'Change vote', exact: true })).toBeVisible({
       timeout: 15_000,
     });
 
@@ -150,8 +155,12 @@ test.describe('poll voting', () => {
       poll: { question, options: ['Yes', 'No'], durationSeconds: 86_400 },
     });
     await page.goto(`/p/${post.id}`);
-    await expect(page.getByText(question)).toBeVisible();
-    await expect(page.getByRole('radio')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Vote', exact: true })).toHaveCount(0);
+    const pollCard = page.getByRole('region', { name: question, exact: true });
+    await expect(pollCard).toBeVisible();
+    await expect(
+      pollCard.getByText('Results are shown when the poll closes.', { exact: true }),
+    ).toBeVisible();
+    await expect(pollCard.getByRole('radio')).toHaveCount(0);
+    await expect(pollCard.getByRole('button', { name: 'Vote', exact: true })).toHaveCount(0);
   });
 });

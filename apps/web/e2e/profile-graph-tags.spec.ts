@@ -89,7 +89,7 @@ test.describe('profile, graph lists, tags and insights', () => {
     await page.context().clearCookies();
     await signIn(page, reader);
     await page.goto(`/p/${post.id}`);
-    await expect(page.getByText('Numbers, please')).toBeVisible();
+    await expect(page.locator('#main').getByText('Numbers, please', { exact: true })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Post insights' })).toHaveCount(0);
   });
 

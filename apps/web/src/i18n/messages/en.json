@@ -405,6 +405,7 @@
     "pollClosed": "Final results",
     "pollClosesAt": "Closes {time}",
     "pollResultsHidden": "Results are shown when the poll closes.",
+    "pollResultsHiddenCanVote": "Results appear once you vote, or when the poll closes.",
     "originalUnavailable": "The original post is no longer available.",
     "openImage": "Open image {n} of {total}",
     "reactionCount": {

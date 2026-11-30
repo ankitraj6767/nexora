@@ -262,7 +262,11 @@ export function PollCard({
         ) : poll.closesAt ? (
           <span>· {t('post.pollClosesAt', { time: absoluteTime(poll.closesAt, locale) })}</span>
         ) : null}
-        {!poll.resultsVisible && !poll.closed ? <span>· {t('post.pollResultsHidden')}</span> : null}
+        {!poll.resultsVisible && !poll.closed ? (
+          <span>
+            · {t(showBallot ? 'post.pollResultsHiddenCanVote' : 'post.pollResultsHidden')}
+          </span>
+        ) : null}
       </p>
     </section>
   );

@@ -405,6 +405,7 @@
     "pollClosed": "अंतिम नतीजे",
     "pollClosesAt": "{time} को बंद होगा",
     "pollResultsHidden": "नतीजे पोल बंद होने पर दिखेंगे।",
+    "pollResultsHiddenCanVote": "वोट देने के बाद या पोल बंद होने पर नतीजे दिखेंगे।",
     "originalUnavailable": "मूल पोस्ट अब उपलब्ध नहीं है।",
     "openImage": "{total} में से चित्र {n} खोलें",
     "reactionCount": {
