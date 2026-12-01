@@ -601,18 +601,17 @@ export async function createCommunityPost(
  * Publishes a held post. Moderators and owners only.
  *
  * Idempotent server-side, so a double tap on a stale queue row does not fan the post out twice.
+ * Acknowledge independently of a revalidated Flight tree; the caller then reads its authorized queue.
  */
 export async function approveCommunityPost(
   communityId: string,
-  slug: string,
+  _slug: string,
   postId: string,
 ): Promise<ActionResult> {
   try {
     await api<void>(`/api/v1/posts/community/${communityId}/pending/${postId}/approve`, {
       method: 'POST',
     });
-    refresh(slug);
-    revalidatePath(`/c/${slug}/moderation`);
     return { ok: true };
   } catch (error) {
     return failure(error, 'We could not approve that post.');

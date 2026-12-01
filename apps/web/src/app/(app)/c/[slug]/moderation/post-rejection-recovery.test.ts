@@ -24,9 +24,11 @@ const { outputText } = ts.transpileModule(
 function fixture() {
   const hooks: unknown[] = [];
   const effects: (() => void)[] = [];
+  const installed = new Map<number, { deps: unknown[]; cleanup?: (() => void) | void }>();
   const calls: [string, ...string[]][] = [];
   let slot = 0;
   let reloads = 0;
+  let failReload = false;
   let refreshes = 0;
   let mounted = true;
   let completion: Promise<void> | undefined;
@@ -35,6 +37,7 @@ function fixture() {
     href: 'https://nexora.example/c/synthetic/moderation?logAfter=synthetic',
     reload: () => {
       reloads++;
+      if (failReload) throw new Error('synthetic document navigation blocked');
     },
   };
   const create = (type: unknown, props: Element['props']) => ({ type, props });
@@ -76,7 +79,16 @@ function fixture() {
         if (!(index in hooks)) hooks[index] = { current: initial };
         return hooks[index];
       },
-      useEffect: (effect: () => void) => effects.push(effect),
+      useEffect: (effect: () => (() => void) | void, deps: unknown[]) => {
+        const index = slot++;
+        const previous = installed.get(index);
+        if (!previous || deps.some((dep, i) => !Object.is(dep, previous.deps[i]))) {
+          effects.push(() => {
+            previous?.cleanup?.();
+            installed.set(index, { deps, cleanup: effect() });
+          });
+        }
+      },
       useTransition: () => [
         false,
         (task: () => Promise<void>) => {
@@ -113,12 +125,15 @@ function fixture() {
     const element = node as Element;
     return [element, ...nodes(element.props.children)];
   }
-  function choose(label: string) {
-    const button = nodes(render(row)).find(
+  function button(label: string) {
+    return nodes(render(row)).find(
       (elem) => elem.type === 'button' && elem.props.children === label,
     )?.props;
-    assert.ok(button?.onClick && !button.disabled);
-    button.onClick();
+  }
+  function choose(label: string) {
+    const props = button(label);
+    assert.ok(props?.onClick && !props.disabled);
+    props.onClick();
   }
   function commit(props: Row = row) {
     if (!mounted) return null;
@@ -131,6 +146,7 @@ function fixture() {
   }
   return {
     calls,
+    button,
     location,
     choose,
     commit,
@@ -145,6 +161,11 @@ function fixture() {
     detach: () => {
       mounted = false;
       effects.length = 0;
+      for (const effect of installed.values()) effect.cleanup?.();
+      installed.clear();
+    },
+    blockReload: () => {
+      failReload = true;
     },
     counts: () => ({ reloads, refreshes }),
   };
@@ -176,13 +197,75 @@ test('cancelled confirmation and refused rejection preserve the queue controls a
   assert.equal(f.calls.length, 1);
 });
 
-test('approval still refreshes the router, not the document', async () => {
+test('approved held post reads one document only after acknowledgment with no stale duplicate click', async () => {
   const f = fixture();
-  f.choose('communityModeration.approve');
-  await f.finish({ ok: true });
-  assert.ok(f.commit());
+  f.commit();
+  const approve = f.button('communityModeration.approve')?.onClick;
+  const reject = f.button('communityModeration.posts.reject')?.onClick;
+  assert.ok(approve && reject);
+  approve();
+  approve(); // Queued before disabled controls appear.
+  reject(); // A stale control cannot open a second decision while approval is pending.
   assert.deepEqual(f.calls, [['approve', row.communityId, row.slug, row.postId]]);
-  assert.deepEqual(f.counts(), { reloads: 0, refreshes: 1 });
+  assert.equal(f.button('communityModeration.posts.publishing')?.disabled, true);
+  assert.deepEqual(f.counts(), { reloads: 0, refreshes: 0 });
+
+  await f.finish({ ok: true });
+  f.commit();
+  assert.deepEqual(f.counts(), { reloads: 1, refreshes: 0 });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.button('communityModeration.posts.publishing')?.disabled, true);
+});
+
+test('refused approval restores the controls with the exact error and no readback', async () => {
+  const f = fixture();
+  f.commit();
+  f.choose('communityModeration.approve');
+  await f.finish({ ok: false, error: 'Synthetic refused approval' });
+  assert.match(JSON.stringify(f.commit()), /Synthetic refused approval/);
+  assert.equal(f.button('communityModeration.approve')?.disabled, false);
+  assert.deepEqual(f.counts(), { reloads: 0, refreshes: 0 });
+  assert.equal(f.calls.length, 1);
+});
+
+test('accepted approval cannot reload changed route, query, fragment, row or detached view', async () => {
+  for (const scope of [
+    (f: ReturnType<typeof fixture>) => {
+      f.location.href = 'https://nexora.example/c/other/moderation';
+    },
+    (f: ReturnType<typeof fixture>) => {
+      f.location.href += '&cursor=new';
+    },
+    (f: ReturnType<typeof fixture>) => {
+      f.location.href += '#later';
+    },
+    (f: ReturnType<typeof fixture>) => {
+      f.commit({ ...row, postId: 'new-post' });
+    },
+    (f: ReturnType<typeof fixture>) => f.detach(),
+  ]) {
+    const f = fixture();
+    f.commit();
+    f.choose('communityModeration.approve');
+    scope(f);
+    await f.finish({ ok: true });
+    assert.deepEqual(f.counts(), { reloads: 0, refreshes: 0 });
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test('failed navigation after approval never reopens the write', async () => {
+  const f = fixture();
+  f.commit();
+  f.blockReload();
+  const approve = f.button('communityModeration.approve')?.onClick;
+  assert.ok(approve);
+  approve();
+  await f.finish({ ok: true });
+  approve();
+  assert.deepEqual(f.counts(), { reloads: 1, refreshes: 0 });
+  assert.equal(f.calls.length, 1);
+  assert.match(JSON.stringify(f.commit()), /communityModeration.posts.loadError/);
 });
 
 test('confirmed rejection does not reload another page, query, or fragment', async () => {

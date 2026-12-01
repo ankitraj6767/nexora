@@ -1,6 +1,6 @@
 'use client';
 
-import { useOptimistic, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { EventView, RsvpStatus } from '@/lib/types';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
@@ -11,6 +11,16 @@ const CHOICES: { value: RsvpStatus; label: MessageKey; hint: MessageKey }[] = [
   { value: 'INTERESTED', label: 'events.rsvp.interested', hint: 'events.rsvp.interestedHint' },
   { value: 'NOT_GOING', label: 'events.rsvp.notGoing', hint: 'events.rsvp.notGoingHint' },
 ];
+
+type RsvpOperation = { eventId: string; href: string; status: RsvpStatus };
+
+function sameView(scope: RsvpOperation, eventId: string): boolean {
+  return (
+    scope.eventId === eventId &&
+    typeof window !== 'undefined' &&
+    scope.href === window.location.href
+  );
+}
 
 /**
  * The RSVP control.
@@ -33,32 +43,57 @@ const CHOICES: { value: RsvpStatus; label: MessageKey; hint: MessageKey }[] = [
  */
 export function RsvpControls({ event }: { event: EventView }) {
   const t = useT();
-  const [isPending, startTransition] = useTransition();
+  const [, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  const [confirmed, setConfirmed] = useState<{ scope: RsvpOperation; event: EventView } | null>(
+    null,
+  );
+  const [pending, setPending] = useState<RsvpOperation | null>(null);
+  const inFlight = useRef<RsvpOperation | null>(null);
+  const current = confirmed && sameView(confirmed.scope, event.id) ? confirmed.event : event;
+  const isPending = pending?.eventId === event.id;
+  const optimisticRsvp =
+    pending && sameView(pending, event.id) ? pending.status : current.viewerRsvp;
 
-  // The authoritative copy, replaced wholesale from each server response. Seeded from the server-rendered event.
-  const [current, setCurrent] = useState(event);
-
-  const [optimisticRsvp, applyOptimistic] = useOptimistic(
-    current.viewerRsvp,
-    (_state, next: RsvpStatus) => next,
+  useEffect(
+    () => () => {
+      // Ignore responses from an unmounted or replaced event, without dropping another event's action.
+      if (inFlight.current?.eventId === event.id) inFlight.current = null;
+    },
+    [event.id],
   );
 
   function respond(status: RsvpStatus) {
-    if (isPending || optimisticRsvp === status) {
-      return;
-    }
+    if (inFlight.current?.eventId === event.id || current.viewerRsvp === status) return;
+    const operation = { eventId: event.id, href: window.location.href, status };
+    inFlight.current = operation;
+    setPending(operation);
     setError(null);
     startTransition(async () => {
-      applyOptimistic(status);
-      const result = await respondToEvent(current.id, status);
-      if (result.ok && result.event) {
-        // The server's view, including whether `onlineUrl` is now present or withdrawn.
-        setCurrent(result.event);
-      } else {
-        // No manual rollback: useOptimistic discards the optimistic value when the transition ends. Surfacing
-        // the reason is the part that needs doing.
-        setError(result.error ?? t('events.rsvp.saveError'));
+      try {
+        const result = await respondToEvent(operation.eventId, operation.status);
+        if (inFlight.current !== operation || !sameView(operation, event.id)) return;
+        if (
+          result.ok &&
+          result.event?.id === operation.eventId &&
+          result.event.viewerRsvp === operation.status
+        ) {
+          // A private destination is only rendered from this exact authenticated reply.
+          setConfirmed({ scope: operation, event: result.event });
+        } else {
+          setError(result.error ?? t('events.rsvp.saveError'));
+        }
+      } catch {
+        if (inFlight.current === operation && sameView(operation, event.id)) {
+          setError(t('events.rsvp.saveError'));
+        }
+      } finally {
+        // Settle this control on its own receipt, not on unrelated React/route work. Do not release a
+        // different operation when an older response arrives, and never retry the submitted answer.
+        if (inFlight.current === operation) {
+          inFlight.current = null;
+          setPending(null);
+        }
       }
     });
   }

@@ -1,11 +1,14 @@
 'use client';
 
 import { useEffect, useRef, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import { approveCommunityPost, rejectCommunityPost } from '../../../communities/community-actions';
 
-type RejectionReceipt = { communityId: string; postId: string; href: string };
+type ReviewScope = { communityId: string; slug: string; postId: string; href: string };
+
+function sameRow(scope: ReviewScope | null, communityId: string, slug: string, postId: string) {
+  return scope?.communityId === communityId && scope.slug === slug && scope.postId === postId;
+}
 
 /**
  * Approve / reject for one held post.
@@ -18,8 +21,8 @@ type RejectionReceipt = { communityId: string; postId: string; href: string };
  *
  * <h2>Approve is idempotent server-side</h2>
  * Two moderators working the same queue will both press it, and the second call is a no-op rather than a second
- * fan-out. So there is deliberately no client-side guard against a double tap: the server owns that, and a
- * client-side one would give a false sense that it mattered.
+ * fan-out. This view locks an in-flight approval immediately to avoid dispatching redundant writes while it
+ * waits for the authoritative queue document.
  */
 export function PostApprovalActions({
   communityId,
@@ -36,10 +39,22 @@ export function PostApprovalActions({
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
-  const [rejection, setRejection] = useState<RejectionReceipt | null>(null);
-  const recovered = useRef<RejectionReceipt | null>(null);
+  const [rejection, setRejection] = useState<ReviewScope | null>(null);
+  const recovered = useRef<ReviewScope | null>(null);
+  const activeApproval = useRef<ReviewScope | null>(null);
+  const [approval, setApproval] = useState<ReviewScope | null>(null);
+  const approvalPending = sameRow(approval, communityId, slug, postId);
+  const controlsLocked = isPending || approvalPending;
   const confirmed = rejection?.communityId === communityId && rejection.postId === postId;
+
+  useEffect(
+    () => () => {
+      if (sameRow(activeApproval.current, communityId, slug, postId)) {
+        activeApproval.current = null;
+      }
+    },
+    [communityId, slug, postId],
+  );
 
   useEffect(() => {
     // Normally revalidation removes this row. If a confirmed rejection leaves it mounted,
@@ -50,14 +65,51 @@ export function PostApprovalActions({
     window.location.reload();
   }, [confirmed, rejection]);
 
-  function run(action: () => Promise<{ ok: boolean; error?: string }>, receipt?: RejectionReceipt) {
+  function approvalInThisRow() {
+    return sameRow(activeApproval.current, communityId, slug, postId);
+  }
+
+  async function approve() {
+    if (activeApproval.current || isPending) return;
+    const scope = { communityId, slug, postId, href: window.location.href };
+    activeApproval.current = scope;
+    setApproval(scope);
+    setError(null);
+    const isCurrent = () => activeApproval.current === scope && window.location.href === scope.href;
+    let accepted = false;
+    try {
+      const result = await approveCommunityPost(communityId, slug, postId);
+      if (!isCurrent()) return;
+      if (result.ok === true) {
+        // The acknowledgement is deliberately separate from Flight revalidation. Read the
+        // canonical authorized queue once without asking the pending transition to commit it.
+        accepted = true;
+        window.location.reload();
+      } else {
+        setError(result.error ?? t('communities.actionFailed'));
+      }
+    } catch {
+      if (isCurrent()) {
+        // A failed document readback does not make an accepted approval safe to repeat.
+        setError(t(accepted ? 'communityModeration.posts.loadError' : 'communities.actionFailed'));
+      }
+    } finally {
+      if (!accepted && activeApproval.current === scope) {
+        activeApproval.current = null;
+        setApproval(null);
+      }
+    }
+  }
+
+  function reject() {
+    if (approvalInThisRow()) return;
+    const receipt = { communityId, slug, postId, href: window.location.href };
     setError(null);
     startTransition(async () => {
-      const result = await action();
+      const result = await rejectCommunityPost(communityId, slug, postId);
       if (result.ok) {
         setConfirming(false);
-        if (receipt) setRejection(receipt);
-        else router.refresh();
+        setRejection(receipt);
       } else {
         setError(result.error ?? t('communities.actionFailed'));
       }
@@ -75,14 +127,8 @@ export function PostApprovalActions({
         <div className="flex items-center gap-8">
           <button
             type="button"
-            onClick={() =>
-              run(() => rejectCommunityPost(communityId, slug, postId), {
-                communityId,
-                postId,
-                href: window.location.href,
-              })
-            }
-            disabled={isPending}
+            onClick={reject}
+            disabled={controlsLocked}
             className="nx-btn-danger px-12 text-xs"
           >
             {isPending
@@ -91,8 +137,10 @@ export function PostApprovalActions({
           </button>
           <button
             type="button"
-            onClick={() => setConfirming(false)}
-            disabled={isPending}
+            onClick={() => {
+              if (!approvalInThisRow()) setConfirming(false);
+            }}
+            disabled={controlsLocked}
             className="nx-btn-ghost px-12 text-xs"
           >
             {t('common.cancel')}
@@ -111,16 +159,20 @@ export function PostApprovalActions({
     <div className="flex flex-wrap items-center gap-8">
       <button
         type="button"
-        onClick={() => run(() => approveCommunityPost(communityId, slug, postId))}
-        disabled={isPending}
+        onClick={() => void approve()}
+        disabled={controlsLocked}
         className="nx-btn-primary px-12 text-xs"
       >
-        {isPending ? t('communityModeration.posts.publishing') : t('communityModeration.approve')}
+        {approvalPending
+          ? t('communityModeration.posts.publishing')
+          : t('communityModeration.approve')}
       </button>
       <button
         type="button"
-        onClick={() => setConfirming(true)}
-        disabled={isPending}
+        onClick={() => {
+          if (!approvalInThisRow()) setConfirming(true);
+        }}
+        disabled={controlsLocked}
         className="nx-btn-secondary px-12 text-xs"
       >
         {t('communityModeration.posts.reject')}

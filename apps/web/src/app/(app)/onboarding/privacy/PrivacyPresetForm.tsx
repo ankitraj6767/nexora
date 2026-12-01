@@ -1,10 +1,10 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
-import { updatePrivacySettings } from '../../settings/settings-actions';
+import { applyOnboardingPrivacyPreset } from '../../settings/settings-actions';
 
 /**
  * Three privacy starting points, each a small set of real `PrivacySetting` keys and values.
@@ -58,10 +58,19 @@ export function PrivacyPresetForm({ current }: { current: Record<string, string>
   const router = useRouter();
   const [choice, setChoice] = useState<PresetKey>('keep');
   const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [pending, setPending] = useState(false);
+  const submission = useRef<{ href: string } | null>(null);
 
-  const submit = (event: React.FormEvent) => {
+  useEffect(
+    () => () => {
+      submission.current = null;
+    },
+    [],
+  );
+
+  const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (submission.current) return;
     setError(null);
     if (choice === 'keep') {
       router.push('/onboarding/notifications');
@@ -71,18 +80,33 @@ export function PrivacyPresetForm({ current }: { current: Record<string, string>
     const changes = Object.fromEntries(
       Object.entries(PRESETS[choice]).filter(([key, value]) => current[key] !== String(value)),
     );
-    startTransition(async () => {
-      const result = await updatePrivacySettings(changes);
-      if (!result.ok) {
+    const request = { href: window.location.href };
+    submission.current = request;
+    setPending(true);
+    const isCurrent = () => submission.current === request && window.location.href === request.href;
+    let accepted = false;
+    try {
+      const result = await applyOnboardingPrivacyPreset(changes);
+      if (!isCurrent()) return;
+      if (result.ok === true) {
+        // Do not tie the post-save navigation to the transition that carried the mutation.
+        accepted = true;
+        window.location.assign('/onboarding/notifications');
+      } else {
         setError(result.error ?? t('common.genericError'));
-        return;
       }
-      router.push('/onboarding/notifications');
-    });
+    } catch {
+      if (isCurrent()) setError(t('common.genericError'));
+    } finally {
+      if (!accepted && submission.current === request) {
+        submission.current = null;
+        setPending(false);
+      }
+    }
   };
 
   return (
-    <form onSubmit={submit} className="nx-card space-y-16 p-16">
+    <form onSubmit={(event) => void submit(event)} className="nx-card space-y-16 p-16">
       <fieldset className="space-y-8" disabled={pending}>
         <legend className="sr-only">{t('onboarding.privacyTitle')}</legend>
         {OPTIONS.map((option) => (

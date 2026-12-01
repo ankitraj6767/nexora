@@ -176,7 +176,7 @@ export async function updateProfile(
  * The caller therefore diffs against what it rendered and sends only what moved. This is the single
  * most important detail on the settings screen and the easiest to get wrong.
  */
-export async function updatePrivacySettings(
+async function savePrivacySettings(
   changes: Record<string, string | boolean>,
 ): Promise<ActionResult> {
   if (Object.keys(changes).length === 0) {
@@ -192,10 +192,26 @@ export async function updatePrivacySettings(
     return failure(error, (await getT())('privacySettings.saveFailed'));
   }
 
-  revalidatePath('/settings/privacy');
-  // Privacy changes alter what the feed and profile may show, so both are stale now.
-  revalidatePath('/feed');
   return { ok: true };
+}
+
+export async function updatePrivacySettings(
+  changes: Record<string, string | boolean>,
+): Promise<ActionResult> {
+  const result = await savePrivacySettings(changes);
+  if (result.ok && Object.keys(changes).length > 0) {
+    revalidatePath('/settings/privacy');
+    // Privacy changes alter what the feed and profile may show, so both are stale now.
+    revalidatePath('/feed');
+  }
+  return result;
+}
+
+/** Onboarding leaves with a fresh document after acknowledgement, not a revalidated Flight tree. */
+export async function applyOnboardingPrivacyPreset(
+  changes: Record<string, string | boolean>,
+): Promise<ActionResult> {
+  return savePrivacySettings(changes);
 }
 
 /** Requests a full data export. The archive is built by a worker, so this returns immediately. */
