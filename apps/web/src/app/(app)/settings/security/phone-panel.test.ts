@@ -7,12 +7,22 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PhoneStatus } from './PhonePanel';
 
-type Result = { ok: boolean; error?: string; code?: string };
+type Result = {
+  ok: boolean;
+  error?: string;
+  code?: string;
+  maskedNumber?: string;
+  otherSessionsEnded?: number;
+};
+const href = 'https://fixture.test/settings/security';
+const browser = { location: { href } };
 const inert = {
   slots: [] as unknown[],
   index: 0,
   completion: undefined as Promise<void> | undefined,
   remove: vi.fn<(password: string | undefined) => Promise<Result>>(),
+  request: vi.fn<() => Promise<Result>>(),
+  confirm: vi.fn<() => Promise<Result>>(),
 };
 
 // Exercise the actual PhonePanel event callbacks and rendered markup. React routing, network and
@@ -44,20 +54,35 @@ const dependencies: Record<string, unknown> = {
     ],
   },
   'react/jsx-runtime': jsxRuntime,
-  '@/i18n/client': { useT: () => (key: string) => key },
-  './security-actions': { removePhone: inert.remove },
+  '@/i18n/client': {
+    useT: () => (key: string, values?: { digits?: string }) =>
+      values?.digits ? `${key}:${values.digits}` : key,
+  },
+  './security-actions': {
+    confirmPhone: inert.confirm,
+    requestPhone: inert.request,
+    removePhone: inert.remove,
+  },
   './useStepUp': {
     useStepUp: () => ({ guard: (action: () => Promise<Result>) => action(), prompt: null }),
   },
 };
 const compiled: Partial<typeof import('./PhonePanel')> = {};
-const loadPanel = compileFunction(outputText, ['require', 'exports'], {
+const loadPanel = compileFunction(outputText, ['require', 'exports', 'window'], {
   filename: 'PhonePanel.tsx',
-}) as (dependency: (key: string) => unknown, exports: typeof compiled) => void;
-loadPanel((key: string) => {
-  if (!(key in dependencies)) throw Error('Unexpected PhonePanel test dependency');
-  return dependencies[key];
-}, compiled);
+}) as (
+  dependency: (key: string) => unknown,
+  exports: typeof compiled,
+  window: typeof browser,
+) => void;
+loadPanel(
+  (key: string) => {
+    if (!(key in dependencies)) throw Error('Unexpected PhonePanel test dependency');
+    return dependencies[key];
+  },
+  compiled,
+  browser,
+);
 function component(exports: typeof compiled) {
   if (!exports.PhonePanel) throw Error('PhonePanel export required');
   return exports.PhonePanel;
@@ -67,7 +92,7 @@ const PhonePanel = component(compiled);
 const serverStatus: PhoneStatus = {
   available: true,
   number: 'Synthetic masked account number',
-  lastDigits: '00',
+  lastDigits: '88',
   confirmWith: 'password',
   allowedPrefixes: [],
 };
@@ -110,6 +135,9 @@ beforeEach(() => {
   inert.slots.length = 0;
   inert.completion = undefined;
   inert.remove.mockReset();
+  inert.request.mockReset();
+  inert.confirm.mockReset();
+  browser.location.href = href;
 });
 
 describe('phone status after a confirmed removal', () => {
@@ -188,5 +216,76 @@ describe('phone status after a confirmed removal', () => {
     await inert.completion;
     expect(html(newer)).toContain('Synthetic newer server-masked number');
     expect(html(newer)).not.toContain('security.phone.removed');
+  });
+});
+
+describe('phone status after a confirmed save', () => {
+  const unset: PhoneStatus = { ...serverStatus, number: null, lastDigits: null };
+  const maskedNumber = '+99••••••0000';
+
+  async function confirmFrom(status = unset) {
+    inert.request.mockResolvedValue({ ok: true });
+    click(status.number ? 'security.phone.change' : 'security.phone.add', status);
+    click('security.sendCode', status);
+    await inert.completion;
+    click('security.phone.confirm', status);
+  }
+
+  it('renders the confirmed masked number with the notice on the exact stale snapshot only', async () => {
+    const operation = deferred();
+    inert.confirm.mockReturnValue(operation.result);
+    await confirmFrom();
+    expect(html(unset)).not.toContain('data-testid="phone-number"');
+    operation.resolve({ ok: true, maskedNumber, otherSessionsEnded: 2 });
+    await inert.completion;
+
+    expect(html(unset)).toContain(`data-testid="phone-number">${maskedNumber}`);
+    expect(html(unset)).toContain('security.phone.savedEnded');
+    expect(html({ ...unset })).not.toContain(maskedNumber);
+    expect(html(serverStatus)).toContain(serverStatus.number);
+    expect(html(serverStatus)).not.toContain(maskedNumber);
+    browser.location.href += '?different=1';
+    expect(html(unset)).not.toContain(maskedNumber);
+    expect(inert.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates the masked display after replacement and does not resurrect it after removal', async () => {
+    inert.confirm.mockResolvedValue({ ok: true, maskedNumber });
+    await confirmFrom(serverStatus);
+    await inert.completion;
+    expect(html()).toContain(maskedNumber);
+
+    inert.remove.mockResolvedValue({ ok: true });
+    click('common.remove');
+    expect(html()).toContain('security.phone.confirmRemove:00');
+    click('security.phone.removeNumber');
+    await inert.completion;
+    expect(html()).not.toContain(maskedNumber);
+    expect(html()).not.toContain('data-testid="phone-number"');
+    expect(html()).toContain('security.phone.removed');
+  });
+
+  it('does not project on a moved view, rejected confirmation or absent authorized mask', async () => {
+    const operation = deferred();
+    inert.confirm.mockReturnValue(operation.result);
+    await confirmFrom();
+    browser.location.href += '?moved=1';
+    operation.resolve({ ok: true, maskedNumber });
+    await inert.completion;
+    expect(html(unset)).not.toContain(maskedNumber);
+    expect(html(unset)).not.toContain('security.phone.saved');
+
+    browser.location.href = href;
+    inert.confirm.mockResolvedValue({ ok: false, error: 'Fixture refusal.' });
+    click('security.phone.confirm', unset);
+    await inert.completion;
+    expect(html(unset)).toContain('Fixture refusal.');
+    expect(html(unset)).not.toContain('data-testid="phone-number"');
+
+    inert.confirm.mockResolvedValue({ ok: true });
+    click('security.phone.confirm', unset);
+    await inert.completion;
+    expect(html(unset)).toContain('security.phone.saved');
+    expect(html(unset)).not.toContain('data-testid="phone-number"');
   });
 });

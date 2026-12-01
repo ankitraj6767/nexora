@@ -283,7 +283,7 @@ export async function confirmPhone(
   phone: string,
   code: string,
   currentPassword: string | undefined,
-): Promise<ActionResult & { otherSessionsEnded?: number }> {
+): Promise<ActionResult & { otherSessionsEnded?: number; maskedNumber?: string }> {
   try {
     const result = await api<{ otherSessionsEnded: number }>('/api/v1/auth/contact/phone/confirm', {
       method: 'POST',
@@ -294,8 +294,24 @@ export async function confirmPhone(
         currentPassword: blankToUndefined(currentPassword),
       },
     });
+    // Only the server's own authenticated, post-confirmation masked display value may reconcile
+    // a stale security panel. Never return or re-mask data from the submitted form.
+    const status = await api<{ available: boolean; number?: string | null }>(
+      '/api/v1/auth/contact/phone',
+      { cache: 'no-store', noRetry: true, signal: AbortSignal.timeout(2000) },
+    ).catch(() => null);
+    const maskedNumber =
+      status?.available === true &&
+      typeof status.number === 'string' &&
+      /^\+[1-9]\d•{1,9}\d{4}$/u.test(status.number)
+        ? status.number
+        : undefined;
     revalidatePath(PATH);
-    return { ok: true, otherSessionsEnded: result.otherSessionsEnded };
+    return {
+      ok: true,
+      otherSessionsEnded: result.otherSessionsEnded,
+      ...(maskedNumber ? { maskedNumber } : {}),
+    };
   } catch (error) {
     return phoneFailure(error, 'That code did not work.');
   }

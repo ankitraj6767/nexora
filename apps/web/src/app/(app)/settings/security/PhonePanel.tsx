@@ -36,13 +36,24 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
   const [changeId, setChangeId] = useState<string | null>(null);
   const [notice, setNotice] = useState<PhoneNotice | null>(null);
   const [removedSnapshot, setRemovedSnapshot] = useState<PhoneStatus | null>(null);
+  const [confirmedSnapshot, setConfirmedSnapshot] = useState<{
+    source: PhoneStatus;
+    href: string;
+    maskedNumber: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const { guard, prompt } = useStepUp(factors);
 
   // A successful removal is authoritative for the snapshot it replaced. Do not wait for the
   // refreshed props to stop showing it, or compare masked text to a newer account snapshot.
-  const displayedNumber = status === removedSnapshot ? null : (status.number ?? null);
+  // A confirmed save can also bridge this one stale prop without shadowing a newer server read.
+  const confirmedMask =
+    status === confirmedSnapshot?.source && confirmedSnapshot.href === window.location.href
+      ? confirmedSnapshot.maskedNumber
+      : null;
+  const displayedNumber =
+    status === removedSnapshot ? null : (confirmedMask ?? status.number ?? null);
   const visibleNotice = notice?.removal && displayedNumber !== null ? null : notice?.text;
   const needsPassword = status.confirmWith === 'password';
   const hint =
@@ -75,16 +86,25 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
   };
 
   const confirm = () => {
+    const origin = window.location.href;
     setError(null);
     startTransition(async () => {
       const result = await guard(() =>
         confirmPhone(changeId, phone, code, needsPassword ? password : undefined),
       );
+      if (window.location.href !== origin) return;
       if (!result.ok) {
+        setConfirmedSnapshot(null);
         setError(result.error ?? t('security.codeDidNotWork'));
         return;
       }
       const ended = result.otherSessionsEnded ?? 0;
+      setRemovedSnapshot(null);
+      setConfirmedSnapshot(
+        result.maskedNumber
+          ? { source: status, href: origin, maskedNumber: result.maskedNumber }
+          : null,
+      );
       reset();
       setNotice({
         text:
@@ -101,6 +121,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
         setError(result.error ?? t('security.phone.removeError'));
         return;
       }
+      setConfirmedSnapshot(null);
       setRemovedSnapshot(status);
       reset();
       setNotice({ text: t('security.phone.removed'), removal: true });
@@ -274,7 +295,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
         <div className="mt-12 space-y-12">
           <p className="text-sm text-text">
             {t('security.phone.confirmRemove', {
-              digits: displayedNumber ? (status.lastDigits ?? '') : '',
+              digits: displayedNumber ? (confirmedMask?.slice(-2) ?? status.lastDigits ?? '') : '',
             })}
           </p>
           {passwordField}
