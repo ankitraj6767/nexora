@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { leaveConversation, setMuted, setNotificationLevel } from '../../messaging-actions';
 import { absoluteTime } from '@/lib/format';
@@ -57,6 +57,7 @@ export function ConversationSettings({
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
+  const levelInFlight = useRef(false);
 
   function run(action: () => Promise<{ ok: boolean; error?: string }>) {
     setError(null);
@@ -68,6 +69,41 @@ export function ConversationSettings({
         setError(result.error ?? t('messages.actionFailed'));
       }
     });
+  }
+
+  function chooseLevel(level: (typeof LEVELS)[number]['value']) {
+    if (isPending || levelInFlight.current || level === notificationLevel) return;
+    // Pointer and keyboard handlers can both fire before the pending state renders.
+    levelInFlight.current = true;
+    run(async () => {
+      try {
+        return await setNotificationLevel(conversationId, level);
+      } finally {
+        levelInFlight.current = false;
+      }
+    });
+  }
+
+  function onLevelKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const delta =
+      event.key === 'ArrowRight' || event.key === 'ArrowDown'
+        ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+          ? -1
+          : 0;
+    if (delta === 0) return;
+
+    event.preventDefault();
+    if (event.repeat || isPending || levelInFlight.current) return;
+    const next = (index + delta + LEVELS.length) % LEVELS.length;
+    const target = event.currentTarget
+      .closest('[role="radiogroup"]')
+      ?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next];
+    const option = LEVELS[next];
+    if (!target || !option) return;
+    target.focus();
+    chooseLevel(option.value);
   }
 
   return (
@@ -121,15 +157,15 @@ export function ConversationSettings({
           </div>
 
           {/*
-            A radiogroup, because these are mutually exclusive options and that is what the role conveys —
-            arrow-key navigation between them comes free, and a screen reader announces "2 of 3".
+            The group has one tab stop. Arrow keys move focus and request the adjacent option;
+            aria-checked stays on the last server-confirmed choice until the page refreshes.
           */}
           <div
             role="radiogroup"
             aria-label={t('messages.notifyLevel')}
             className="flex flex-wrap gap-8"
           >
-            {LEVELS.map((option) => {
+            {LEVELS.map((option, index) => {
               const isActive = notificationLevel === option.value;
               return (
                 <button
@@ -137,12 +173,10 @@ export function ConversationSettings({
                   type="button"
                   role="radio"
                   aria-checked={isActive}
-                  onClick={() => {
-                    if (!isActive) {
-                      run(() => setNotificationLevel(conversationId, option.value));
-                    }
-                  }}
-                  disabled={isPending}
+                  aria-disabled={isPending}
+                  tabIndex={isActive ? 0 : -1}
+                  onClick={() => chooseLevel(option.value)}
+                  onKeyDown={(event) => onLevelKeyDown(event, index)}
                   className={`nx-focusable flex min-h-tap flex-col items-start rounded-md border px-12 py-8 text-start transition-colors duration-fast ${
                     isActive
                       ? 'border-accent bg-accent-subtle'
