@@ -330,15 +330,13 @@ export async function removeAnnouncement(
 
 export async function approveJoinRequest(
   communityId: string,
-  slug: string,
   requestId: string,
 ): Promise<ActionResult> {
   try {
     await api<void>(`/api/v1/communities/${communityId}/join-requests/${requestId}/approve`, {
       method: 'POST',
     });
-    refresh(slug);
-    revalidatePath(`/c/${slug}/moderation`);
+    // Acknowledge the write before the moderator reads the same authorized document.
     return { ok: true };
   } catch (error) {
     return failure(error, 'We could not approve that request.');

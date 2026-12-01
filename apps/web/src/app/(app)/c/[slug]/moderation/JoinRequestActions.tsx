@@ -1,9 +1,33 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import { approveJoinRequest, denyJoinRequest } from '../../../communities/community-actions';
+
+type ApprovalScope = { communityId: string; slug: string; requestId: string; href: string };
+
+function sameRequest(
+  scope: ApprovalScope | null | undefined,
+  communityId: string,
+  slug: string,
+  requestId: string,
+) {
+  return scope?.communityId === communityId && scope.slug === slug && scope.requestId === requestId;
+}
+
+function sameApprovalView(
+  scope: ApprovalScope | null | undefined,
+  communityId: string,
+  slug: string,
+  requestId: string,
+) {
+  return (
+    sameRequest(scope, communityId, slug, requestId) &&
+    typeof window !== 'undefined' &&
+    scope?.href === window.location.href
+  );
+}
 
 /**
  * Approve / deny for one join request.
@@ -37,12 +61,82 @@ export function JoinRequestActions({
   const [denying, setDenying] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  const [isDenialPending, startDenialTransition] = useTransition();
+  const [, startApprovalTransition] = useTransition();
   const router = useRouter();
 
-  function run(action: () => Promise<{ ok: boolean; error?: string }>) {
+  const activeApproval = useRef<ApprovalScope | null>(null);
+  const reloaded = useRef<ApprovalScope | null>(null);
+  const [progress, setProgress] = useState<{ scope: ApprovalScope; accepted: boolean } | null>(
+    null,
+  );
+  const approvalLocked = sameApprovalView(progress?.scope, communityId, slug, requestId);
+  const controlsLocked = approvalLocked || isDenialPending;
+
+  function approvalInThisView() {
+    // Covers a click already queued before the UI renders disabled controls.
+    return sameApprovalView(activeApproval.current, communityId, slug, requestId);
+  }
+
+  useEffect(
+    () => () => {
+      // A replaced row cannot discard an operation started for a different row.
+      if (sameRequest(activeApproval.current, communityId, slug, requestId)) {
+        activeApproval.current = null;
+      }
+    },
+    [communityId, slug, requestId],
+  );
+
+  useEffect(() => {
+    if (!progress) return;
+    const { scope, accepted } = progress;
+    if (!sameApprovalView(scope, communityId, slug, requestId)) {
+      if (activeApproval.current === scope) activeApproval.current = null;
+      // A view that returns to the original URL must not revive an operation skipped during navigation.
+      setProgress((current) => (current?.scope === scope ? null : current));
+      return;
+    }
+    if (!accepted || activeApproval.current !== scope || reloaded.current === scope) return;
+    reloaded.current = scope;
+    // Read the authorized queue, true total and audit together, preserving the entire current URL.
+    window.location.reload();
+  }, [progress, communityId, slug, requestId]);
+
+  function approve() {
+    if (approvalInThisView() || isDenialPending) return;
+    const scope = { communityId, slug, requestId, href: window.location.href };
+    activeApproval.current = scope;
+    setProgress({ scope, accepted: false });
     setError(null);
-    startTransition(async () => {
+    startApprovalTransition(async () => {
+      let accepted = false;
+      try {
+        const result = await approveJoinRequest(communityId, requestId);
+        if (activeApproval.current !== scope || window.location.href !== scope.href) return;
+        if (result.ok) {
+          accepted = true;
+          setProgress({ scope, accepted: true });
+        } else {
+          setError(result.error ?? t('communities.actionFailed'));
+        }
+      } catch {
+        if (activeApproval.current === scope && window.location.href === scope.href) {
+          setError(t('communities.actionFailed'));
+        }
+      } finally {
+        if (!accepted && activeApproval.current === scope) {
+          activeApproval.current = null;
+          setProgress(null);
+        }
+      }
+    });
+  }
+
+  function run(action: () => Promise<{ ok: boolean; error?: string }>) {
+    if (approvalInThisView()) return;
+    setError(null);
+    startDenialTransition(async () => {
       const result = await action();
       if (result.ok) {
         setDenying(false);
@@ -82,21 +176,22 @@ export function JoinRequestActions({
           <button
             type="button"
             onClick={() => run(() => denyJoinRequest(communityId, slug, requestId, reason))}
-            disabled={isPending}
+            disabled={controlsLocked}
             className="nx-btn-secondary px-12 text-xs"
           >
-            {isPending
+            {isDenialPending
               ? t('communityModeration.requests.denying')
               : t('communityModeration.requests.deny')}
           </button>
           <button
             type="button"
             onClick={() => {
+              if (approvalInThisView()) return;
               setDenying(false);
               setReason('');
               setError(null);
             }}
-            disabled={isPending}
+            disabled={controlsLocked}
             className="nx-btn-ghost px-12 text-xs"
           >
             {t('common.cancel')}
@@ -115,16 +210,20 @@ export function JoinRequestActions({
     <div className="flex flex-wrap items-center gap-8">
       <button
         type="button"
-        onClick={() => run(() => approveJoinRequest(communityId, slug, requestId))}
-        disabled={isPending}
+        onClick={approve}
+        disabled={controlsLocked}
         className="nx-btn-primary px-12 text-xs"
       >
-        {isPending ? t('communityModeration.requests.approving') : t('communityModeration.approve')}
+        {approvalLocked
+          ? t('communityModeration.requests.approving')
+          : t('communityModeration.approve')}
       </button>
       <button
         type="button"
-        onClick={() => setDenying(true)}
-        disabled={isPending}
+        onClick={() => {
+          if (!approvalInThisView()) setDenying(true);
+        }}
+        disabled={controlsLocked}
         className="nx-btn-secondary px-12 text-xs"
       >
         {t('communityModeration.requests.deny')}
