@@ -31,14 +31,15 @@ import { loadTranslationSettings } from '../_post/translation-settings';
 export async function AppShell({ me, children }: { me: ProfileView; children: React.ReactNode }) {
   const t = await getT();
 
-  // The badge's starting value; the realtime stream keeps it current. A failure costs the badge, not the page.
+  // The badge starts from the protected count, then receives realtime updates. No count on a
+  // failed read is distinct from an authoritative zero.
   // The reaction vocabulary is platform configuration, identical for every viewer, so it may be cached; a
   // failure falls back to the picker's built-in default rather than costing the page.
   // Translation settings are off unless the deployment has a provider; a failure is also "off".
   const [unread, reactionTypes, translation] = await Promise.all([
     api<{ unread?: number }>('/api/v1/notifications/unread-count')
-      .then((result) => result.unread ?? 0)
-      .catch(() => 0),
+      .then((result) => result.unread ?? null)
+      .catch(() => null),
     api<{ key?: string; sortOrder?: number }[]>('/api/v1/meta/reaction-types', {
       cache: 'force-cache',
     })

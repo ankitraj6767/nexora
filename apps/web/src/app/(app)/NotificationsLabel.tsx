@@ -8,13 +8,18 @@ import { useT } from '@/i18n/client';
  * "Notifications" with the unread count, kept current by the realtime stream: every `NOTIFICATION` event carries the
  * recipient's new `unreadCount`, so the badge updates the moment something arrives without polling.
  */
-export function NotificationsLabel({ initial, label }: { initial: number; label: string }) {
+export function NotificationsLabel({ initial, label }: { initial: number | null; label: string }) {
   const t = useT();
-  const [count, setCount] = useState(initial);
+  const [badge, setBadge] = useState({ serverCount: initial, count: initial ?? 0 });
+  // A mounted shell can receive a newly confirmed count without remounting its nav. Retire
+  // the prior realtime projection only when that server prop actually changes.
+  const hasNewServerCount = initial !== null && badge.serverCount !== initial;
+  if (hasNewServerCount) setBadge({ serverCount: initial, count: initial });
+  const count = hasNewServerCount ? initial : badge.count;
   useRealtimeEvents((event) => {
     const unread = event.type === 'NOTIFICATION' ? event.d?.unreadCount : undefined;
     if (typeof unread === 'number') {
-      setCount(unread);
+      setBadge((current) => ({ ...current, count: unread }));
     }
   });
   return (
