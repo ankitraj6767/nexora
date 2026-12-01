@@ -82,7 +82,6 @@ export async function createInvite(input: {
         ...(expiresAt ? { expiresAt } : {}),
       },
     });
-    revalidatePath('/settings/invites');
     return { ok: true, url: absoluteUrl(joinPath(created.token)), invite: created.invite };
   } catch (error) {
     return failure(error);

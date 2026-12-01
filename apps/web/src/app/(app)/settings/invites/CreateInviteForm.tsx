@@ -16,11 +16,11 @@ const EXPIRY_LABELS: Record<InviteExpiryDays, MessageKey> = {
 /**
  * Mints an invite link and shows it — once.
  *
- * The URL lives only in this component's state. The list re-renders from the server after the action (which
- * revalidates the route) and never has the token, so dismissing the panel or leaving the page is the end of
- * it; the copy says so plainly rather than letting somebody discover it later.
+ * The URL lives only in this component's state. Its parent gets only the invite ID
+ * for an independent owner-list read, so dismissing the panel or leaving the page
+ * is still the end of the one-time URL.
  */
-export function CreateInviteForm() {
+export function CreateInviteForm({ onCreated }: { onCreated?: (inviteId: string) => void }) {
   const t = useT();
   const id = useId();
   const urlRef = useRef<HTMLInputElement>(null);
@@ -44,10 +44,13 @@ export function CreateInviteForm() {
     }
     const expiresInDays = expiry === 'never' ? undefined : (Number(expiry) as InviteExpiryDays);
 
+    const path = window.location.pathname + window.location.search;
     startTransition(async () => {
       const result = await createInvite({ maxUses: uses, expiresInDays });
+      if (window.location.pathname + window.location.search !== path) return;
       if (result.ok && result.url) {
         setCreated(result.url);
+        if (result.invite) onCreated?.(result.invite.id);
         setMaxUses('');
         setExpiry('never');
         return;
