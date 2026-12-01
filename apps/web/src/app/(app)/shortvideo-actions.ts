@@ -41,6 +41,14 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 /** `shortvideo_item.caption`'s bound; the post body limit is higher, and the stricter one applies to a reel. */
 const REEL_CAPTION_MAX = 2000;
 
+export type EditReelResult = { ok: true } | { ok: false; error: string; captionSaved?: string };
+
+async function refreshEditedReel(postId: string) {
+  const { revalidatePath } = await import('next/cache');
+  revalidatePath('/reels');
+  revalidatePath(`/p/${postId}`);
+}
+
 /**
  * Edits the viewer's own reel: the caption and the video's alt text.
  *
@@ -56,13 +64,15 @@ export async function editReel(input: {
   caption?: string;
   mediaId?: string;
   altText?: string;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<EditReelResult> {
   const { ApiError } = await import('@/lib/api');
   const { getT } = await import('@/i18n/server');
   const t = await getT();
   if (!UUID_PATTERN.test(input.itemId) || !UUID_PATTERN.test(input.postId)) {
     return { ok: false, error: t('reels.editError') };
   }
+  let captionSaved: string | undefined;
+  let editingAltText = false;
   try {
     if (input.caption !== undefined) {
       const caption = input.caption.trim();
@@ -72,24 +82,35 @@ export async function editReel(input: {
       if (Array.from(caption).length > REEL_CAPTION_MAX) {
         return { ok: false, error: t('reels.captionTooLong', { max: REEL_CAPTION_MAX }) };
       }
-      await api(`/api/v1/posts/${input.postId}`, { method: 'PATCH', body: { body: caption } });
+      const updated = await api<{ body?: string }>(`/api/v1/posts/${input.postId}`, {
+        method: 'PATCH',
+        body: { body: caption },
+      });
+      if (typeof updated?.body === 'string') captionSaved = updated.body;
     }
     if (input.altText !== undefined && input.mediaId && UUID_PATTERN.test(input.mediaId)) {
+      editingAltText = true;
       await api(`/api/v1/media/${input.mediaId}/alt-text`, {
         method: 'PATCH',
         body: { altText: input.altText.trim() },
       });
     }
-    const { revalidatePath } = await import('next/cache');
-    revalidatePath('/reels');
-    revalidatePath(`/p/${input.postId}`);
-    return { ok: true };
   } catch (error) {
-    if (error instanceof ApiError) {
-      return { ok: false, error: error.fieldMessage('body') ?? error.message };
-    }
-    return { ok: false, error: t('reels.editError') };
+    // The second write is independent. A refusal or lost response cannot undo the first receipt.
+    if (editingAltText && captionSaved !== undefined) await refreshEditedReel(input.postId);
+
+    const message =
+      error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408
+        ? (error.fieldMessage(editingAltText ? 'altText' : 'body') ?? error.message)
+        : t(editingAltText ? 'reels.altTextUnconfirmed' : 'reels.editUnconfirmed');
+    return {
+      ok: false,
+      error: message,
+      ...(editingAltText && captionSaved !== undefined ? { captionSaved } : {}),
+    };
   }
+  await refreshEditedReel(input.postId);
+  return { ok: true };
 }
 
 /** Deletes the viewer's own reel (`DELETE /shortvideos/{id}`), which removes its companion post too. */

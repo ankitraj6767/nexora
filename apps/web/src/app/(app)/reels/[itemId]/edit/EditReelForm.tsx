@@ -5,6 +5,16 @@ import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import { deleteReel, editReel } from '../../../shortvideo-actions';
 
+type Draft = { base: string; value: string };
+
+function matchesProjection(draft: Draft, current: string): boolean {
+  // Treat server-normalized echoes as settled only when the source actually moved. While typing,
+  // a trailing space can be the beginning of the next word and must not be stripped by a render.
+  return (
+    draft.value === current || (draft.base !== current && draft.value.trim() === current.trim())
+  );
+}
+
 /**
  * The caption and alt-text form for one's own reel, plus delete.
  *
@@ -29,31 +39,52 @@ export function EditReelForm({
   const router = useRouter();
   const captionId = useId();
   const altId = useId();
-  const [draftCaption, setDraftCaption] = useState(caption);
-  const [draftAlt, setDraftAlt] = useState(altText);
+  const [captionDraft, setCaptionDraft] = useState<Draft | null>(null);
+  const [altDraft, setAltDraft] = useState<(Draft & { mediaId: string }) | null>(null);
+  const [captionReceipt, setCaptionReceipt] = useState<{ before: string; body: string } | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [pending, startTransition] = useTransition();
 
-  const captionChanged = draftCaption.trim() !== caption.trim();
-  const altChanged = mediaId !== undefined && draftAlt.trim() !== altText.trim();
+  // After a partial save, the acknowledged caption is older than any changed server prop.
+  const currentCaption = captionReceipt?.before === caption ? captionReceipt.body : caption;
+  const draftCaption = captionDraft?.value ?? null;
+  const draftAlt = altDraft?.mediaId === mediaId ? (altDraft?.value ?? null) : null;
+  if (captionReceipt && captionReceipt.before !== caption) setCaptionReceipt(null);
+  if (captionDraft && matchesProjection(captionDraft, currentCaption)) setCaptionDraft(null);
+  if (altDraft && (altDraft.mediaId !== mediaId || matchesProjection(altDraft, altText))) {
+    setAltDraft(null);
+  }
+
+  const captionChanged = draftCaption !== null && draftCaption.trim() !== currentCaption.trim();
+  const altChanged =
+    mediaId !== undefined && draftAlt !== null && draftAlt.trim() !== altText.trim();
 
   const save = () => {
+    if (pending || (!captionChanged && !altChanged)) return;
     setError(null);
     setNotice(null);
     startTransition(async () => {
       const result = await editReel({
         itemId,
         postId,
-        ...(captionChanged ? { caption: draftCaption } : {}),
-        ...(altChanged && mediaId ? { mediaId, altText: draftAlt } : {}),
+        ...(captionChanged && draftCaption !== null ? { caption: draftCaption } : {}),
+        ...(altChanged && mediaId && draftAlt !== null ? { mediaId, altText: draftAlt } : {}),
       });
       if (result.ok) {
         setNotice(t('reels.saved'));
         router.refresh();
       } else {
-        setError(result.error ?? t('reels.editError'));
+        if (result.captionSaved !== undefined) {
+          setCaptionReceipt({ before: caption, body: result.captionSaved });
+          setCaptionDraft((current) => (current === captionDraft ? null : current));
+          setNotice(t('reels.captionSaved'));
+          router.refresh();
+        }
+        setError(result.error);
       }
     });
   };
@@ -100,9 +131,11 @@ export function EditReelForm({
           <textarea
             id={captionId}
             className="nx-input min-h-[120px]"
-            value={draftCaption}
+            value={draftCaption ?? currentCaption}
             maxLength={2000}
-            onChange={(event) => setDraftCaption(event.target.value)}
+            onChange={(event) =>
+              setCaptionDraft({ base: currentCaption, value: event.target.value })
+            }
             disabled={pending}
             aria-describedby={`${captionId}-help`}
           />
@@ -118,9 +151,11 @@ export function EditReelForm({
             <input
               id={altId}
               className="nx-input"
-              value={draftAlt}
+              value={draftAlt ?? altText}
               maxLength={1000}
-              onChange={(event) => setDraftAlt(event.target.value)}
+              onChange={(event) =>
+                setAltDraft({ mediaId, base: altText, value: event.target.value })
+              }
               disabled={pending}
             />
           </div>

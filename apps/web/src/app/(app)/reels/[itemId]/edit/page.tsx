@@ -53,6 +53,7 @@ export default async function EditReelPage({ params }: { params: Promise<{ itemI
       </div>
       <p className="text-sm text-text-muted">{t('reels.editLead')}</p>
       <EditReelForm
+        key={video.id}
         itemId={video.id}
         postId={video.postId}
         caption={video.caption ?? ''}
