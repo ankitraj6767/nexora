@@ -25,6 +25,8 @@ const DURATIONS: { days: number; label: MessageKey }[] = [
   { days: 30, label: 'settings.mutedWordsPage.duration.month' },
 ];
 
+type KeywordDraft = { text: string; scope: MuteScope; days: number };
+
 /**
  * Adds and removes muted words.
  *
@@ -36,9 +38,8 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
   const { t, formatLocale } = useLocale();
   const ids = useId();
   const [keywords, setKeywords] = useState(initial);
-  const [text, setText] = useState('');
-  const [scope, setScope] = useState<MuteScope>('ALL');
-  const [days, setDays] = useState(0);
+  const [draft, setDraft] = useState<KeywordDraft>({ text: '', scope: 'ALL', days: 0 });
+  const { text, scope, days } = draft;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -58,8 +59,13 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
     }
   }
 
+  function editDraft(change: Partial<KeywordDraft>) {
+    setDraft((current) => ({ ...current, ...change }));
+  }
+
   function add(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isPending || text.trim() === '') return;
     setError(null);
     setNotice(null);
     startTransition(async () => {
@@ -72,7 +78,12 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
       }
       // Re-muting an existing word replaces it server-side, so the list replaces it too.
       setKeywords((current) => [muted, ...current.filter((k) => k.keyword !== muted.keyword)]);
-      setText('');
+      // A positive receipt acknowledges this snapshot, not a newer word/scope/duration.
+      setDraft((current) =>
+        current.text === text && current.scope === scope && current.days === days
+          ? { ...current, text: '' }
+          : current,
+      );
       setNotice(t('settings.mutedWordsPage.added', { keyword: muted.keyword }));
     });
   }
@@ -112,7 +123,7 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
             id={`${ids}-keyword`}
             type="text"
             value={text}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => editDraft({ text: event.target.value })}
             placeholder={t('settings.mutedWordsPage.addPlaceholder')}
             aria-describedby={`${ids}-hint${error ? ` ${ids}-error` : ''}`}
             aria-invalid={error ? true : undefined}
@@ -132,7 +143,7 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
               onChange={(event) => {
                 const next = SCOPES.find((candidate) => candidate.value === event.target.value);
                 if (next) {
-                  setScope(next.value);
+                  editDraft({ scope: next.value });
                 }
               }}
               className="nx-input mt-4"
@@ -151,7 +162,7 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
             <select
               id={`${ids}-duration`}
               value={days}
-              onChange={(event) => setDays(Number(event.target.value))}
+              onChange={(event) => editDraft({ days: Number(event.target.value) })}
               className="nx-input mt-4"
             >
               {DURATIONS.map((candidate) => (

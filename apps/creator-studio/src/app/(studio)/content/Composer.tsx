@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useActionState, useEffect, useRef, useState } from 'react';
+import { useActionState, useCallback, useEffect, useState } from 'react';
 import { createPost, type ComposerState } from './actions';
 import {
   SCHEDULE_MAX_LEAD_DAYS,
@@ -59,10 +59,19 @@ export function Composer({
 }) {
   const [state, action, pending] = useActionState<ComposerState, FormData>(createPost, {});
   const [body, setBody] = useState('');
+  const [audience, setAudience] = useState('PUBLIC');
   const [authorPageId, setAuthorPageId] = useState('');
   const [scheduling, setScheduling] = useState(false);
   const [when, setWhen] = useState('');
-  const formRef = useRef<HTMLFormElement>(null);
+  // React calls native form.reset() after a function action, even when the returned state reports
+  // a refusal. Cancel that form's automatic reset: otherwise the remaining draft can silently
+  // revert from a private audience to the first option. Only a created post clears draft fields.
+  const keepDraftOnReset = useCallback((form: HTMLFormElement | null) => {
+    if (!form) return;
+    const keepDraft = (event: Event) => event.preventDefault();
+    form.addEventListener('reset', keepDraft);
+    return () => form.removeEventListener('reset', keepDraft);
+  }, []);
   const asPage = authorPageId !== '';
   // Page posts cannot be scheduled (the server answers NOT_SCHEDULABLE), so the option is withdrawn
   // rather than offered and refused.
@@ -73,9 +82,9 @@ export function Composer({
   useEffect(() => {
     if (state.createdId) {
       setBody('');
+      setAudience('PUBLIC');
       setWhen('');
       setScheduling(false);
-      formRef.current?.reset();
       // The identity selector is deliberately NOT reset. Somebody posting for a page usually posts for it
       // again, and silently reverting to their own account between posts is how a personal update ends up
       // on a brand's timeline.
@@ -86,7 +95,7 @@ export function Composer({
   const over = remaining < 0;
 
   return (
-    <form ref={formRef} action={action} className="nx-card mb-24 space-y-12 p-16">
+    <form ref={keepDraftOnReset} action={action} className="nx-card mb-24 space-y-12 p-16">
       {state.error ? (
         <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
           {state.error}
@@ -166,7 +175,13 @@ export function Composer({
             <label htmlFor="audience" className="sr-only">
               Audience
             </label>
-            <select id="audience" name="audience" className="nx-input w-auto" defaultValue="PUBLIC">
+            <select
+              id="audience"
+              name="audience"
+              className="nx-input w-auto"
+              value={audience}
+              onChange={(event) => setAudience(event.target.value)}
+            >
               {AUDIENCE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
