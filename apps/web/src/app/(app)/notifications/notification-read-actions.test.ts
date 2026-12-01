@@ -1,0 +1,67 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { api, ApiError } from '@/lib/api';
+import { markNotificationRead } from './notification-read-actions';
+
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn((path: string) => {
+    throw new Error(path);
+  }),
+}));
+vi.mock('@/lib/api', async (original) => ({
+  ...(await original<typeof import('@/lib/api')>()),
+  api: vi.fn(),
+}));
+
+const id = '0191bedb-95c0-7000-8000-000000000001';
+const focus = `#notification-description-${id}`;
+beforeEach(() => {
+  vi.mocked(api).mockReset();
+  vi.mocked(revalidatePath).mockClear();
+  vi.mocked(redirect).mockClear();
+});
+
+it('writes one recipient-scoped notification before revalidating and returning to the same Security tab', async () => {
+  vi.mocked(api).mockImplementation(() => {
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    return Promise.resolve(undefined);
+  });
+  await expect(markNotificationRead(id, 'security')).rejects.toThrow(
+    `/notifications?tab=security${focus}`,
+  );
+  expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/notifications/${id}/read`, {
+    method: 'POST',
+  });
+  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/notifications');
+});
+
+it.each([401, 403, 404, 503])(
+  'does not claim success, retry or revalidate after API denial %s',
+  async (status) => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(status, undefined, 'Fixture refusal.'));
+    await expect(markNotificationRead(id, 'requests')).rejects.toThrow(
+      `/notifications?tab=requests&readError=1${focus}`,
+    );
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['', 'not-an-id', `${id}/more`, ` ${id}`, null, { id }])(
+  'does not send an API request for a non-UUID input %#',
+  async (input) => {
+    await expect(markNotificationRead(input as string, 'all')).rejects.toThrow(
+      '/notifications?readError=1',
+    );
+    expect(api).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  },
+);
+
+it('does not treat an unknown tab as a redirect destination', async () => {
+  vi.mocked(api).mockResolvedValueOnce(undefined);
+  await expect(markNotificationRead(id, 'unknown')).rejects.toThrow(`/notifications${focus}`);
+});

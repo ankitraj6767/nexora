@@ -9,6 +9,7 @@ import { hydratePeople, personName } from '@/lib/people';
 import { getFormatLocale, getT } from '@/i18n/server';
 import type { MessageKey, Translator } from '@/i18n/translate';
 import { NotificationClicks } from '@/app/_analytics/TrackEvent';
+import { NotificationReadControl } from './NotificationReadControl';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('notifications.title') };
@@ -152,11 +153,13 @@ async function markAllRead(): Promise<void> {
 export default async function NotificationsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; readError?: string }>;
 }) {
-  const { tab } = await searchParams;
+  const { tab, readError } = await searchParams;
   const [t, locale] = await Promise.all([getT(), getFormatLocale()]);
-  const active = TABS.find((candidate) => candidate.key === tab?.toLowerCase()) ?? TABS[0];
+  const active =
+    TABS.find((candidate) => typeof tab === 'string' && candidate.key === tab.toLowerCase()) ??
+    TABS[0];
 
   let notifications: NotificationView[] = [];
   let unread = 0;
@@ -225,6 +228,12 @@ export default async function NotificationsPage({
         })}
       </nav>
 
+      {readError === '1' ? (
+        <p role="alert" className="nx-card p-16 text-sm text-danger">
+          {t('notifications.markReadError')}
+        </p>
+      ) : null}
+
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
@@ -262,7 +271,10 @@ export default async function NotificationsPage({
                 }`}
               >
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm text-text">
+                  <p
+                    id={`notification-description-${notification.id}`}
+                    className="text-sm text-text"
+                  >
                     {describe(
                       t,
                       notification,
@@ -279,6 +291,13 @@ export default async function NotificationsPage({
                   >
                     {relativeTime(notification.createdAt, locale)}
                   </time>
+                  <NotificationReadControl
+                    notificationId={notification.id}
+                    read={notification.read}
+                    describedBy={`notification-description-${notification.id}`}
+                    tab={active.key}
+                    t={t}
+                  />
                 </div>
 
                 {notification.category === 'ENFORCEMENT_NOTICE' ? (

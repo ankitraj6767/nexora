@@ -535,6 +535,9 @@
       "other": "{count} unread"
     },
     "markAllRead": "Mark all read",
+    "unreadRow": "Unread",
+    "markRead": "Mark as read",
+    "markReadError": "Could not mark this notification as read. Try again.",
     "loadError": "We could not load your notifications.",
     "empty": "Nothing here yet",
     "emptyBody": "When someone reacts, comments, mentions you or sends a request, it shows up here.",

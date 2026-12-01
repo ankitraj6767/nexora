@@ -1,0 +1,103 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import ts from 'typescript';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { expect, it, vi } from 'vitest';
+import { ApiError } from '@/lib/api';
+import { absoluteTime, relativeTime } from '@/lib/format';
+import { eventDiscussionCopy, eventDiscussionHref } from '@/lib/notification-rows';
+import { createTranslator } from '@/i18n/translate';
+import en from '@/i18n/messages/en.json';
+
+type Page = typeof import('./page').default;
+
+const ownUnread = '0191bedb-95c0-7000-8000-000000000001';
+const ownRead = '0191bedb-95c0-7000-8000-000000000002';
+const outOfTab = '0191bedb-95c0-7000-8000-000000000003';
+const row = { category: 'SECURITY_ALERT', createdAt: '2026-11-01T00:00:00Z' };
+const listApi = '/api/v1/notifications?limit=30&tab=SECURITY';
+const countApi = '/api/v1/notifications/unread-count';
+const read = vi.fn((path: string) => {
+  if (path === listApi) {
+    return Promise.resolve([
+      { ...row, id: ownUnread, read: false },
+      { ...row, id: ownRead, read: true },
+    ]);
+  }
+  if (path === countApi) return Promise.resolve({ unread: 2 });
+  throw new Error(`Unexpected network call: ${path}`);
+});
+const dependencies: Record<string, unknown> = {
+  'react/jsx-runtime': { Fragment, jsx, jsxs },
+  'next/link': {
+    __esModule: true,
+    default: ({ children, ...props }: { children?: ReactNode }) =>
+      createElement('a', props, children),
+  },
+  'next/cache': { revalidatePath: vi.fn() },
+  '@/lib/api': { api: read, ApiError },
+  '@/lib/format': { absoluteTime, relativeTime },
+  '@/lib/notification-rows': { eventDiscussionCopy, eventDiscussionHref },
+  '@/lib/people': { hydratePeople: () => Promise.resolve(new Map()), personName: () => 'Someone' },
+  '@/i18n/server': {
+    getT: () => Promise.resolve(createTranslator('en', en)),
+    getFormatLocale: () => Promise.resolve('en'),
+  },
+  '@/app/_analytics/TrackEvent': {
+    NotificationClicks: ({ children }: { children: ReactNode }) => children,
+  },
+  './NotificationReadControl': {
+    NotificationReadControl: ({
+      notificationId,
+      read: isRead,
+      describedBy,
+    }: {
+      notificationId: string;
+      read: boolean;
+      describedBy: string;
+    }) =>
+      createElement('output', {
+        'data-fixture-id': notificationId,
+        'data-fixture-read': isRead,
+        'aria-describedby': describedBy,
+      }),
+  },
+};
+
+const { outputText } = ts.transpileModule(
+  readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'),
+  {
+    fileName: 'page.tsx',
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  },
+);
+const compiled = {} as { default: Page };
+const load = compileFunction(outputText, ['exports', 'require']) as (
+  exports: typeof compiled,
+  require: (specifier: string) => unknown,
+) => void;
+load(compiled, (specifier) => {
+  if (!(specifier in dependencies)) throw new Error(`Unexpected dependency: ${specifier}`);
+  return dependencies[specifier];
+});
+
+it('binds each Security row to its exact read state and a unique accessible description, without writes', async () => {
+  const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
+  const html = renderToStaticMarkup(page);
+  for (const [id, knownRead] of [
+    [ownUnread, false],
+    [ownRead, true],
+  ] as const) {
+    const marker = new RegExp(`<output[^>]*data-fixture-id="${id}"[^>]*>`).exec(html)?.[0];
+    expect(marker).toBeDefined();
+    expect(marker).toContain(`data-fixture-read="${knownRead}"`);
+    const description = /aria-describedby="([^"]+)"/.exec(marker ?? '')?.[1];
+    expect(description).toBeTruthy();
+    expect(html.split(`id="${description}"`)).toHaveLength(2);
+  }
+  expect(html).not.toContain(outOfTab);
+  expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+  expect(html.match(/href="\/settings\/security\/sessions"/g)).toHaveLength(2);
+});
