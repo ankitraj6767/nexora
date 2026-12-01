@@ -103,8 +103,10 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
     });
 
   const latest = requests[0];
+  // The lifecycle status is authoritative: rejected or cancelled requests need not have a
+  // completion date, and the download flag describes archive availability, not preparation.
   const inFlight = requests.some(
-    (request) => !request.downloadable && request.completedAt === undefined,
+    ({ status }) => status === 'RECEIVED' || status === 'VERIFIED' || status === 'IN_PROGRESS',
   );
 
   return (
