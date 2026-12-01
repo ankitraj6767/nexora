@@ -1,0 +1,191 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import ts from 'typescript';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { expect, it, vi } from 'vitest';
+
+const origin = 'https://fixture.test/settings/security';
+const output = ts.transpileModule(
+  readFileSync(new URL('./TotpPanel.tsx', import.meta.url), 'utf8'),
+  {
+    fileName: 'TotpPanel.tsx',
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  },
+).outputText;
+
+type Totp = typeof import('./TotpPanel').TotpPanel;
+type Result = { ok: boolean; error?: string };
+type HookEffect = { deps: unknown[]; cleanup?: () => void };
+type Clickable = { children?: ReactNode; onClick?: () => void };
+
+function nodes(node: ReactNode): ReactElement<Clickable>[] {
+  if (!isValidElement<Clickable>(node)) return [];
+  return [node, ...Children.toArray(node.props.children).flatMap(nodes)];
+}
+
+function fixture() {
+  const writes = vi.fn<() => Promise<Result>>();
+  const refresh = vi.fn();
+  const location = { href: origin, reload: vi.fn() };
+  const slots: unknown[] = [];
+  const effects = new Map<number, HookEffect>();
+  const queued: (() => void)[] = [];
+  let completion: Promise<void> | undefined;
+  let cursor = 0;
+  const deps: Record<string, unknown> = {
+    react: {
+      useState: (initial: unknown) => {
+        const id = cursor++;
+        if (!(id in slots)) slots[id] = initial;
+        return [slots[id], (value: unknown) => (slots[id] = value)];
+      },
+      useRef: (initial: unknown) => {
+        const id = cursor++;
+        if (!(id in slots)) slots[id] = { current: initial };
+        return slots[id];
+      },
+      useEffect: (effect: () => (() => void) | undefined, dependencies: unknown[]) => {
+        const id = cursor++;
+        const previous = effects.get(id);
+        if (previous && dependencies.every((value, pos) => Object.is(value, previous.deps[pos]))) {
+          return;
+        }
+        queued.push(() => {
+          previous?.cleanup?.();
+          const cleanup = effect();
+          effects.set(id, { deps: dependencies, ...(cleanup ? { cleanup } : {}) });
+        });
+      },
+      useTransition: () => [
+        false,
+        (run: () => Promise<void>) => {
+          completion = run();
+        },
+      ],
+    },
+    'react/jsx-runtime': { Fragment, jsx, jsxs },
+    'next/navigation': { useRouter: () => ({ refresh }) },
+    '@/i18n/client': { useT: () => (key: string) => key },
+    './security-actions': { removeTotp: writes },
+    './RecoveryCodes': { RecoveryCodes: () => null },
+    './QrCode': { QrCode: () => null },
+    './useStepUp': {
+      useStepUp: () => ({ guard: (run: () => Promise<Result>) => run(), prompt: null }),
+    },
+  };
+  const exports = {} as { TotpPanel: Totp };
+  const load = compileFunction(output, ['exports', 'require', 'window']) as (
+    exports: { TotpPanel: Totp },
+    find: (name: string) => unknown,
+    browser: { location: typeof location },
+  ) => void;
+  load(exports, (name) => deps[name], { location });
+
+  function render(enrolled: boolean) {
+    cursor = 0;
+    const tree = exports.TotpPanel({
+      enrolled,
+      recoveryCodesRemaining: 0,
+      factors: { code: enrolled, passkey: false },
+    });
+    for (const run of queued.splice(0)) run();
+    return tree;
+  }
+
+  function removal() {
+    const button = nodes(render(true)).find(
+      (item) =>
+        item.type === 'button' && renderToStaticMarkup(item).includes('security.totp.turnOff'),
+    );
+    if (!button?.props.onClick) throw Error('The enrolled view must contain its removal button');
+    return button.props.onClick;
+  }
+
+  return {
+    removal,
+    html: (enrolled: boolean) => renderToStaticMarkup(render(enrolled)),
+    location,
+    writes,
+    refresh,
+    completed: () => completion,
+    detach: () => {
+      for (const entry of effects.values()) entry.cleanup?.();
+      effects.clear();
+    },
+  };
+}
+
+function deferred() {
+  let settle!: (result: Result) => void;
+  const promise = new Promise<Result>((resolve) => (settle = resolve));
+  return { promise, settle };
+}
+
+it('after explicit success, reloads the still-stale original document once without a duplicate write', async () => {
+  const test = fixture();
+  const result = deferred();
+  test.writes.mockReturnValue(result.promise);
+  const click = test.removal();
+  click();
+  click();
+  expect(test.writes).toHaveBeenCalledTimes(1);
+  expect(test.html(true)).toContain('security.totp.turnOff');
+  expect(test.location.reload).not.toHaveBeenCalled();
+
+  result.settle({ ok: true });
+  await test.completed();
+  expect(test.html(true)).toContain('security.totp.removed');
+  expect(test.html(true)).not.toContain('security.totp.setUp');
+  expect(test.location.reload).toHaveBeenCalledTimes(1);
+  expect(test.refresh).not.toHaveBeenCalled();
+
+  click();
+  test.html(true);
+  expect(test.writes).toHaveBeenCalledTimes(1);
+  expect(test.location.reload).toHaveBeenCalledTimes(1);
+});
+
+it('does not navigate when an already-fresh authoritative response says off', async () => {
+  const test = fixture();
+  test.writes.mockResolvedValue({ ok: true });
+  test.removal()();
+  await test.completed();
+  expect(test.html(false)).toContain('security.totp.setUp');
+  expect(test.location.reload).not.toHaveBeenCalled();
+  expect(test.refresh).not.toHaveBeenCalled();
+});
+
+it.each(['new URL', 'detached view'])(
+  'cannot navigate from a stale receipt after %s',
+  async (how) => {
+    const test = fixture();
+    const result = deferred();
+    test.writes.mockReturnValue(result.promise);
+    test.removal()();
+    if (how === 'new URL') test.location.href = origin + '?another=1#different';
+    else test.detach();
+    result.settle({ ok: true });
+    await test.completed();
+    test.html(true);
+    expect(test.location.reload).not.toHaveBeenCalled();
+    expect(test.refresh).not.toHaveBeenCalled();
+  },
+);
+
+it('surfaces a server refusal in the enrolled panel, without navigating or synthesising off', async () => {
+  const test = fixture();
+  test.writes.mockResolvedValue({ ok: false, error: 'Fixture request refused.' });
+  test.removal()();
+  await test.completed();
+  expect(test.html(true)).toContain('Fixture request refused.');
+  expect(test.html(true)).toContain('security.totp.turnOff');
+  expect(test.html(true)).not.toContain('security.totp.setUp');
+  expect(test.location.reload).not.toHaveBeenCalled();
+  expect(test.refresh).not.toHaveBeenCalled();
+});

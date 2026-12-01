@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   beginTotp,
@@ -13,6 +13,8 @@ import { RecoveryCodes } from './RecoveryCodes';
 import { QrCode } from './QrCode';
 import { useStepUp, type Factors } from './useStepUp';
 import { useT } from '@/i18n/client';
+
+type RemovalReceipt = { href: string };
 
 /** Groups a base32 seed in fours, which is how every authenticator app's manual-entry screen shows it. */
 function grouped(secret: string): string {
@@ -45,6 +47,34 @@ export function TotpPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const { guard, prompt } = useStepUp(factors);
+  const [removalReceipt, setRemovalReceipt] = useState<RemovalReceipt | null>(null);
+  const activeRemoval = useRef<RemovalReceipt | null>(null);
+  const requestedFreshPage = useRef<RemovalReceipt | null>(null);
+
+  useEffect(
+    () => () => {
+      activeRemoval.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!removalReceipt || activeRemoval.current !== removalReceipt) return;
+    if (!enrolled) {
+      activeRemoval.current = null;
+      return;
+    }
+    if (
+      requestedFreshPage.current === removalReceipt ||
+      window.location.href !== removalReceipt.href
+    ) {
+      return;
+    }
+    // A confirmed removal may leave the old Flight panel mounted. The authorized document,
+    // not client state, must decide whether setup is available again.
+    requestedFreshPage.current = removalReceipt;
+    window.location.reload();
+  }, [enrolled, removalReceipt]);
 
   const start = () => {
     setError(null);
@@ -86,16 +116,26 @@ export function TotpPanel({
   };
 
   const remove = () => {
+    if (activeRemoval.current) return;
+    const receipt = { href: window.location.href };
+    activeRemoval.current = receipt;
     setError(null);
     setNotice(null);
     startTransition(async () => {
-      const result = await guard(() => removeTotp());
-      if (!result.ok) {
-        setError(result.error ?? t('security.totp.removeError'));
-        return;
+      let accepted = false;
+      try {
+        const result = await guard(() => removeTotp());
+        if (activeRemoval.current !== receipt || window.location.href !== receipt.href) return;
+        if (result.ok !== true) {
+          setError(result.error ?? t('security.totp.removeError'));
+          return;
+        }
+        accepted = true;
+        setNotice(t('security.totp.removed'));
+        setRemovalReceipt(receipt);
+      } finally {
+        if (!accepted && activeRemoval.current === receipt) activeRemoval.current = null;
       }
-      setNotice(t('security.totp.removed'));
-      router.refresh();
     });
   };
 
