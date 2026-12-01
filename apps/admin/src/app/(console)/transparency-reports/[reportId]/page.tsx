@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { shortId, timestamp } from '@/lib/format';
 import { read } from '@/lib/read';
@@ -46,9 +45,10 @@ export default async function TransparencyReportPage({
       <div className="mb-16 flex flex-wrap items-center gap-12">
         <h1 className="text-xl">Transparency report: {period}</h1>
         <span className={reportStatusPill(report.status)}>{reportStatusLabel(report.status)}</span>
-        <Link href="/transparency-reports" className="nx-btn-ghost ml-auto">
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- The protected list needs a document navigation, not the App Router transition that can leave the detail view mounted. */}
+        <a href="/transparency-reports" className="nx-btn-ghost ml-auto">
           All reports
-        </Link>
+        </a>
       </div>
 
       <div className="grid gap-24 lg:grid-cols-[2fr_1fr]">
