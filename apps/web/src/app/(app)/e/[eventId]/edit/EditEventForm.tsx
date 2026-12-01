@@ -78,8 +78,14 @@ export function EditEventForm({ event }: { event: EventView }) {
     return <div className="nx-card nx-skeleton h-96" aria-busy="true" />;
   }
 
-  const endsBeforeStart =
-    startsAt !== '' && endsAt !== '' && new Date(endsAt) <= new Date(startsAt);
+  // A native date control can temporarily be empty while it is being edited. Validate the draft
+  // before constructing an ISO payload, so clearing a field never throws during render.
+  const startInstant = new Date(startsAt);
+  const endInstant = endsAt === '' ? null : new Date(endsAt);
+  const validTimes =
+    Number.isFinite(startInstant.getTime()) &&
+    (endInstant === null || Number.isFinite(endInstant.getTime()));
+  const endsBeforeStart = validTimes && endInstant !== null && endInstant <= startInstant;
   const missingUrl = online && onlineUrl.trim() === '';
   const relocate =
     online !== event.online ||
@@ -93,10 +99,10 @@ export function EditEventForm({ event }: { event: EventView }) {
       ? { description: description.trim() }
       : {}),
     ...(visibility !== event.visibility ? { visibility } : {}),
-    ...(timesChanged
+    ...(timesChanged && validTimes
       ? {
-          startsAt: new Date(startsAt).toISOString(),
-          ...(endsAt ? { endsAt: new Date(endsAt).toISOString() } : {}),
+          startsAt: startInstant.toISOString(),
+          ...(endInstant ? { endsAt: endInstant.toISOString() } : {}),
           // New wall-clock times were typed in this browser's zone, so that is the zone they mean.
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         }
@@ -111,8 +117,7 @@ export function EditEventForm({ event }: { event: EventView }) {
       : {}),
   };
   const dirty = Object.keys(changes).length > 0;
-  const submittable =
-    dirty && title.trim() !== '' && startsAt !== '' && !endsBeforeStart && !missingUrl;
+  const submittable = dirty && title.trim() !== '' && validTimes && !endsBeforeStart && !missingUrl;
 
   return (
     <form
