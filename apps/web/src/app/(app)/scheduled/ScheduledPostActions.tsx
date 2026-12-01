@@ -24,11 +24,24 @@ export function ScheduledPostActions({
   const router = useRouter();
   const id = useId();
   const [editing, setEditing] = useState(false);
-  const [when, setWhen] = useState(scheduledFor ? toLocalInput(new Date(scheduledFor)) : '');
+  const [draftWhen, setDraftWhen] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+
+  // Date inputs are local, minute-resolution views of the current server instant. Keep only an
+  // actual draft; treating the displayed minute as a change can silently truncate existing seconds.
+  const currentWhen = editing && scheduledFor ? toLocalInput(new Date(scheduledFor)) : '';
+  const when = draftWhen ?? currentWhen;
+  if (editing && draftWhen !== null && draftWhen === currentWhen) setDraftWhen(null);
+  const nextInstant = when !== '' && when !== currentWhen ? new Date(when).getTime() : NaN;
+  const canSave = Number.isFinite(nextInstant);
+
+  function closeReschedule() {
+    setDraftWhen(null);
+    setEditing(false);
+  }
 
   function run(
     action: () => Promise<{ ok: boolean; error?: string }>,
@@ -40,7 +53,7 @@ export function ScheduledPostActions({
     startTransition(async () => {
       const result = await action();
       if (result.ok) {
-        setEditing(false);
+        closeReschedule();
         setConfirmingDelete(false);
         if (success) {
           setNotice(success);
@@ -68,12 +81,10 @@ export function ScheduledPostActions({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (when === '') {
-              return;
-            }
+            if (!canSave || isPending) return;
             // The browser's zone, which is the author's; the server receives an instant.
             run(
-              () => reschedulePost(postId, new Date(when).toISOString()),
+              () => reschedulePost(postId, new Date(nextInstant).toISOString()),
               t('scheduled.rescheduleFailed'),
               t('scheduled.rescheduled'),
             );
@@ -88,21 +99,25 @@ export function ScheduledPostActions({
               id={`${id}-when`}
               type="datetime-local"
               value={when}
-              onChange={(event) => setWhen(event.target.value)}
+              onChange={(event) => {
+                const value = event.target.value;
+                setDraftWhen(value === currentWhen ? null : value);
+              }}
+              disabled={isPending}
               className="nx-input w-auto"
               required
             />
           </div>
           <button
             type="submit"
-            disabled={isPending || when === ''}
+            disabled={isPending || !canSave}
             className="nx-btn-primary px-12 text-xs"
           >
             {isPending ? t('common.saving') : t('common.save')}
           </button>
           <button
             type="button"
-            onClick={() => setEditing(false)}
+            onClick={closeReschedule}
             disabled={isPending}
             className="nx-btn-ghost px-12 text-xs"
           >
