@@ -54,9 +54,19 @@ test.describe('invite links', () => {
 
     const { path, token } = await mintInvite(page, 5);
     await expect(page.getByText(/shown only this once/i)).toBeVisible();
-    // The list never has the token, only the counts.
-    await expect(page.getByText('0 of 5 uses')).toBeVisible();
-    await expect(page.getByText('Active', { exact: true }).first()).toBeVisible();
+    // Scope the one owned row in the main landmark; a hidden streamed copy can transiently
+    // carry identical counts outside it. The list never has the token, only its metadata.
+    const links = page
+      .getByRole('main')
+      .getByRole('region')
+      .filter({ has: page.getByRole('heading', { name: 'Your links', exact: true, level: 2 }) });
+    const ownedInvite = links.getByRole('listitem');
+    await expect(links).toHaveCount(1);
+    await expect(ownedInvite).toHaveCount(1);
+    await expect(ownedInvite.getByText('0 of 5 uses', { exact: true })).toBeVisible();
+    await expect(ownedInvite.getByText('Active', { exact: true })).toBeVisible();
+    const createdAt = await ownedInvite.locator('time').getAttribute('datetime');
+    if (!createdAt) throw new Error('The invite row did not identify its creation time.');
 
     // A separate, signed-out browser: the person the link was sent to.
     const guest = await browser.newContext();
@@ -119,9 +129,12 @@ test.describe('invite links', () => {
       await expect(follower).toHaveAttribute('href', `/u/${invitee.handle}`, { timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
 
-    // One verified use counted against the limit.
+    // One verified use counted against the limit of the same row.
     await page.goto('/settings/invites');
-    await expect(page.getByText('1 of 5 uses')).toBeVisible();
+    await expect(links).toHaveCount(1);
+    await expect(ownedInvite).toHaveCount(1);
+    await expect(ownedInvite.locator('time')).toHaveAttribute('datetime', createdAt);
+    await expect(ownedInvite.getByText('1 of 5 uses', { exact: true })).toBeVisible();
   });
 
   test('a revoked link lands on the same "not valid" page as an unknown one', async ({
