@@ -94,15 +94,16 @@ export function OwnListRows({
   const [status, setStatus] = useState('');
   const [loading, startLoading] = useTransition();
   const listRef = useRef<HTMLUListElement>(null);
-  const focusIndex = useRef<number | null>(null);
+  const focusUserId = useRef<string | null>(null);
 
   useEffect(() => {
-    const index = focusIndex.current;
-    if (index === null) {
+    const id = focusUserId.current;
+    if (id === null) {
       return;
     }
-    focusIndex.current = null;
-    const row = listRef.current?.children.item(index);
+    focusUserId.current = null;
+    const index = rows.findIndex((candidate) => candidate.userId === id);
+    const row = index < 0 ? null : listRef.current?.children.item(index);
     if (row instanceof HTMLElement) {
       row.focus();
     }
@@ -147,6 +148,8 @@ export function OwnListRows({
       return;
     }
     const cursor = next;
+    // A page can overlap the already-seen rows, including a confirmed undo still in flight.
+    const seen = new Set([...rows.map((row) => row.userId), ...removing]);
     setError(null);
     startLoading(async () => {
       const result = await loadOwnListPage(kind, cursor);
@@ -154,11 +157,19 @@ export function OwnListRows({
         setError(result.error);
         return;
       }
-      const seen = new Set(rows.map((row) => row.userId));
-      const fresh = result.page.rows.filter((row) => !seen.has(row.userId));
+      const fresh = result.page.rows.filter((row) => {
+        if (seen.has(row.userId)) return false;
+        seen.add(row.userId);
+        return true;
+      });
       if (fresh.length > 0) {
-        focusIndex.current = rows.length;
-        setRows([...rows, ...fresh]);
+        focusUserId.current = fresh[0]?.userId ?? null;
+        // Don't replay the request-time rows: an undo or its refusal may already have updated them.
+        setRows((current) => {
+          const currentIds = new Set(current.map((row) => row.userId));
+          const additions = fresh.filter((row) => !currentIds.has(row.userId));
+          return additions.length > 0 ? [...current, ...additions] : current;
+        });
       }
       setNext(result.page.next);
       setStatus(
