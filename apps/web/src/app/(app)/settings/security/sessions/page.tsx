@@ -75,13 +75,23 @@ function outcomeLabel(t: Translator, outcome: string): string {
 export default async function SessionsPage() {
   const t = await getT();
   let sessions: SessionView[] | null = null;
-  let signins: SigninView[] = [];
+  let signins: SigninView[] | null = null;
   let error: string | null = null;
 
   try {
     [sessions, signins] = await Promise.all([
       api<SessionView[]>('/api/v1/auth/sessions'),
-      api<SigninView[]>('/api/v1/auth/signins?limit=20'),
+      api<SigninView[]>('/api/v1/auth/signins?limit=20').catch((caught: unknown) => {
+        // A temporary history outage must not hide independently authorized device controls.
+        // Nontransient errors, particularly authorization denials, still fail the whole view closed.
+        if (
+          caught instanceof ApiError &&
+          (caught.status === 429 || (caught.status >= 500 && caught.status < 600))
+        ) {
+          return null;
+        }
+        throw caught;
+      }),
     ]);
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('security.sessions.loadError');
@@ -160,7 +170,18 @@ export default async function SessionsPage() {
             <h2 id="signins" className="text-base font-semibold">
               {t('security.sessions.recent')}
             </h2>
-            {signins.length === 0 ? (
+            {signins === null ? (
+              <div className="nx-card p-16">
+                <p role="alert" className="text-sm text-text">
+                  {t('security.sessions.historyLoadError')}
+                </p>
+                <form action="/settings/security/sessions" method="get">
+                  <button type="submit" className="nx-btn-secondary mt-8">
+                    {t('common.retry')}
+                  </button>
+                </form>
+              </div>
+            ) : signins.length === 0 ? (
               <p className="nx-card p-16 text-sm text-text-muted">{t('security.sessions.none')}</p>
             ) : (
               <ul className="nx-card divide-y divide-border">

@@ -3260,6 +3260,7 @@
     "sessions": {
       "title": "Where you’re signed in",
       "loadError": "We could not load your devices.",
+      "historyLoadError": "We could not load your recent sign-in activity.",
       "devices": "Devices",
       "thisDevice": "This device",
       "active": "Active",
