@@ -28,7 +28,7 @@ import { useT } from '@/i18n/client';
  * The relationship controls on a profile.
  *
  * <h2>Two independent relationships, two independent buttons</h2>
- * Nexora has both following (asymmetric, no consent) and friendship (mutual, requires acceptance), and
+ * Nexora has both following (asymmetric, can require approval) and friendship (mutual, requires acceptance), and
  * they are genuinely orthogonal — you can follow someone you are not friends with and vice versa. A
  * single merged "Connect" button would have to pick one, and whichever it picked would make the other
  * unreachable. So there are two.
@@ -88,17 +88,13 @@ export function ProfileActions({
   const [isPending, startTransition] = useTransition();
   const { track } = useAnalytics();
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | { kind: 'followPending' } | null>(null);
 
-  /*
-   * `following` from the relationship endpoint is the source of truth, but it reports only *active*
-   * edges. An account with follow approval switched on leaves the edge `PENDING`, which reads as
-   * `following: false` — correct, and not the whole story. `pendingFollow` carries that third state,
-   * seeded from the label so a reload keeps showing "Requested".
-   */
-  const [pendingFollow, setPendingFollow] = useState(
-    relationshipLabel === 'REQUESTED' && !following,
-  );
+  // The profile's REQUESTED label belongs to friendship, not following. The follow projection
+  // reports active edges only; we may show pending only after this target's own follow receipt.
+  const [pendingFollowFor, setPendingFollowFor] = useState<string | null>(null);
+  const pendingFollow = pendingFollowFor === targetId && !following;
+  if (pendingFollowFor !== null && !pendingFollow) setPendingFollowFor(null);
 
   const [optimisticFollowing, applyFollowing] = useOptimistic(
     following,
@@ -146,7 +142,7 @@ export function ProfileActions({
         applyFollowing(false);
         const result = await unfollow(targetId, handle);
         if (result.ok) {
-          setPendingFollow(false);
+          setPendingFollowFor(null);
         } else {
           setError(result.error ?? t('profile.publicActions.unfollowFailed'));
         }
@@ -169,8 +165,8 @@ export function ProfileActions({
       if (result.pending) {
         // Not a failure. The edge exists and grants nothing until approved, so the button must say so
         // rather than claiming a follow that is not yet in force.
-        setPendingFollow(true);
-        setNotice(t('profile.publicActions.followPending', { name: displayName }));
+        setPendingFollowFor(targetId);
+        setNotice({ kind: 'followPending' });
       }
     });
   }
@@ -182,6 +178,13 @@ export function ProfileActions({
       : relationshipLabel === 'FOLLOWS_YOU'
         ? t('profile.publicActions.followBack')
         : t('profile.publicActions.follow');
+
+  const visibleNotice =
+    typeof notice === 'string'
+      ? notice
+      : notice?.kind === 'followPending' && pendingFollow
+        ? t('profile.publicActions.followPending', { name: displayName })
+        : null;
 
   return (
     <div className="flex flex-col items-end gap-8">
@@ -510,9 +513,9 @@ export function ProfileActions({
         </details>
       </div>
 
-      {notice ? (
+      {visibleNotice ? (
         <p aria-live="polite" className="max-w-xs text-end text-xs text-text-muted">
-          {notice}
+          {visibleNotice}
         </p>
       ) : null}
 
