@@ -32,12 +32,14 @@ export function ComposerExtras({
   pollOpen,
   canSchedule,
   onSchedulingChange,
+  onDraftEdit,
 }: {
   feelings: FeelingOption[];
   pollOpen: boolean;
   /** False when the account may not schedule posts; the option is then not rendered at all. */
   canSchedule: boolean;
   onSchedulingChange: (scheduling: boolean) => void;
+  onDraftEdit: () => void;
 }) {
   const t = useT();
   const id = useId();
@@ -66,10 +68,12 @@ export function ComposerExtras({
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setLocating(false);
-        setCoords({
+        const next = {
           lat: Math.round(position.coords.latitude * 1000) / 1000,
           lon: Math.round(position.coords.longitude * 1000) / 1000,
-        });
+        };
+        if (next.lat !== coords?.lat || next.lon !== coords?.lon) onDraftEdit();
+        setCoords(next);
       },
       () => {
         setLocating(false);
@@ -90,7 +94,10 @@ export function ComposerExtras({
           className={toggleClass(locationOpen)}
           aria-expanded={locationOpen}
           aria-controls={`${id}-location`}
-          onClick={() => setLocationOpen((open) => !open)}
+          onClick={() => {
+            if (place.trim() || coords) onDraftEdit();
+            setLocationOpen((open) => !open);
+          }}
         >
           {t('composer.addLocation')}
         </button>
@@ -100,7 +107,10 @@ export function ComposerExtras({
             className={toggleClass(feelingOpen)}
             aria-expanded={feelingOpen}
             aria-controls={`${id}-feeling`}
-            onClick={() => setFeelingOpen((open) => !open)}
+            onClick={() => {
+              if (feeling) onDraftEdit();
+              setFeelingOpen((open) => !open);
+            }}
           >
             {t('composer.addFeeling')}
           </button>
@@ -112,7 +122,10 @@ export function ComposerExtras({
               className={toggleClass(scheduleOpen)}
               aria-expanded={scheduleOpen}
               aria-controls={`${id}-schedule`}
-              onClick={() => setScheduleOpen((open) => !open)}
+              onClick={() => {
+                if (when) onDraftEdit();
+                setScheduleOpen((open) => !open);
+              }}
               disabled={pollOpen}
               aria-describedby={pollOpen ? `${id}-schedule-poll` : undefined}
             >
@@ -160,7 +173,10 @@ export function ComposerExtras({
               <button
                 type="button"
                 className="nx-btn-ghost min-h-0 px-8 py-2 text-xs"
-                onClick={() => setCoords(null)}
+                onClick={() => {
+                  onDraftEdit();
+                  setCoords(null);
+                }}
               >
                 {t('common.remove')}
               </button>
@@ -209,6 +225,7 @@ export function ComposerExtras({
           <input
             id={`${id}-when`}
             type="datetime-local"
+            data-draft-edit
             value={when}
             min={toLocalInput(new Date(Date.now() + 5 * 60_000))}
             max={toLocalInput(new Date(Date.now() + 90 * 86_400_000))}

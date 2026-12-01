@@ -21,9 +21,22 @@ const DURATIONS = [
 
 const MIN_OPTIONS = 2;
 
-export function PollEditor({ maxOptions, onRemove }: { maxOptions: number; onRemove: () => void }) {
+export function PollEditor({
+  maxOptions,
+  onDraftEdit,
+  onRemove,
+}: {
+  maxOptions: number;
+  onDraftEdit: () => void;
+  onRemove: () => void;
+}) {
   const t = useT();
   const [options, setOptions] = useState<string[]>(['', '']);
+  // A successful action can reset uncontrolled fields before its receipt arrives. Any new
+  // questions/choices belong to the editor until the parent explicitly resets this draft.
+  const [question, setQuestion] = useState('');
+  const [duration, setDuration] = useState('86400');
+  const [multiple, setMultiple] = useState(false);
   const ceiling = Math.max(MIN_OPTIONS, maxOptions);
 
   return (
@@ -34,7 +47,14 @@ export function PollEditor({ maxOptions, onRemove }: { maxOptions: number; onRem
         <label htmlFor="poll-question" className="nx-label">
           {t('composer.pollQuestion')}
         </label>
-        <input id="poll-question" name="pollQuestion" maxLength={300} className="nx-input" />
+        <input
+          id="poll-question"
+          name="pollQuestion"
+          value={question}
+          onChange={(event) => setQuestion(event.target.value)}
+          maxLength={300}
+          className="nx-input"
+        />
       </div>
       <ol className="space-y-8">
         {options.map((value, index) => (
@@ -64,9 +84,10 @@ export function PollEditor({ maxOptions, onRemove }: { maxOptions: number; onRem
                 type="button"
                 className="nx-btn-ghost px-8"
                 aria-label={t('composer.pollRemoveOption', { n: index + 1 })}
-                onClick={() =>
-                  setOptions((current) => current.filter((_, position) => position !== index))
-                }
+                onClick={() => {
+                  onDraftEdit();
+                  setOptions((current) => current.filter((_, position) => position !== index));
+                }}
               >
                 <span aria-hidden="true">✕</span>
               </button>
@@ -79,7 +100,10 @@ export function PollEditor({ maxOptions, onRemove }: { maxOptions: number; onRem
           type="button"
           className="nx-btn-ghost px-8 py-4 text-sm"
           disabled={options.length >= ceiling}
-          onClick={() => setOptions((current) => [...current, ''])}
+          onClick={() => {
+            onDraftEdit();
+            setOptions((current) => [...current, '']);
+          }}
         >
           {t('composer.pollAddOption')}
         </button>
@@ -93,7 +117,8 @@ export function PollEditor({ maxOptions, onRemove }: { maxOptions: number; onRem
           <select
             id="poll-duration"
             name="pollDuration"
-            defaultValue="86400"
+            value={duration}
+            onChange={(event) => setDuration(event.target.value)}
             className="nx-input w-auto"
           >
             {DURATIONS.map((duration) => (
@@ -107,6 +132,8 @@ export function PollEditor({ maxOptions, onRemove }: { maxOptions: number; onRem
           <input
             type="checkbox"
             name="pollMultiple"
+            checked={multiple}
+            onChange={(event) => setMultiple(event.target.checked)}
             className="nx-focusable h-16 w-16 accent-accent"
           />
           {t('composer.pollMultiple')}

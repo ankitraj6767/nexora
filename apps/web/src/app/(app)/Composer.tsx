@@ -1,8 +1,9 @@
 'use client';
 
-import { useActionState, useEffect, useId, useRef, useState } from 'react';
+import { useActionState, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import type { FeelingOption } from '@/lib/types';
 import { ComposerExtras } from './composer/ComposerExtras';
 import { createPost, type ActionResult } from './actions';
@@ -114,6 +115,8 @@ export function Composer({
 }) {
   const t = useT();
   const [state, formAction] = useActionState<ActionResult, FormData>(createPost, { ok: true });
+  const router = useRouter();
+  const { online } = useConnectivity();
   const [text, setText] = useState('');
   const [pickerErrors, setPickerErrors] = useState<string[]>([]);
   const [audience, setAudience] = useState<string>('FOLLOWERS');
@@ -130,12 +133,40 @@ export function Composer({
   // GIFs are their own media kind on the server and always accepted as a file; search needs a provider.
   const attachments = useAttachments(MAX_PHOTOS, { allowVideo, allowGif: true });
   const { clear } = attachments;
-  const firstRender = useRef(true);
+  const observedResult = useRef(state);
   const listId = useId();
-  const autocomplete = useTokenAutocomplete(textRef, text, setText);
   const { track } = useAnalytics();
   // What was submitted, for `post_created` once the action reports success: the shape of the post, never its text.
-  const submitted = useRef<AnalyticsEventProperties['post_created'] | null>(null);
+  const submitted = useRef<{
+    href: string;
+    edits: number;
+    analytics: AnalyticsEventProperties['post_created'];
+  } | null>(null);
+  const draftEdits = useRef(0);
+  const noteDraftEdit = useCallback(() => {
+    draftEdits.current++;
+  }, []);
+  const editText = (next: string) => {
+    if (next !== text) noteDraftEdit();
+    setText(next);
+  };
+  const autocomplete = useTokenAutocomplete(textRef, text, editText);
+  const noteNativeDraftEdit = (event: { target: EventTarget | null }) => {
+    // These controls change fields in the submission. Focus, selection and navigation keys don't.
+    if (
+      event.target instanceof Element &&
+      event.target.matches(
+        '[name="audience"], [name="locationName"], [name="feeling"], [name="pollQuestion"], ' +
+          '[name="pollOption"], [name="pollDuration"], [name="pollMultiple"], [data-draft-edit]',
+      )
+    ) {
+      noteDraftEdit();
+    }
+  };
+
+  // Attachment state is immutable and carries its own real edits, including adding, removing,
+  // reordering, alt text, and media selected through dialogs. Don't retain an older File in a receipt.
+  useEffect(() => noteDraftEdit(), [attachments.items, noteDraftEdit]);
 
   // Restore a draft once, after mount (sessionStorage does not exist during the server render).
   useEffect(() => {
@@ -162,18 +193,17 @@ export function Composer({
   }, [text]);
 
   useEffect(() => {
-    if (firstRender.current) {
-      firstRender.current = false;
-      return;
-    }
-    // `ok` alone: a post that published with a warning (a description not saved) has still published, and
-    // keeping the composer full would invite posting it twice.
-    if (state.ok) {
-      // A scheduled post has not been created yet; it is recorded when it publishes, which is not in this tab.
-      if (submitted.current && state.code !== 'SCHEDULED') {
-        track('post_created', submitted.current);
-      }
-      submitted.current = null;
+    if (observedResult.current === state) return;
+    observedResult.current = state;
+    const attempt = submitted.current;
+    submitted.current = null;
+    if (!attempt || state.ok !== true || attempt.href !== window.location.href) return;
+
+    // The committed write is not replayed, even if the author has started another draft.
+    if (state.code !== 'SCHEDULED') track('post_created', attempt.analytics);
+
+    if (attempt.edits === draftEdits.current) {
+      // A warning is still a committed post. Do not let it invite another submit of the same draft.
       setText('');
       setPickerErrors([]);
       clear();
@@ -184,7 +214,10 @@ export function Composer({
       setAudience('FOLLOWERS');
       setCustom([]);
     }
-  }, [state, clear, track]);
+
+    // Already acknowledged. Read the active feed once; this does not submit the form again.
+    if (online && state.code !== 'SCHEDULED') router.refresh();
+  }, [state, clear, track, router, online]);
 
   const remaining = MAX_CHARS - Array.from(text).length;
   const over = remaining < 0;
@@ -196,18 +229,27 @@ export function Composer({
     <form
       ref={formRef}
       action={formAction}
-      onSubmit={() => {
+      onChangeCapture={noteNativeDraftEdit}
+      onSubmit={(event) => {
+        if (submitted.current) {
+          event.preventDefault();
+          return;
+        }
         submitted.current = {
-          audience,
-          mediaCount: attachments.ready.length,
-          bodyLength: Array.from(text.trim()).length,
-          kind: pollOpen
-            ? 'POLL'
-            : attachments.items.some((item) => item.video)
-              ? 'VIDEO'
-              : attachments.ready.length > 0
-                ? 'IMAGE'
-                : 'TEXT',
+          href: window.location.href,
+          edits: draftEdits.current,
+          analytics: {
+            audience,
+            mediaCount: attachments.ready.length,
+            bodyLength: Array.from(text.trim()).length,
+            kind: pollOpen
+              ? 'POLL'
+              : attachments.items.some((item) => item.video)
+                ? 'VIDEO'
+                : attachments.ready.length > 0
+                  ? 'IMAGE'
+                  : 'TEXT',
+          },
         };
       }}
       className="nx-card p-16"
@@ -229,7 +271,7 @@ export function Composer({
           name="body"
           value={text}
           onChange={(event) => {
-            setText(event.target.value);
+            editText(event.target.value);
             autocomplete.onInput(event.target);
           }}
           onKeyDown={autocomplete.onKeyDown}
@@ -264,7 +306,15 @@ export function Composer({
       </div>
 
       {pollOpen ? (
-        <PollEditor key={pollKey} maxOptions={pollOptionsMax} onRemove={() => setPollOpen(false)} />
+        <PollEditor
+          key={pollKey}
+          maxOptions={pollOptionsMax}
+          onDraftEdit={noteDraftEdit}
+          onRemove={() => {
+            noteDraftEdit();
+            setPollOpen(false);
+          }}
+        />
       ) : null}
 
       <AttachmentTray
@@ -308,6 +358,7 @@ export function Composer({
         pollOpen={pollOpen}
         canSchedule={canSchedule}
         onSchedulingChange={setScheduling}
+        onDraftEdit={noteDraftEdit}
       />
 
       {state.error ? (
@@ -388,7 +439,10 @@ export function Composer({
           <button
             type="button"
             className="nx-btn-ghost px-8 py-4 text-sm"
-            onClick={() => setPollOpen(true)}
+            onClick={() => {
+              noteDraftEdit();
+              setPollOpen(true);
+            }}
             disabled={pollOpen || hasMedia}
             aria-describedby={hasMedia ? 'composer-exclusive' : undefined}
           >
@@ -478,7 +532,10 @@ export function Composer({
         open={customOpen}
         onClose={() => setCustomOpen(false)}
         selected={custom}
-        onChange={setCustom}
+        onChange={(selection) => {
+          noteDraftEdit();
+          setCustom(selection);
+        }}
       />
     </form>
   );

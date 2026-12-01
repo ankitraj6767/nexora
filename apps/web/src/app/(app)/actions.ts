@@ -203,8 +203,8 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
     return feed.items.some((item) => item.id === created.id);
   });
 
-  // Revalidate even if the observation ended without seeing the post. It was already committed.
-  revalidatePath('/feed');
+  // Return the committed result independently of the feed's Flight tree. The composer can settle
+  // its local draft, then refresh its current no-store feed without coupling the two operations.
   if (altFailed) {
     // ok stays true so the composer clears — the post exists — while the message says what to fix.
     return {
