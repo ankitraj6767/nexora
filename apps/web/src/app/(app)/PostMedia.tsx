@@ -192,7 +192,12 @@ export function PostMedia({
   all?: boolean;
 }) {
   const t = useT();
-  const [open, setOpen] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const gallery = lightboxImages(media ?? []);
+  const selectedIndex = selectedId === null ? -1 : gallery.ids.indexOf(selectedId);
+  // A fresh read can reorder the READY album. Use only its currently eligible source for the
+  // selected photo, and close rather than swapping or reopening when that photo disappears.
+  if (selectedId !== null && selectedIndex === -1) setSelectedId(null);
   if (!media || media.length === 0) {
     return null;
   }
@@ -204,22 +209,21 @@ export function PostMedia({
     );
   }
 
-  const gallery = lightboxImages(media);
   const opener = (item: MediaView) => {
     const position = gallery.ids.indexOf(item.id);
     return position === -1
       ? {}
       : {
-          onOpen: () => setOpen(position),
+          onOpen: () => setSelectedId(item.id),
           openLabel: t('post.openImage', { n: position + 1, total: gallery.ids.length }),
         };
   };
   const viewer = (
     <Lightbox
       images={gallery.images}
-      index={open}
-      onIndex={setOpen}
-      onClose={() => setOpen(null)}
+      index={selectedIndex === -1 ? null : selectedIndex}
+      onIndex={(index) => setSelectedId(gallery.ids[index] ?? null)}
+      onClose={() => setSelectedId(null)}
     />
   );
 

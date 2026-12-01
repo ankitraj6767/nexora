@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, useTransition } from 'react';
-import { brand } from '@nexora/design-tokens';
 import type { ReasonOption } from '@/lib/types';
 import { useT } from '@/i18n/client';
 import type { MessageKey, Translator } from '@/i18n/translate';
@@ -89,22 +88,18 @@ export function ReportDialog({
   targetLabel,
   sourceSurface,
   reasons,
-  /** Offered only where blocking makes sense — never for the caller's own content. */
-  offerBlock = true,
 }: {
   targetType: 'POST' | 'PROFILE';
   targetId: string;
   targetLabel: string;
   sourceSurface: string;
   reasons: ReasonOption[];
-  offerBlock?: boolean;
 }) {
   const t = useT();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [detail, setDetail] = useState('');
-  const [alsoBlock, setAlsoBlock] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   const [isPending, startTransition] = useTransition();
@@ -139,14 +134,8 @@ export function ReportDialog({
   function submit() {
     setError(null);
     startTransition(async () => {
-      const result = await fileReport(
-        targetType,
-        targetId,
-        reason,
-        detail,
-        alsoBlock,
-        sourceSurface,
-      );
+      // Filing a report does not block the account; blocking remains a separate profile action.
+      const result = await fileReport(targetType, targetId, reason, detail, false, sourceSurface);
       if (result.ok) {
         setSent(true);
       } else {
@@ -201,7 +190,6 @@ export function ReportDialog({
               */}
               <p className="mt-8 text-sm text-text-muted">
                 {t('report.sentBody', { name: targetLabel })}
-                {alsoBlock ? ` ${t('report.sentBlocked')}` : ''}
               </p>
               <div className="mt-24 flex justify-end">
                 <button type="button" onClick={() => setOpen(false)} className="nx-btn-primary">
@@ -270,23 +258,6 @@ export function ReportDialog({
                       </p>
                     ) : null}
                   </div>
-
-                  {offerBlock ? (
-                    <label className="mt-16 flex cursor-pointer items-start gap-8 py-8 text-sm text-text">
-                      <input
-                        type="checkbox"
-                        checked={alsoBlock}
-                        onChange={(event) => setAlsoBlock(event.target.checked)}
-                        className="nx-focusable mt-4"
-                      />
-                      <span>
-                        {t('report.alsoBlock')}
-                        <span className="block text-xs text-text-muted">
-                          {t('report.alsoBlockHelp', { brand: brand.name })}
-                        </span>
-                      </span>
-                    </label>
-                  ) : null}
 
                   {error ? (
                     <p role="alert" className="mt-16 text-sm text-danger">

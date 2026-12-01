@@ -45,8 +45,8 @@ export async function reportReasons(): Promise<ReasonOption[]> {
  *                   and resolve to nothing, so they return the same 404 as an unknown id — this client
  *                   therefore only offers the two that work. Reporting a comment is not wired up, and
  *                   a menu item that always 404s would be worse than its absence.
- * @param alsoBlock  recorded server-side because it changes the useful follow-up, and it performs the
- *                   block as part of the same call
+ * @param alsoBlock  report metadata only. Filing does not block the account, and the Web report
+ *                   dialog does not claim a block.
  */
 export async function fileReport(
   targetType: 'POST' | 'PROFILE',
