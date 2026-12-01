@@ -12,7 +12,9 @@ vi.mock('@/lib/api', async (importOriginal) => ({
 
 const community = '11111111-1111-4111-8111-111111111111';
 const request = '22222222-2222-4222-8222-222222222222';
-const endpoint = `/api/v1/communities/${community}/join-requests/${request}`;
+// Keep these as whole routes: the existing web endpoint inventory checks every API literal.
+const approveEndpoint = `/api/v1/communities/${community}/join-requests/${request}/approve`;
+const denyEndpoint = `/api/v1/communities/${community}/join-requests/${request}/deny`;
 
 beforeEach(() => vi.resetAllMocks());
 
@@ -20,7 +22,7 @@ it('acknowledges the approval independently of document rendering, preserving th
   vi.mocked(api).mockResolvedValueOnce(undefined);
   expect(await approveJoinRequest(community, request)).toEqual({ ok: true });
   expect(revalidatePath).not.toHaveBeenCalled();
-  expect(api).toHaveBeenCalledExactlyOnceWith(`${endpoint}/approve`, { method: 'POST' });
+  expect(api).toHaveBeenCalledExactlyOnceWith(approveEndpoint, { method: 'POST' });
 });
 
 it('keeps the existing authority/business refusal and does not infer success', async () => {
@@ -32,7 +34,7 @@ it('keeps the existing authority/business refusal and does not infer success', a
     code: 'FORBIDDEN',
     error: 'This action is unavailable.',
   });
-  expect(api).toHaveBeenCalledExactlyOnceWith(`${endpoint}/approve`, { method: 'POST' });
+  expect(api).toHaveBeenCalledExactlyOnceWith(approveEndpoint, { method: 'POST' });
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 
@@ -41,7 +43,7 @@ it('retains denial independently, including moderation note and scoped invalidat
   expect(await denyJoinRequest(community, 'fixture', request, '  internal note  ')).toEqual({
     ok: true,
   });
-  expect(api).toHaveBeenCalledExactlyOnceWith(`${endpoint}/deny`, {
+  expect(api).toHaveBeenCalledExactlyOnceWith(denyEndpoint, {
     method: 'POST',
     body: { reason: 'internal note' },
   });
