@@ -2136,6 +2136,7 @@
     "lead": "Choose what we tell you about, and where.",
     "loadError": "We could not load your notification settings.",
     "saveFailed": "We could not save that change.",
+    "saveUnconfirmed": "We couldn’t confirm that change. Reload to check your settings.",
     "savedOne": "{label}: saved.",
     "channelInApp": "In app",
     "channelPush": "Push",

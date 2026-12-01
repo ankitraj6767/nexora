@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import {
   setCategoryChannels,
   type CategoryPreference,
@@ -101,35 +101,65 @@ type Channel = 'inApp' | 'push' | 'email';
  */
 export function PreferencesForm({ initial }: { initial: NotificationPreferencesView }) {
   const t = useT();
-  const [rows, setRows] = useState<CategoryPreference[]>(initial.categories);
+  const [view, setView] = useState(initial);
+  const rows = view.categories;
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const saving = useRef(false);
 
   const available: Record<Channel, boolean> = {
     inApp: true,
-    push: initial.pushAvailable,
-    email: initial.emailAvailable,
+    push: view.pushAvailable,
+    email: view.emailAvailable,
   };
 
   const toggle = (category: string, channel: Channel) => {
+    if (pending || saving.current || !available[channel]) return;
     const before = rows.find((row) => row.category === category);
-    if (!before) {
-      return;
-    }
+    if (!before) return;
+
     const after = { ...before, [channel]: !before[channel] };
-    setRows((current) => current.map((row) => (row.category === category ? after : row)));
+    const replaceCategory = (value: CategoryPreference) => {
+      setView((current) => ({
+        ...current,
+        categories: current.categories.map((row) => (row.category === category ? value : row)),
+      }));
+    };
+    const restore = (message: string) => {
+      replaceCategory(before);
+      setError(message);
+    };
+    saving.current = true;
+    replaceCategory(after);
     setError(null);
     setSaved(null);
 
     startTransition(async () => {
-      const result = await setCategoryChannels(category, after);
-      if (!result.ok) {
-        setRows((current) => current.map((row) => (row.category === category ? before : row)));
-        setError(result.error ?? t('notificationPrefs.saveFailed'));
-        return;
+      try {
+        const result = await setCategoryChannels(category, after);
+        if (!result.ok) {
+          restore(result.error ?? t('notificationPrefs.saveFailed'));
+          return;
+        }
+        const confirmed = result.view?.categories.find((row) => row.category === category);
+        if (!result.view || !confirmed) {
+          restore(t('notificationPrefs.saveUnconfirmed'));
+          return;
+        }
+        // The same existing PATCH returns the full current projection, including changes to other
+        // categories. Keeping the optimistic rows could later overwrite somebody's earlier opt-out.
+        setView(result.view);
+        if (confirmed[channel] !== after[channel]) {
+          setError(t('notificationPrefs.saveUnconfirmed'));
+          return;
+        }
+        setSaved(t('notificationPrefs.savedOne', { label: describe(category, t).label }));
+      } catch {
+        restore(t('notificationPrefs.saveUnconfirmed'));
+      } finally {
+        saving.current = false;
       }
-      setSaved(t('notificationPrefs.savedOne', { label: describe(category, t).label }));
     });
   };
 
@@ -147,11 +177,11 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
 
   return (
     <div className="space-y-24">
-      {!initial.pushAvailable || !initial.emailAvailable ? (
+      {!view.pushAvailable || !view.emailAvailable ? (
         <p className="nx-card p-12 text-xs text-text-muted">
-          {!initial.pushAvailable && !initial.emailAvailable
+          {!view.pushAvailable && !view.emailAvailable
             ? t('notificationPrefs.noPushNoEmail')
-            : !initial.pushAvailable
+            : !view.pushAvailable
               ? t('notificationPrefs.noPush')
               : t('notificationPrefs.noEmail')}
         </p>
