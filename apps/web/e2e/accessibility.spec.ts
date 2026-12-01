@@ -1,5 +1,26 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { createVerifiedAccount, signIn } from './helpers/account';
+
+async function expectRobotsDirectives(page: Page, expected: readonly [string, string]) {
+  // Metadata can be streamed into the body or appear twice in the head during navigation.
+  // Every copy must state the same policy; choosing a single tag could hide a conflict.
+  const tags = page.locator('meta[name="robots" i]');
+  await expect.poll(() => tags.count()).toBeGreaterThan(0);
+  const directives = await tags.evaluateAll((elements) =>
+    elements.map((element) =>
+      Array.from(
+        new Set(
+          (element.getAttribute('content') ?? '')
+            .split(',')
+            .map((token) => token.trim().toLowerCase())
+            .filter(Boolean),
+        ),
+      ).sort(),
+    ),
+  );
+  expect(directives.length).toBeGreaterThan(0);
+  for (const tokens of directives) expect(tokens).toEqual([...expected].sort());
+}
 
 /**
  * Accessibility checks that a machine can actually settle.
@@ -152,14 +173,12 @@ test.describe('accessibility', () => {
   test('the signed-out landing page is indexable and the feed is not', async ({ page }) => {
     await page.goto('/');
     // Public pages must be indexable for shared links to work.
-    const landingRobots = await page.locator('meta[name="robots"]').getAttribute('content');
-    expect(landingRobots ?? 'index').not.toContain('noindex');
+    await expectRobotsDirectives(page, ['index', 'follow']);
 
     const account = await createVerifiedAccount('e2eseo');
     await signIn(page, account);
 
     // Brief §83: private content must never leak through SEO.
-    const feedRobots = await page.locator('meta[name="robots"]').getAttribute('content');
-    expect(feedRobots).toContain('noindex');
+    await expectRobotsDirectives(page, ['noindex', 'nofollow']);
   });
 });
