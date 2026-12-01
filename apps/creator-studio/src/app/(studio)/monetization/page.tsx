@@ -1,8 +1,9 @@
 import type { Metadata } from 'next';
-import { apiOrForbidden } from '@/lib/api';
+import { Suspense } from 'react';
+import { api, apiOrForbidden } from '@/lib/api';
 import { exactCount, shortDateTime } from '@/lib/format';
 import { AccessNotice, PageHeader } from '@/components/ui';
-import type { MonetizationReadiness, ReadinessCheck } from '@/lib/types';
+import type { MetaConfig, MonetizationReadiness, ReadinessCheck } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Monetization' };
 
@@ -27,7 +28,7 @@ const CHECK_COPY: Record<string, { title: string; unmet: string }> = {
   },
   VERIFIED_PHONE: {
     title: 'Verified phone number',
-    unmet: 'Add and verify a phone number in the main app’s account settings.',
+    unmet: '',
   },
   SECOND_FACTOR: {
     title: 'Two-step sign-in',
@@ -43,6 +44,27 @@ const CHECK_COPY: Record<string, { title: string; unmet: string }> = {
     unmet: '',
   },
 };
+
+const PHONE_STATUS_UNKNOWN =
+  'We couldn’t confirm whether phone verification is available right now.';
+
+async function phoneVerificationGuidance(): Promise<string> {
+  const config = await api<MetaConfig>('/api/v1/meta/config', { anonymous: true }).catch(
+    () => null,
+  );
+  const available = config?.capabilities?.phoneSignIn;
+  if (available === true) {
+    return 'Add and verify a phone number in the main app’s account settings.';
+  }
+  if (available === false) {
+    return 'Phone verification isn’t available on this deployment.';
+  }
+  return PHONE_STATUS_UNKNOWN;
+}
+
+async function PhoneGuidance({ text }: { text: Promise<string> }) {
+  return <p className="mt-4 text-xs text-text-muted">{await text}</p>;
+}
 
 function measure(check: ReadinessCheck): string | null {
   if (check.current === undefined || check.threshold === undefined) {
@@ -77,6 +99,13 @@ export default async function MonetizationPage() {
   const readiness = await apiOrForbidden<MonetizationReadiness>(
     '/api/v1/creators/me/monetization-readiness',
   );
+  // Account verification and the ability to send a new code are separate facts. This optional
+  // read belongs to the phone row only; leave the rest of the authorized checklist able to stream.
+  const phoneGuidance = readiness?.checks.some(
+    (check) => check.key === 'VERIFIED_PHONE' && check.status === 'NOT_MET',
+  )
+    ? phoneVerificationGuidance()
+    : null;
 
   return (
     <>
@@ -124,7 +153,17 @@ export default async function MonetizationPage() {
                     {numbers ? (
                       <p className="nx-num mt-2 text-xs text-text-muted">{numbers}</p>
                     ) : null}
-                    {check.status === 'NOT_MET' && copy.unmet ? (
+                    {check.status === 'NOT_MET' &&
+                    check.key === 'VERIFIED_PHONE' &&
+                    phoneGuidance ? (
+                      <Suspense
+                        fallback={
+                          <p className="mt-4 text-xs text-text-muted">{PHONE_STATUS_UNKNOWN}</p>
+                        }
+                      >
+                        <PhoneGuidance text={phoneGuidance} />
+                      </Suspense>
+                    ) : check.status === 'NOT_MET' && copy.unmet ? (
                       <p className="mt-4 text-xs text-text-muted">{copy.unmet}</p>
                     ) : null}
                     {check.status === 'NOT_TRACKED' ? (

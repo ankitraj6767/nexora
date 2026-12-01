@@ -331,13 +331,15 @@ export interface Page<T> {
   totalCount?: number | null;
 }
 
-/** `GET /api/v1/meta/config` — product limits, needed to render the composer honestly. */
+/** `GET /api/v1/meta/config` — product limits and optional capabilities for Creator Studio. */
 export interface MetaConfig {
   productName: string;
   postBodyMaxChars: number;
   commentBodyMaxChars: number;
   mediaPerPostMax: number;
   pageSizeMax: number;
+  /** Whether this deployment can send the SMS codes used by account phone verification. */
+  capabilities?: { phoneSignIn?: boolean };
 }
 
 /** `GET /api/v1/meta/reaction-types` — `MetaController.ReactionType`, the configurable catalogue. */
