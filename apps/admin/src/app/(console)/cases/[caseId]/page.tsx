@@ -11,19 +11,18 @@ import {
   timestamp,
 } from '@/lib/format';
 import { callerPermissions } from '@/lib/permissions';
-import { param, queryOf, read } from '@/lib/read';
-import type { CaseDetail, CaseNote, Page } from '@/lib/types';
-import { CursorPager, Empty, ErrorState, NoAccess, Panel, ReadFailure } from '../../Panel';
+import { param } from '@/lib/read';
+import { readCaseNotes } from '@/lib/case-notes';
+import type { CaseDetail } from '@/lib/types';
+import { Empty, ErrorState, NoAccess, Panel } from '../../Panel';
 import { CaseContentReveal } from './CaseContentReveal';
 import { CaseMessagesReveal } from './CaseMessagesReveal';
 import { DecisionForm } from './DecisionForm';
 import { EscalateButton } from './EscalateButton';
-import { NoteForm } from './NoteForm';
+import { CaseNotes } from './CaseNotes';
 import { ReleaseButton } from './ReleaseButton';
 
 export const metadata: Metadata = { title: 'Case' };
-
-const NOTES_PAGE_SIZE = 50;
 
 /** Case targets whose content is private messages, read only through their own panel. */
 const MESSAGE_TARGETS = new Set(['MESSAGE', 'CONVERSATION']);
@@ -96,12 +95,7 @@ export default async function CasePage({
   const messageCase = MESSAGE_TARGETS.has(summary.targetType);
 
   const [notes, permissions] = await Promise.all([
-    read<Page<CaseNote>>(
-      `/api/v1/moderation/cases/${encodeURIComponent(summary.caseId)}/notes${queryOf({
-        cursor: notesCursor,
-        limit: String(NOTES_PAGE_SIZE),
-      })}`,
-    ),
+    readCaseNotes(summary.caseId, notesCursor),
     // Only needed to decide whether to offer the message panel at all. It is an audited account read,
     // so it is not made for any other case.
     messageCase ? callerPermissions() : Promise.resolve(null),
@@ -214,56 +208,13 @@ export default async function CasePage({
             title="Notes"
             description="Reviewer notes on this case, oldest first. Append-only; reading them is recorded."
           >
-            {notes.status !== 'ok' ? (
-              <ReadFailure result={notes} permission="moderation:case:read" />
-            ) : notes.data.items.length === 0 && !notesCursor ? (
-              <Empty hint="Staff-raised cases start with the note that raised them.">
-                No notes yet.
-              </Empty>
-            ) : (
-              <>
-                <ol className="divide-y divide-border" aria-label="Case notes, oldest first">
-                  {notes.data.items.map((note) => (
-                    <li key={note.noteId} className="px-16 py-12 text-sm">
-                      <div className="flex flex-wrap items-center gap-8 text-xs text-text-muted">
-                        <span className="font-medium text-text">
-                          {note.byYou ? (
-                            'You'
-                          ) : note.authorHandle ? (
-                            `@${note.authorHandle}`
-                          ) : (
-                            <span title={note.authorId}>{shortId(note.authorId)}</span>
-                          )}
-                        </span>
-                        {note.kind === 'ESCALATION' ? (
-                          <span className="nx-pill-warning">
-                            Escalation
-                            {note.fromQueue && note.toQueue
-                              ? note.fromQueue === note.toQueue
-                                ? ` · stayed in ${note.toQueue}`
-                                : ` · ${note.fromQueue} → ${note.toQueue}`
-                              : ''}
-                          </span>
-                        ) : (
-                          <span className="nx-pill-neutral">Note</span>
-                        )}
-                        <time className="ml-auto" dateTime={note.createdAt}>
-                          {timestamp(note.createdAt)}
-                        </time>
-                      </div>
-                      <p className="mt-4 whitespace-pre-wrap break-words text-text">{note.body}</p>
-                    </li>
-                  ))}
-                </ol>
-                <CursorPager
-                  path={`/cases/${encodeURIComponent(summary.caseId)}`}
-                  params={{ lock, notesCursor }}
-                  nextCursor={notes.data.nextCursor}
-                  cursorParam="notesCursor"
-                />
-              </>
-            )}
-            <NoteForm caseId={summary.caseId} />
+            <CaseNotes
+              key={JSON.stringify([summary.caseId, lock, notesCursor])}
+              caseId={summary.caseId}
+              initialNotes={notes}
+              lock={lock}
+              notesCursor={notesCursor}
+            />
           </Panel>
         </div>
 

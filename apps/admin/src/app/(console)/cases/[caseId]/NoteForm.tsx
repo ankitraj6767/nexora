@@ -1,6 +1,7 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { CaseNotesRead } from '@/lib/case-notes';
 import type { ActionResult } from '@/lib/action-result';
 import { REVIEW_NOTE_MAX, REVIEW_NOTE_MIN } from '@/lib/limits';
 import { Feedback } from '../../Confirm';
@@ -13,10 +14,27 @@ import { addCaseNote } from './actions';
  * notes. But it is permanent — the server keeps notes append-only — so the form says that before the
  * reviewer writes, not after.
  */
-export function NoteForm({ caseId }: { caseId: string }) {
+export function NoteForm({
+  caseId,
+  pageRequest,
+  onRead,
+}: {
+  caseId: string;
+  pageRequest?: { cursor?: string };
+  onRead: (page: CaseNotesRead) => void;
+}) {
   const [body, setBody] = useState('');
   const [result, setResult] = useState<ActionResult | null>(null);
   const [pending, setPending] = useState(false);
+  const requestInFlight = useRef(false);
+  const mounted = useRef(false);
+  const [uncertain, setUncertain] = useState(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const fieldId = useId();
   const hintId = useId();
   const length = body.trim().length;
@@ -27,19 +45,40 @@ export function NoteForm({ caseId }: { caseId: string }) {
       className="space-y-8 border-t border-border p-16"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!valid || pending) {
+        if (!valid || requestInFlight.current || uncertain) {
           return;
         }
+        const location = window.location.href;
+        const isCurrent = () => mounted.current && window.location.href === location;
+        const markUnconfirmed = () => {
+          if (!isCurrent()) return;
+          setUncertain(true);
+          setResult({
+            error:
+              'The result could not be confirmed. Reload to check the notes before adding it again.',
+          });
+        };
+        requestInFlight.current = true;
         setPending(true);
         setResult(null);
-        void addCaseNote(caseId, body)
+        void addCaseNote(caseId, body, pageRequest)
           .then((outcome) => {
-            setResult(outcome);
-            if (outcome.note) {
+            if (!isCurrent()) return;
+            if (outcome.unconfirmed) {
+              markUnconfirmed();
+              return;
+            }
+            setResult({ success: outcome.success, error: outcome.error });
+            if (outcome.recorded) {
               setBody('');
+              if (outcome.notes) onRead(outcome.notes);
             }
           })
-          .finally(() => setPending(false));
+          .catch(markUnconfirmed)
+          .finally(() => {
+            requestInFlight.current = false;
+            if (mounted.current) setPending(false);
+          });
       }}
     >
       <Feedback result={result} />
@@ -61,7 +100,7 @@ export function NoteForm({ caseId }: { caseId: string }) {
         Visible to everybody who can read this case, never to the account or the reporters. Notes
         cannot be edited or deleted. {length}/{REVIEW_NOTE_MAX}
       </p>
-      <button type="submit" className="nx-btn-secondary" disabled={!valid || pending}>
+      <button type="submit" className="nx-btn-secondary" disabled={!valid || pending || uncertain}>
         {pending ? 'Adding…' : 'Add note'}
       </button>
     </form>

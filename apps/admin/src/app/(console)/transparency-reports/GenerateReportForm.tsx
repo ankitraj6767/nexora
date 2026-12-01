@@ -1,8 +1,8 @@
 'use client';
 
-import { useId, useState, type FormEvent } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { ActionResult } from '@/lib/action-result';
+import { isUuid } from '@/lib/validate';
 import { Feedback } from '../Confirm';
 import { generateReport } from './actions';
 
@@ -31,11 +31,17 @@ export function GenerateReportForm({
   latestEnd: string;
 }) {
   const id = useId();
-  const router = useRouter();
+  const mounted = useRef(false);
   const [periodStart, setPeriodStart] = useState(defaultStart);
   const [periodEnd, setPeriodEnd] = useState(defaultEnd);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<ActionResult | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const fieldError = (field: string) => result?.fieldErrors?.[field];
   const describe = (field: string, hintId: string) =>
@@ -49,13 +55,26 @@ export function GenerateReportForm({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const originHref = window.location.href;
     setPending(true);
     setResult(null);
     try {
       const outcome = await generateReport(periodStart, periodEnd);
       setResult(outcome);
-      if (outcome.report) {
-        router.push(`/transparency-reports/${outcome.report.id}`);
+      const report = outcome.report;
+      // A generated draft has its own authorized read route. Load it directly
+      // instead of relying on a second App Router update after the action.
+      if (
+        mounted.current &&
+        window.location.href === originHref &&
+        outcome.success &&
+        !outcome.error &&
+        report?.status === 'DRAFT' &&
+        report.periodStart === periodStart &&
+        report.periodEnd === periodEnd &&
+        isUuid(report.id)
+      ) {
+        window.location.assign(`/transparency-reports/${report.id}`);
       }
     } finally {
       setPending(false);

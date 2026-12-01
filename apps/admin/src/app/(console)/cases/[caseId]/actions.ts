@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { formInteger, formString } from '@/lib/form';
+import { readCaseNotes, type CaseNotesRead } from '@/lib/case-notes';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import {
   ESCALATION_NOTE_MAX,
@@ -162,6 +163,7 @@ export async function escalateCase(caseId: string, note?: string): Promise<Actio
 }
 
 const CASE_ID_PATTERN = /^[0-9a-f-]{36}$/i;
+const NOTE_RECEIPT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
  * Appends a reviewer note to a case. Append-only on the server (V1066): there is no edit or delete, so a
@@ -170,7 +172,8 @@ const CASE_ID_PATTERN = /^[0-9a-f-]{36}$/i;
 export async function addCaseNote(
   caseId: string,
   body: string,
-): Promise<ActionResult & { note?: CaseNote }> {
+  pageRequest?: { cursor?: string },
+): Promise<ActionResult & { recorded?: true; unconfirmed?: true; notes?: CaseNotesRead }> {
   if (!CASE_ID_PATTERN.test(caseId)) {
     return { error: 'That is not a valid case id.' };
   }
@@ -187,11 +190,32 @@ export async function addCaseNote(
       body: { body: trimmed },
     });
   } catch (error) {
-    return describeFailure(error, 'moderation:case:comment');
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      return describeFailure(error, 'moderation:case:comment');
+    }
+    return { unconfirmed: true };
   }
-  revalidatePath(`/cases/${caseId}`);
+  if (
+    !note ||
+    typeof note.noteId !== 'string' ||
+    !NOTE_RECEIPT_ID.test(note.noteId) ||
+    typeof note.authorId !== 'string' ||
+    !NOTE_RECEIPT_ID.test(note.authorId) ||
+    note.byYou !== true ||
+    note.kind !== 'COMMENT' ||
+    typeof note.body !== 'string' ||
+    !note.body ||
+    typeof note.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(note.createdAt))
+  ) {
+    return { unconfirmed: true };
+  }
+  // Replace implicit route revalidation with the authoritative notes page. This does not re-read
+  // unrelated case panels, replay the append, or insert the POST receipt into an ordered page.
+  const notes = pageRequest ? await readCaseNotes(caseId, pageRequest.cursor) : undefined;
   return {
-    note,
+    recorded: true,
+    notes,
     success: 'Note added. Notes cannot be edited or deleted; add another to correct it.',
   };
 }
