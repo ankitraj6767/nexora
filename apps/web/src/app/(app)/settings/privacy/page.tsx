@@ -2,6 +2,7 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
 import { api, ApiError } from '@/lib/api';
+import { getViewer } from '@/lib/viewer';
 import { PrivacyForm } from './PrivacyForm';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -40,14 +41,16 @@ interface SettingsResponse {
  * That keeps grouping automatic for settings this file has never heard of.
  */
 export default async function PrivacySettingsPage() {
-  const t = await getT();
+  const [t, viewer] = await Promise.all([getT(), getViewer()]);
   let settings: SettingsResponse | null = null;
   let error: string | null = null;
 
-  try {
-    settings = await api<SettingsResponse>('/api/v1/privacy/settings');
-  } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : t('privacySettings.loadError');
+  if (viewer.kind === 'signed-in') {
+    try {
+      settings = await api<SettingsResponse>('/api/v1/privacy/settings');
+    } catch (caught) {
+      error = caught instanceof ApiError ? caught.message : t('privacySettings.loadError');
+    }
   }
 
   return (
@@ -73,13 +76,13 @@ export default async function PrivacySettingsPage() {
         </div>
       ) : null}
 
-      {settings ? (
+      {settings && viewer.kind === 'signed-in' ? (
         <>
           {settings.minor ? (
             <p className="nx-card p-16 text-sm text-text-muted">{t('privacySettings.minor')}</p>
           ) : null}
 
-          <PrivacyForm settings={settings.settings} minor={settings.minor} />
+          <PrivacyForm key={viewer.me.userId} settings={settings.settings} minor={settings.minor} />
         </>
       ) : null}
     </div>

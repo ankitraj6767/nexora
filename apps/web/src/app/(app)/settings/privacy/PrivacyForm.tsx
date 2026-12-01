@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useMemo, useState, useTransition } from 'react';
+import { useId, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { updatePrivacySettings } from '../settings-actions';
@@ -14,8 +14,8 @@ import { updatePrivacySettings } from '../settings-actions';
  * toggled one switch, opt them out of every future default change including ones that make the platform
  * safer.
  *
- * This therefore keeps the server's values as a baseline and diffs against them on save. It is why the
- * component holds state at all rather than being a plain `<form action={…}>`.
+ * This therefore keeps a draft of deliberate edits only and displays the latest server value for
+ * everything else. A refreshed default must never be sent back as a user choice.
  *
  * <h2>"Using the default" is shown, not hidden</h2>
  * `explicit: false` means the value is inherited and will move if we change the default. That is a real
@@ -194,48 +194,51 @@ export function PrivacyForm({
   minor?: boolean;
 }) {
   const t = useT();
-  // The server's values, as rendered. The diff baseline.
-  const baseline = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const setting of settings) {
-      map.set(setting.key, setting.value);
-    }
-    return map;
-  }, [settings]);
-
-  const [values, setValues] = useState<Map<string, string>>(new Map(baseline));
+  const [draft, setDraft] = useState(() => new Map<string, Pick<SettingValue, 'kind' | 'value'>>());
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const isLocked = (setting: SettingValue) => minor && MINOR_LOCKED.has(setting.key);
 
-  const changed = useMemo(() => {
-    const diff: Record<string, string | boolean> = {};
-    for (const [key, value] of values) {
-      if (baseline.get(key) !== value) {
-        const kind = settings.find((setting) => setting.key === key)?.kind;
-        // Booleans must go over the wire as booleans: the server validates by kind and would reject
-        // the string "true" for a flag.
-        diff[key] = kind === 'BOOLEAN' ? value === 'true' : value;
-      }
+  // A revalidated page keeps this component mounted. Drop drafts that have converged or no longer
+  // apply to a current editable row; otherwise they could resurface on the next read.
+  const edits = new Map<string, Pick<SettingValue, 'kind' | 'value'>>();
+  for (const setting of settings) {
+    const edit = draft.get(setting.key);
+    if (edit?.kind === setting.kind && edit.value !== setting.value && !isLocked(setting)) {
+      edits.set(setting.key, edit);
     }
-    return diff;
-  }, [values, baseline, settings]);
+  }
+  if (edits.size !== draft.size) setDraft(edits);
 
-  const changedCount = Object.keys(changed).length;
+  const changedCount = edits.size;
 
-  function set(key: string, value: string) {
+  function set(setting: SettingValue, value: string) {
+    if (isLocked(setting)) return;
     setSaved(false);
-    setValues((previous) => new Map(previous).set(key, value));
+    setDraft((previous) => {
+      const next = new Map(previous);
+      if (value === setting.value) next.delete(setting.key);
+      else next.set(setting.key, { kind: setting.kind, value });
+      return next;
+    });
   }
 
   function save() {
+    if (edits.size === 0 || isPending) return;
+    const changed = Object.fromEntries(
+      [...edits].map(([key, { kind, value }]) => [
+        key,
+        kind === 'BOOLEAN' ? value === 'true' : value,
+      ]),
+    );
     setError(null);
     startTransition(async () => {
       const result = await updatePrivacySettings(changed);
       if (result.ok) {
         setSaved(true);
-        // The server response is the new truth, but `revalidatePath` re-renders the page anyway, which
-        // re-seeds the baseline from fresh props. Nothing to reconcile here.
+        // The server revalidates this route. Matching drafts are reconciled against its new values
+        // independently of the success state, without losing a more recent local edit.
       } else {
         setError(result.error ?? t('privacySettings.saveFailed'));
       }
@@ -264,9 +267,9 @@ export function PrivacyForm({
                 <li key={setting.key}>
                   <SettingRow
                     setting={setting}
-                    value={values.get(setting.key) ?? setting.value}
-                    onChange={(next) => set(setting.key, next)}
-                    locked={minor && MINOR_LOCKED.has(setting.key)}
+                    value={edits.get(setting.key)?.value ?? setting.value}
+                    onChange={(next) => set(setting, next)}
+                    locked={isLocked(setting)}
                   />
                 </li>
               ))}
@@ -285,9 +288,9 @@ export function PrivacyForm({
               <li key={setting.key}>
                 <SettingRow
                   setting={setting}
-                  value={values.get(setting.key) ?? setting.value}
-                  onChange={(next) => set(setting.key, next)}
-                  locked={minor && MINOR_LOCKED.has(setting.key)}
+                  value={edits.get(setting.key)?.value ?? setting.value}
+                  onChange={(next) => set(setting, next)}
+                  locked={isLocked(setting)}
                 />
               </li>
             ))}
