@@ -2,10 +2,10 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
 import { api, ApiError } from '@/lib/api';
-import type { DataRequestView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { ExportPanel } from './ExportPanel';
 import { DangerZone } from './DangerZone';
+import { type HistoryRequest, parseRequestHistory, requestTypeLabels } from './request-history';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('settings.account') };
@@ -21,16 +21,12 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 export default async function AccountSettingsPage() {
   const t = await getT();
-  let requests: DataRequestView[] | null = null;
+  let requests: HistoryRequest[] | null = null;
   let error: string | null = null;
 
   try {
-    const result = await api<DataRequestView[]>('/api/v1/users/me/data-requests');
-    if (Array.isArray(result)) {
-      requests = result;
-    } else {
-      error = t('accountData.loadError');
-    }
+    requests = parseRequestHistory(await api<unknown>('/api/v1/users/me/data-requests'));
+    if (requests === null) error = t('accountData.loadError');
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('accountData.loadError');
   }
@@ -150,9 +146,7 @@ export default async function AccountSettingsPage() {
               <li key={request.requestId} className="flex items-center justify-between gap-8 p-12">
                 <span className="min-w-0">
                   <span className="block text-sm text-text">
-                    {request.type === 'EXPORT'
-                      ? t('accountData.typeExport')
-                      : t('accountData.typeDeletion')}
+                    {t(requestTypeLabels[request.type])}
                   </span>
                   <span className="block text-xs text-text-muted">
                     {request.status}
