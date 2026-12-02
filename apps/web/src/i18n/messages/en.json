@@ -3119,6 +3119,8 @@
     "gridItemUntitled": "Reel from {time}"
   },
   "security": {
+    "sectionLoadError": "We could not load this section. Try again before making changes here.",
+    "loadingOtherSettings": "Loading other security settings…",
     "loadError": "We could not load your security settings.",
     "sessionsLinkDesc": "Devices with access to your account, and recent sign-ins.",
     "passkeysUnavailable": "Passkeys are not enabled on this server yet.",

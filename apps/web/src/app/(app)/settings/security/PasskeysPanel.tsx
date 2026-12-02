@@ -10,7 +10,7 @@ import { useT } from '@/i18n/client';
 
 export interface PasskeyView {
   id: string;
-  label?: string;
+  label?: string | null;
   backedUp: boolean;
   userVerificationCapable: boolean;
   createdAt: string;

@@ -1,67 +1,130 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { api, ApiError } from '@/lib/api';
+import { Suspense } from 'react';
+import { api } from '@/lib/api';
 import { PasswordPanel } from './PasswordPanel';
 import { TotpPanel } from './TotpPanel';
-import { PasskeysPanel, type PasskeyView } from './PasskeysPanel';
+import { PasskeysPanel } from './PasskeysPanel';
 import { EmailPanel } from './EmailPanel';
-import { PhonePanel, type PhoneStatus } from './PhonePanel';
-import { ConnectedAccountsPanel, type ConnectedAccountsStatus } from './ConnectedAccountsPanel';
+import { PhonePanel } from './PhonePanel';
+import { ConnectedAccountsPanel } from './ConnectedAccountsPanel';
+import { readSecuritySettings } from './security-read';
 import { oauthErrorMessage } from '@/lib/oauth';
-import { webauthnAvailable } from '@/lib/capabilities';
 import { getT } from '@/i18n/server';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('settings.security') };
 }
 
-interface MfaStatus {
-  totpEnrolled: boolean;
-  recoveryCodesRemaining: number;
-  methods: string[];
-  webauthnCredentials: number;
-  webauthnAvailable: boolean;
+const READ_DEADLINE_MS = 5_000;
+
+function Unavailable({
+  title,
+  description,
+  retry,
+}: {
+  title?: string;
+  description: string;
+  retry: string;
+}) {
+  return (
+    <section aria-label={title} className="nx-card p-16">
+      {title ? <h2 className="text-base font-semibold">{title}</h2> : null}
+      <p role="alert" className="mt-4 text-sm text-text">
+        {description}
+      </p>
+      <form action="/settings/security" method="get" className="mt-12">
+        <button type="submit" className="nx-btn-secondary">
+          {retry}
+        </button>
+      </form>
+    </section>
+  );
+}
+
+async function SecurityPanels({
+  searchParams,
+}: {
+  searchParams: Promise<{ connected?: string; oauth?: string }>;
+}) {
+  const [t, { connected: justConnected, oauth }, settings] = await Promise.all([
+    getT(),
+    searchParams,
+    readSecuritySettings((path, options) =>
+      api<unknown>(path, { ...options, signal: AbortSignal.timeout(READ_DEADLINE_MS) }),
+    ),
+  ]);
+  const retry = t('common.retry');
+  const sectionError = t('security.sectionLoadError');
+  if (settings.kind === 'mfaUnavailable' || !settings.factors) {
+    return <Unavailable description={t('security.loadError')} retry={retry} />;
+  }
+
+  const { mfa, factors, passkeys, phone, connected } = settings;
+  return (
+    <>
+      <TotpPanel
+        enrolled={mfa.totpEnrolled}
+        recoveryCodesRemaining={mfa.recoveryCodesRemaining}
+        factors={factors}
+      />
+      {passkeys.kind === 'ready' ? (
+        <PasskeysPanel passkeys={passkeys.value} factors={factors} />
+      ) : passkeys.kind === 'unavailable' ? (
+        <Unavailable
+          title={t('security.passkeys.heading')}
+          description={sectionError}
+          retry={retry}
+        />
+      ) : (
+        <section className="nx-card p-16">
+          <h2 className="text-base font-semibold">{t('security.passkeys.heading')}</h2>
+          <p className="mt-4 text-xs text-text-muted">{t('security.passkeysUnavailable')}</p>
+        </section>
+      )}
+      <EmailPanel factors={factors} />
+      {phone.kind === 'ready' ? (
+        <PhonePanel status={phone.value} factors={factors} />
+      ) : (
+        <Unavailable
+          title={t('auth.phoneRegister.number')}
+          description={sectionError}
+          retry={retry}
+        />
+      )}
+      {connected.kind === 'ready' ? (
+        <ConnectedAccountsPanel
+          status={connected.value}
+          factors={factors}
+          notice={
+            justConnected === 'google' || justConnected === 'apple'
+              ? t('security.connected.justConnected', {
+                  provider: justConnected === 'google' ? 'Google' : 'Apple',
+                })
+              : oauthErrorMessage(oauth)
+          }
+        />
+      ) : (
+        <Unavailable
+          title={t('security.connected.heading')}
+          description={sectionError}
+          retry={retry}
+        />
+      )}
+    </>
+  );
 }
 
 /**
- * Security: password, second factors, passkeys, email, phone, and a link to devices.
- *
- * Linked from the security-alert and contact-change emails (`AuthMailer` → `/settings/security`), so it
- * has to work for somebody arriving mid-incident: the page loads the factor status first, and every panel
- * renders from the server's answer rather than from anything the browser remembers.
+ * A signed-in user responding to a security alert needs the device link and password change even
+ * when a different settings service cannot respond. Those two actions have their own server gates.
  */
 export default async function SecuritySettingsPage({
   searchParams,
 }: {
   searchParams: Promise<{ connected?: string; oauth?: string }>;
 }) {
-  const { connected: justConnected, oauth } = await searchParams;
   const t = await getT();
-  let status: MfaStatus | null = null;
-  let passkeys: PasskeyView[] = [];
-  let phone: PhoneStatus | null = null;
-  let connectedAccounts: ConnectedAccountsStatus | null = null;
-  let error: string | null = null;
-  // Two answers to one question — `/auth/mfa` and `/meta/config` derive it identically — and both must say yes
-  // before a passkey control is drawn.
-  const passkeysCapable = await webauthnAvailable();
-
-  try {
-    status = await api<MfaStatus>('/api/v1/auth/mfa');
-    if (status.webauthnAvailable && passkeysCapable) {
-      passkeys = await api<PasskeyView[]>('/api/v1/auth/webauthn/credentials');
-    }
-    phone = await api<PhoneStatus>('/api/v1/auth/contact/phone');
-    connectedAccounts = await api<ConnectedAccountsStatus>('/api/v1/auth/oauth');
-  } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : t('security.loadError');
-  }
-
-  const factors = {
-    code: Boolean(status?.totpEnrolled) || (status?.recoveryCodesRemaining ?? 0) > 0,
-    passkey: Boolean(status?.webauthnAvailable) && passkeysCapable && passkeys.length > 0,
-  };
-
   return (
     <div className="space-y-24">
       <div>
@@ -74,64 +137,26 @@ export default async function SecuritySettingsPage({
         </Link>
         <h1 className="mt-4 text-xl">{t('settings.security')}</h1>
       </div>
-
-      {error || !status ? (
-        <div role="alert" className="nx-card p-24">
-          <p className="text-sm text-text">{error ?? t('security.loadError')}</p>
-          <Link href="/settings/security" className="nx-btn-secondary mt-16">
-            {t('common.retry')}
-          </Link>
-        </div>
-      ) : (
-        <>
-          <Link
-            href="/settings/security/sessions"
-            className="nx-card nx-focusable flex items-center justify-between gap-16 p-16 hover:bg-surface-hover"
-          >
-            <span>
-              <span className="block text-sm font-semibold text-text">
-                {t('security.sessions.title')}
-              </span>
-              <span className="mt-2 block text-xs text-text-muted">
-                {t('security.sessionsLinkDesc')}
-              </span>
-            </span>
-            <span aria-hidden="true" className="text-text-subtle">
-              →
-            </span>
-          </Link>
-
-          <PasswordPanel />
-          <TotpPanel
-            enrolled={status.totpEnrolled}
-            recoveryCodesRemaining={status.recoveryCodesRemaining}
-            factors={factors}
-          />
-          {status.webauthnAvailable && passkeysCapable ? (
-            <PasskeysPanel passkeys={passkeys} factors={factors} />
-          ) : (
-            <section className="nx-card p-16">
-              <h2 className="text-base font-semibold">{t('security.passkeys.heading')}</h2>
-              <p className="mt-4 text-xs text-text-muted">{t('security.passkeysUnavailable')}</p>
-            </section>
-          )}
-          <EmailPanel factors={factors} />
-          {phone ? <PhonePanel status={phone} factors={factors} /> : null}
-          {connectedAccounts ? (
-            <ConnectedAccountsPanel
-              status={connectedAccounts}
-              factors={factors}
-              notice={
-                justConnected === 'google' || justConnected === 'apple'
-                  ? t('security.connected.justConnected', {
-                      provider: justConnected === 'google' ? 'Google' : 'Apple',
-                    })
-                  : oauthErrorMessage(oauth)
-              }
-            />
-          ) : null}
-        </>
-      )}
+      <Link
+        href="/settings/security/sessions"
+        className="nx-card nx-focusable flex items-center justify-between gap-16 p-16 hover:bg-surface-hover"
+      >
+        <span>
+          <span className="block text-sm font-semibold text-text">
+            {t('security.sessions.title')}
+          </span>
+          <span className="mt-2 block text-xs text-text-muted">
+            {t('security.sessionsLinkDesc')}
+          </span>
+        </span>
+        <span aria-hidden="true" className="text-text-subtle">
+          →
+        </span>
+      </Link>
+      <PasswordPanel />
+      <Suspense fallback={<p role="status">{t('security.loadingOtherSettings')}</p>}>
+        <SecurityPanels searchParams={searchParams} />
+      </Suspense>
     </div>
   );
 }
