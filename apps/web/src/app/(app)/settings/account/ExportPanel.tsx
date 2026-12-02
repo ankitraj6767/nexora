@@ -45,7 +45,7 @@ function formatBytes(bytes: number, locale: string): string {
  * (days). Only the second is worth telling somebody, because the first is already spent by the time they
  * read it.
  */
-export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
+export function ExportPanel({ requests }: { requests: DataRequestView[] | null }) {
   const { t, formatLocale } = useLocale();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -102,12 +102,17 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
       window.location.href = result.url;
     });
 
-  const latest = requests[0];
+  const knownRequests = requests ?? [];
+  const latest = knownRequests[0];
   // The lifecycle status is authoritative: rejected or cancelled requests need not have a
   // completion date, and the download flag describes archive availability, not preparation.
-  const inFlight = requests.some(
+  const inFlight = knownRequests.some(
     ({ status }) => status === 'RECEIVED' || status === 'VERIFIED' || status === 'IN_PROGRESS',
   );
+
+  // Pending work is already queued. Its next step is a fresh authenticated read, not another POST.
+  const checkStatus = inFlight || notice !== null || requests === null;
+  const canRequest = !inFlight && notice === null;
 
   return (
     <section aria-labelledby="export-heading" className="nx-card p-16">
@@ -117,33 +122,35 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
       <p className="mt-4 text-xs text-text-muted">{t('accountData.exportBody')}</p>
       <p className="mt-4 text-xs text-text-subtle">{t('accountData.exportPassword')}</p>
 
-      <div className="mt-12">
-        <button
-          type="button"
-          onClick={() =>
-            startTransition(async () => {
-              setError(null);
-              setNotice(null);
-              const result = await requestExport();
-              if (!result.ok) {
-                setError(result.error ?? t('accountData.exportStartFailed'));
-              } else if (result.alreadyQueued) {
-                // Not an error: the server returned the export that was already queued rather than
-                // making a second one. Saying so prevents somebody pressing it repeatedly.
-                setNotice(t('accountData.exportAlreadyQueued'));
-              } else {
-                setNotice(t('accountData.exportStarted'));
-              }
-            })
-          }
-          disabled={isPending}
-          className="nx-btn-secondary"
-        >
-          <span aria-live="polite">
-            {isPending ? t('accountData.working') : t('accountData.requestExport')}
-          </span>
-        </button>
-      </div>
+      {canRequest ? (
+        <div className="mt-12">
+          <button
+            type="button"
+            onClick={() =>
+              startTransition(async () => {
+                setError(null);
+                setNotice(null);
+                const result = await requestExport();
+                if (!result.ok) {
+                  setError(result.error ?? t('accountData.exportStartFailed'));
+                } else if (result.alreadyQueued) {
+                  // Not an error: the server returned the export that was already queued rather than
+                  // making a second one. Saying so prevents somebody pressing it repeatedly.
+                  setNotice(t('accountData.exportAlreadyQueued'));
+                } else {
+                  setNotice(t('accountData.exportStarted'));
+                }
+              })
+            }
+            disabled={isPending}
+            className="nx-btn-secondary"
+          >
+            <span aria-live="polite">
+              {isPending ? t('accountData.working') : t('accountData.requestExport')}
+            </span>
+          </button>
+        </div>
+      ) : null}
 
       {notice ? (
         <p aria-live="polite" className="mt-8 text-xs text-text-muted">
@@ -160,9 +167,17 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
         <p className="mt-8 text-xs text-text-muted">{t('accountData.exportInFlight')}</p>
       ) : null}
 
-      {requests.length > 0 ? (
+      {checkStatus ? (
+        <form action="/settings/account" method="get" className="mt-8">
+          <button type="submit" className="nx-btn-secondary">
+            {t('accountData.checkExportStatus')}
+          </button>
+        </form>
+      ) : null}
+
+      {knownRequests.length > 0 ? (
         <ul className="mt-16 divide-y divide-border border-t border-border">
-          {requests.map((request) => (
+          {knownRequests.map((request) => (
             <li key={request.requestId} className="py-12">
               <div className="flex flex-wrap items-center justify-between gap-8">
                 <div className="min-w-0">
@@ -334,7 +349,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] }) {
         </div>
       ) : null}
 
-      {latest === undefined ? (
+      {requests !== null && latest === undefined && notice === null ? (
         <p className="mt-12 text-xs text-text-subtle">{t('accountData.noExports')}</p>
       ) : null}
     </section>

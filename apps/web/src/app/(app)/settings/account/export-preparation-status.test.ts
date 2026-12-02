@@ -54,7 +54,7 @@ function request(status: string, overrides: Partial<DataRequestView> = {}): Data
   };
 }
 
-function render(requests: DataRequestView[]): string {
+function render(requests: DataRequestView[] | null): string {
   const markup = renderToStaticMarkup(React.createElement(outputs.ExportPanel, { requests }));
   expect(requestExport).not.toHaveBeenCalled();
   expect(downloadExport).not.toHaveBeenCalled();
@@ -67,6 +67,7 @@ it('shows a permanently refused export and its reason, never a false being-prepa
   expect(html).toContain('REJECTED');
   expect(html).toContain('Synthetic permanent export failure.');
   expect(html).not.toContain('accountData.exportInFlight');
+  expect(html).not.toContain('accountData.checkExportStatus');
   expect(html).not.toContain('settings.exportParts.get');
   expect(html).toContain('accountData.requestExport');
 });
@@ -75,6 +76,7 @@ it('does not mistake a terminal cancellation with no completion time for ongoing
   const html = render([request('CANCELLED')]);
   expect(html).toContain('CANCELLED');
   expect(html).not.toContain('accountData.exportInFlight');
+  expect(html).not.toContain('accountData.checkExportStatus');
   expect(html).not.toContain('settings.exportParts.get');
 });
 
@@ -83,6 +85,10 @@ it.each(['RECEIVED', 'VERIFIED', 'IN_PROGRESS'])(
   (status) => {
     const html = render([request(status), request('REJECTED')]);
     expect(html).toContain('accountData.exportInFlight');
+    expect(html).not.toContain('accountData.requestExport');
+    expect(html).toMatch(
+      /<form (?=[^>]*action="\/settings\/account")(?=[^>]*method="get")[^>]*><button [^>]*type="submit"[^>]*>accountData.checkExportStatus<\/button><\/form>/,
+    );
   },
 );
 
@@ -97,4 +103,19 @@ it('still defers archive download availability to its protected flag', () => {
   const html = render([available]);
   expect(html).toContain('settings.exportParts.get');
   expect(html).not.toContain('accountData.exportInFlight');
+});
+
+it('can check status without claiming unknown export history is empty', () => {
+  const html = render(null);
+  expect(html).toContain('accountData.checkExportStatus');
+  expect(html).not.toContain('accountData.noExports');
+  expect(html).not.toContain('accountData.exportInFlight');
+  expect(html).not.toContain('settings.exportParts.get');
+});
+
+it('shows an empty history only for an authoritative empty request list', () => {
+  const html = render([]);
+  expect(html).toContain('accountData.noExports');
+  expect(html).toContain('accountData.requestExport');
+  expect(html).not.toContain('accountData.checkExportStatus');
 });

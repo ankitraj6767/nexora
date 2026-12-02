@@ -25,7 +25,12 @@ export default async function AccountSettingsPage() {
   let error: string | null = null;
 
   try {
-    requests = await api<DataRequestView[]>('/api/v1/users/me/data-requests');
+    const result = await api<DataRequestView[]>('/api/v1/users/me/data-requests');
+    if (Array.isArray(result)) {
+      requests = result;
+    } else {
+      error = t('accountData.loadError');
+    }
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('accountData.loadError');
   }
@@ -33,7 +38,7 @@ export default async function AccountSettingsPage() {
   const pendingDeletion = requests?.find(
     (request) => request.type === 'DELETION' && request.cancellable,
   );
-  const exports = (requests ?? []).filter((request) => request.type === 'EXPORT');
+  const exports = requests?.filter((request) => request.type === 'EXPORT') ?? null;
 
   return (
     <div className="space-y-24">
