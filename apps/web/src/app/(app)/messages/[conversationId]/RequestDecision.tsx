@@ -25,9 +25,11 @@ import { acceptMessageRequest, declineMessageRequest } from '../messaging-action
  */
 export function RequestDecision({
   requestId,
+  conversationId,
   senderName,
 }: {
   requestId: string;
+  conversationId: string;
   senderName: string;
 }) {
   const t = useT();
@@ -36,21 +38,26 @@ export function RequestDecision({
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
 
-  function run(action: () => Promise<{ ok: boolean; error?: string }>, thenGoToInbox: boolean) {
+  function accept() {
     setError(null);
     startTransition(async () => {
-      const result = await action();
+      const result = await acceptMessageRequest(requestId, conversationId);
+      if (!result.ok) {
+        setError(result.error ?? t('messages.acceptUnconfirmed'));
+      }
+    });
+  }
+
+  function decline() {
+    setError(null);
+    startTransition(async () => {
+      const result = await declineMessageRequest(requestId);
       if (!result.ok) {
         setError(result.error ?? t('messages.actionFailed'));
         return;
       }
-      if (thenGoToInbox) {
-        // A declined conversation is gone from every surface, so staying on it would render a page
-        // describing something that no longer exists.
-        router.push('/messages');
-      } else {
-        router.refresh();
-      }
+      // A declined conversation is no longer available to the recipient.
+      router.push('/messages');
     });
   }
 
@@ -69,7 +76,7 @@ export function RequestDecision({
           <div className="flex items-center gap-8">
             <button
               type="button"
-              onClick={() => run(() => declineMessageRequest(requestId), true)}
+              onClick={decline}
               disabled={isPending}
               className="nx-btn-danger px-12 text-xs"
             >
@@ -87,12 +94,7 @@ export function RequestDecision({
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-8">
-          <button
-            type="button"
-            onClick={() => run(() => acceptMessageRequest(requestId), false)}
-            disabled={isPending}
-            className="nx-btn-primary"
-          >
+          <button type="button" onClick={accept} disabled={isPending} className="nx-btn-primary">
             {isPending ? t('messages.accepting') : t('messages.acceptReply')}
           </button>
           <button

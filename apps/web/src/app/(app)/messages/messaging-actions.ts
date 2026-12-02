@@ -476,21 +476,52 @@ export async function setNotificationLevel(
 
 // ------------------------------------------------------------------ message requests
 
+const MESSAGE_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /**
- * Accepts a first-contact request, releasing the backlog into the inbox.
- *
- * Keyed by `requestId` from `ConversationView.request`, **not** by the conversation id. Idempotent, so
- * a double tap returns the conversation rather than failing.
+ * The recipient's native decision is authoritative. Redirect in the same Server Action that
+ * revalidates the queue: a client navigation can lose the race with the refresh that removes its row.
  */
-export async function acceptMessageRequest(requestId: string): Promise<ActionResult> {
-  try {
-    await api<ConversationView>(`/api/v1/message-requests/${requestId}/accept`, { method: 'POST' });
-    revalidatePath('/messages');
-    revalidatePath('/messages/requests');
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'We could not accept that request.');
+export async function acceptMessageRequest(
+  requestId: string,
+  expectedConversationId: string,
+): Promise<ActionResult> {
+  const unconfirmed = { ok: false, code: 'ACCEPTANCE_UNCONFIRMED' } as const;
+  if (
+    typeof requestId !== 'string' ||
+    !MESSAGE_UUID.test(requestId) ||
+    typeof expectedConversationId !== 'string' ||
+    !MESSAGE_UUID.test(expectedConversationId)
+  ) {
+    return unconfirmed;
   }
+
+  let conversation: ConversationView | undefined;
+  try {
+    conversation = await api<ConversationView>(`/api/v1/message-requests/${requestId}/accept`, {
+      method: 'POST',
+    });
+  } catch (error) {
+    // A transport failure doesn't say whether the write committed. Don't retry it here.
+    return error instanceof ApiError && error.status < 500
+      ? failure(error, 'We could not accept that request.')
+      : unconfirmed;
+  }
+
+  if (
+    conversation?.id !== expectedConversationId.toLowerCase() ||
+    conversation.type !== 'DIRECT' ||
+    conversation.request?.requestId !== requestId.toLowerCase() ||
+    conversation.request.state !== 'ACCEPTED' ||
+    conversation.request.incoming !== true
+  ) {
+    return unconfirmed;
+  }
+
+  refresh(conversation.id);
+  revalidatePath('/messages/requests');
+  // redirect() is a Next.js control-flow signal, not an action failure; keep it out of the catch.
+  redirect(`/messages/${conversation.id}`);
 }
 
 /**

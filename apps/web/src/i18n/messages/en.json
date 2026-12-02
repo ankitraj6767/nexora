@@ -1308,6 +1308,7 @@
     "requestsEmptyHint": "When somebody you don’t know messages you, it waits here instead of interrupting you.",
     "open": "Open",
     "acceptFailed": "We could not accept that request.",
+    "acceptUnconfirmed": "We could not confirm acceptance. Check your inbox before trying again.",
     "declineFailed": "We could not decline that request.",
     "declineConfirmShort": "Decline permanently?",
     "declining": "Declining…",

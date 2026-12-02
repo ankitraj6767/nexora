@@ -1,0 +1,121 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { api, ApiError } from '@/lib/api';
+import { acceptMessageRequest, declineMessageRequest } from './messaging-actions';
+
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
+vi.mock('@/lib/api', async (original) => ({
+  ...(await original<typeof import('@/lib/api')>()),
+  api: vi.fn(),
+}));
+
+const requestId = '0191bedb-95c0-7000-8000-000000000017';
+const conversationId = '0191bedb-95c0-7000-8000-000000000018';
+const unrelatedId = '0191bedb-95c0-7000-8000-000000000019';
+const receipt = {
+  id: conversationId,
+  type: 'DIRECT',
+  request: { requestId, state: 'ACCEPTED', incoming: true },
+};
+const path = `/api/v1/message-requests/${requestId}/accept`;
+const destination = `/messages/${conversationId}`;
+const controlFlow = new Error('fixture for Next redirect control flow');
+const unconfirmed = { ok: false, code: 'ACCEPTANCE_UNCONFIRMED' };
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(redirect).mockImplementation(() => {
+    throw controlFlow;
+  });
+});
+
+describe('accept and reply navigation', () => {
+  it('redirects from the same action, only after the exact native response and all needed invalidations', async () => {
+    let confirm!: (value: unknown) => void;
+    vi.mocked(api).mockReturnValueOnce(
+      new Promise((resolve) => {
+        confirm = resolve;
+      }),
+    );
+    const pending = acceptMessageRequest(requestId, conversationId);
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    confirm(receipt);
+
+    await expect(pending).rejects.toBe(controlFlow);
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
+    expect(vi.mocked(revalidatePath).mock.calls).toEqual([
+      ['/messages'],
+      [destination],
+      ['/messages/requests'],
+    ]);
+    expect(redirect).toHaveBeenCalledExactlyOnceWith(destination);
+    expect(vi.mocked(redirect).mock.invocationCallOrder[0]).toBeGreaterThan(
+      vi.mocked(revalidatePath).mock.invocationCallOrder[2]!,
+    );
+  });
+
+  it.each([
+    { ...receipt, id: unrelatedId },
+    { ...receipt, id: null },
+    { ...receipt, type: 'GROUP' },
+    { ...receipt, request: null },
+    { ...receipt, request: { ...receipt.request, requestId: unrelatedId } },
+    { ...receipt, request: { ...receipt.request, state: 'PENDING' } },
+    { ...receipt, request: { ...receipt.request, state: 'DECLINED' } },
+    { ...receipt, request: { ...receipt.request, incoming: false } },
+    null,
+    undefined,
+  ])(
+    'does not navigate or invalidate the queue from an unconfirmed response (%j)',
+    async (value) => {
+      vi.mocked(api).mockResolvedValueOnce(value);
+      await expect(acceptMessageRequest(requestId, conversationId)).resolves.toEqual(unconfirmed);
+      expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
+      expect(redirect).not.toHaveBeenCalled();
+      expect(revalidatePath).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not issue a write with invalid request or conversation input', async () => {
+    await expect(acceptMessageRequest('unknown', conversationId)).resolves.toEqual(unconfirmed);
+    await expect(acceptMessageRequest(requestId, 'unknown')).resolves.toEqual(unconfirmed);
+    expect(api).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('keeps the native not-found boundary and attempts no fallback', async () => {
+    vi.mocked(api).mockRejectedValueOnce(
+      new ApiError(404, { error: { code: 'NOT_FOUND', message: 'Not found.' } }, 'fallback'),
+    );
+    await expect(acceptMessageRequest(requestId, conversationId)).resolves.toEqual({
+      ok: false,
+      code: 'NOT_FOUND',
+      error: 'Not found.',
+    });
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('reports an unconfirmed transport failure without resending or navigating', async () => {
+    vi.mocked(api).mockRejectedValueOnce(new Error('connection ended without a response'));
+    await expect(acceptMessageRequest(requestId, conversationId)).resolves.toEqual(unconfirmed);
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
+    expect(redirect).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('keeps decline separate, permanent and without redirect', async () => {
+    vi.mocked(api).mockResolvedValueOnce(undefined);
+    await expect(declineMessageRequest(requestId)).resolves.toEqual({ ok: true });
+    expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/message-requests/${requestId}/decline`, {
+      method: 'POST',
+    });
+    expect(redirect).not.toHaveBeenCalled();
+    expect(vi.mocked(revalidatePath).mock.calls).toEqual([['/messages'], ['/messages/requests']]);
+  });
+});

@@ -272,6 +272,7 @@ export default async function ConversationPage({
       ) : pendingIncoming ? (
         <RequestDecision
           requestId={pendingIncoming.requestId}
+          conversationId={conversation.id}
           senderName={others[0] ? participantName(others[0]) : t('messages.thisPerson')}
         />
       ) : (
