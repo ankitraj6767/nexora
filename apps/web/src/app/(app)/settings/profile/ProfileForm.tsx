@@ -293,6 +293,11 @@ export function ProfileForm(props: {
             </div>
           </>
         )}
+        {state.profileSaved ? (
+          <p role="status" className="text-sm text-text">
+            {t('settings.profilePage.birthday.partialSave')}
+          </p>
+        ) : null}
         {birthdayError ? (
           <p role="alert" className="text-xs text-danger">
             {birthdayError}

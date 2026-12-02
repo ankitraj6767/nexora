@@ -785,6 +785,7 @@
         }
       },
       "birthday": {
+        "partialSave": "Your profile changes were saved. Check birthday visibility before trying again.",
         "title": "Birthday",
         "date": "Your birthday: {date}",
         "notRecorded": "There’s no date of birth on your account.",

@@ -37,6 +37,8 @@ export interface ProfileActionResult extends ActionResult {
   field?: 'displayName' | 'links' | 'birthday';
   /** True only after a confirmed save — not on the form's first render. */
   saved?: boolean;
+  /** The profile PATCH was confirmed, but the separate birthday visibility update was not. */
+  profileSaved?: true;
 }
 
 /** The links JSON the editor submits, or undefined when the form did not carry it or it is malformed. */
@@ -76,6 +78,20 @@ const DISPLAY_NAME_CODES = {
   INVALID_CHARACTERS: 'settings.displayNameInvalid',
 } as const satisfies Record<string, MessageKey>;
 
+function invalidateProfileViews(data: FormData) {
+  revalidatePath('/settings/profile');
+  // The profile page renders these fields, so it has to be invalidated too. Keyed by handle because
+  // that is how the route is addressed.
+  const handle = data.get('handle');
+  if (typeof handle === 'string' && handle !== '') {
+    revalidatePath(`/u/${handle}`);
+  }
+  // Every surface shows the display name — the shell, post bylines — so the whole layout is stale.
+  if (data.has('displayName')) {
+    revalidatePath('/', 'layout');
+  }
+}
+
 export async function updateProfile(
   _previous: ProfileActionResult,
   data: FormData,
@@ -88,8 +104,9 @@ export async function updateProfile(
   // The links editor submits one JSON field (V1074); when it is present the list replaces the old single website.
   const links = parseLinks(data.get('links'));
 
+  let profileReceipt: ProfileView | undefined;
   try {
-    await api<ProfileView>('/api/v1/users/me/profile', {
+    profileReceipt = await api<ProfileView>('/api/v1/users/me/profile', {
       method: 'PATCH',
       body: {
         ...(data.has('displayName') ? { displayName: field('displayName') } : {}),
@@ -140,27 +157,25 @@ export async function updateProfile(
         body: { changes: { 'privacy.profile.birthday_visibility': birthdayVisibility } },
       });
     } catch (error) {
+      // The profile write and privacy write are separate transactions. Refresh the committed
+      // profile surfaces even though this second setting could not be confirmed.
+      invalidateProfileViews(data);
       const message = error instanceof ApiError ? error.message : undefined;
+      const profileConfirmed =
+        profileReceipt?.isSelf === true &&
+        typeof profileReceipt.userId === 'string' &&
+        profileReceipt.userId.length > 0;
       return {
         ok: false,
         field: 'birthday',
+        ...(profileConfirmed ? { profileSaved: true } : {}),
         error: message ?? (await getT())('privacySettings.saveFailed'),
       };
     }
     revalidatePath('/settings/privacy');
   }
 
-  revalidatePath('/settings/profile');
-  // The profile page renders these fields, so it has to be invalidated too. Keyed by handle because
-  // that is how the route is addressed.
-  const handle = data.get('handle');
-  if (typeof handle === 'string' && handle !== '') {
-    revalidatePath(`/u/${handle}`);
-  }
-  // Every surface shows the display name — the shell, post bylines — so the whole layout is stale.
-  if (data.has('displayName')) {
-    revalidatePath('/', 'layout');
-  }
+  invalidateProfileViews(data);
   return { ok: true, saved: true };
 }
 
