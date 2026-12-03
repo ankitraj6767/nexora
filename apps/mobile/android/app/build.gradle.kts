@@ -54,6 +54,14 @@ android {
     }
 }
 
+// Compress JNI libraries in direct release APKs. AAB delivery and debug
+// packaging retain their existing Gradle defaults.
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

@@ -7,7 +7,7 @@ describe('post fan-out observation', () => {
       .fn<(signal: AbortSignal) => Promise<boolean>>()
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
-    await observePostFanout(read, { interval: 1, attempts: 8 });
+    await expect(observePostFanout(read, { interval: 1, attempts: 8 })).resolves.toBe(true);
     expect(read).toHaveBeenCalledTimes(2);
     expect(read.mock.calls[0]?.[0]).toBe(read.mock.calls[1]?.[0]);
   });
@@ -17,7 +17,7 @@ describe('post fan-out observation', () => {
       .fn<(signal: AbortSignal) => Promise<boolean>>()
       .mockRejectedValueOnce(new Error('temporary failure'))
       .mockResolvedValue(false);
-    await expect(observePostFanout(read, { interval: 1, attempts: 3 })).resolves.toBeUndefined();
+    await expect(observePostFanout(read, { interval: 1, attempts: 3 })).resolves.toBe(false);
     expect(read).toHaveBeenCalledTimes(3);
   });
 
@@ -42,7 +42,7 @@ describe('post fan-out observation', () => {
           observePostFanout(read, { interval: 1, attempts: 8, budget: 30 }),
           failIfStillWaiting,
         ]),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(false);
       expect(read).toHaveBeenCalledTimes(1);
       expect(read.mock.calls[0]?.[0].aborted).toBe(true);
     } finally {

@@ -41,10 +41,10 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
  * Basic or form login for a debugging session. Removing it means there is nothing to enable by accident.
  */
 @SpringBootApplication(exclude =
-        org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration.class)
+        org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration.class)
 @Import(PlatformConfiguration.class)
 @EnableJpaRepositories(basePackages = "com.nexora")
-@org.springframework.boot.autoconfigure.domain.EntityScan(basePackages = "com.nexora")
+@org.springframework.boot.persistence.autoconfigure.EntityScan(basePackages = "com.nexora")
 @EnableTransactionManagement
 @EnableJpaAuditing
 @EnableAsync

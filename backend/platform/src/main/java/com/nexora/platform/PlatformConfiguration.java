@@ -2,11 +2,13 @@ package com.nexora.platform;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.nexora.platform.config.EdgeTrustProperties;
 import com.nexora.platform.config.NexoraProperties;
-import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.core.Ordered;
@@ -14,11 +16,13 @@ import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.context.support.ReloadableResourceBundleMessageSource;
 import org.springframework.web.filter.ForwardedHeaderFilter;
 
 import java.time.Clock;
 import java.time.ZoneOffset;
+import java.util.TimeZone;
 
 /**
  * Wires the shared kernel.
@@ -55,19 +59,21 @@ public class PlatformConfiguration {
      * {@code THREAT_MODEL.md} T-05 and {@code ProblemMapper#handleUnreadable}.
      */
     @Bean
-    public Jackson2ObjectMapperBuilderCustomizer nexoraJacksonCustomizer() {
-        return builder -> builder
-                .modules(new JavaTimeModule())
-                // Reject anything we did not ask for.
-                .featuresToEnable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
-                // RFC 3339 strings, not epoch numbers (CANONICAL_DECISIONS.md §8).
-                .featuresToDisable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-                // Enums by name, and an unknown value is an error rather than a null.
-                .featuresToDisable(DeserializationFeature.READ_UNKNOWN_ENUM_VALUES_AS_NULL)
-                // Omit nulls: a client should not have to distinguish "absent" from "null", and an
-                // absent field is how we hide a value a viewer may not see (PRIVACY_MODEL.md §2.1 #6).
-                .serializationInclusion(JsonInclude.Include.NON_NULL)
-                .timeZone("UTC");
+    @Primary
+    public ObjectMapper nexoraObjectMapper() {
+        // Match the Boot 3 builder's explicit module and both builder defaults that affected wire data.
+        // Keep Bean selection explicit: the MVC converter and domain storage share this Jackson 2 mapper.
+        return JsonMapper.builder()
+                .addModule(new JavaTimeModule())
+                .disable(MapperFeature.DEFAULT_VIEW_INCLUSION)
+                .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .disable(DeserializationFeature.READ_UNKNOWN_ENUM_VALUES_AS_NULL)
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS,
+                        SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS)
+                .defaultPropertyInclusion(JsonInclude.Value.construct(
+                        JsonInclude.Include.NON_NULL, JsonInclude.Include.NON_NULL))
+                .defaultTimeZone(TimeZone.getTimeZone("UTC"))
+                .build();
     }
 
     /**

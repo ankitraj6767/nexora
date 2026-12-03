@@ -4,8 +4,8 @@ import com.nexora.platform.security.CurrentPrincipal;
 import com.nexora.platform.security.NexoraPrincipal;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.lang.NonNull;
-import org.springframework.lang.Nullable;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.springframework.web.servlet.LocaleResolver;
 
 import java.util.Enumeration;
@@ -53,8 +53,7 @@ public class LocaleNegotiator implements LocaleResolver {
     private static final int MAX_ACCEPT_LANGUAGE_ENTRIES = 20;
 
     @Override
-    @NonNull
-    public Locale resolveLocale(@NonNull HttpServletRequest request) {
+    public @NonNull Locale resolveLocale(@NonNull HttpServletRequest request) {
         Optional<SupportedLocale> fromAccount = fromPrincipal();
         if (fromAccount.isPresent()) {
             return fromAccount.get().locale();

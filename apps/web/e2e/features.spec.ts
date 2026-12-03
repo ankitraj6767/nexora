@@ -105,7 +105,9 @@ test.describe('accessibility settings', () => {
     }
 
     await expect(page.getByLabel(/^Larger/)).toBeEnabled();
-    await page.getByLabel(/^Always reduce motion/).check();
+    // This request is deliberately aborted, so the controlled radio can roll back before
+    // Playwright observes it checked. Assert the alert, unchanged setting and exact POST below.
+    await page.getByLabel(/^Always reduce motion/).click();
     await expect(
       page.getByRole('alert').filter({ hasText: 'We could not confirm that choice.' }),
     ).toBeVisible();
@@ -161,8 +163,9 @@ test.describe('onboarding', () => {
       'FRIENDS',
     );
 
-    await expect(page.getByText('Step 9 of 10')).toBeVisible();
-    await page.getByRole('link', { name: 'Continue' }).click();
+    const currentStep = page.locator('#main');
+    await expect(currentStep.getByText('Step 9 of 10', { exact: true })).toBeVisible();
+    await currentStep.getByRole('link', { name: 'Continue', exact: true }).click();
     await expect(page).toHaveURL(/\/onboarding\/done$/);
   });
 });

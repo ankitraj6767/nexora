@@ -3,7 +3,8 @@ import { apiOrForbidden, ApiError, api } from '@/lib/api';
 import { humanise, relativeTime, shortId, timestamp } from '@/lib/format';
 import type { PageSummary, VerificationRequest } from '@/lib/types';
 import { Panel, NoAccess, Empty } from '../Panel';
-import { DecideVerification, RevokeVerification } from './VerificationControls';
+import { DecideVerification } from './VerificationControls';
+import RevokeVerification from './RevokeVerification';
 
 export const metadata: Metadata = { title: 'Page verification' };
 

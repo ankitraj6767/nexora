@@ -2,9 +2,18 @@ package com.nexora;
 
 import com.nexora.platform.PlatformConfiguration;
 import org.springframework.boot.SpringApplication;
-import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigurationExcludeFilter;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.context.TypeExcludeFilter;
+import org.springframework.boot.persistence.autoconfigure.EntityScan;
+import org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration;
+import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
@@ -29,11 +38,21 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
  * and re-evaluate authorization before acting. A replayed or delayed event therefore cannot act on
  * state that has since changed — a post deleted between publish and consume is not fanned out.
  */
-@SpringBootApplication
+@SpringBootConfiguration
+@EnableAutoConfiguration(exclude = UserDetailsServiceAutoConfiguration.class)
+@ComponentScan(basePackages = "com.nexora", excludeFilters = {
+        @ComponentScan.Filter(type = FilterType.CUSTOM, classes = TypeExcludeFilter.class),
+        @ComponentScan.Filter(type = FilterType.CUSTOM, classes = AutoConfigurationExcludeFilter.class),
+        // The API module supplies worker services, not a second application root or repository registrar.
+        @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = NexoraApiApplication.class)
+})
 @Import(PlatformConfiguration.class)
 @EnableJpaRepositories(basePackages = "com.nexora")
-@org.springframework.boot.autoconfigure.domain.EntityScan(basePackages = "com.nexora")
+@EntityScan(basePackages = "com.nexora")
 @EnableTransactionManagement
+// Preserve these shared facilities without discovering NexoraApiApplication.
+@EnableJpaAuditing
+@EnableAsync
 @EnableScheduling
 public class NexoraWorkersApplication {
 

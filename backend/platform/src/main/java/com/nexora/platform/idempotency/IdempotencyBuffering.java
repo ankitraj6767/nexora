@@ -12,7 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingResponseWrapper;
@@ -181,7 +181,7 @@ public class IdempotencyBuffering extends OncePerRequestFilter {
                 }
 
                 @Override
-                public int read(@NonNull byte[] target, int offset, int length) {
+                public int read(byte @NonNull [] target, int offset, int length) {
                     return source.read(target, offset, length);
                 }
             };

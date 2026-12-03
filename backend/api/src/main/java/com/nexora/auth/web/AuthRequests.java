@@ -19,7 +19,7 @@ import java.time.LocalDate;
  * annotation only sees one field at a time and only on this one path.
  *
  * <h2>Unknown fields are rejected</h2>
- * {@code spring.jackson.deserialization.fail-on-unknown-properties=true} makes a body carrying, say,
+ * The shared strict JSON mapper makes a body carrying, say,
  * {@code "role": "ADMIN"} a {@code 400} rather than a silently ignored field. Silently ignoring it is how
  * a mass-assignment bug hides ({@code THREAT_MODEL.md} T-05).
  */

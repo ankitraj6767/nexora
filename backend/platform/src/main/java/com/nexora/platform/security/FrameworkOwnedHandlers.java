@@ -2,6 +2,8 @@ package com.nexora.platform.security;
 
 import java.util.Set;
 
+import org.springframework.boot.webmvc.autoconfigure.error.BasicErrorController;
+
 /**
  * Which request handlers belong to a framework rather than to Nexora.
  *
@@ -61,6 +63,8 @@ public final class FrameworkOwnedHandlers {
 
     /** True when the declaring class is framework code, and therefore not ours to declare. */
     public static boolean isFrameworkOwned(Class<?> handlerType) {
+        // Boot 4 moved its default error controller; do not exempt its whole new package.
+        if (handlerType == BasicErrorController.class) return true;
         String packageName = handlerType.getPackageName();
         return EXEMPT_PACKAGES.stream().anyMatch(packageName::startsWith);
     }

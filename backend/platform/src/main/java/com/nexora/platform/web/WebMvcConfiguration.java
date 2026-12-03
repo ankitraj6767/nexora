@@ -8,7 +8,7 @@ import com.nexora.platform.security.audit.AuditEnforcementInterceptor;
 import com.nexora.platform.security.NexoraPrincipal;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.MethodParameter;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 import org.springframework.web.bind.support.WebDataBinderFactory;
 import org.springframework.web.context.request.NativeWebRequest;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;

@@ -90,8 +90,8 @@ RUN set -eux; \
     chmod 0555 /out/ffmpeg /out/ffprobe; \
     chmod 0444 /out/LICENSE.txt
 
-# gcr.io/distroless/java21-debian12:nonroot
-FROM gcr.io/distroless/java21-debian12@sha256:7e37784d94dccbf5ccb195c73b295f5ad00cd266512dfbac12eb9c3c28f8077d
+# gcr.io/distroless/java21-debian13:nonroot
+FROM gcr.io/distroless/java21-debian13@sha256:128bd878463537eef7771b50fecf68faace9089f654a2d233f1c4f344e6817d9
 
 # ffmpeg first: it changes far less often than the application layers below.
 COPY --from=ffmpeg --chown=0:0 /out/ffmpeg /out/ffprobe /usr/local/bin/

@@ -3,6 +3,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { acceptMessageRequest, declineMessageRequest } from './messaging-actions';
+import { confirmedRequestDestination } from './confirmed-request-destination';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
@@ -21,18 +22,14 @@ const receipt = {
 };
 const path = `/api/v1/message-requests/${requestId}/accept`;
 const destination = `/messages/${conversationId}`;
-const controlFlow = new Error('fixture for Next redirect control flow');
 const unconfirmed = { ok: false, code: 'ACCEPTANCE_UNCONFIRMED' };
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(redirect).mockImplementation(() => {
-    throw controlFlow;
-  });
 });
 
 describe('accept and reply navigation', () => {
-  it('redirects from the same action, only after the exact native response and all needed invalidations', async () => {
+  it('returns an exact receipt without redirecting or refreshing the row', async () => {
     let confirm!: (value: unknown) => void;
     vi.mocked(api).mockReturnValueOnce(
       new Promise((resolve) => {
@@ -44,17 +41,23 @@ describe('accept and reply navigation', () => {
     expect(redirect).not.toHaveBeenCalled();
     confirm(receipt);
 
-    await expect(pending).rejects.toBe(controlFlow);
+    await expect(pending).resolves.toEqual({ ok: true, conversationId });
     expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
-    expect(vi.mocked(revalidatePath).mock.calls).toEqual([
-      ['/messages'],
-      [destination],
-      ['/messages/requests'],
-    ]);
-    expect(redirect).toHaveBeenCalledExactlyOnceWith(destination);
-    expect(vi.mocked(redirect).mock.invocationCallOrder[0]).toBeGreaterThan(
-      vi.mocked(revalidatePath).mock.invocationCallOrder[2]!,
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it('builds a local document URL only for the exact successful conversation receipt', () => {
+    expect(confirmedRequestDestination({ ok: true, conversationId }, conversationId)).toBe(
+      destination,
     );
+    expect(
+      confirmedRequestDestination({ ok: true, conversationId: unrelatedId }, conversationId),
+    ).toBeNull();
+    expect(confirmedRequestDestination({ ok: false, conversationId }, conversationId)).toBeNull();
+    expect(confirmedRequestDestination({ ok: true }, conversationId)).toBeNull();
+    const offsite = { ok: true, conversationId: '//example.invalid' };
+    expect(confirmedRequestDestination(offsite, conversationId)).toBeNull();
   });
 
   it.each([

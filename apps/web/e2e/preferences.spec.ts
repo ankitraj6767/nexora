@@ -20,15 +20,16 @@ test.describe('preferences', () => {
       .click();
     await expect(page.getByRole('heading', { name: 'Notifications', level: 1 })).toBeVisible();
 
-    const reactions = page.getByLabel('Reactions to your posts — In app', { exact: true });
+    const preferences = page.getByRole('main');
+    const reactions = preferences.getByLabel('Reactions to your posts — In app', { exact: true });
     await expect(reactions).toBeChecked();
     await reactions.uncheck();
-    await expect(page.getByText(/reactions to your posts: saved/i)).toBeVisible();
+    await expect(preferences.getByText(/reactions to your posts: saved/i)).toBeVisible();
 
     // Push is disabled while no provider exists, rather than offered and ignored — and offered once one
     // does. The page states which, so the test follows it instead of assuming a mode.
-    const push = page.getByLabel('Reactions to your posts — Push', { exact: true });
-    const pushUnavailable = await page
+    const push = preferences.getByLabel('Reactions to your posts — Push', { exact: true });
+    const pushUnavailable = await preferences
       .getByText(/push( and email)? notifications are not available yet/i)
       .isVisible();
     if (pushUnavailable) {
@@ -38,10 +39,9 @@ test.describe('preferences', () => {
     }
 
     await page.reload();
-    await expect(
-      page.getByLabel('Reactions to your posts — In app', { exact: true }),
-    ).not.toBeChecked();
-    await expect(page.getByLabel('New messages — In app', { exact: true })).toBeChecked();
+    await expect(reactions).toBeVisible();
+    await expect(reactions).not.toBeChecked();
+    await expect(preferences.getByLabel('New messages — In app', { exact: true })).toBeChecked();
   });
 
   test('language and time zone can be changed; the privacy region cannot', async ({ page }) => {

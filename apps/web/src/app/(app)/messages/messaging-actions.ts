@@ -479,13 +479,13 @@ export async function setNotificationLevel(
 const MESSAGE_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
- * The recipient's native decision is authoritative. Redirect in the same Server Action that
- * revalidates the queue: a client navigation can lose the race with the refresh that removes its row.
+ * Return only an exact native acceptance receipt. Personalised reads are no-store; the caller
+ * opens a new document so a streamed route refresh cannot consume the navigation.
  */
 export async function acceptMessageRequest(
   requestId: string,
   expectedConversationId: string,
-): Promise<ActionResult> {
+): Promise<ActionResult & { conversationId?: string }> {
   const unconfirmed = { ok: false, code: 'ACCEPTANCE_UNCONFIRMED' } as const;
   if (
     typeof requestId !== 'string' ||
@@ -518,10 +518,7 @@ export async function acceptMessageRequest(
     return unconfirmed;
   }
 
-  refresh(conversation.id);
-  revalidatePath('/messages/requests');
-  // redirect() is a Next.js control-flow signal, not an action failure; keep it out of the catch.
-  redirect(`/messages/${conversation.id}`);
+  return { ok: true, conversationId: conversation.id };
 }
 
 /**
