@@ -187,6 +187,9 @@ jobs:
           done
           exit $status
 
+      - name: Restore drill regression (mock AWS only)
+        run: env -u DRILL_FIXTURE_SCRIPT python3 -I scripts/dr/test_restore_drill.py -v
+
       - name: Repository hygiene
         # Checks that no compiler or test suite can make, because the subject is the repository as a
         # set of files rather than code: .env.example documenting every variable the code reads, base
