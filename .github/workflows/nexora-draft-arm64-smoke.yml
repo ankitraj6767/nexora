@@ -1,0 +1,61 @@
+name: Nexora native ARM64 runtime smoke (draft only)
+on:
+  pull_request:
+    branches: [main]
+    types: [synchronize]
+permissions:
+  contents: read
+jobs:
+  arm64-packaged-runtime:
+    if: github.event.pull_request.number == 7 && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'qa/nexora-spring-20261203'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [api, realtime, workers]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the exact container for this native runner
+        shell: bash
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          case "$COMPONENT" in api|realtime|workers) ;; *) exit 2 ;; esac
+          image="nexora-arm64-proof:$COMPONENT"
+          docker buildx build --load --platform linux/arm64 \
+            --file "infrastructure/docker/Dockerfile.$COMPONENT" --tag "$image" .
+          docker image inspect "$image" --format '{{json .}}' | jq -e \
+            '.Os == "linux" and .Architecture == "arm64" and .Config.User == "65532:65532"
+            and .Config.WorkingDir == "/home/nonroot"
+            and .Config.Entrypoint == ["java","org.springframework.boot.loader.launch.JarLauncher"]' >/dev/null
+      - name: Check Java and packaged media binaries with no network
+        shell: bash
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          case "$COMPONENT" in api|realtime|workers) ;; *) exit 2 ;; esac
+          image="nexora-arm64-proof:$COMPONENT"
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          boxed() {
+            timeout 45s docker run --rm --pull never --network none --read-only \
+              --cap-drop ALL --security-opt no-new-privileges \
+              --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
+              --tmpfs /var/export:rw,noexec,nosuid,nodev,uid=65532,gid=65532 \
+              --entrypoint "$1" "$image" "${@:2}"
+          }
+          boxed java -version > "$work/java.txt" 2>&1
+          grep -Eq '^openjdk version "21([."]|$)' "$work/java.txt"
+          if [[ "$COMPONENT" != realtime ]]; then
+            boxed /usr/local/bin/ffprobe -version > "$work/ffprobe.txt" 2>&1
+            grep -Eq '^ffprobe version ' "$work/ffprobe.txt"
+            boxed /usr/local/bin/ffmpeg -hide_banner -encoders > "$work/ffmpeg.txt" 2>&1
+            awk '$2 == "libx264" {video=1} $2 == "aac" {audio=1} END {exit !(video && audio)}' "$work/ffmpeg.txt"
+          fi
+          printf '%s native ARM64 packaged Java/nonroot runtime check passed; no service endpoints used.\n' "$COMPONENT"
