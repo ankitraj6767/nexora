@@ -16,9 +16,9 @@
 # this directory carries an @sha256: so a tag cannot creep back in, and Dependabot updates them.
 #
 # Refresh with:
-#   crane digest gcr.io/distroless/java21-debian12:nonroot
+#   crane digest gcr.io/distroless/java21-debian13:nonroot
 # or without crane:
-#   curl -sI https://gcr.io/v2/distroless/java21-debian12/manifests/nonroot \
+#   curl -sI https://gcr.io/v2/distroless/java21-debian13/manifests/nonroot \
 #     -H 'Accept: application/vnd.oci.image.index.v1+json' | grep -i docker-content-digest
 #
 # ==============================================================================================
@@ -148,7 +148,7 @@ RUN set -eux; \
 # ==============================================================================================
 # Stage 2 — runtime
 # ==============================================================================================
-# gcr.io/distroless/java21-debian12:nonroot
+# gcr.io/distroless/java21-debian13:nonroot
 #
 # Distroless: a JRE, glibc and CA certificates. No shell, no package manager, no coreutils. So a
 # remote-code-execution foothold has nothing to pivot with — no `sh` to spawn, no `curl` to stage a
@@ -157,7 +157,7 @@ RUN set -eux; \
 #
 # `:nonroot` runs as uid 65532. Stated as a tag rather than a USER line so the default is safe even if
 # somebody removes the USER directive below.
-FROM gcr.io/distroless/java21-debian12@sha256:7e37784d94dccbf5ccb195c73b295f5ad00cd266512dfbac12eb9c3c28f8077d
+FROM gcr.io/distroless/java21-debian13@sha256:128bd878463537eef7771b50fecf68faace9089f654a2d233f1c4f344e6817d9
 
 # Order matters: least-frequently-changed layer first, so the Docker cache is useful. ffmpeg changes
 # only when its pin does, so it goes below even the dependency layer. Root-owned and 0555, so the
