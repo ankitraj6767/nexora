@@ -896,6 +896,9 @@ jobs:
         # setup-trivy tag that no longer exists, which failed every matrix leg
         # before an image was built.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Prefer Aqua’s registry when the pull-through mirror rate limits Java DB downloads.
+          TRIVY_JAVA_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-java-db:1,mirror.gcr.io/aquasec/trivy-java-db:1
         with:
           image-ref: nexora/${{ matrix.deployable }}:${{ github.sha }}
           format: sarif
