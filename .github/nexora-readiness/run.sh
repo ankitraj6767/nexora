@@ -96,23 +96,125 @@ dc run --rm --no-deps --entrypoint /bin/sh minio-init -ec \
   'mc alias set local http://minio:9000 nexora_minio nexora_minio_local_only >/dev/null;
    for b in nexora-uploads nexora-media nexora-exports; do mc stat "local/$b" >/dev/null; done' >/dev/null 2>&1
 
-phase=packaged-readiness
-# Poll the checked-in backend-ready healthcheck, which gates all three real isolated applications.
-dc up --detach --no-deps --no-build --pull never api realtime workers >/dev/null 2>&1
-dc up --detach --no-deps --no-build --pull never backend-ready >/dev/null 2>&1
-probe_id=$(dc ps --quiet backend-ready 2>/dev/null)
-[[ "$probe_id" =~ ^[0-9a-f]{12,64}$ ]]
+# Emit only local allowlisted diagnostics. Container IDs, bodies, and Docker errors
+# travel only through private checks, never through diagnostics.
+readiness_diag() {
+  local stage=$1 service=$2 result=$3
+  case "$stage" in app-start|probe-start|probe-ref|probe-wait|runtime-state|runtime-inspect|running-set|endpoint) ;; *) return 1 ;; esac
+  case "$service" in stack|api|realtime|workers|backend-ready|postgres|redis|minio|minio-init|migrate) ;; *) return 1 ;; esac
+  case "$result" in
+    ok|command-failed|missing-or-invalid|health-read-failed|unrecognized-health|unhealthy|timeout|inspect-failed|guard-failed|not-up|up|\
+    created|running|paused|restarting|removing|dead|exited-zero|exited-nonzero|unrecognized-state) ;;
+    *) return 1 ;;
+  esac
+  printf 'nexora-readiness stage=%s service=%s result=%s\n' "$stage" "$service" "$result" >&2
+}
+container_ref() {
+  local id
+  id=$(dc ps --all --quiet "$1" 2>/dev/null) || return 1
+  [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || return 1
+  printf '%s\n' "$id"
+}
+report_packages() {
+  local n id status classification
+  for n in api realtime workers backend-ready; do
+    if ! id=$(container_ref "$n"); then
+      readiness_diag runtime-state "$n" missing-or-invalid
+      continue
+    fi
+    if ! status=$(dock inspect --format '{{.State.Status}} {{if eq .State.ExitCode 0}}zero{{else}}nonzero{{end}}' "$id" 2>/dev/null); then
+      readiness_diag runtime-state "$n" inspect-failed
+      continue
+    fi
+    case "$status" in
+      'created zero'|'created nonzero') classification=created ;;
+      'running zero'|'running nonzero') classification=running ;;
+      'paused zero'|'paused nonzero') classification=paused ;;
+      'restarting zero'|'restarting nonzero') classification=restarting ;;
+      'removing zero'|'removing nonzero') classification=removing ;;
+      'dead zero'|'dead nonzero') classification=dead ;;
+      'exited zero') classification=exited-zero ;;
+      'exited nonzero') classification=exited-nonzero ;;
+      *) classification=unrecognized-state ;;
+    esac
+    readiness_diag runtime-state "$n" "$classification"
+  done
+}
+endpoint_is_up() {
+  local service=$1 port
+  case "$service" in api) port=8080 ;; realtime) port=8081 ;; workers) port=8090 ;; *) return 1 ;; esac
+  dc exec -T backend-ready wget -q -T 5 -O - "http://$service:$port/actuator/health/readiness" 2>/dev/null |
+    jq -e -s 'length == 1 and .[0].status == "UP"' >/dev/null 2>&1
+}
+report_failed_probe() {
+  local service
+  report_packages
+  # The original failure is final. These at-most-once health reads cannot make a
+  # failed canonical probe pass, and are skipped if its container is not running.
+  if [[ $(dock inspect --format '{{.State.Status}}' "$probe_id" 2>/dev/null) == running ]]; then
+    for service in api realtime workers; do
+      if endpoint_is_up "$service"; then readiness_diag endpoint "$service" up
+      else readiness_diag endpoint "$service" not-up
+      fi
+    done
+  fi
+}
+
+phase=packaged-app-start
+if ! dc up --detach --no-deps --no-build --pull never api realtime workers >/dev/null 2>&1; then
+  readiness_diag app-start stack command-failed
+  report_packages
+  exit 1
+fi
+readiness_diag app-start stack ok
+phase=packaged-probe-start
+if ! dc up --detach --no-deps --no-build --pull never backend-ready >/dev/null 2>&1; then
+  readiness_diag probe-start backend-ready command-failed
+  report_packages
+  exit 1
+fi
+readiness_diag probe-start backend-ready ok
+if ! probe_id=$(dc ps --quiet backend-ready 2>/dev/null); then
+  readiness_diag probe-ref backend-ready command-failed
+  report_packages
+  exit 1
+fi
+if [[ ! "$probe_id" =~ ^[0-9a-f]{12,64}$ ]]; then
+  readiness_diag probe-ref backend-ready missing-or-invalid
+  report_packages
+  exit 1
+fi
+
+phase=packaged-probe-wait
+# Poll the checked-in backend-ready healthcheck unchanged. No fallback success.
 for ((retry=0; retry<84; retry++)); do
-  state=$(dock inspect --format '{{.State.Health.Status}}' "$probe_id" 2>/dev/null)
-  [[ $state == healthy ]] && break
-  [[ $state != unhealthy ]] || exit 1
+  if ! state=$(dock inspect --format '{{.State.Health.Status}}' "$probe_id" 2>/dev/null); then
+    readiness_diag probe-wait backend-ready health-read-failed
+    report_failed_probe
+    exit 1
+  fi
+  case "$state" in
+    healthy) break ;;
+    starting) ;;
+    unhealthy) readiness_diag probe-wait backend-ready unhealthy; report_failed_probe; exit 1 ;;
+    *) readiness_diag probe-wait backend-ready unrecognized-health; report_failed_probe; exit 1 ;;
+  esac
   sleep 5
 done
-(( retry < 84 ))
+if (( retry >= 84 )); then
+  readiness_diag probe-wait backend-ready timeout
+  report_failed_probe
+  exit 1
+fi
+readiness_diag probe-wait backend-ready ok
+
+phase=packaged-runtime-inspect
 for n in postgres redis minio minio-init migrate api realtime workers backend-ready; do
-  id=$(dc ps --all --quiet "$n" 2>/dev/null)
-  [[ "$id" =~ ^[0-9a-f]{12,64}$ ]]
-  dock inspect --format '{{json .}}' "$id" | jq -e --arg net "${project}_default" --arg svc "$n" '
+  if ! id=$(container_ref "$n"); then
+    readiness_diag runtime-inspect "$n" missing-or-invalid
+    exit 1
+  fi
+  if ! hardened=$(dock inspect --format '{{json .}}' "$id" 2>/dev/null | jq -c --arg net "${project}_default" --arg svc "$n" '
     ((.HostConfig.PortBindings // {}) | length) == 0 and
     ((.NetworkSettings.Networks | keys) == [$net]) and
     .HostConfig.LogConfig.Type == "none" and (if ($svc == "api" or $svc == "realtime" or $svc == "workers" or $svc == "migrate")
@@ -120,13 +222,39 @@ for n in postgres redis minio minio-init migrate api realtime workers backend-re
          (.HostConfig.CapDrop | map(ascii_upcase) | index("ALL") != null) and
          (.HostConfig.SecurityOpt | any(. == "no-new-privileges:true")) and
          ([.Mounts[]? | select(.Type == "volume" or .Type == "bind")] | length) == 0
-    else true end)' >/dev/null
+    else true end)' 2>/dev/null); then
+    readiness_diag runtime-inspect "$n" inspect-failed
+    exit 1
+  fi
+  if [[ $hardened != true ]]; then
+    readiness_diag runtime-inspect "$n" guard-failed
+    report_packages
+    exit 1
+  fi
+  readiness_diag runtime-inspect "$n" ok
 done
-[[ $(dc ps --status running --services 2>/dev/null | LC_ALL=C sort | paste -sd ' ') == \
-   "api backend-ready minio postgres realtime redis workers" ]]
-for pair in api:8080 realtime:8081 workers:8090; do
-  dc exec -T backend-ready wget -q -T 5 -O - "http://$pair/actuator/health/readiness" 2>/dev/null |
-    jq -e -s 'length == 1 and .[0].status == "UP"' >/dev/null 2>&1
+
+phase=packaged-running-set
+if ! running_set=$(dc ps --status running --services 2>/dev/null | LC_ALL=C sort | paste -sd ' '); then
+  readiness_diag running-set stack command-failed
+  report_packages
+  exit 1
+fi
+if [[ $running_set != 'api backend-ready minio postgres realtime redis workers' ]]; then
+  readiness_diag running-set stack guard-failed
+  report_packages
+  exit 1
+fi
+readiness_diag running-set stack ok
+
+phase=packaged-endpoint-predicates
+for n in api realtime workers; do
+  if ! endpoint_is_up "$n"; then
+    readiness_diag endpoint "$n" not-up
+    report_packages
+    exit 1
+  fi
+  readiness_diag endpoint "$n" up
 done
 printf '%s\n' "Packaged API, realtime and workers: exact in-network readiness returned UP."
 printf '%s\n' "Canonical migration exited zero; isolated non-owner PostgreSQL login, Redis and MinIO fixtures passed."
