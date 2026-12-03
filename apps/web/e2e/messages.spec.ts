@@ -250,11 +250,8 @@ test.describe('messaging', () => {
       /*
        * Accepting releases the backlog and lands the recipient in the conversation.
        *
-       * Asserting the navigation rather than an in-place "Accepted" label, because an in-place label
-       * provably cannot survive here: the accept action revalidates `/messages/requests`, and a Server
-       * Action that revalidates its own route makes Next re-render that route as part of the response —
-       * so the row unmounts and takes any confirmation with it. Landing in the conversation is both the
-       * observable outcome and the one the user wanted.
+       * Assert navigation and the conversation itself. A confirmation left in the requests list
+       * would not show that the recipient can now read the conversation and reply.
        */
       await recipientPage.getByRole('button', { name: 'Accept and reply' }).click();
       await recipientPage.waitForURL(/\/messages\/[0-9a-f-]{36}$/, { timeout: 20_000 });
@@ -262,8 +259,15 @@ test.describe('messaging', () => {
 
       // The composer replaces the accept/decline pair once the request is accepted — replying is what
       // accepting means, so this is the assertion that the decision actually took effect.
-      await expect(recipientPage.getByLabel('Write a message')).toBeVisible({ timeout: 20_000 });
-      await expect(recipientPage.getByText(probe)).toBeVisible();
+      const acceptedConversation = recipientPage.getByRole('main');
+      await expect(acceptedConversation.getByLabel('Write a message')).toBeVisible({
+        timeout: 20_000,
+      });
+      // Next can stream a hidden copy outside the main landmark during initial navigation.
+      // Keep the assertion strict inside the rendered conversation, including duplicate bubbles.
+      const releasedMessage = acceptedConversation.getByText(probe, { exact: true });
+      await expect(releasedMessage).toHaveCount(1);
+      await expect(releasedMessage).toBeVisible();
 
       // The accepted conversation is now in the inbox. Scope to its actual row in the main
       // landmark so a duplicate preview in Next's hidden streaming container cannot match.
