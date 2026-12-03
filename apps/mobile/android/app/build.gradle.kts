@@ -54,24 +54,11 @@ android {
     }
 }
 
-// Draft-PR measurement only. This must not be merged as a release setting.
-// Measure the normal three-ABI APK with the unchanged 40 MiB check.
-// Do not change bundle-derived packaging or any production signing.
-val measureCompressedUniversalApk =
-    System.getenv("GITHUB_ACTIONS") == "true" &&
-        System.getenv("GITHUB_EVENT_NAME") == "pull_request" &&
-        System.getenv("GITHUB_HEAD_REF") == "qa/nexora-spring-20261203"
-if (measureCompressedUniversalApk) {
-    check(listOf(
-        "NEXORA_ANDROID_KEYSTORE_PATH", "NEXORA_ANDROID_KEYSTORE_PASSWORD",
-        "NEXORA_ANDROID_KEY_ALIAS", "NEXORA_ANDROID_KEY_PASSWORD",
-    ).all { System.getenv(it).isNullOrBlank() }) {
-        "Draft APK size measurement requires disposable signing"
-    }
-    androidComponents {
-        onVariants(selector().withBuildType("release")) { variant ->
-            variant.packaging.jniLibs.useLegacyPackaging.set(true)
-        }
+// Compress JNI libraries in direct release APKs. AAB delivery and debug
+// packaging retain their existing Gradle defaults.
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
     }
 }
 
