@@ -32,7 +32,7 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
 @SpringBootApplication
 @Import(PlatformConfiguration.class)
 @EnableJpaRepositories(basePackages = "com.nexora")
-@org.springframework.boot.autoconfigure.domain.EntityScan(basePackages = "com.nexora")
+@org.springframework.boot.persistence.autoconfigure.EntityScan(basePackages = "com.nexora")
 @EnableTransactionManagement
 @EnableScheduling
 public class NexoraWorkersApplication {
