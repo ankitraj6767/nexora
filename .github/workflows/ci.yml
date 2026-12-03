@@ -1449,6 +1449,10 @@ jobs:
             apps/mobile/android/*.gradle*
             apps/mobile/android/gradle/wrapper/gradle-wrapper.properties
 
+      - name: Verify Android bundle signer with synthetic keys
+        if: steps.probe.outputs.found == 'true'
+        run: bash scripts/mobile/tests/test-bundle-upload-signer.sh
+
       - name: Build the Android debug APK
         id: android_debug
         # Debug, so no signing key is needed and none is held by CI. What this proves
