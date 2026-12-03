@@ -46,7 +46,8 @@
         <opentelemetry.version>1.67.0</opentelemetry.version>
         <commons-lang3.version>3.20.0</commons-lang3.version>
         <log4j2.version>2.26.1</log4j2.version>
-        <tomcat.version>10.1.60</tomcat.version>
+        <!-- Keep the embedded servlet, EL, and WebSocket modules on Spring Boot 4's Tomcat 11 line. -->
+        <tomcat.version>11.0.29</tomcat.version>
         <postgresql.version>42.7.13</postgresql.version>
         <!--
           WebAuthn server-side verification. A dependency rather than our own code, deliberately:
