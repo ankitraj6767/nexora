@@ -1,0 +1,27 @@
+name: Nexora packaged dependency readiness (draft only)
+'on':
+  pull_request:
+    branches: [main]
+    types: [synchronize]
+permissions:
+  contents: read
+jobs:
+  exact-packaged-readiness:
+    if: github.event.pull_request.number == 7 && github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'qa/nexora-spring-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: draft-harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: 30fa347c755b44fd9840e11957d6cb4fc2742b0f
+          path: exact-product
+          persist-credentials: false
+      - name: Verify exact packaged applications in a disposable project
+        shell: bash
+        run: |
+          bash ./draft-harness/.github/nexora-readiness/run.sh ./exact-product ./draft-harness/.github/nexora-readiness/fixture-image-lock.json ./draft-harness/.github/nexora-readiness/sanitize.py
