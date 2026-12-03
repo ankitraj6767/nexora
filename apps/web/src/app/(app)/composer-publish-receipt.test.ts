@@ -31,7 +31,9 @@ it('returns a committed immediate photo-only receipt without tying it to Flight 
     .mockResolvedValueOnce(committed)
     .mockResolvedValueOnce({ items: [committed] });
   vi.mocked(observePostFanout).mockImplementationOnce(async (read) => {
-    expect(await read(new AbortController().signal)).toBe(true);
+    const observed = await read(new AbortController().signal);
+    expect(observed).toBe(true);
+    return observed;
   });
   expect(await createPost(actionState, photos())).toEqual({ ok: true });
   expect(api).toHaveBeenNthCalledWith(1, '/api/v1/posts', {
@@ -48,6 +50,26 @@ it('returns a committed immediate photo-only receipt without tying it to Flight 
     expect.objectContaining({ noRetry: true }),
   );
   expect(api).toHaveBeenCalledTimes(2);
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('offers only the confirmed post when the timeline observation expires without seeing it', async () => {
+  const id = '33333333-3333-4333-8333-333333333333';
+  vi.mocked(api).mockResolvedValueOnce({ id, state: 'PUBLISHED' });
+  vi.mocked(observePostFanout).mockResolvedValueOnce(false);
+
+  expect(await createPost(actionState, photos())).toEqual({ ok: true, publishedPostId: id });
+  expect(api).toHaveBeenCalledOnce();
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('does not offer a published-post link for a post still pending approval', async () => {
+  const id = '33333333-3333-4333-8333-333333333333';
+  vi.mocked(api).mockResolvedValueOnce({ id, state: 'PENDING_APPROVAL' });
+  vi.mocked(observePostFanout).mockResolvedValueOnce(false);
+
+  expect(await createPost(actionState, photos())).toEqual({ ok: true });
+  expect(api).toHaveBeenCalledOnce();
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 
