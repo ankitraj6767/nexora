@@ -194,24 +194,32 @@ restore_cmd+=(
 )
 
 # ---------------------------------------------------------------------------- cleanup, armed before the restore
-cleanup() {
-  local rc=$?
-  if [[ $EXECUTE -eq 1 && ${RESTORE_STARTED:-0} -eq 1 ]]; then
-    if [[ $KEEP -eq 1 ]]; then
-      log "--keep: leaving ${DRILL_ID} running. Delete it with:"
-      log "  aws rds delete-db-instance --db-instance-identifier ${DRILL_ID} --skip-final-snapshot --delete-automated-backups"
-    else
-      log "deleting ${DRILL_ID}"
-      # No final snapshot: the drill copy is a copy of data that already has backups, and a snapshot of
-      # it would be one more place deleted personal data survives (DISASTER_RECOVERY.md §7).
-      aws rds delete-db-instance --db-instance-identifier "$DRILL_ID" \
-        --skip-final-snapshot --delete-automated-backups > /dev/null \
-        || echo "restore-drill: could not delete ${DRILL_ID} — delete it by hand" >&2
-    fi
+cleanup_drill() {
+  [[ $EXECUTE -eq 1 && ${RESTORE_STARTED:-0} -eq 1 ]] || return 0
+  # Consume the cleanup attempt before calling AWS, so an uncertain result is not retried.
+  RESTORE_STARTED=0
+  if [[ $KEEP -eq 1 ]]; then
+    log "--keep: leaving ${DRILL_ID} running. Delete it with:"
+    log "  aws rds delete-db-instance --db-instance-identifier ${DRILL_ID} --skip-final-snapshot --delete-automated-backups"
+    return 0
   fi
-  exit $rc
+
+  log "requesting deletion of ${DRILL_ID}"
+  # Do not make another copy of the drill data by taking a final snapshot.
+  if ! aws rds delete-db-instance --db-instance-identifier "$DRILL_ID" \
+    --skip-final-snapshot --delete-automated-backups > /dev/null; then
+    echo "restore-drill: deletion of ${DRILL_ID} was not confirmed; check its status in RDS" >&2
+    return 1
+  fi
+  log "RDS accepted the deletion request; deletion itself may be pending"
 }
-trap cleanup EXIT
+on_exit() {
+  local rc=$?
+  trap - EXIT
+  cleanup_drill || { [[ $rc -ne 0 ]] || rc=1; }
+  exit "$rc"
+}
+trap on_exit EXIT
 
 # ---------------------------------------------------------------------------- 3. restore and wait
 RESTORE_STARTED=0
@@ -288,6 +296,8 @@ else
 fi
 
 # ---------------------------------------------------------------------------- 5. report
+cleanup_drill || fail "no completed drill report: deletion was not confirmed"
+
 RPO_SECONDS=""
 if [[ -n "$RESTORE_POINT_ISO" ]]; then
   RPO_SECONDS=$((STARTED_EPOCH - $(to_epoch "$RESTORE_POINT_ISO")))
