@@ -107,13 +107,14 @@ test.describe('invite links', () => {
     }
 
     // Verification completed the redemption: the inviter is told, asynchronously.
+    const inbox = page.getByRole('main');
     await expect(async () => {
       await page.goto('/notifications');
-      await expect(page.getByText('Invited Probe joined through your invite')).toBeVisible({
+      await expect(inbox.getByText('Invited Probe joined through your invite', { exact: true })).toBeVisible({
         timeout: 2_000,
       });
     }).toPass({ timeout: 30_000 });
-    const row = page.getByRole('listitem').filter({ hasText: 'joined through your invite' });
+    const row = inbox.getByRole('listitem').filter({ hasText: 'joined through your invite' });
     await expect(row.getByRole('link', { name: 'View profile' })).toHaveAttribute(
       'href',
       `/u/${invitee.handle}`,
