@@ -367,6 +367,19 @@ export function Composer({
         </p>
       ) : null}
 
+      {state.ok && state.publishedPostId ? (
+        <p role="status" className="mt-8 text-sm text-text-muted">
+          {t('composer.publishedFeedPending')}{' '}
+          <Link
+            href={`/p/${state.publishedPostId}`}
+            prefetch={false}
+            className="nx-focusable rounded-sm text-accent-text underline"
+          >
+            {t('composer.openPublishedPost')}
+          </Link>
+        </p>
+      ) : null}
+
       {state.ok && state.code === 'SCHEDULED' ? (
         <p aria-live="polite" className="mt-8 text-sm text-text-muted">
           {t('composer.scheduled')}{' '}

@@ -288,6 +288,8 @@
     "empty": "Write something or add a photo first.",
     "publishFailed": "We could not publish that. Try again.",
     "altNotSaved": "Posted, but a photo description could not be saved.",
+    "publishedFeedPending": "Your post was published. It may take a moment to appear in your feed.",
+    "openPublishedPost": "Open your post",
     "addPoll": "Add a poll",
     "removePoll": "Remove poll",
     "pollLegend": "Poll",

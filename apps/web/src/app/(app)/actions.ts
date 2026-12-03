@@ -25,6 +25,7 @@ export interface ActionResult {
   ok: boolean;
   error?: string;
   code?: string;
+  publishedPostId?: string;
 }
 
 export async function createPost(_previous: ActionResult, data: FormData): Promise<ActionResult> {
@@ -196,12 +197,17 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
     return { ok: true, code: 'SCHEDULED' };
   }
 
-  await observePostFanout(async (signal) => {
+  const visibleInFeed = await observePostFanout(async (signal) => {
     // The post is committed. An optional visibility probe cannot rotate the session or extend
     // the publishing action indefinitely while the feed endpoint is slow.
     const feed = await api<FeedResponse>('/api/v1/feed?limit=5', { noRetry: true, signal });
     return feed.items.some((item) => item.id === created.id);
   });
+
+  // A delayed feed is not a failed publication. Offer only the exact acknowledged post through
+  // the existing detail route, which independently checks the current viewer and audience.
+  const waitingForFeed = !visibleInFeed && created.state === 'PUBLISHED';
+  const publishedPostId = waitingForFeed && UUID.test(created.id) ? created.id : undefined;
 
   // Return the committed result independently of the feed's Flight tree. The composer can settle
   // its local draft, then refresh its current no-store feed without coupling the two operations.
@@ -211,9 +217,10 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
       ok: true,
       code: 'ALT_TEXT_NOT_SAVED',
       error: 'Posted, but a photo description could not be saved.',
+      ...(publishedPostId ? { publishedPostId } : {}),
     };
   }
-  return { ok: true };
+  return publishedPostId ? { ok: true, publishedPostId } : { ok: true };
 }
 
 /**
