@@ -157,28 +157,40 @@ deploy() {
   rm -rf "$work"
 }
 
-rollback() {
+rollback() (
   if [[ ! -s "$STATE" ]]; then
     echo "nothing to roll back: ${STATE} is empty or missing"
     return 0
   fi
 
   # The first recorded revision per service is the one it ran before this workflow touched it.
-  local previous
-  previous="$(mktemp)"
+  local work previous accepted failures=0
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "$work"' EXIT
+  previous="${work}/previous"
+  accepted="${work}/accepted"
+  : > "$accepted"
   awk '!seen[$1]++' "$STATE" > "$previous"
 
   while read -r -u 3 svc prev; do
     [[ -z "$svc" ]] && continue
     echo "${svc}: rolling back to ${prev##*/}"
-    aws ecs update-service --cluster "$CLUSTER" --service "$svc" --task-definition "$prev" > /dev/null
+    # A failed CLI response is inconclusive. Do not retry the mutation or skip the other services.
+    if aws ecs update-service --cluster "$CLUSTER" --service "$svc" --task-definition "$prev" > /dev/null; then
+      printf '%s %s\n' "$svc" "$prev" >> "$accepted"
+    else
+      echo "ecs-deploy: ${svc}: rollback request not confirmed" >&2
+      failures=$((failures + 1))
+    fi
   done 3< "$previous"
 
-  echo "waiting for the rollback to converge (timeout ${TIMEOUT}s)"
-  wait_for "$previous"
+  if [[ -s "$accepted" ]]; then
+    echo "waiting for confirmed rollback requests to converge (timeout ${TIMEOUT}s)"
+    wait_for "$accepted"
+  fi
+  (( failures == 0 )) || die "rollback incomplete: ${failures} request(s) not confirmed"
   echo "rolled back"
-  rm -f "$previous"
-}
+)
 
 case "$cmd" in
   deploy) deploy ;;

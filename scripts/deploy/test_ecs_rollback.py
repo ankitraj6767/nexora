@@ -1,0 +1,114 @@
+"""Run the real ECS rollback entry point with a local, fail-closed AWS shim."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).with_name("ecs-deploy.sh")
+SHIM = """import json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if len(args) < 3 or args[0] != "ecs" or args[args.index("--cluster") + 1] != "synthetic":
+    sys.exit(97)
+service = args[args.index("--service" if args[1] == "update-service" else "--services") + 1]
+root = Path(os.environ["ROLLBACK_FIXTURE"])
+data = json.loads((root / "fixture").read_text())
+entry = data[service]
+if args[1] == "update-service":
+    revision = args[args.index("--task-definition") + 1]
+    event = [args[1], service, revision]
+elif args[1] == "describe-services":
+    event = [args[1], service]
+else:
+    sys.exit(98)
+with (root / "trace").open("a") as trace:
+    trace.write(json.dumps(event) + "\\n")
+if args[1] == "update-service":
+    if revision != entry["revision"]:
+        sys.exit(99)
+    sys.exit(41 if entry.get("reject") else 0)
+print(json.dumps({"services": [{"runningCount": 1, "desiredCount": 1, "deployments": [
+    {"status": "PRIMARY", "rolloutState": "COMPLETED",
+     "taskDefinition": entry.get("actual", entry["revision"])}
+]}]}))
+"""
+
+
+class RollbackTest(unittest.TestCase):
+    def rollback(self, fixture, state, *, check_cleanup=True):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "aws").write_text(f"#!{sys.executable}\n" + SHIM)
+            (root / "aws").chmod(0o700)
+            (root / "fixture").write_text(json.dumps(fixture))
+            (root / "state").write_text(state)
+            (root / "trace").touch()
+            # Never expose any real AWS configuration, provider credentials or profile.
+            env = {"PATH": str(root) + os.pathsep + os.defpath, "HOME": str(root),
+                   "ROLLBACK_FIXTURE": str(root), "TMPDIR": str(root)}
+            self.assertTrue(shutil.which("jq", path=env["PATH"]))
+            result = subprocess.run(
+                ["bash", str(SCRIPT), "rollback", "--cluster", "synthetic",
+                 "--state", str(root / "state"), "--timeout", "1"],
+                env=env, text=True, capture_output=True, timeout=10, check=False,
+            )
+            self.assertEqual((root / "state").read_text(), state)
+            if check_cleanup:
+                self.assertEqual(sorted(p.name for p in root.iterdir()), ["aws", "fixture", "state", "trace"])
+            return result, [json.loads(line) for line in (root / "trace").read_text().splitlines()]
+
+    def test_first_unconfirmed_does_not_skip_other_services(self):
+        result, trace = self.rollback(
+            {"api": {"revision": "api:1", "reject": True}, "web": {"revision": "web:1"}},
+            "api api:1\nweb web:1\n", check_cleanup=False,
+        )
+        self.assertEqual(trace, [
+            ["update-service", "api", "api:1"], ["update-service", "web", "web:1"],
+            ["describe-services", "web"],
+        ])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("api: rollback request not confirmed", result.stderr)
+        self.assertNotIn("\nrolled back\n", result.stdout)
+
+    def test_all_unconfirmed_are_attempted_without_polling_or_retry(self):
+        result, trace = self.rollback(
+            {"api": {"revision": "api:1", "reject": True}, "web": {"revision": "web:1", "reject": True}},
+            "api api:1\nweb web:1\n",
+        )
+        self.assertEqual(trace, [["update-service", "api", "api:1"], ["update-service", "web", "web:1"]])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2 request(s) not confirmed", result.stderr)
+
+    def test_all_accepted_use_first_snapshot_and_wait_for_convergence(self):
+        result, trace = self.rollback(
+            {"api": {"revision": "api:1"}, "web": {"revision": "web:1"}},
+            "api api:1\nweb web:1\napi api:2\n",
+        )
+        self.assertEqual(trace, [
+            ["update-service", "api", "api:1"], ["update-service", "web", "web:1"],
+            ["describe-services", "api"], ["describe-services", "web"],
+        ])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("\nrolled back\n", result.stdout)
+
+    def test_accepted_request_still_requires_the_original_revision(self):
+        result, trace = self.rollback(
+            {"api": {"revision": "api:1", "actual": "api:2"}}, "api api:1\n",
+        )
+        self.assertEqual(trace, [["update-service", "api", "api:1"], ["describe-services", "api"]])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not api:1", result.stderr)
+
+    def test_empty_state_performs_no_aws_call(self):
+        result, trace = self.rollback({}, "")
+        self.assertEqual(trace, [])
+        self.assertEqual(result.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
