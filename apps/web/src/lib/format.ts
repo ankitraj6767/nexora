@@ -24,13 +24,13 @@ export function relativeTime(iso: string, locale = 'en'): string {
 
   const seconds = Math.round((Date.now() - then.getTime()) / 1000);
 
-  // Clock skew, or a post-dated item. Showing "in 3 seconds" for something that just happened is
-  // worse than rounding to now.
-  if (seconds < 45) {
-    return 'now';
-  }
-
   const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' });
+
+  // Clock skew, or a post-dated item. Showing "in 3 seconds" for something that just happened is
+  // worse than rounding to the reader's localized equivalent of "now".
+  if (seconds < 45) {
+    return format.format(0, 'second');
+  }
 
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) {
