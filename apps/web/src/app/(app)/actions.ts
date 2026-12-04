@@ -26,6 +26,7 @@ export interface ActionResult {
   error?: string;
   code?: string;
   publishedPostId?: string;
+  publishedFeedPending?: true;
 }
 
 export async function createPost(_previous: ActionResult, data: FormData): Promise<ActionResult> {
@@ -204,10 +205,16 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
     return feed.items.some((item) => item.id === created.id);
   });
 
-  // A delayed feed is not a failed publication. Offer only the exact acknowledged post through
-  // the existing detail route, which independently checks the current viewer and audience.
-  const waitingForFeed = !visibleInFeed && created.state === 'PUBLISHED';
-  const publishedPostId = waitingForFeed && UUID.test(created.id) ? created.id : undefined;
+  // Backend feed visibility does not prove the browser has rendered its refreshed timeline.
+  // Keep the exact publication receipt available independently of either feed; the detail
+  // route still verifies the current viewer and audience.
+  const publishedReceipt =
+    created.state === 'PUBLISHED' && typeof created.id === 'string' && UUID.test(created.id)
+      ? {
+          publishedPostId: created.id,
+          ...(!visibleInFeed ? { publishedFeedPending: true as const } : {}),
+        }
+      : {};
 
   // Return the committed result independently of the feed's Flight tree. The composer can settle
   // its local draft, then refresh its current no-store feed without coupling the two operations.
@@ -217,10 +224,10 @@ export async function createPost(_previous: ActionResult, data: FormData): Promi
       ok: true,
       code: 'ALT_TEXT_NOT_SAVED',
       error: 'Posted, but a photo description could not be saved.',
-      ...(publishedPostId ? { publishedPostId } : {}),
+      ...publishedReceipt,
     };
   }
-  return publishedPostId ? { ok: true, publishedPostId } : { ok: true };
+  return { ok: true, ...publishedReceipt };
 }
 
 /**
