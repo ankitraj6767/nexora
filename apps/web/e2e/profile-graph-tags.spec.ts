@@ -62,7 +62,11 @@ test.describe('profile, graph lists, tags and insights', () => {
     expect(response?.status()).toBe(200);
     await expect(page.getByRole('heading', { level: 1, name: 'Close friends' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'No close friends yet' })).toBeVisible();
-    await expect(page.getByText('Search is not available right now. Try again.')).toBeVisible();
+    await expect(
+      page
+        .getByRole('main')
+        .getByText('Search is not available right now. Try again.', { exact: true }),
+    ).toBeVisible();
 
     const search = page.getByRole('search');
     const query = search.getByRole('searchbox', { name: 'Search people to add' });
@@ -132,7 +136,10 @@ test.describe('profile, graph lists, tags and insights', () => {
       '/api/v1/graph/close-friends',
     );
     expect(entries.filter((row) => row.userId === friendId)).toHaveLength(1);
-    await page.getByRole('link', { name: 'Check Close friends list' }).click();
+    const checkList = page.getByRole('link', { name: 'Check Close friends list' });
+    // Require a real pointer target on narrow screens; do not force a click through overlapping UI.
+    await checkList.click({ trial: true, timeout: 10_000 });
+    await checkList.click();
     await expect(page).toHaveURL(/\/settings\/close-friends$/);
     await expect(page.locator(`a[href="/u/${friend.handle}"]`).first()).toBeVisible();
     expect(calls).toBe(1);

@@ -66,46 +66,45 @@ export function AddCloseFriend({ candidates }: { candidates: Candidate[] }) {
         {candidates.map((candidate) => {
           const state = states[candidate.userId] ?? { phase: 'idle' };
           const name = candidate.displayName ?? `@${candidate.handle}`;
+          const canAdd = state.phase !== 'added' && state.phase !== 'unconfirmed';
           return (
             <li key={candidate.userId}>
               <PersonRow
                 summary={candidate}
                 action={
-                  <div className="flex flex-col items-end gap-4">
-                    {state.phase === 'added' ? (
-                      <p className="text-xs text-text-muted">
-                        {t('settings.closeFriendsPage.added')}
-                      </p>
-                    ) : state.phase === 'unconfirmed' ? (
-                      <>
-                        <p role="alert" className="max-w-56 text-end text-xs text-danger">
-                          {t('settings.closeFriendsPage.addUnconfirmed')}
-                        </p>
-                        <a href="/settings/close-friends" className="nx-btn-secondary px-12 text-xs">
-                          {t('settings.closeFriendsPage.checkList')}
-                        </a>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void add(candidate)}
-                        aria-label={`${t('settings.closeFriendsPage.add')}: ${name}`}
-                        disabled={state.phase === 'adding'}
-                        className="nx-btn-secondary px-12 text-xs"
-                      >
-                        {state.phase === 'adding'
-                          ? t('settings.closeFriendsPage.adding')
-                          : t('settings.closeFriendsPage.add')}
-                      </button>
-                    )}
-                    {state.phase === 'failed' ? (
-                      <p role="alert" className="max-w-56 text-end text-xs text-danger">
-                        {state.message}
-                      </p>
-                    ) : null}
-                  </div>
+                  canAdd ? (
+                    <button
+                      type="button"
+                      onClick={() => void add(candidate)}
+                      aria-label={`${t('settings.closeFriendsPage.add')}: ${name}`}
+                      disabled={state.phase === 'adding'}
+                      className="nx-btn-secondary px-12 text-xs"
+                    >
+                      {state.phase === 'adding'
+                        ? t('settings.closeFriendsPage.adding')
+                        : t('settings.closeFriendsPage.add')}
+                    </button>
+                  ) : undefined
                 }
               />
+              {state.phase === 'added' ? (
+                <p className="px-12 pb-12 text-xs text-text-muted">
+                  {t('settings.closeFriendsPage.added')}
+                </p>
+              ) : state.phase === 'unconfirmed' ? (
+                <div className="flex flex-col items-start gap-8 px-12 pb-12">
+                  <p role="alert" className="text-xs text-danger">
+                    {t('settings.closeFriendsPage.addUnconfirmed')}
+                  </p>
+                  <a href="/settings/close-friends" className="nx-btn-secondary px-12 text-xs">
+                    {t('settings.closeFriendsPage.checkList')}
+                  </a>
+                </div>
+              ) : state.phase === 'failed' ? (
+                <p role="alert" className="px-12 pb-12 text-xs text-danger">
+                  {state.message}
+                </p>
+              ) : null}
             </li>
           );
         })}
