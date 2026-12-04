@@ -52,7 +52,7 @@ class RestoreLifecycle(unittest.TestCase):
                 env={'PATH': tmp, 'DRILL_CASE': case, 'DRILL_TRACE': str(trace),
                      'DRILL_REPORT': str(report), 'LC_ALL': 'C'},
                 capture_output=True, text=True, timeout=10)
-            return proc, trace.read_text().splitlines(), json.loads(report.read_text()) if report.exists() else None
+            return proc, trace.read_text().splitlines() if trace.exists() else [], json.loads(report.read_text()) if report.exists() else None
 
     def test_delete_request_precedes_report(self):
         p, trace, r = self.run_case('normal', '--execute')
@@ -90,6 +90,34 @@ class RestoreLifecycle(unittest.TestCase):
     def test_dry_run_never_mutates(self):
         p, trace, r = self.run_case('dry')
         self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(trace, ['get-caller-identity'])
+        self.assertFalse(r['executed'])
+
+    def test_invalid_timeout_fails_before_any_cloud_call(self):
+        for args in [
+            ('--timeout',), ('--timeout', '0'), ('--timeout', '0000'),
+            ('--timeout', '1441'), ('--timeout', '999999999999999999999'),
+            ('--timeout', '-4'), ('--timeout', '8.5'), ('--timeout', '--keep'),
+        ]:
+            with self.subTest(args=args):
+                p, trace, r = self.run_case('normal', '--execute', *args)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertIn('--timeout must', p.stderr)
+                self.assertEqual(trace, [])
+                self.assertIsNone(r)
+
+    def test_leading_zero_timeout_is_decimal_in_real_entrypoint(self):
+        p, trace, r = self.run_case('normal', '--execute', '--timeout', '0008')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr, '')
+        self.assertEqual(trace.count('restore-db-instance-from-db-snapshot'), 1)
+        self.assertEqual(trace.count('delete-db-instance'), 1)
+        self.assertTrue(r['executed'])
+
+    def test_maximum_decimal_timeout_is_allowed_in_dry_run(self):
+        p, trace, r = self.run_case('dry', '--timeout', '1440')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('timeout 1440 min', p.stdout)
         self.assertEqual(trace, ['get-caller-identity'])
         self.assertFalse(r['executed'])
 

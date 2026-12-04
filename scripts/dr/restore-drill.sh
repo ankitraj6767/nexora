@@ -31,7 +31,7 @@
 #   --allow-empty          Do not fail on a table with zero rows (a fresh staging database).
 #   --skip-sql             Restore and measure only; no psql.
 #   --keep                 Leave the drill instance running (it is still tagged for cleanup).
-#   --timeout MINUTES      Give up waiting for the instance after this long. Default 120.
+#   --timeout MINUTES      Give up after 1–1440 decimal minutes (default 120).
 #   --report FILE          Also write the result as JSON (for docs/operations/load-results-style records).
 #   --execute              Actually do it.
 #
@@ -74,7 +74,9 @@ while [[ $# -gt 0 ]]; do
     --allow-empty) ALLOW_EMPTY=1; shift ;;
     --skip-sql) SKIP_SQL=1; shift ;;
     --keep) KEEP=1; shift ;;
-    --timeout) TIMEOUT_MIN="${2:-}"; shift 2 ;;
+    --timeout)
+      [[ $# -ge 2 ]] || die "--timeout must be followed by minutes"
+      TIMEOUT_MIN="$2"; shift 2 ;;
     --report) REPORT="${2:-}"; shift 2 ;;
     --execute) EXECUTE=1; shift ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
@@ -84,7 +86,10 @@ done
 
 [[ -n "$SOURCE" ]] || die "--source-instance is required"
 [[ "$MODE" == "snapshot" || "$MODE" == "pitr" ]] || die "--mode must be snapshot or pitr"
-[[ "$TIMEOUT_MIN" =~ ^[0-9]+$ ]] || die "--timeout must be a number of minutes"
+[[ "$TIMEOUT_MIN" =~ ^[0-9]{1,4}$ ]] || die "--timeout must be 1 to 1440 decimal minutes"
+# Normalize before any cloud call. Bash otherwise treats a leading zero as octal in the wait calculation.
+TIMEOUT_MIN=$((10#$TIMEOUT_MIN))
+(( TIMEOUT_MIN >= 1 && TIMEOUT_MIN <= 1440 )) || die "--timeout must be 1 to 1440 decimal minutes"
 for t in $TABLES; do
   # Interpolated into SQL below, so only plain identifiers are accepted.
   [[ "$t" =~ ^[a-z_][a-z0-9_]*$ ]] || die "not a plain table name: $t"
