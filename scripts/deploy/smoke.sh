@@ -32,8 +32,13 @@ check() {
   local label="$1" url="$2" below="$3" exact="${4:-}"
   local code=000
   for ((i = 1; i <= ATTEMPTS; i++)); do
-    code="$(curl -sS -o /dev/null -w '%{http_code}' -m 10 "$url" 2>/dev/null || echo 000)"
-    if [[ -n "$exact" && "$code" == "$exact" ]] || [[ -z "$exact" && "$code" != 000 && "$code" -lt "$below" ]]; then
+    # Curl can print 000 (or a status from an incomplete response) before exiting nonzero.
+    # A failed transfer is never evidence of a healthy endpoint.
+    if ! code="$(curl -q -sS -o /dev/null -w '%{http_code}' -m 10 -- "$url" 2>/dev/null)"; then
+      code=000
+    fi
+    if [[ "$code" =~ ^[1-5][0-9]{2}$ ]] &&
+      { [[ -n "$exact" && "$code" == "$exact" ]] || [[ -z "$exact" && "$code" -lt "$below" ]]; }; then
       echo "  ✓ ${label}: ${code} (${url})"
       return 0
     fi
