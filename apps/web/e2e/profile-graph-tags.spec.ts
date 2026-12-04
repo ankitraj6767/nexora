@@ -52,6 +52,28 @@ test.describe('profile, graph lists, tags and insights', () => {
     await expect(followers.getByText(/Showing the first/)).toHaveCount(0);
   });
 
+  test('close friends rejects a repeated search term without losing the private list', async ({
+    page,
+  }) => {
+    const account = await createVerifiedAccount('e2eclose');
+    await signIn(page, account);
+
+    const response = await page.goto('/settings/close-friends?q=first&q=second');
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole('heading', { level: 1, name: 'Close friends' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'No close friends yet' })).toBeVisible();
+    await expect(page.getByText('Search is not available right now. Try again.')).toBeVisible();
+
+    const search = page.getByRole('search');
+    const query = search.getByRole('searchbox', { name: 'Search people to add' });
+    await expect(query).toHaveValue('');
+    await query.fill('monsoon');
+    await search.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page).toHaveURL(/\/settings\/close-friends\?q=monsoon$/);
+    await expect(query).toHaveValue('monsoon');
+    await expect(page.getByRole('heading', { level: 1, name: 'Close friends' })).toBeVisible();
+  });
+
   test('a tag page lists its posts and can be followed', async ({ page }) => {
     const account = await createVerifiedAccount('e2etagf');
     const tag = `nxtag${Date.now().toString(36)}`;

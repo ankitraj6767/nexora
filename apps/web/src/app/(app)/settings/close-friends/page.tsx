@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
 import { api } from '@/lib/api';
+import { readSearchParams } from '@/lib/search-params';
 import type { SearchResults } from '@/lib/types';
 import { OwnListPage } from '../OwnListPage';
 import { AddCloseFriend, type Candidate } from './AddCloseFriend';
@@ -25,14 +26,15 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function CloseFriendsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<{ q?: string | string[] }>;
 }) {
   const { q } = await searchParams;
-  const query = (q ?? '').trim();
+  const params = readSearchParams({ q });
+  const query = (params?.q ?? '').trim();
   const t = await getT();
 
   let candidates: Candidate[] | null = null;
-  let searchError = false;
+  let searchError = params === null;
   if (query !== '') {
     try {
       const results = await api<SearchResults>(
@@ -83,7 +85,11 @@ export default async function CloseFriendsPage({
           <div role="alert" className="text-center text-sm text-danger">
             <p>{t('settings.closeFriendsPage.searchFailed')}</p>
             <a
-              href={`/settings/close-friends?q=${encodeURIComponent(query)}`}
+              href={
+                query
+                  ? `/settings/close-friends?q=${encodeURIComponent(query)}`
+                  : '/settings/close-friends'
+              }
               className="nx-btn-secondary mt-8"
             >
               {t('common.retry')}
