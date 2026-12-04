@@ -40,7 +40,8 @@ print(json.dumps({"services": [{"runningCount": 1, "desiredCount": 1, "deploymen
 
 
 class RollbackTest(unittest.TestCase):
-    def rollback(self, fixture, state, *, check_cleanup=True):
+    def rollback(self, fixture, state, *, check_cleanup=True, timeout_args=("--timeout", "1"),
+                 timeout_env=None, command="rollback"):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             (root / "aws").write_text(f"#!{sys.executable}\n" + SHIM)
@@ -52,9 +53,13 @@ class RollbackTest(unittest.TestCase):
             env = {"PATH": str(root) + os.pathsep + os.defpath, "HOME": str(root),
                    "ROLLBACK_FIXTURE": str(root), "TMPDIR": str(root)}
             self.assertTrue(shutil.which("jq", path=env["PATH"]))
+            if timeout_env is not None:
+                env["ECS_DEPLOY_TIMEOUT"] = timeout_env
+            extra = (["--registry", "local.test", "--namespace", "fixture", "--tag", "abc123",
+                      "--services", "api"] if command == "deploy" else [])
             result = subprocess.run(
-                ["bash", str(SCRIPT), "rollback", "--cluster", "synthetic",
-                 "--state", str(root / "state"), "--timeout", "1"],
+                ["bash", str(SCRIPT), command, "--cluster", "synthetic",
+                 "--state", str(root / "state"), *extra, *timeout_args],
                 env=env, text=True, capture_output=True, timeout=10, check=False,
             )
             self.assertEqual((root / "state").read_text(), state)
@@ -103,6 +108,38 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(trace, [["update-service", "api", "api:1"], ["describe-services", "api"]])
         self.assertEqual(result.returncode, 1)
         self.assertIn("not api:1", result.stderr)
+
+    def test_invalid_timeout_stops_before_aws_and_keeps_state(self):
+        for command in ("deploy", "rollback"):
+            for supplied in ("0", "86401", "-1", "1+1", "9.5", " 9", "9\n", "9" * 80):
+                with self.subTest(command=command, supplied=supplied):
+                    result, trace = self.rollback(
+                        {"api": {"revision": "api:1"}}, "api api:1\n", command=command,
+                        timeout_args=("--timeout", supplied),
+                    )
+                    self.assertEqual((result.returncode, trace), (1, []))
+                    self.assertIn("timeout must be 1 to 86400 whole seconds", result.stderr)
+
+    def test_invalid_environment_and_missing_value_fail_before_aws(self):
+        for kwargs in ({"timeout_args": (), "timeout_env": "3h"},
+                       {"timeout_args": ("--timeout",)}):
+            with self.subTest(kwargs=kwargs):
+                result, trace = self.rollback(
+                    {"api": {"revision": "api:1"}}, "api api:1\n", **kwargs,
+                )
+                self.assertEqual((result.returncode, trace), (1, []))
+                self.assertIn("timeout", result.stderr)
+
+    def test_uses_padded_decimal_and_explicit_value_over_environment(self):
+        for timeout in ("00008", "86400"):
+            with self.subTest(timeout=timeout):
+                result, trace = self.rollback(
+                    {"api": {"revision": "api:1"}}, "api api:1\n",
+                    timeout_args=("--timeout", timeout), timeout_env="invalid",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(trace, [["update-service", "api", "api:1"],
+                                         ["describe-services", "api"]])
 
     def test_empty_state_performs_no_aws_call(self):
         result, trace = self.rollback({}, "")

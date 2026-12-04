@@ -56,13 +56,20 @@ while [[ $# -gt 0 ]]; do
     --tag) TAG="$2"; shift 2 ;;
     --services) SERVICES="$2"; shift 2 ;;
     --state) STATE="$2"; shift 2 ;;
-    --timeout) TIMEOUT="$2"; shift 2 ;;
+    --timeout)
+      [[ $# -ge 2 ]] || die "--timeout requires a value in seconds"
+      TIMEOUT="$2"; shift 2 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
 
 [[ -n "$CLUSTER" ]] || die "--cluster is required"
 [[ -n "$STATE" ]] || die "--state is required"
+
+# Validate before any AWS call or state-file write, and avoid Bash's octal/arithmetic parsing.
+[[ "$TIMEOUT" =~ ^[0-9]{1,5}$ ]] || die "timeout must be 1 to 86400 whole seconds"
+TIMEOUT=$((10#$TIMEOUT))
+(( TIMEOUT >= 1 && TIMEOUT <= 86400 )) || die "timeout must be 1 to 86400 whole seconds"
 
 # Waits until every "<service> <task-definition-arn>" pair in $1 has converged: the PRIMARY deployment
 # is that revision, its rollout COMPLETED, no other deployment is still draining, and running equals
