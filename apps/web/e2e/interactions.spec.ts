@@ -140,9 +140,7 @@ test.describe('post interactions', () => {
     await expect(detailPoll.getByText(/0 votes/)).toBeVisible();
   });
 
-  test('the composer opens the exact published poll without waiting for the feed', async ({
-    page,
-  }) => {
+  test('the composer opens the exact published poll', async ({ page }) => {
     test.slow();
     const account = await createVerifiedAccount('e2epollreceipt');
     const token = await tokenFor(account);
@@ -166,9 +164,8 @@ test.describe('post interactions', () => {
     expect(exact).toHaveLength(1);
     await expect(receipt).toHaveAttribute('href', `/p/${exact[0]?.id}`);
     await receipt.click();
-    await expect(
-      page.getByRole('region', { name: question, exact: true }).getByRole('radio', { name: 'Walk' }),
-    ).toBeVisible();
+    const ballot = page.getByRole('region', { name: question, exact: true });
+    await expect(ballot.getByRole('radio', { name: 'Walk' })).toBeVisible();
   });
 
   test('a post can be reposted from the share dialog', async ({ page }) => {
