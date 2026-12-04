@@ -4,7 +4,7 @@ import Link from 'next/link';
 import type { ConversationView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { conversationTitle, messagePreview, unreadBadge } from '@/lib/conversations';
-import { useT } from '@/i18n/client';
+import { useLocale } from '@/i18n/client';
 import { Avatar } from '../Avatar';
 
 /**
@@ -29,7 +29,7 @@ export function ConversationRow({
   conversation: ConversationView;
   viewerId: string;
 }) {
-  const t = useT();
+  const { t, formatLocale } = useLocale();
   const title = conversationTitle(conversation, viewerId);
   const preview = messagePreview(conversation.lastMessage);
   const badge = unreadBadge(conversation);
@@ -88,11 +88,11 @@ export function ConversationRow({
           */}
           <time
             dateTime={timestamp}
-            title={absoluteTime(timestamp)}
+            title={absoluteTime(timestamp, formatLocale)}
             aria-hidden="true"
             className="ms-auto shrink-0 text-xs text-text-subtle"
           >
-            {relativeTime(timestamp)}
+            {relativeTime(timestamp, formatLocale)}
           </time>
         </div>
 

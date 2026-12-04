@@ -3,7 +3,7 @@ import type { MessageView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { MessageActions } from './MessageActions';
 import { MessageReactions } from './MessageReactions';
-import { getT } from '@/i18n/server';
+import { getFormatLocale, getT } from '@/i18n/server';
 import { MessageMedia } from './MessageMedia';
 import { BlockedMessageGate } from './BlockedMessageGate';
 import { collapsesAsBlocked } from '@/lib/blocked-messages';
@@ -48,7 +48,7 @@ export async function MessageBubble({
   /** True when the viewer is a group admin. Does not grant deleting other people's messages. */
   canModerate: boolean;
 }) {
-  const t = await getT();
+  const [t, formatLocale] = await Promise.all([getT(), getFormatLocale()]);
   const isOwn = message.senderId === viewerId;
 
   if (message.deletedForEveryone) {
@@ -57,8 +57,8 @@ export async function MessageBubble({
         <p className="max-w-message rounded-lg border border-dashed border-border px-12 py-8 text-xs italic text-text-subtle">
           {t('messages.unsent')}
           <span aria-hidden="true"> · </span>
-          <time dateTime={message.sentAt} title={absoluteTime(message.sentAt)}>
-            {relativeTime(message.sentAt)}
+          <time dateTime={message.sentAt} title={absoluteTime(message.sentAt, formatLocale)}>
+            {relativeTime(message.sentAt, formatLocale)}
           </time>
         </p>
       </div>
@@ -199,10 +199,10 @@ export async function MessageBubble({
         <div className="mt-2 flex items-center gap-6 px-12">
           <time
             dateTime={message.sentAt}
-            title={absoluteTime(message.sentAt)}
+            title={absoluteTime(message.sentAt, formatLocale)}
             className="text-2xs text-text-subtle"
           >
-            {relativeTime(message.sentAt)}
+            {relativeTime(message.sentAt, formatLocale)}
           </time>
 
           {/*

@@ -176,6 +176,33 @@ test.describe('messaging', () => {
       await expect(sent.getByText(/read$/).filter({ visible: true })).toBeVisible({
         timeout: 20_000,
       });
+
+      // Use the same real conversation after changing the account locale. Both the visible time
+      // and its exact hover timestamp should follow the saved preference.
+      const conversationPath = new URL(alicePage.url()).pathname;
+      await alicePage.goto('/settings/language');
+      await alicePage.getByLabel('Language', { exact: true }).selectOption('hi-IN');
+      await alicePage.getByRole('button', { name: /^save$/i }).click();
+      await expect(alicePage.locator('html')).toHaveAttribute('lang', 'hi', { timeout: 15_000 });
+
+      const localizedText = /\p{Script=Devanagari}/u;
+      await alicePage.goto('/messages');
+      const inboxTime = alicePage
+        .getByRole('main')
+        .locator('a[href="' + conversationPath + '"]')
+        .filter({ hasText: reply })
+        .locator('time');
+      await expect(inboxTime).toHaveText(localizedText);
+      await expect(inboxTime).toHaveAttribute('title', localizedText);
+
+      await alicePage.goto(conversationPath);
+      const replyTime = alicePage
+        .getByRole('main')
+        .getByRole('listitem')
+        .filter({ has: alicePage.getByText(reply, { exact: true }) })
+        .locator('time');
+      await expect(replyTime).toHaveText(localizedText);
+      await expect(replyTime).toHaveAttribute('title', localizedText);
     } finally {
       await aliceContext.close();
       await bobContext.close();
