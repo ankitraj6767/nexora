@@ -26,12 +26,22 @@ class DeploySmokeTest(unittest.TestCase):
                 index = fixture.counts[self.path]
                 fixture.counts[self.path] += 1
                 codes = fixture.responses[self.path]
-                code = codes[min(index, len(codes) - 1)]
+                entry = codes[min(index, len(codes) - 1)]
+                if isinstance(entry, tuple):
+                    code, body = entry
+                else:
+                    code, body = entry, b""
+                    if self.path == "/actuator/health/readiness" and code == 200:
+                        body = b'{"status":"UP"}'
                 self.send_response(code or 200)
                 if code is None:
                     # Send real headers advertising a body that the server does not send.
                     self.send_header("Content-Length", "17")
+                else:
+                    self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
+                if body:
+                    self.wfile.write(body)
 
             def log_message(self, *_):
                 pass
@@ -86,6 +96,33 @@ class DeploySmokeTest(unittest.TestCase):
         result = self.smoke()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("api readiness: 302", result.stderr)
+
+    def test_200_with_wrong_readiness_body_cannot_pass(self):
+        for body in (b"", b"<html>Maintenance</html>", b'{"status":"DOWN"}',
+                     b'{"status":"DOWN","status":"UP"}', b'[{"status":"UP"}]',
+                     b'{"components":{"db":{"status":"UP"}}}', b'{"status":"UP"} trailing'):
+            with self.subTest(body=body):
+                self.responses["/actuator/health/readiness"] = [(200, body)]
+                result = self.smoke()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("api readiness: 200 (readiness response was not UP)", result.stderr)
+                self.assertNotIn(body.decode() or "Maintenance", result.stderr)
+
+    def test_large_readiness_reply_is_not_accepted(self):
+        self.responses["/actuator/health/readiness"] = [
+            (200, b'{"status":"UP","padding":"' + b"x" * 16384 + b'"}'),
+        ]
+        result = self.smoke()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("api readiness: 000", result.stderr)
+
+    def test_wrong_200_can_recover_to_genuine_up(self):
+        self.responses["/actuator/health/readiness"] = [
+            (200, b'{"status":"OUT_OF_SERVICE"}'), (200, b'{ "status" : "UP" }'),
+        ]
+        result = self.smoke(attempts=2)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.counts["/actuator/health/readiness"], 2)
 
     def test_transient_transport_failure_retries(self):
         self.responses["/"] = [None, 200]
