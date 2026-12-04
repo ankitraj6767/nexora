@@ -140,6 +140,37 @@ test.describe('post interactions', () => {
     await expect(detailPoll.getByText(/0 votes/)).toBeVisible();
   });
 
+  test('the composer opens the exact published poll without waiting for the feed', async ({
+    page,
+  }) => {
+    test.slow();
+    const account = await createVerifiedAccount('e2epollreceipt');
+    const token = await tokenFor(account);
+    const me = await apiAs<{ userId: string }>(token, 'GET', '/api/v1/users/me');
+    await signIn(page, account);
+    const question = `Weekend plans ${Date.now()}`;
+    await page.getByRole('button', { name: 'Add a poll' }).click();
+    await page.getByLabel('Question (optional)').fill(question);
+    await page.getByLabel('Option 1', { exact: true }).fill('Read');
+    await page.getByLabel('Option 2', { exact: true }).fill('Walk');
+    await page.getByRole('button', { name: /^post$/i }).click();
+
+    const receipt = page.getByRole('link', { name: 'Open your post', exact: true });
+    await expect(receipt).toBeVisible();
+    const posts = await apiAs<{ id: string; poll?: { question?: string } }[]>(
+      token,
+      'GET',
+      `/api/v1/posts/by/${me.userId}?limit=5`,
+    );
+    const exact = posts.filter((post) => post.poll?.question === question);
+    expect(exact).toHaveLength(1);
+    await expect(receipt).toHaveAttribute('href', `/p/${exact[0]?.id}`);
+    await receipt.click();
+    await expect(
+      page.getByRole('region', { name: question, exact: true }).getByRole('radio', { name: 'Walk' }),
+    ).toBeVisible();
+  });
+
   test('a post can be reposted from the share dialog', async ({ page }) => {
     test.slow();
     const author = await createVerifiedAccount('e2eshra');
