@@ -62,17 +62,25 @@ export async function addCloseFriendFromSettings(targetId: string): Promise<Acti
     return { ok: false, code: 'INVALID' };
   }
   try {
-    await api<void>(`/api/v1/graph/close-friends/${targetId}`, { method: 'POST' });
+    await api<void>(`/api/v1/graph/close-friends/${targetId}`, {
+      method: 'POST',
+      noRetry: true,
+      expectedStatus: 204,
+    });
     revalidatePath('/settings/close-friends');
     return { ok: true };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (
+      error instanceof ApiError &&
+      [400, 401, 403, 404, 422].includes(error.status) &&
+      error.code !== 'UNKNOWN'
+    ) {
       return {
         ok: false,
         error: error.fieldMessage('targetId') ?? error.message,
         code: error.fieldCode('targetId') ?? error.code,
       };
     }
-    return { ok: false };
+    return { ok: false, code: 'OUTCOME_UNCONFIRMED' };
   }
 }

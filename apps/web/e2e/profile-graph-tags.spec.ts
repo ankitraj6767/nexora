@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { createVerifiedAccount, signIn } from './helpers/account';
-import { tokenFor, userIdFor } from './helpers/graph';
-import { apiAs } from './helpers/api';
+import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
+import { befriend, tokenFor, userIdFor } from './helpers/graph';
+import { apiAs, eventually } from './helpers/api';
 
 /**
  * Display name editing, graph-list paging, hashtag pages, post insights and the composer's schedule option.
@@ -72,6 +72,70 @@ test.describe('profile, graph lists, tags and insights', () => {
     await expect(page).toHaveURL(/\/settings\/close-friends\?q=monsoon$/);
     await expect(query).toHaveValue('monsoon');
     await expect(page.getByRole('heading', { level: 1, name: 'Close friends' })).toBeVisible();
+  });
+
+  test('close friends does not repeat an add after confirmation is lost', async ({ page }) => {
+    test.slow();
+    const isLoopback = (value: string) =>
+      ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname);
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) || !isLoopback(API_URL),
+      'Local synthetic API only',
+    );
+
+    const owner = await createVerifiedAccount('cfowner');
+    const friend = await createVerifiedAccount('cffriend');
+    await befriend(owner, friend);
+    const friendId = await userIdFor(await tokenFor(friend));
+    const ownerToken = await tokenFor(owner);
+    const encodedHandle = encodeURIComponent(friend.handle);
+    await eventually(async () => {
+      const results = await apiAs<{ results: { id: string }[] }>(
+        ownerToken,
+        'GET',
+        `/api/v1/search/users?q=${encodedHandle}&limit=15`,
+      );
+      return results.results.some((row) => row.id === friendId);
+    });
+    await signIn(page, owner);
+    await page.goto(`/settings/close-friends?q=${encodedHandle}`);
+
+    let calls = 0;
+    let actionStatus = 0;
+    await page.route(
+      (url) => url.pathname === '/settings/close-friends',
+      async (route) => {
+        const request = route.request();
+        if (request.method() !== 'POST' || !request.headers()['next-action']) {
+          await route.continue();
+          return;
+        }
+        calls += 1;
+        if (calls === 1) {
+          const response = await route.fetch({ maxRetries: 0, maxRedirects: 0 });
+          actionStatus = response.status();
+          await response.dispose();
+        }
+        await route.abort('failed');
+      },
+    );
+    const add = page.getByRole('button', { name: /^Add: / });
+    await expect(add).toHaveCount(1);
+    await add.click();
+    await expect(page.getByText(/We couldn’t confirm the change/)).toBeVisible();
+    expect(actionStatus).toBe(200);
+    await expect(add).toHaveCount(0);
+
+    const entries = await apiAs<{ userId: string }[]>(
+      ownerToken,
+      'GET',
+      '/api/v1/graph/close-friends',
+    );
+    expect(entries.filter((row) => row.userId === friendId)).toHaveLength(1);
+    await page.getByRole('link', { name: 'Check Close friends list' }).click();
+    await expect(page).toHaveURL(/\/settings\/close-friends$/);
+    await expect(page.locator(`a[href="/u/${friend.handle}"]`).first()).toBeVisible();
+    expect(calls).toBe(1);
   });
 
   test('a tag page lists its posts and can be followed', async ({ page }) => {

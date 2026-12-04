@@ -702,6 +702,8 @@
       "adding": "Adding…",
       "added": "Added",
       "addFailed": "We could not add that close friend.",
+      "addUnconfirmed": "We couldn’t confirm the change. Check your Close friends list before trying again.",
+      "checkList": "Check Close friends list",
       "notFriend": "Only friends can be close friends. Send {name} a friend request first."
     },
     "languagePage": {
