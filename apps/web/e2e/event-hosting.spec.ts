@@ -56,6 +56,72 @@ test.describe('event hosting', () => {
     await expect(page.getByText('New venue')).toBeVisible();
   });
 
+  test('a committed invite whose response is lost cannot be sent again without reloading', async ({
+    page,
+    browser,
+  }) => {
+    test.slow();
+    // Deliberately drop only the delivery of the real server action response, not the request.
+    // This case must never create accounts or send invitations against an external environment.
+    const isLoopback = (value: string) =>
+      ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname);
+    test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL) || !isLoopback(API_URL), 'Local synthetic API only');
+
+    const host = await createVerifiedAccount('evlosthost');
+    const friend = await createVerifiedAccount('evlostfriend');
+    await befriend(host, friend);
+    const eventId = await createEvent(host, `Lost invite receipt ${Date.now()}`);
+    await signIn(page, host);
+    await page.goto(`/e/${eventId}`);
+    expect(isLoopback(page.url())).toBe(true);
+
+    let actions = 0;
+    let upstreamStatus: number | undefined;
+    const actionUrl = new URL(page.url()).pathname;
+    await page.route(
+      (url) => url.pathname === actionUrl,
+      async (route) => {
+        const request = route.request();
+        if (request.method() !== 'POST' || !request.headers()['next-action']) {
+          await route.continue();
+          return;
+        }
+        actions += 1;
+        if (actions === 1) {
+          const response = await route.fetch({ maxRetries: 0, maxRedirects: 0 });
+          upstreamStatus = response.status();
+          await response.dispose();
+        }
+        await route.abort('failed');
+      },
+    );
+
+    const choice = page.getByRole('list', { name: 'Friends you can invite' }).getByRole('checkbox');
+    await expect(choice).toHaveCount(1);
+    await choice.check();
+    const send = page.getByRole('button', { name: /^Invite 1$/ });
+    await send.click();
+    await expect(page.getByRole('alert')).toContainText('Some invitations may already have been sent');
+    expect(upstreamStatus).toBe(200);
+    expect(actions).toBe(1);
+    await expect(choice).toBeChecked();
+    await expect(choice).toBeDisabled();
+    await expect(send).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Reload event', exact: true })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: /invited 1 person/i })).toHaveCount(0);
+
+    const friendContext = await browser.newContext();
+    try {
+      const friendPage = await friendContext.newPage();
+      await signIn(friendPage, friend);
+      await friendPage.goto(`/e/${eventId}`);
+      await expect(friendPage.getByRole('main').getByText('You were invited', { exact: true })).toBeVisible();
+    } finally {
+      await friendContext.close();
+    }
+    expect(actions).toBe(1);
+  });
+
   test('the host invites a friend, and a friend who answers can be made co-host', async ({
     browser,
   }) => {

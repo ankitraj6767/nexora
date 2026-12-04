@@ -1,10 +1,11 @@
 'use client';
 
-import { useMemo, useState, useTransition } from 'react';
+import { useMemo, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { brand } from '@nexora/design-tokens';
 import { useT } from '@/i18n/client';
 import { inviteToEvent } from '@/app/(app)/events/event-actions';
+import { settleEventInvite } from '@/lib/event-invite-settlement';
 
 export interface InviteCandidate {
   userId: string;
@@ -35,6 +36,8 @@ export function InvitePanel({
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
+  const sendLocked = useRef(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [receipt, setReceipt] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -57,7 +60,8 @@ export function InvitePanel({
     );
   }
 
-  const toggle = (userId: string) =>
+  const toggle = (userId: string) => {
+    if (sendLocked.current) return;
     setChosen((current) => {
       const next = new Set(current);
       if (next.has(userId)) {
@@ -67,18 +71,25 @@ export function InvitePanel({
       }
       return next;
     });
+  };
 
   const send = () => {
+    if (sendLocked.current || chosen.size === 0) return;
+    sendLocked.current = true;
     setError(null);
     setReceipt(null);
     startTransition(async () => {
-      const result = await inviteToEvent(eventId, [...chosen]);
-      if (!result.ok || !result.receipt) {
+      const result = await settleEventInvite((ids) => inviteToEvent(eventId, ids), [...chosen]);
+      if (result.kind === 'unconfirmed') {
+        setUnconfirmed(true);
+        return;
+      }
+      sendLocked.current = false;
+      if (result.kind === 'rejected') {
         setError(result.error ?? t('events.invite.sendError'));
         return;
       }
-      const sent = result.receipt.invited.length;
-      const skipped = result.receipt.skipped;
+      const { sent, skipped } = result;
       setReceipt(
         `${sent === 0 ? t('events.invite.noneSent') : t('events.invite.sent', { count: sent })}${
           skipped > 0
@@ -116,6 +127,7 @@ export function InvitePanel({
               <input
                 type="checkbox"
                 checked={chosen.has(candidate.userId)}
+                disabled={pending || unconfirmed}
                 onChange={() => toggle(candidate.userId)}
                 className="nx-focusable size-16 accent-accent"
               />
@@ -131,7 +143,20 @@ export function InvitePanel({
         ) : null}
       </ul>
       <div aria-live="polite" className="text-sm">
-        {error ? (
+        {unconfirmed ? (
+          <div className="space-y-8">
+            <p role="alert" className="text-danger">
+              {t('events.invite.sendUnconfirmed')}
+            </p>
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              onClick={() => window.location.reload()}
+            >
+              {t('events.invite.reload')}
+            </button>
+          </div>
+        ) : error ? (
           <p role="alert" className="text-danger">
             {error}
           </p>
@@ -144,7 +169,7 @@ export function InvitePanel({
       <button
         type="button"
         className="nx-btn-primary"
-        disabled={pending || chosen.size === 0}
+        disabled={pending || unconfirmed || chosen.size === 0}
         onClick={send}
       >
         <span aria-live="polite">

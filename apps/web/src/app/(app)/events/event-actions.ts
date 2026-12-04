@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
+import { isConfirmedInviteRejection, isExactInviteReceipt } from '@/lib/event-invite-settlement';
 import type { EventView, EventVisibility, InviteReceipt, RsvpStatus } from '@/lib/types';
 import type { ActionResult } from '../actions';
 
@@ -217,19 +218,22 @@ export async function updateEvent(
 export async function inviteToEvent(
   eventId: string,
   inviteeIds: string[],
-): Promise<ActionResult & { receipt?: InviteReceipt }> {
-  if (inviteeIds.length === 0) {
+): Promise<ActionResult & { receipt?: InviteReceipt; unconfirmed?: true }> {
+  if (inviteeIds.length === 0 || new Set(inviteeIds).size !== inviteeIds.length) {
     return { ok: false, error: 'Choose at least one person to invite.' };
   }
   try {
-    const receipt = await api<InviteReceipt>(`/api/v1/events/${eventId}/invites`, {
+    const receipt = await api<unknown>(`/api/v1/events/${eventId}/invites`, {
       method: 'POST',
       body: { inviteeIds },
     });
+    if (!isExactInviteReceipt(receipt, inviteeIds)) return { ok: false, unconfirmed: true };
     refresh(eventId);
     return { ok: true, receipt };
   } catch (error) {
-    return failure(error, 'We could not send those invitations.');
+    return error instanceof ApiError && isConfirmedInviteRejection(error.status, error.code)
+      ? failure(error, 'We could not send those invitations.')
+      : { ok: false, unconfirmed: true };
   }
 }
 

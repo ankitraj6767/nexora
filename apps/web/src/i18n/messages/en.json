@@ -2794,6 +2794,8 @@
     "invite": {
       "noFriends": "Invitations go to your friends. Once you have friends on {brand}, you can invite them here.",
       "sendError": "We could not send those invitations.",
+      "sendUnconfirmed": "We couldn’t confirm this send. Some invitations may already have been sent. Reload the event before trying again.",
+      "reload": "Reload event",
       "noneSent": "No invitations sent",
       "sent": {
         "one": "Invited {count} person",
