@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Request, type Response } from '@playwright/test';
 import { createVerifiedAccount, signIn } from './helpers/account';
 
 /**
@@ -44,6 +44,66 @@ async function withServerAction(page: Page, trigger: () => Promise<void>): Promi
   await settled;
 }
 
+/**
+ * Classify only this page's feed action and RSC refresh, never serialize URL parameters or headers.
+ * Failure-time attachments are captured before Playwright can tear down the context and abort streams.
+ */
+function observeFeedRefresh(page: Page) {
+  const origin = new URL(page.url()).origin;
+  const started = performance.now();
+  const events: Record<string, string | number>[] = [];
+  const tracked = new WeakMap<Request, { id: number; kind: string }>();
+  let nextId = 0;
+  function record(event: Record<string, string | number>) {
+    if (events.length < 64) events.push({ ms: Math.round(performance.now() - started), ...event });
+  }
+  function onRequest(request: Request) {
+    const url = new URL(request.url());
+    if (url.origin !== origin || url.pathname !== '/feed') return;
+    const headers = request.headers();
+    let kind: string;
+    if (request.method() === 'POST' && headers['next-action']) {
+      kind = 'action';
+    } else if (request.method() === 'GET' && headers.rsc === '1') {
+      const prefetch = headers['next-router-prefetch'] || headers['next-router-segment-prefetch'];
+      kind = prefetch ? 'prefetch' : 'refresh';
+    } else {
+      return;
+    }
+    const entry = { id: ++nextId, kind };
+    tracked.set(request, entry);
+    record({ ...entry, phase: 'start' });
+  }
+  function onResponse(response: Response) {
+    const entry = tracked.get(response.request());
+    if (entry) record({ ...entry, phase: 'headers', status: response.status() });
+  }
+  function onFinished(request: Request) {
+    const entry = tracked.get(request);
+    if (entry) record({ ...entry, phase: 'finished' });
+  }
+  function onFailed(request: Request) {
+    const entry = tracked.get(request);
+    if (!entry) return;
+    const reason = request.failure()?.errorText === 'net::ERR_ABORTED' ? 'aborted' : 'other';
+    record({ ...entry, phase: 'failed', reason });
+  }
+  page.on('request', onRequest);
+  page.on('response', onResponse);
+  page.on('requestfinished', onFinished);
+  page.on('requestfailed', onFailed);
+  return {
+    mark: (phase: string) => record({ phase }),
+    read: () => JSON.stringify(events),
+    stop() {
+      page.off('request', onRequest);
+      page.off('response', onResponse);
+      page.off('requestfinished', onFinished);
+      page.off('requestfailed', onFailed);
+    },
+  };
+}
+
 test.describe('feed', () => {
   test('a new account sees an empty feed with a real empty state', async ({ page }) => {
     const account = await createVerifiedAccount('e2eempty');
@@ -55,30 +115,51 @@ test.describe('feed', () => {
     await expect(page.getByPlaceholder("What's happening?")).toBeVisible();
   });
 
-  test('composing a post makes it appear in the feed', async ({ page }) => {
+  test('composing a post makes it appear in the feed', async ({ page }, testInfo) => {
     const account = await createVerifiedAccount('e2epost');
     await signIn(page, account);
 
     const body = `Playwright wrote this at ${Date.now()}`;
 
-    await page.getByPlaceholder("What's happening?").fill(body);
-    await page.getByLabel('Who can see this').selectOption('PUBLIC');
-    await page.getByRole('button', { name: /^post$/i }).click();
+    const refresh = observeFeedRefresh(page);
+    try {
+      await page.getByPlaceholder("What's happening?").fill(body);
+      await page.getByLabel('Who can see this').selectOption('PUBLIC');
+      await page.getByRole('button', { name: /^post$/i }).click();
 
-    // The composer clears only on a confirmed success. Asserting that first proves the action
-    // returned ok rather than that the text merely left the box.
-    await expect(page.getByPlaceholder("What's happening?")).toHaveValue('', { timeout: 15_000 });
+      // The composer clears only on a confirmed success. Asserting that first proves the action
+      // returned ok rather than that the text merely left the box.
+      await expect(page.getByPlaceholder("What's happening?")).toHaveValue('', { timeout: 15_000 });
 
-    // Then the post itself, once the drain has fanned it out to the author's own timeline.
-    await expect(page.getByText(body)).toBeVisible({ timeout: DRAIN_GRACE_MS + 10_000 });
+      refresh.mark('composer-cleared');
 
-    // The audience is shown on every post, including public ones. Knowing who can see what you
-    // wrote is the reassurance the whole privacy model is for.
-    //
-    // Scoped to the post rather than the page: the composer's audience <select> contains an
-    // <option>Public</option>, so a page-wide text match resolves to that hidden option instead and
-    // fails while the badge it was meant to check is rendered correctly.
-    await expect(postCard(page, body).getByText('Public')).toBeVisible();
+      // Then the post itself, once the drain has fanned it out to the author's own timeline.
+      await expect(page.getByText(body)).toBeVisible({ timeout: DRAIN_GRACE_MS + 10_000 });
+
+      refresh.mark('timeline-visible');
+
+      // The audience is shown on every post, including public ones. Knowing who can see what you
+      // wrote is the reassurance the whole privacy model is for.
+      //
+      // Scoped to the post rather than the page: the composer's audience <select> contains an
+      // <option>Public</option>, so a page-wide text match resolves to that hidden option instead and
+      // fails while the badge it was meant to check is rendered correctly.
+      await expect(postCard(page, body).getByText('Public')).toBeVisible();
+    } catch (error) {
+      refresh.mark('assertion-failed-before-teardown');
+      // Do not turn an instrumentation/file failure into an altered product assertion.
+      try {
+        await testInfo.attach('feed-refresh-lifecycle', {
+          body: refresh.read(),
+          contentType: 'application/json',
+        });
+      } catch {
+        // Preserve the original assertion failure.
+      }
+      throw error;
+    } finally {
+      refresh.stop();
+    }
   });
 
   test('an over-length post cannot be submitted, and the text is not lost', async ({ page }) => {
