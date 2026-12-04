@@ -65,7 +65,10 @@ test.describe('event hosting', () => {
     // This case must never create accounts or send invitations against an external environment.
     const isLoopback = (value: string) =>
       ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname);
-    test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL) || !isLoopback(API_URL), 'Local synthetic API only');
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) || !isLoopback(API_URL),
+      'Local synthetic API only',
+    );
 
     const host = await createVerifiedAccount('evlosthost');
     const friend = await createVerifiedAccount('evlostfriend');
@@ -101,7 +104,9 @@ test.describe('event hosting', () => {
     await choice.check();
     const send = page.getByRole('button', { name: /^Invite 1$/ });
     await send.click();
-    await expect(page.getByRole('alert')).toContainText('Some invitations may already have been sent');
+    const inviteAlert = page.getByRole('alert').filter({ hasText: /Some invitations may/ });
+    await expect(inviteAlert).toBeVisible();
+    await expect(inviteAlert).toContainText('Some invitations may already have been sent');
     expect(upstreamStatus).toBe(200);
     expect(actions).toBe(1);
     await expect(choice).toBeChecked();
@@ -115,7 +120,8 @@ test.describe('event hosting', () => {
       const friendPage = await friendContext.newPage();
       await signIn(friendPage, friend);
       await friendPage.goto(`/e/${eventId}`);
-      await expect(friendPage.getByRole('main').getByText('You were invited', { exact: true })).toBeVisible();
+      const invite = friendPage.getByRole('main').getByText('You were invited', { exact: true });
+      await expect(invite).toBeVisible();
     } finally {
       await friendContext.close();
     }

@@ -18,7 +18,8 @@ export async function settleEventInvite(
     if (result.ok !== true || !isExactInviteReceipt(result.receipt, inviteeIds)) {
       return { kind: 'unconfirmed' };
     }
-    return { kind: 'confirmed', sent: result.receipt.invited.length, skipped: result.receipt.skipped };
+    const { invited, skipped } = result.receipt;
+    return { kind: 'confirmed', sent: invited.length, skipped };
   } catch {
     // Native creation can be committed even if Flight never returns a readable receipt.
     return { kind: 'unconfirmed' };
