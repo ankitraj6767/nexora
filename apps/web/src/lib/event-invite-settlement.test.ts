@@ -20,7 +20,8 @@ describe('event invite receipt settlement', () => {
   });
 
   it('accepts all skipped without claiming an invite was sent', async () => {
-    const send = async () => ({ ok: true, receipt: { invited: [], skipped: 2 } });
+    const receipt = { invited: [], skipped: 2 };
+    const send = vi.fn().mockResolvedValue({ ok: true, receipt });
     expect(await settleEventInvite(send, both)).toEqual({ kind: 'confirmed', sent: 0, skipped: 2 });
   });
 
