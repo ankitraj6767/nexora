@@ -117,7 +117,10 @@ export function measure(nextDir) {
     for (const f of pages[pageKey]) if (f.endsWith('.css')) css.add(f);
     // Route handlers (route.ts) and Next's own entries are not pages a browser loads.
     if (!pageKey.endsWith('/page')) continue;
-    const files = new Set();
+    // Next emits bootstrap scripts from the build manifest independently of route/layout entries.
+    // A route-specific bootstrap list replaces the default list (as in getRequiredScripts).
+    const bootstrap = buildManifest.rootMainFilesTree?.[pageKey] ?? buildManifest.rootMainFiles ?? [];
+    const files = new Set(bootstrap.filter((f) => f.endsWith('.js')));
     for (const key of [...layoutsFor(pageKey), pageKey]) {
       for (const f of pages[key] ?? []) if (f.endsWith('.js')) files.add(f);
     }
@@ -139,9 +142,9 @@ export function check(measured, budget) {
   const rows = [];
   const breaches = [];
   const add = (subject, bytes, limitKb) => {
-    const ok = limitKb === undefined || kb(bytes) <= limitKb;
+    const ok = limitKb === undefined || bytes <= limitKb * 1024;
     rows.push({ subject, kb: kb(bytes), limitKb, ok });
-    if (!ok) breaches.push(`${subject}: ${kb(bytes)} kB gzip > budget ${limitKb} kB`);
+    if (!ok) breaches.push(`${subject}: ${bytes} gzip bytes exceeds ${limitKb} KiB budget`);
   };
 
   add('shared JS (rootMainFiles)', measured.shared, budget.maxSharedJsKb);
@@ -212,6 +215,8 @@ function selfTest() {
     const files = {
       'static/chunks/webpack-aaa.js': 4000,
       'static/chunks/main-app-bbb.js': 20000,
+      'static/chunks/root-only-bootstrap.js': 6000,
+      'static/chunks/feed-only-bootstrap.js': 5000,
       'static/chunks/app/layout-ccc.js': 3000,
       'static/chunks/app/(auth)/layout-ddd.js': 2000,
       'static/chunks/app/(auth)/login/page-eee.js': 10000,
@@ -222,7 +227,12 @@ function selfTest() {
     const root = ['static/chunks/webpack-aaa.js', 'static/chunks/main-app-bbb.js'];
     writeFileSync(
       join(dir, 'build-manifest.json'),
-      JSON.stringify({ polyfillFiles: [], rootMainFiles: root, pages: { '/_app': [] } }),
+      JSON.stringify({
+        polyfillFiles: [],
+        rootMainFiles: [...root, 'static/chunks/root-only-bootstrap.js'],
+        rootMainFilesTree: { '/feed/page': [root[0], 'static/chunks/feed-only-bootstrap.js'] },
+        pages: { '/_app': [] },
+      }),
     );
     writeFileSync(
       join(dir, 'app-build-manifest.json'),
@@ -238,7 +248,8 @@ function selfTest() {
     );
 
     const g = (rel) => gzipSync(readFileSync(join(dir, rel))).length;
-    const shared = g(root[0]) + g(root[1]);
+    const bundledRoot = g(root[0]) + g(root[1]);
+    const shared = bundledRoot + g('static/chunks/root-only-bootstrap.js');
     const layout = g('static/chunks/app/layout-ccc.js');
 
     const m = measure(dir);
@@ -255,8 +266,9 @@ function selfTest() {
     );
     const feed = m.routes.find((r) => r.route === '/feed');
     expect(
-      '/feed does not include the (auth) group layout',
-      feed?.js === shared + layout + g('static/chunks/app/feed/page-fff.js'),
+      '/feed uses its specific bootstrap, not the default-only chunk or the (auth) layout',
+      feed?.js === bundledRoot + layout + g('static/chunks/app/feed/page-fff.js') +
+        g('static/chunks/feed-only-bootstrap.js'),
     );
 
     const generous = check(m, { maxSharedJsKb: 1000, maxTotalCssKb: 1000, maxRouteFirstLoadJsKb: 1000 });
@@ -267,6 +279,10 @@ function selfTest() {
       'a per-route override below the measured size fails, naming the route',
       tight.breaches.length === 1 && tight.breaches[0].startsWith('/feed first-load JS'),
     );
+
+    const boundary = (bytes) => check({ shared: bytes, css: 0, routes: [] }, { maxSharedJsKb: 1 });
+    expect('the exact byte limit passes', boundary(1024).breaches.length === 0);
+    expect('one byte above the limit fails even if display rounds down', boundary(1025).breaches.length === 1);
 
     const stale = check(m, { routes: { '/gone': 100 } });
     expect('an override for a route that no longer exists fails', stale.breaches.some((b) => b.includes('/gone')));
