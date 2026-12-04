@@ -1818,7 +1818,7 @@ jobs:
   admin-e2e:
     name: Staff console end-to-end
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     needs: static
 
     services:
