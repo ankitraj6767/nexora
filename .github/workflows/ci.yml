@@ -1898,9 +1898,7 @@ jobs:
         run: pnpm build:packages
 
       - name: Build backend
-        run: |
-          cd backend
-          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+        run: bash scripts/ci-build-staff-console-backend.sh
 
       - name: Start the API
         run: |
