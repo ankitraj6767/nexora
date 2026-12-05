@@ -369,7 +369,7 @@ export function Composer({
 
       {state.ok && state.publishedPostId ? (
         <p role="status" className="mt-8 text-sm text-text-muted">
-          {t('composer.publishedFeedPending')}{' '}
+          {t(state.publishedFeedPending ? 'composer.publishedFeedPending' : 'composer.published')}{' '}
           <Link
             href={`/p/${state.publishedPostId}`}
             prefetch={false}

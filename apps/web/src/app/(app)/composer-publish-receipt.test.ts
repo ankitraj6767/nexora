@@ -58,8 +58,31 @@ it('offers only the confirmed post when the timeline observation expires without
   vi.mocked(api).mockResolvedValueOnce({ id, state: 'PUBLISHED' });
   vi.mocked(observePostFanout).mockResolvedValueOnce(false);
 
-  expect(await createPost(actionState, photos())).toEqual({ ok: true, publishedPostId: id });
+  expect(await createPost(actionState, photos())).toEqual({
+    ok: true,
+    publishedPostId: id,
+    publishedFeedPending: true,
+  });
   expect(api).toHaveBeenCalledOnce();
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('returns the exact confirmed poll link even when the backend already sees it in the feed', async () => {
+  const id = '33333333-3333-4333-8333-333333333333';
+  vi.mocked(api).mockResolvedValueOnce({ id, state: 'PUBLISHED' });
+  vi.mocked(observePostFanout).mockResolvedValueOnce(true);
+  const data = new FormData();
+  data.set('pollEnabled', 'on');
+  data.set('pollQuestion', 'Fixture question');
+  data.set('pollDuration', '86400');
+  data.append('pollOption', 'First');
+  data.append('pollOption', 'Second');
+
+  expect(await createPost(actionState, data)).toEqual({ ok: true, publishedPostId: id });
+  expect(api).toHaveBeenCalledExactlyOnceWith(
+    '/api/v1/posts',
+    expect.objectContaining({ method: 'POST' }),
+  );
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 
