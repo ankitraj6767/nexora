@@ -1,0 +1,96 @@
+name: Direct-push API contract
+
+# The PR check and its coordinated-break label remain in CI. This workflow
+# has no concurrency group: a later push must not cancel an earlier comparison.
+on:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: API contract (direct push)
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Extract the exact before and after contracts
+        id: contracts
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          PUSH_AFTER: ${{ github.event.after }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BASE_SHA" =~ ^0{40}$ ]] ||
+            fail "The push has no valid previous branch tip."
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$PUSH_AFTER" == "$HEAD_SHA" ]] ||
+            fail "The push event and workflow do not agree on the new tip."
+          [[ "$(git rev-parse --verify HEAD^{commit})" == "$HEAD_SHA" ]] ||
+            fail "The checked-out commit is not the push's new tip."
+          [[ "$(git cat-file -t "$BASE_SHA" 2>/dev/null)" == commit ]] ||
+            fail "The exact previous branch tip is missing or is not a commit."
+          git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" ||
+            fail "The previous tip is not an ancestor of the pushed tip."
+
+          directory="$(mktemp -d "${RUNNER_TEMP}/api-contract.XXXXXXXX")"
+          contract=packages/contracts/openapi.json
+          extract() {
+            local sha="$1" label="$2" entry metadata path
+            entry="$(git ls-tree --full-tree "$sha" -- "$contract")"
+            IFS=$'\t' read -r metadata path <<< "$entry"
+            [[ "$path" == "$contract" && "$metadata" =~ ^100(644|755)\ blob\ [0-9a-f]{40}$ ]] ||
+              fail "The $label OpenAPI contract is missing or is not a regular file."
+            git show "$sha:$contract" > "$directory/$label.json"
+          }
+          extract "$BASE_SHA" before
+          extract "$HEAD_SHA" after
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+
+      - name: Install oasdiff
+        env:
+          CONTRACT_DIR: ${{ steps.contracts.outputs.directory }}
+        run: |
+          set -euo pipefail
+          cd "$CONTRACT_DIR"
+          # Keep this version and its official checksum aligned with the PR check.
+          version=1.32.1
+          expected=7c8939fc49b75ee11fec66a5b83b37a2fca6aee109fed85013b1ba2ac2a1ee7f
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 \
+            -o oasdiff.tar.gz \
+            "https://github.com/oasdiff/oasdiff/releases/download/v${version}/oasdiff_${version}_linux_amd64.tar.gz"
+          echo "${expected}  oasdiff.tar.gz" | sha256sum -c -
+          tar -xzf oasdiff.tar.gz oasdiff
+          ./oasdiff --version
+
+      - name: Report and reject breaking changes
+        env:
+          CONTRACT_DIR: ${{ steps.contracts.outputs.directory }}
+        run: |
+          set -euo pipefail
+          cd "$CONTRACT_DIR"
+          {
+            echo '### OpenAPI changes between the exact push tips'
+            echo
+            ./oasdiff changelog before.json after.json --format markdown
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if ! ./oasdiff breaking before.json after.json --fail-on ERR --format githubactions; then
+            echo "::error::Breaking API change or comparison failure. Direct pushes cannot waive the API contract check."
+            exit 1
+          fi
