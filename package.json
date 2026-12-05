@@ -64,6 +64,9 @@
       "sharp@>=0.35.0 <0.35.5": "0.35.5",
       "source-map-js@>=1.0.0 <1.2.2": "1.2.2",
       "vite@>=8.3.0 <8.3.3": "8.3.3"
+    },
+    "patchedDependencies": {
+      "next@15.5.29": "patches/next@15.5.29.patch"
     }
   }
 }

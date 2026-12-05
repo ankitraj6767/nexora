@@ -17,6 +17,11 @@ overrides:
   source-map-js@>=1.0.0 <1.2.2: 1.2.2
   vite@>=8.3.0 <8.3.3: 8.3.3
 
+patchedDependencies:
+  next@15.5.29:
+    hash: 6634m5u6lj333lkqfc6hd6skre
+    path: patches/next@15.5.29.patch
+
 importers:
 
   .:
@@ -38,7 +43,7 @@ importers:
         version: link:../../packages/design-tokens
       next:
         specifier: 15.5.29
-        version: 15.5.29(@playwright/test@1.63.0)(@types/node@22.12.0)(react-dom@19.0.0(react@19.0.0))(react@19.0.0)
+        version: 15.5.29(patch_hash=6634m5u6lj333lkqfc6hd6skre)(@playwright/test@1.63.0)(@types/node@22.12.0)(react-dom@19.0.0(react@19.0.0))(react@19.0.0)
       react:
         specifier: 19.0.0
         version: 19.0.0
@@ -93,7 +98,7 @@ importers:
         version: link:../../packages/design-tokens
       next:
         specifier: 15.5.29
-        version: 15.5.29(@playwright/test@1.63.0)(@types/node@22.12.0)(react-dom@19.0.0(react@19.0.0))(react@19.0.0)
+        version: 15.5.29(patch_hash=6634m5u6lj333lkqfc6hd6skre)(@playwright/test@1.63.0)(@types/node@22.12.0)(react-dom@19.0.0(react@19.0.0))(react@19.0.0)
       react:
         specifier: 19.0.0
         version: 19.0.0
@@ -151,7 +156,7 @@ importers:
         version: 1.6.15
       next:
         specifier: 15.5.29
-        version: 15.5.29(@playwright/test@1.63.0)(@types/node@22.12.0)(react-dom@19.0.0(react@19.0.0))(react@19.0.0)
+        version: 15.5.29(patch_hash=6634m5u6lj333lkqfc6hd6skre)(@playwright/test@1.63.0)(@types/node@22.12.0)(react-dom@19.0.0(react@19.0.0))(react@19.0.0)
       qrcode-generator:
         specifier: 2.0.4
         version: 2.0.4
@@ -4212,7 +4217,7 @@ snapshots:
 
   natural-compare@1.4.0: {}
 
-  next@15.5.29(@playwright/test@1.63.0)(@types/node@22.12.0)(react-dom@19.0.0(react@19.0.0))(react@19.0.0):
+  next@15.5.29(patch_hash=6634m5u6lj333lkqfc6hd6skre)(@playwright/test@1.63.0)(@types/node@22.12.0)(react-dom@19.0.0(react@19.0.0))(react@19.0.0):
     dependencies:
       '@next/env': 15.5.29
       '@swc/helpers': 0.5.15

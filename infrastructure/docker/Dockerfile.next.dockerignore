@@ -9,6 +9,7 @@
 !package.json
 !pnpm-lock.yaml
 !pnpm-workspace.yaml
+!patches/next@15.5.29.patch
 !apps/web
 !apps/admin
 !apps/creator-studio

@@ -40,6 +40,8 @@ ENV PATH="${PNPM_HOME}:${PATH}"
 # corepack verifies the tarball's signature against the keys bundled with this Node release. No
 # `npm i -g pnpm@latest`, which would be a second, unpinned toolchain.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# Backports the build-only manifest fix from vercel/next.js#97936 until our Next release includes it.
+COPY patches/next@15.5.29.patch patches/next@15.5.29.patch
 RUN corepack enable && corepack install
 
 # `pnpm fetch` needs only the lockfile, so this layer — the slow one — is invalidated by a dependency
