@@ -50,7 +50,8 @@ export function RsvpControls({ event }: { event: EventView }) {
   );
   const [pending, setPending] = useState<RsvpOperation | null>(null);
   const inFlight = useRef<RsvpOperation | null>(null);
-  const current = confirmed && sameView(confirmed.scope, event.id) ? confirmed.event : event;
+  const confirmedHere = confirmed && sameView(confirmed.scope, event.id) ? confirmed : null;
+  const current = confirmedHere?.event ?? event;
   const isPending = pending?.eventId === event.id;
   const optimisticRsvp =
     pending && sameView(pending, event.id) ? pending.status : current.viewerRsvp;
@@ -167,7 +168,11 @@ export function RsvpControls({ event }: { event: EventView }) {
       ) : null}
 
       <p aria-live="polite" className="sr-only">
-        {isPending ? t('events.rsvp.savingAnswer') : ''}
+        {isPending
+          ? t('events.rsvp.savingAnswer')
+          : confirmedHere && !error
+            ? t('events.rsvp.saved')
+            : ''}
       </p>
     </div>
   );

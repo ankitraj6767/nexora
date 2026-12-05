@@ -178,6 +178,33 @@ it('re-enables Going only when the actual RSVP receipt has committed, even while
   expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
 });
 
+it('announces a save only when this answer receives its exact confirmation', async () => {
+  const s = fixture();
+  const live = (view = event) =>
+    /<p aria-live="polite"[^>]*>([^<]*)<\/p>/.exec(renderToStaticMarkup(s.render(view)))?.[1];
+
+  expect(live({ ...event, viewerRsvp: 'NOT_GOING' })).toBe('');
+  const confirmed = deferred<EventView>();
+  vi.mocked(api).mockReturnValueOnce(confirmed.promise);
+  button(s.render(), 'Interested').props.onClick();
+  expect(live()).toBe('Saving your answer');
+  confirmed.resolve({ ...event, viewerRsvp: 'INTERESTED' });
+  await s.wait();
+  expect(live()).toBe('Your answer is saved.');
+  expect(live(other)).toBe('');
+
+  const mismatched = deferred<EventView>();
+  vi.mocked(api).mockReturnValueOnce(mismatched.promise);
+  button(s.render(), "Can't go").props.onClick();
+  expect(live()).toBe('Saving your answer');
+  mismatched.resolve({ ...event, viewerRsvp: 'INTERESTED' });
+  await s.wait();
+  expect(live()).toBe('');
+  expect(renderToStaticMarkup(s.render())).toContain('We could not save your answer.');
+  expect(button(s.render(), 'Interested').props['aria-pressed']).toBe(true);
+  expect(vi.mocked(api)).toHaveBeenCalledTimes(2);
+});
+
 it('settles each exact authenticated answer independently of held RSC work, disclosing only the authoritative Going URL', async () => {
   const s = fixture();
   const start = s.render();
