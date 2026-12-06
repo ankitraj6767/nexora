@@ -160,6 +160,9 @@ function fixture() {
     move: () => {
       location.href = origin + '&before=fixture';
     },
+    skipToMain: () => {
+      location.href = origin + '#main';
+    },
     offline: () => {
       online = false;
     },
@@ -246,6 +249,26 @@ it('treats focus and Tab as navigation, not edits that can retain an already-com
   composer.focusAndTab();
   composer.reply({ ok: true });
   expect(composer.order).toEqual(['clear', 'feed']);
+});
+
+it('settles an acknowledged draft after the keyboard skip link changes only the fragment', () => {
+  const composer = fixture();
+  composer.submit();
+  composer.skipToMain();
+  composer.reply({ ok: true });
+  composer.render();
+  expect(composer.order).toEqual(['clear', 'feed']);
+  expect(composer.track).toHaveBeenCalledOnce();
+});
+
+it('keeps a newer draft after the skip link without suppressing the acknowledged refresh', () => {
+  const composer = fixture();
+  composer.submit();
+  composer.skipToMain();
+  composer.edit();
+  composer.reply({ ok: true });
+  expect(composer.order).toEqual(['feed']);
+  expect(composer.track).toHaveBeenCalledOnce();
 });
 
 it('still settles a positive warning, not a second publish', () => {

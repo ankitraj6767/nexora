@@ -50,6 +50,12 @@ const MAX_PHOTOS = 10;
 const COUNTER_THRESHOLD = 0.8;
 const DRAFT_KEY = 'nx_composer_draft';
 
+// A same-page accessibility anchor does not change which feed owns this attempt.
+function composerRoute(href: string): string {
+  const fragment = href.indexOf('#');
+  return fragment === -1 ? href : href.slice(0, fragment);
+}
+
 const AUDIENCES = ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE', 'CUSTOM'] as const;
 
 function PostButton({
@@ -138,7 +144,7 @@ export function Composer({
   const { track } = useAnalytics();
   // What was submitted, for `post_created` once the action reports success: the shape of the post, never its text.
   const submitted = useRef<{
-    href: string;
+    route: string;
     edits: number;
     analytics: AnalyticsEventProperties['post_created'];
   } | null>(null);
@@ -197,7 +203,8 @@ export function Composer({
     observedResult.current = state;
     const attempt = submitted.current;
     submitted.current = null;
-    if (!attempt || state.ok !== true || attempt.href !== window.location.href) return;
+    if (!attempt || state.ok !== true || attempt.route !== composerRoute(window.location.href))
+      return;
 
     // The committed write is not replayed, even if the author has started another draft.
     if (state.code !== 'SCHEDULED') track('post_created', attempt.analytics);
@@ -236,7 +243,7 @@ export function Composer({
           return;
         }
         submitted.current = {
-          href: window.location.href,
+          route: composerRoute(window.location.href),
           edits: draftEdits.current,
           analytics: {
             audience,
