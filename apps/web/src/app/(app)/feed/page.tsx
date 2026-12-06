@@ -101,6 +101,12 @@ export default async function FeedPage({
     viewer?.kind !== 'signed-in' ||
     (viewer.me as ProfileView & SelfProfileFlags).canSchedulePosts !== false;
 
+  // Visibility filters can leave a scanned page empty without exhausting the server cursor.
+  const nextCursor = feed?.nextCursor;
+  const canContinue =
+    typeof nextCursor === 'string' && nextCursor.trim() !== '' && nextCursor !== before;
+  const scannedEmpty = Boolean(before || nextCursor);
+
   const tabHref = (key: string, cursor?: string) => {
     const params = new URLSearchParams();
     if (key !== 'home') {
@@ -158,9 +164,13 @@ export default async function FeedPage({
 
       {feed?.items.length === 0 ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg">{t(active.empty)}</h2>
-          <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">{t(active.emptyBody)}</p>
-          {active.key === 'communities' ? (
+          <h2 className="text-lg">{t(scannedEmpty ? 'feed.emptyPage' : active.empty)}</h2>
+          {scannedEmpty ? null : (
+            <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
+              {t(active.emptyBody)}
+            </p>
+          )}
+          {!scannedEmpty && active.key === 'communities' ? (
             <Link href="/communities" className="nx-btn-secondary mt-16">
               {t('nav.communities')}
             </Link>
@@ -169,41 +179,34 @@ export default async function FeedPage({
       ) : null}
 
       {feed && feed.items.length > 0 ? (
-        <>
-          {/*
-            A list, semantically. A screen reader announces "list, 20 items" and lets the user jump
-            between them; a stack of divs gives no structure at all.
-          */}
-          <FeedImpressions feedKind={feed.kind} rankerVersion={feed.rankingVersion}>
-            <ul className="space-y-16">
-              {feed.items.map((post, position) => (
-                <li
-                  key={post.id}
-                  data-impression-id={post.id}
-                  data-impression-position={position}
-                  data-impression-media={(post.media?.length ?? 0) > 0 ? '1' : '0'}
-                >
-                  <PostCard post={post} />
-                </li>
-              ))}
-            </ul>
-          </FeedImpressions>
+        <FeedImpressions feedKind={feed.kind} rankerVersion={feed.rankingVersion}>
+          <ul className="space-y-16">
+            {feed.items.map((post, position) => (
+              <li
+                key={post.id}
+                data-impression-id={post.id}
+                data-impression-position={position}
+                data-impression-media={(post.media?.length ?? 0) > 0 ? '1' : '0'}
+              >
+                <PostCard post={post} />
+              </li>
+            ))}
+          </ul>
+        </FeedImpressions>
+      ) : null}
 
-          {/*
-            Paginated by cursor, and only when the server sends one. A short page is NOT the end of
-            the feed — the privacy gate drops items during hydration — so `nextCursor` is the only
-            end-of-feed signal, exactly as the API documents.
-          */}
-          {feed.nextCursor ? (
-            <div className="flex justify-center pb-32">
-              <Link href={tabHref(active.key, feed.nextCursor)} className="nx-btn-secondary">
-                {t('common.showOlder')}
-              </Link>
-            </div>
-          ) : (
-            <p className="pb-32 text-center text-sm text-text-muted">{t('feed.caughtUp')}</p>
-          )}
-        </>
+      {canContinue ? (
+        <div className="flex justify-center pb-32">
+          <Link
+            href={tabHref(active.key, nextCursor)}
+            prefetch={false}
+            className="nx-btn-secondary"
+          >
+            {t('common.showOlder')}
+          </Link>
+        </div>
+      ) : feed && feed.items.length > 0 && nextCursor == null ? (
+        <p className="pb-32 text-center text-sm text-text-muted">{t('feed.caughtUp')}</p>
       ) : null}
     </div>
   );

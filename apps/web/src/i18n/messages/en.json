@@ -256,6 +256,7 @@
     "emptyHomeBody": "Post something, or follow a few accounts. New posts appear here within a second or two of being published.",
     "emptyFriendsBody": "Send a friend request, and posts shared with friends will show up here.",
     "emptyFollowingBody": "Follow someone and their posts will appear here in the order they were written.",
+    "emptyPage": "No posts on this page",
     "caughtUp": "You are all caught up.",
     "communities": "Communities",
     "emptyCommunities": "Nothing from your communities yet",
