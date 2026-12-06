@@ -20,6 +20,7 @@ import { SuggestionList, optionId } from '../_ui/SuggestionList';
 import { useAnalytics } from '../_analytics/AnalyticsProvider';
 import type { AnalyticsEventProperties } from '@/lib/analytics/catalogue';
 import { useConnectivity } from '../_connectivity/ConnectivityProvider';
+import { startHomeRecheck } from './composer/home-recheck';
 
 /**
  * The post composer: text with @mention and #hashtag suggestions, up to ten photos with descriptions (or one
@@ -106,6 +107,7 @@ export function Composer({
   canSchedule = true,
   gifSearch = false,
   gifProvider = null,
+  homeFirstPage = null,
 }: {
   allowVideo?: boolean;
   /** `MetaConfig.pollOptionsMax` — the server's configured ceiling. */
@@ -118,11 +120,19 @@ export function Composer({
   gifSearch?: boolean;
   /** `MetaConfig.gifProvider`, for the provider's required attribution. */
   gifProvider?: string | null;
+  homeFirstPage?: { viewerId: string; ids: string[] } | null;
 }) {
   const t = useT();
   const [state, formAction] = useActionState<ActionResult, FormData>(createPost, { ok: true });
   const router = useRouter();
   const { online } = useConnectivity();
+  const currentHome = useRef(homeFirstPage);
+  const stopHomeRecheck = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    currentHome.current = homeFirstPage;
+    if (!homeFirstPage || !online) stopHomeRecheck.current?.();
+  }, [homeFirstPage, online]);
+  useEffect(() => () => stopHomeRecheck.current?.(), []);
   const [text, setText] = useState('');
   const [pickerErrors, setPickerErrors] = useState<string[]>([]);
   const [audience, setAudience] = useState<string>('FOLLOWERS');
@@ -222,8 +232,16 @@ export function Composer({
       setCustom([]);
     }
 
-    // Already acknowledged. Read the active feed once; this does not submit the form again.
-    if (online && state.code !== 'SCHEDULED') router.refresh();
+    // Always preserve the first refresh. Only a confirmed pending receipt can ask for extra reads.
+    if (online && state.code !== 'SCHEDULED') {
+      stopHomeRecheck.current?.();
+      stopHomeRecheck.current = startHomeRecheck({
+        receipt: state,
+        currentHome: () => currentHome.current,
+        refresh: () => router.refresh(),
+      });
+      router.refresh();
+    }
   }, [state, clear, track, router, online]);
 
   const remaining = MAX_CHARS - Array.from(text).length;
@@ -242,6 +260,7 @@ export function Composer({
           event.preventDefault();
           return;
         }
+        stopHomeRecheck.current?.();
         submitted.current = {
           route: composerRoute(window.location.href),
           edits: draftEdits.current,

@@ -1,3 +1,4 @@
+import { startHomeRecheck } from './composer/home-recheck';
 import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
@@ -57,6 +58,7 @@ function fixture() {
   }
   const empty = () => null;
   const deps: Record<string, unknown> = {
+    './composer/home-recheck': { startHomeRecheck },
     react: {
       useState: (initial: unknown) => {
         const i = cursor++;

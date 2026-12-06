@@ -97,6 +97,7 @@ export default async function FeedPage({
   ]);
   // Self-reads carry `canSchedulePosts`. Only an explicit false hides the scheduler; an older API that does
   // not send it keeps the option, and the server refuses a scheduled post it will not accept either way.
+  const viewerId = viewer?.kind === 'signed-in' ? viewer.me.userId : undefined;
   const canSchedule =
     viewer?.kind !== 'signed-in' ||
     (viewer.me as ProfileView & SelfProfileFlags).canSchedulePosts !== false;
@@ -128,6 +129,11 @@ export default async function FeedPage({
         canSchedule={canSchedule}
         gifSearch={Boolean(meta?.capabilities?.gifSearch)}
         gifProvider={meta?.gifProvider ?? null}
+        homeFirstPage={
+          viewerId && feed && !before && (tab === undefined || tab === 'home')
+            ? { viewerId, ids: feed.items.map(({ id }) => id) }
+            : null
+        }
       />
 
       <nav
