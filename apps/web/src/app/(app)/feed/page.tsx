@@ -105,7 +105,7 @@ export default async function FeedPage({
   const nextCursor = feed?.nextCursor;
   const canContinue =
     typeof nextCursor === 'string' && nextCursor.trim() !== '' && nextCursor !== before;
-  const scannedEmpty = Boolean(before || nextCursor);
+  const scannedEmpty = Boolean(before) || Boolean(nextCursor);
 
   const tabHref = (key: string, cursor?: string) => {
     const params = new URLSearchParams();

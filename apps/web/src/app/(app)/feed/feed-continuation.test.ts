@@ -29,19 +29,21 @@ function compilePage(feed: unknown, error?: Error) {
     },
     '@/lib/api': {
       ApiError,
-      api: async (path: string) => {
-        if (path === '/api/v1/meta/config') return null;
-        if (!path.startsWith('/api/v1/feed')) throw new Error('Unexpected call: ' + path);
+      api: (path: string) => {
+        if (path === '/api/v1/meta/config') return Promise.resolve(null);
+        if (!path.startsWith('/api/v1/feed')) {
+          return Promise.reject(new Error('Unexpected call: ' + path));
+        }
         requests.push(path);
-        if (error) throw error;
-        return feed;
+        if (error) return Promise.reject(error);
+        return Promise.resolve(feed);
       },
     },
-    '@/lib/viewer': { getViewer: async () => null },
-    '@/i18n/server': { getT: async () => createTranslator('en', en) },
+    '@/lib/viewer': { getViewer: () => Promise.resolve(null) },
+    '@/i18n/server': { getT: () => Promise.resolve(createTranslator('en', en)) },
     '../Composer': { Composer: () => null },
-    '@/lib/capabilities': { videoUploadAvailable: async () => false },
-    '@/lib/meta': { getFeelings: async () => [] },
+    '@/lib/capabilities': { videoUploadAvailable: () => Promise.resolve(false) },
+    '@/lib/meta': { getFeelings: () => Promise.resolve([]) },
     '../PostCard': { PostCard: ({ post }: { post: { body: string } }) => post.body },
     '@/app/_analytics/FeedImpressions': {
       FeedImpressions: ({ children }: { children: ReactNode }) => children,
@@ -86,7 +88,7 @@ it('offers the server continuation on an empty scanned page without fetching it'
   expect(result.older).toEqual([
     {
       children: en.common.showOlder,
-      href: '/feed?' + new URLSearchParams({ tab: 'following', before: cursor }),
+      href: '/feed?' + new URLSearchParams({ tab: 'following', before: cursor }).toString(),
       prefetch: false,
     },
   ]);
@@ -95,10 +97,16 @@ it('offers the server continuation on an empty scanned page without fetching it'
   expect(result.html).not.toContain(en.feed.caughtUp);
 });
 
-it('retains the first-page empty state when no cursor is returned', async () => {
-  const result = await render({ items: [], nextCursor: null });
+it.each([null, ''])('retains the first-page empty state for cursor %j', async (nextCursor) => {
+  const result = await render({ items: [], nextCursor });
   expect(result.html).toContain(en.feed.emptyHome);
   expect(result.older).toEqual([]);
+});
+
+it('offers a server cursor even when the current cursor is an empty string', async () => {
+  const result = await render({ items: [], nextCursor: cursor }, { before: '' });
+  expect(result.html).toContain('No posts on this page');
+  expect(result.older).toHaveLength(1);
 });
 
 it('keeps a non-empty continuation and shows caught-up only for an exhausted page with posts', async () => {
