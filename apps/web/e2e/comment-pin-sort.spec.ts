@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Frame, type Page, type Request, type Response } from '@playwright/test';
 import { createVerifiedAccount, signIn } from './helpers/account';
 import { tokenFor } from './helpers/graph';
 import { apiAs } from './helpers/api';
@@ -17,7 +17,171 @@ function commentBodies(page: Page) {
   return commentThread(page).locator('article p.whitespace-pre-wrap');
 }
 
+function observeNewestNavigation(page: Page, postPath: string) {
+  const origin = new URL(page.url()).origin;
+  const started = performance.now();
+  type Phase = 'start' | 'headers' | 'finished' | 'aborted' | 'failed';
+  // A matching fetch can be a Next prefetch; it is not proof that the click ran or a page changed.
+  type Entry = {
+    sequence: number;
+    kind: 'document' | 'fetch';
+    newest: boolean;
+  };
+  const events: (Entry & { phase: Phase; ms: number; status?: number })[] = [];
+  const requests = new WeakMap<Request, Entry>();
+  let sequence = 0;
+  let eventLimitReached = false;
+  let clickResolved = false;
+  let waitResolved = false;
+  let mainFrameReachedNewest = false;
+  let domContentLoadedAtNewest = false;
+  let loadAtNewest = false;
+
+  function onPost(url: URL | null) {
+    return url !== null && url.origin === origin && url.pathname === postPath;
+  }
+  function isNewest(raw: string) {
+    const url = URL.parse(raw);
+    return onPost(url) && url?.search === '?sort=NEWEST';
+  }
+  function note(request: Request, phase: Phase, status?: number) {
+    const entry = requests.get(request);
+    if (!entry) return;
+    if (events.length >= 40) {
+      eventLimitReached = true;
+      return;
+    }
+    events.push({
+      ...entry,
+      phase,
+      ms: Math.round(performance.now() - started),
+      status,
+    });
+  }
+  function requestStarted(request: Request) {
+    const url = URL.parse(request.url());
+    const kind = request.resourceType();
+    if (!onPost(url) || (kind !== 'document' && kind !== 'fetch') || request.method() !== 'GET')
+      return;
+    if (events.length >= 40) {
+      eventLimitReached = true;
+      return;
+    }
+    requests.set(request, {
+      sequence: ++sequence,
+      kind,
+      newest: url?.searchParams.get('sort') === 'NEWEST',
+    });
+    note(request, 'start');
+  }
+  function responseHeaders(response: Response) {
+    const status = response.status();
+    if (Number.isInteger(status) && status >= 100 && status <= 599) {
+      note(response.request(), 'headers', status);
+    }
+  }
+  const requestFinished = (request: Request) => note(request, 'finished');
+  const requestFailed = (request: Request) => {
+    if (requests.has(request)) {
+      note(request, request.failure()?.errorText === 'net::ERR_ABORTED' ? 'aborted' : 'failed');
+    }
+  };
+  const frameReached = (frame: Frame) => {
+    if (frame === page.mainFrame() && isNewest(frame.url())) mainFrameReachedNewest = true;
+  };
+  const domLoaded = () => {
+    if (isNewest(page.url())) domContentLoadedAtNewest = true;
+  };
+  const loaded = () => {
+    if (isNewest(page.url())) loadAtNewest = true;
+  };
+  page.on('request', requestStarted);
+  page.on('response', responseHeaders);
+  page.on('requestfinished', requestFinished);
+  page.on('requestfailed', requestFailed);
+  page.on('framenavigated', frameReached);
+  page.on('domcontentloaded', domLoaded);
+  page.on('load', loaded);
+
+  return {
+    clicked: () => {
+      clickResolved = true;
+    },
+    waited: () => {
+      waitResolved = true;
+    },
+    stop() {
+      page.off('request', requestStarted);
+      page.off('response', responseHeaders);
+      page.off('requestfinished', requestFinished);
+      page.off('requestfailed', requestFailed);
+      page.off('framenavigated', frameReached);
+      page.off('domcontentloaded', domLoaded);
+      page.off('load', loaded);
+    },
+    state() {
+      return {
+        clickResolved,
+        waitResolved,
+        mainFrameReachedNewest,
+        currentNewestUrl: isNewest(page.url()),
+        domContentLoadedAtNewest,
+        loadAtNewest,
+        eventLimitReached,
+        events,
+      };
+    },
+  };
+}
+
+async function visibleNewestSnapshot(page: Page) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      page
+        .evaluate(() => {
+          const active = document.querySelector(
+            'main section[aria-labelledby="comments-heading"] nav[aria-label="Sort comments"] a[aria-current="true"]',
+          );
+          return {
+            readyState: document.readyState,
+            newestSelectedVisible:
+              active?.textContent?.trim() === 'Newest' && active.checkVisibility(),
+          };
+        })
+        .catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 250);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 test.describe('comments: sort and pin', () => {
+  // The failed wait can consume the entire test timeout. The hook still runs before page teardown.
+  const pending = new WeakMap<Page, ReturnType<typeof observeNewestNavigation>>();
+  test.afterEach(async ({ page }, testInfo) => {
+    const observation = pending.get(page);
+    if (!observation) return;
+    pending.delete(page);
+    observation.stop();
+    if (testInfo.status === testInfo.expectedStatus) return;
+    try {
+      const state = observation.state();
+      await testInfo.attach('newest-comment-navigation', {
+        body: JSON.stringify({
+          ...state,
+          dom: await visibleNewestSnapshot(page),
+        }),
+        contentType: 'application/json',
+      });
+    } catch {
+      // An unavailable snapshot or attachment must not replace the original test failure.
+    }
+  });
+
   test('the author sorts the thread and pins a comment, which leads every order', async ({
     page,
   }) => {
@@ -46,7 +210,9 @@ test.describe('comments: sort and pin', () => {
     await page.goto(`/p/${post.id}`);
 
     // Default is oldest first.
-    const sort = commentThread(page).getByRole('navigation', { name: 'Sort comments' });
+    const sort = commentThread(page).getByRole('navigation', {
+      name: 'Sort comments',
+    });
     await expect(sort.getByRole('link', { name: 'Oldest' })).toHaveAttribute(
       'aria-current',
       'true',
@@ -54,12 +220,20 @@ test.describe('comments: sort and pin', () => {
     await expect(commentBodies(page).first()).toHaveText('The first comment');
 
     // Newest first, through the link row (keyboard-reachable, no select that navigates on arrow).
+    const observation = observeNewestNavigation(page, `/p/${post.id}`);
+    pending.set(page, observation);
     await sort.getByRole('link', { name: 'Newest' }).click();
+    observation.clicked();
     await page.waitForURL(`**/p/${post.id}?sort=NEWEST`);
+    observation.waited();
     await expect(commentBodies(page).first()).toHaveText('The second comment');
+    observation.stop();
+    pending.delete(page);
 
     // Pin the older comment: it now leads even the newest-first order.
-    const firstArticle = commentThread(page).locator('article', { hasText: 'The first comment' });
+    const firstArticle = commentThread(page).locator('article', {
+      hasText: 'The first comment',
+    });
     await firstArticle.getByRole('button', { name: 'Pin', exact: true }).click();
     await expect(firstArticle.getByText('Pinned', { exact: true })).toBeVisible({
       timeout: 15_000,
@@ -92,7 +266,9 @@ test.describe('comments: sort and pin', () => {
     // Replacing one pinned root clears the old root without losing the active order.
     await firstArticle.getByRole('button', { name: 'Pin', exact: true }).click();
     await expect(firstArticle.getByText('Pinned', { exact: true })).toBeVisible();
-    const secondArticle = commentThread(page).locator('article', { hasText: 'The second comment' });
+    const secondArticle = commentThread(page).locator('article', {
+      hasText: 'The second comment',
+    });
     await secondArticle.getByRole('button', { name: 'Pin', exact: true }).click();
     await expect(secondArticle.getByText('Pinned', { exact: true })).toBeVisible();
     await expect(firstArticle).toBeVisible();
