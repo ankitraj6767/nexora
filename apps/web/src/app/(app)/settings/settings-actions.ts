@@ -354,6 +354,7 @@ export async function requestDataExport(): Promise<ActionResult> {
 export async function updateProfileImage(
   slot: 'avatar' | 'cover',
   mediaAssetId: string | null,
+  expectedUserId?: string,
 ): Promise<ActionResult> {
   const body =
     slot === 'avatar'
@@ -363,12 +364,42 @@ export async function updateProfileImage(
       : mediaAssetId
         ? { coverMediaId: mediaAssetId }
         : { clearCover: true };
+  let receipt: ProfileView | null | undefined;
   try {
-    await api<ProfileView>('/api/v1/users/me/profile', { method: 'PATCH', body });
-    revalidatePath('/settings/profile');
-    revalidatePath('/', 'layout');
-    return { ok: true };
+    receipt = await api<ProfileView>('/api/v1/users/me/profile', {
+      method: 'PATCH',
+      body,
+      expectedStatus: 200,
+    });
   } catch (error) {
-    return failure(error, (await getT())('settings.profilePage.photoFailed'));
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    ) {
+      return failure(error, (await getT())('settings.profilePage.photoFailed'));
+    }
+    return { ok: false, error: (await getT())('settings.profilePage.saveUnconfirmed') };
   }
+
+  const id = slot === 'avatar' ? receipt?.avatarMediaId : receipt?.coverMediaId;
+  const media = slot === 'avatar' ? receipt?.avatar : receipt?.cover;
+  // Jackson omits null image fields when a slot is cleared. Association and processing
+  // are separate: for an attachment, use the stored ID rather than readiness of renditions.
+  if (
+    receipt?.isSelf !== true ||
+    typeof receipt.userId !== 'string' ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(receipt.userId) ||
+    typeof receipt.handle !== 'string' ||
+    receipt.handle.trim() === '' ||
+    (expectedUserId !== undefined && receipt.userId !== expectedUserId) ||
+    (mediaAssetId === null ? id != null || media != null : id !== mediaAssetId)
+  ) {
+    return { ok: false, error: (await getT())('settings.profilePage.saveUnconfirmed') };
+  }
+
+  revalidatePath('/settings/profile');
+  revalidatePath('/', 'layout');
+  return { ok: true };
 }

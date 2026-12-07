@@ -29,11 +29,13 @@ export function ProfileImageSlot({
   slot,
   current,
   displayName,
+  expectedUserId,
   onAttached,
 }: {
   slot: 'avatar' | 'cover';
   current: ImageLike | null | undefined;
   displayName: string;
+  expectedUserId?: string;
   /** Called once the new image is attached to the profile (onboarding advances on it). */
   onAttached?: () => void;
 }) {
@@ -58,7 +60,7 @@ export function ProfileImageSlot({
     const assetId = item.assetId;
     attaching.current = assetId;
     startTransition(async () => {
-      const result = await updateProfileImage(slot, assetId);
+      const result = await updateProfileImage(slot, assetId, expectedUserId);
       if (!result.ok) {
         setError(result.error ?? t('settings.profilePage.updateFailed', { label }));
         return;
@@ -68,13 +70,13 @@ export function ProfileImageSlot({
       router.refresh();
       onAttached?.();
     });
-  }, [item, slot, label, clear, router, onAttached, t]);
+  }, [item, slot, expectedUserId, label, clear, router, onAttached, t]);
 
   const remove = () => {
     setError(null);
     setNotice(null);
     startTransition(async () => {
-      const result = await updateProfileImage(slot, null);
+      const result = await updateProfileImage(slot, null, expectedUserId);
       if (!result.ok) {
         setError(result.error ?? t('settings.profilePage.removeFailed', { label }));
         return;
@@ -195,10 +197,12 @@ export function ProfileImages({
   avatar,
   cover,
   displayName,
+  expectedUserId,
 }: {
   avatar: ImageLike | null | undefined;
   cover: ImageLike | null | undefined;
   displayName: string;
+  expectedUserId?: string;
 }) {
   const t = useT();
   return (
@@ -206,8 +210,18 @@ export function ProfileImages({
       aria-label={t('settings.profilePage.imagesLabel')}
       className="nx-card grid gap-24 p-16 sm:grid-cols-[auto_1fr]"
     >
-      <ProfileImageSlot slot="avatar" current={avatar} displayName={displayName} />
-      <ProfileImageSlot slot="cover" current={cover} displayName={displayName} />
+      <ProfileImageSlot
+        slot="avatar"
+        current={avatar}
+        displayName={displayName}
+        expectedUserId={expectedUserId}
+      />
+      <ProfileImageSlot
+        slot="cover"
+        current={cover}
+        displayName={displayName}
+        expectedUserId={expectedUserId}
+      />
       <p className="text-xs text-text-muted sm:col-span-2">
         {t('settings.profilePage.imagesHelp')}
       </p>

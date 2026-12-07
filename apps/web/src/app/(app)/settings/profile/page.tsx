@@ -56,6 +56,7 @@ export default async function EditProfilePage() {
 
       <ProfileImages
         avatar={me.avatar}
+        expectedUserId={me.userId}
         cover={me.cover}
         displayName={me.displayName ?? me.handle ?? ''}
       />

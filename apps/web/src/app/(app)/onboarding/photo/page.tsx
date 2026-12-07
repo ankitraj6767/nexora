@@ -31,6 +31,7 @@ export default async function OnboardingPhoto() {
         <ProfileImageSlot
           slot="avatar"
           current={me?.avatar}
+          expectedUserId={me?.userId}
           displayName={me?.displayName ?? me?.handle ?? '?'}
         />
         <div className="flex justify-end border-t border-border pt-12">
