@@ -1468,6 +1468,13 @@ jobs:
         working-directory: apps/mobile
         run: flutter build apk --debug
 
+      - name: Check the built Android debug APK native layout
+        # The hosted binary includes native code; this is a static 16 KiB
+        # packaging gate, not a device or signed release check.
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: python3 -B tool/check_apk_16k.py build/app/outputs/flutter-apk/app-debug.apk
+
       - name: Upload the APK
         if: steps.probe.outputs.found == 'true'
         uses: actions/upload-artifact@v4
