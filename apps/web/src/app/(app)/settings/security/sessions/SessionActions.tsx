@@ -74,7 +74,9 @@ export function RevokeOthersButton({ count }: { count: number }) {
               const result = await revokeOtherSessions();
               setMessage(
                 result.ok
-                  ? t('security.sessions.signedOutOthers', { count: result.sessionsEnded ?? count })
+                  ? t('security.sessions.signedOutOthers', {
+                      count: result.sessionsEnded,
+                    })
                   : (result.error ?? t('security.sessions.revokeOthersError')),
               );
             })

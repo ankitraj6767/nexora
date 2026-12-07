@@ -405,15 +405,37 @@ export async function revokeSession(sessionId: string): Promise<ActionResult> {
   }
 }
 
-export async function revokeOtherSessions(): Promise<ActionResult & { sessionsEnded?: number }> {
+type RevokeOthersResult =
+  | { ok: true; sessionsEnded: number }
+  | {
+      ok: false;
+      error?: string;
+      code?: string;
+    };
+
+export async function revokeOtherSessions(): Promise<RevokeOthersResult> {
+  const unconfirmed = 'Could not confirm sign-out. Reload the device list before trying again.';
   try {
-    const result = await api<{ sessionsEnded: number }>('/api/v1/auth/sessions/revoke-others', {
-      method: 'POST',
-    });
+    const result = await api<{ sessionsEnded?: unknown } | null>(
+      '/api/v1/auth/sessions/revoke-others',
+      { method: 'POST', expectedStatus: 200, noRetry: true },
+    );
+    const count = result?.sessionsEnded;
+    if (
+      typeof count !== 'number' ||
+      !Number.isInteger(count) ||
+      count < 0 ||
+      count > 2_147_483_647
+    ) {
+      return { ok: false, error: unconfirmed };
+    }
     revalidatePath(`${PATH}/sessions`);
-    return { ok: true, sessionsEnded: result.sessionsEnded };
+    return { ok: true, sessionsEnded: count };
   } catch (error) {
-    return failure(error, 'We could not sign out your other devices.');
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      return { ok: false, error: error.message, code: error.code };
+    }
+    return { ok: false, error: unconfirmed };
   }
 }
 
