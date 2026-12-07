@@ -165,6 +165,19 @@ the stall allowance; rerun on a quiet one before reading it as a regression. The
 under 16 ms, under 5 % missed, no stalls) is asserted with `--profile --dart-define=NX_PERF_STRICT=true` on a
 mid-range Android phone; the full `flutter drive` command is in the test's header.
 
+## Android 16 KiB native layout check
+
+Run the read-only preflight against an APK already built for testing:
+
+```bash
+python3 tool/check_apk_16k.py build/app/outputs/flutter-apk/app-release.apk
+```
+
+This checks 64-bit ELF load segments and the ZIP offsets of uncompressed native libraries. Compressed
+libraries still need compatible ELF segments. A pass on a debug APK does not validate production signing,
+Play-generated App Bundle splits or execution on a 16 KiB device. Use the [Android 16 KiB guide](https://developer.android.com/guide/practices/page-sizes)
+to verify generated split APKs and run the app on a 16 KiB Android environment before store rollout.
+
 ## APK size budget
 
 `tool/check_apk_size.sh` builds the universal release APK (`flutter build apk --release`, signed with the debug key,

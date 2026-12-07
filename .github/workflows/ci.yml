@@ -1361,9 +1361,9 @@ jobs:
             echo "no apps/mobile/pubspec.yaml yet; skipping"
           fi
 
-      - name: Android APK footprint tests
+      - name: Android APK tool tests
         if: steps.probe.outputs.found == 'true'
-        run: python3 -B -m unittest discover -s apps/mobile/tool -p test_apk_footprint.py
+        run: python3 -B -m unittest discover -s apps/mobile/tool -p 'test_apk_*.py'
 
       - name: Install Flutter
         # Cloned from the canonical repository at a pinned tag rather than through a
