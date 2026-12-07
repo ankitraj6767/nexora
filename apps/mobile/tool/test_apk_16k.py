@@ -69,6 +69,32 @@ class ApkNativeLayoutTest(unittest.TestCase):
             universal = subprocess.run(command + ["--require-x86-64"], capture_output=True, text=True)
             self.assertEqual(universal.returncode, 0, universal.stderr)
 
+    def test_each_split_requires_exact_abi_and_both_flutter_libraries(self):
+        checker = Path(__file__).with_name("check_apk_16k.py")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "split.apk")
+            for abi, machine, other in (("arm64-v8a", 183, "x86_64"), ("x86_64", 62, "arm64-v8a")):
+                with self.subTest(abi=abi):
+                    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+                        z.writestr(f"lib/{abi}/libflutter.so", elf(machine))
+                    command = [sys.executable, str(checker), str(path), "--split-abi", abi]
+                    incomplete = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual(incomplete.returncode, 1)
+                    self.assertIn("missing required libapp.so", incomplete.stderr)
+                    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as z:
+                        z.writestr(f"lib/{abi}/libapp.so", elf(machine))
+                    valid = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual(valid.returncode, 0, valid.stderr)
+                    wrong = subprocess.run(command[:-1] + [other], capture_output=True, text=True)
+                    self.assertEqual(wrong.returncode, 1)
+                    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as z:
+                        z.writestr("lib/armeabi-v7a/libunexpected.so", elf(machine))
+                    mixed = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual(mixed.returncode, 1)
+                    self.assertIn("outside the chosen ABI", mixed.stderr)
+                    incompatible = subprocess.run(command + ["--require-x86-64"], capture_output=True, text=True)
+                    self.assertEqual(incompatible.returncode, 2)
+
     def test_missing_arm64_and_duplicate_entry_do_not_pass(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "app.apk")

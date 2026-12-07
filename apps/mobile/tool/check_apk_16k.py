@@ -66,14 +66,19 @@ def check_stored_offset(apk, info):
         raise InvalidNativeLayout("uncompressed native library is not 16 KiB ZIP aligned")
 
 
-def inspect(path):
+def inspect(path, *, split_abi=None):
     totals = collections.Counter()
     seen = set()
     errors = []
     with open(path, "rb") as source, zipfile.ZipFile(source) as apk:
         for entry in apk.infolist():
             parts = entry.filename.split("/")
-            if len(parts) != 3 or parts[0] != "lib" or parts[1] not in MACHINE or not parts[2].endswith(".so"):
+            if parts[0] != "lib" or not entry.filename.endswith(".so"):
+                continue
+            if split_abi and (len(parts) != 3 or parts[1] != split_abi):
+                errors.append("single-ABI split contains a library outside the chosen ABI")
+                continue
+            if len(parts) != 3 or parts[1] not in MACHINE:
                 continue
             abi = parts[1]
             totals[abi] += 1
@@ -90,7 +95,11 @@ def inspect(path):
             except (InvalidNativeLayout, OSError, RuntimeError, zipfile.BadZipFile) as error:
                 reason = str(error) if isinstance(error, InvalidNativeLayout) else "unreadable native library"
                 errors.append(f"{abi} entry {totals[abi]}: {reason}")
-    if not totals["arm64-v8a"]:
+    if split_abi:
+        for library in ("libapp.so", "libflutter.so"):
+            if f"lib/{split_abi}/{library}" not in seen:
+                errors.append(f"{split_abi} split is missing required {library}")
+    elif not totals["arm64-v8a"]:
         errors.append("APK does not contain any arm64-v8a native library")
     return totals, errors
 
@@ -98,13 +107,18 @@ def inspect(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", help="Path to an existing APK (no build or signing is performed)")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--split-abi", choices=tuple(MACHINE),
+        help="Require one ABI and both Flutter runtime libraries in a native split APK",
+    )
+    mode.add_argument(
         "--require-x86-64", action="store_true",
         help="Require x86_64 in addition to the default ARM64 check for universal APKs",
     )
     args = parser.parse_args()
     try:
-        totals, errors = inspect(args.apk)
+        totals, errors = inspect(args.apk, split_abi=args.split_abi)
     except (OSError, RuntimeError, zipfile.BadZipFile):
         print("Unable to read APK for native layout checks.", file=sys.stderr)
         return 1
@@ -116,7 +130,10 @@ def main():
         for error in errors:
             print(error, file=sys.stderr)
         return 1
-    print("Static APK 16 KiB native layout passed; device behavior and AAB splits are not checked.")
+    if args.split_abi:
+        print("Static split APK layout passed; bundle selection and device behavior are not checked.")
+    else:
+        print("Static APK 16 KiB native layout passed; device behavior and AAB splits are not checked.")
     return 0
 
 
