@@ -1524,6 +1524,15 @@ jobs:
         working-directory: apps/mobile
         run: python3 -B tool/check_apk_16k.py build/app/outputs/flutter-apk/app-release.apk --require-x86-64
 
+      - name: Qualify a warm test bundle and its exact native splits once
+        if: ${{ steps.release_apk_budget.outcome == 'success' &&
+          github.repository == 'ankitraj6767/nexora' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.event.before == 'a873c05d00a83a324db5ff7ee2d11ba25a2bf48b' &&
+          github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 }}
+        working-directory: apps/mobile
+        timeout-minutes: 14
+        run: bash tool/qualify_warm_bundle.sh
+
       - name: Diagnose local per-ABI release sizes after the original budget failure
         if: ${{ failure() && steps.android_debug.outcome == 'success' &&
           steps.release_apk_budget.outcome == 'failure' && steps.release_apk_budget.outputs.over_budget == 'true' &&
